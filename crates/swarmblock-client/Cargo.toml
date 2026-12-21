@@ -24,7 +24,7 @@ regex = "1"
 serde = { version = "1", features = ["derive"] }
 toml = "0.9"
 serde_json = "1"
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
 syslog_loose = "0.23"
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }

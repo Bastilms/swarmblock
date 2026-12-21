@@ -17,7 +17,7 @@ path = "src/main.rs"
 swarmblock-core = { path = "../swarmblock-core" }
 swarmblock-proto = { path = "../swarmblock-proto" }
 swarmblock-scenario = { path = "../swarmblock-scenario" }
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "sync", "macros", "time", "signal"] }
 tokio-stream = "0.1"
 ipnet = "2.12"

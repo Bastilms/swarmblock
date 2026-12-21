@@ -28,7 +28,7 @@ web:
 # cargo-deny/cargo-audit werden einmalig in das Volume $(TOOLS_VOLUME) installiert (nicht auf den Host).
 deny:
 	$(RUN) -v $(TOOLS_VOLUME):/tools -e CARGO_INSTALL_ROOT=/tools -e PATH=/tools/bin:/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin $(DEV_IMAGE) \
-	  sh -c 'command -v cargo-deny >/dev/null || cargo install --locked cargo-deny cargo-audit; cargo deny --locked check && cargo audit --deny warnings --ignore RUSTSEC-2026-0459 --ignore RUSTSEC-2023-0071 --ignore RUSTSEC-2026-0543'
+	  sh -c 'command -v cargo-deny >/dev/null || cargo install --locked cargo-deny cargo-audit; cargo deny --locked check && cargo audit --deny warnings --ignore RUSTSEC-2023-0071 --ignore RUSTSEC-2026-0543'
 
 images:
 	$(DOCKER) build -f docker/master.Dockerfile -t swarmblock-master:latest .

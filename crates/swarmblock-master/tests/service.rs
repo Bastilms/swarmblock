@@ -619,7 +619,10 @@ async fn raw_sql(env: &Env, sql: &str) {
         .connect()
         .await
         .unwrap();
-    sqlx::query(sql).execute(&mut conn).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .execute(&mut conn)
+        .await
+        .unwrap();
     conn.close().await.unwrap();
 }
 
