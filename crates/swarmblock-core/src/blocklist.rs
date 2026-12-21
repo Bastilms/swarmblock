@@ -6,6 +6,11 @@
 //!   [`ControlReceiver`] (Dry-Run-Steuerinformation).
 //! * [`BlocklistReceiver::desired_blocks`] berechnet die effektive
 //!   Sperrmenge (Allow-Vorrang, Never-Block/Allowlist ausschneiden).
+//! * Die Master-Allowlist der Zone (global + zonal, ohne eingebaute
+//!   Schutznetze) ist Teil der signierten Snapshots und Deltas; der Empfänger
+//!   schneidet sie zusätzlich zu seinen lokalen Listen aus
+//!   ([`BlocklistReceiver::master_allowlist`],
+//!   [`BlocklistReceiver::protected_with_allowlist`]).
 //!
 //! # Entscheidungen
 //!
@@ -56,6 +61,11 @@ use crate::net::{check_prefix, normalize_net, NetError, PrefixClass, PrefixLimit
 
 /// Standard-Größenlimit für den Payload (16 MiB).
 pub const DEFAULT_MAX_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;
+
+/// Obergrenze für die Master-Allowlist im signierten Payload: globale und
+/// zonale Liste mit je höchstens 1.000 Einträgen (Master-Grenze
+/// `allowlist::MAX_ALLOWLIST_ENTRIES`).
+pub const MAX_SIGNED_ALLOWLIST_ENTRIES: usize = 2_000;
 
 /// Fehler bei Prüfung und Anwendung signierter Listen.
 #[derive(Debug, Error)]
@@ -122,6 +132,17 @@ pub enum BlocklistError {
         /// `to_version`.
         to: u64,
     },
+    /// Master-Allowlist überschreitet [`MAX_SIGNED_ALLOWLIST_ENTRIES`].
+    #[error("allowlist of {len} entries exceeds limit of {max}")]
+    AllowlistTooLarge {
+        /// Tatsächliche Anzahl.
+        len: usize,
+        /// Erlaubte Anzahl.
+        max: usize,
+    },
+    /// Ein Eintrag der Master-Allowlist ist ungültig (Länge, Präfix /0).
+    #[error("invalid allowlist entry: {0}")]
+    AllowlistMalformed(String),
 }
 
 /// Fehler bei Konvertierung/Validierung einzelner Einträge.
@@ -430,6 +451,8 @@ pub struct ReceiverState {
     last_accepted_version: u64,
     current: Option<ListState>,
     stats: ReceiverStats,
+    /// Master-Allowlist des zuletzt akzeptierten Standes.
+    allowlist: Vec<IpNet>,
 }
 
 /// Grund der Ablehnung eines Eintrags in [`DesiredSet`].
@@ -487,6 +510,29 @@ pub struct BlocklistReceiver {
     pub max_payload_bytes: usize,
     /// Zustand.
     pub state: ReceiverState,
+}
+
+/// Prüft die Master-Allowlist aus einem signierten Payload (Länge, Präfixe).
+fn parse_allowlist(entries: &[IpPrefix]) -> Result<Vec<IpNet>, BlocklistError> {
+    if entries.len() > MAX_SIGNED_ALLOWLIST_ENTRIES {
+        return Err(BlocklistError::AllowlistTooLarge {
+            len: entries.len(),
+            max: MAX_SIGNED_ALLOWLIST_ENTRIES,
+        });
+    }
+    entries
+        .iter()
+        .map(|p| {
+            let net = ip_prefix_to_net(p)
+                .map_err(|e| BlocklistError::AllowlistMalformed(e.to_string()))?;
+            if net.prefix_len() == 0 {
+                return Err(BlocklistError::AllowlistMalformed(format!(
+                    "{net} would allow everything"
+                )));
+            }
+            Ok(net)
+        })
+        .collect()
 }
 
 fn evict_to_limit(
@@ -585,6 +631,24 @@ impl BlocklistReceiver {
         }
     }
 
+    /// Master-Allowlist der Zone aus dem zuletzt akzeptierten Stand (ohne
+    /// eingebaute Schutznetze). Bleibt auch nach Ablauf von `valid_until`
+    /// erhalten: Abgelaufene Stände heben keine Schutzwirkung auf.
+    #[must_use]
+    pub fn master_allowlist(&self) -> &[IpNet] {
+        &self.state.allowlist
+    }
+
+    /// `base` zuzüglich der Master-Allowlist: Menge, die nie gesperrt wird.
+    #[must_use]
+    pub fn protected_with_allowlist(&self, base: &ProtectedSet) -> ProtectedSet {
+        let mut set = base.clone();
+        for n in &self.state.allowlist {
+            set.insert(*n);
+        }
+        set
+    }
+
     fn check_zone(&self, got: &str) -> Result<(), BlocklistError> {
         if got == self.zone_id {
             Ok(())
@@ -613,6 +677,7 @@ impl BlocklistReceiver {
         )?;
         let snap = BlocklistSnapshot::decode(signed.payload.as_slice())?;
         self.check_zone(&snap.zone_id)?;
+        let allowlist = parse_allowlist(&snap.allowlist)?;
         if snap.version < self.state.last_accepted_version {
             return Err(BlocklistError::Rollback {
                 got: snap.version,
@@ -641,6 +706,7 @@ impl BlocklistReceiver {
             valid_until_ms: snap.valid_until_ms,
             entries,
         });
+        self.state.allowlist = allowlist;
         self.state.last_accepted_version = snap.version;
         self.state.stats.discarded_entries += discarded;
         self.state.stats.evicted_entries += evicted;
@@ -657,6 +723,7 @@ impl BlocklistReceiver {
         )?;
         let delta = BlocklistDelta::decode(signed.payload.as_slice())?;
         self.check_zone(&delta.zone_id)?;
+        let allowlist = parse_allowlist(&delta.allowlist)?;
         if delta.to_version <= delta.from_version {
             return Err(BlocklistError::InvalidDeltaVersions {
                 from: delta.from_version,
@@ -706,6 +773,7 @@ impl BlocklistReceiver {
             valid_until_ms: delta.valid_until_ms,
             entries,
         });
+        self.state.allowlist = allowlist;
         self.state.last_accepted_version = delta.to_version;
         self.state.stats.discarded_entries += discarded;
         self.state.stats.evicted_entries += evicted;
@@ -727,7 +795,7 @@ impl BlocklistReceiver {
     ) -> DesiredSet {
         let mut out = DesiredSet::default();
         let entries = self.current_entries(now_ms);
-        let mut shield = protected.clone();
+        let mut shield = self.protected_with_allowlist(protected);
         for d in &entries {
             if d.action == Action::Allow && d.expires_at_ms > now_ms {
                 shield.insert(d.net);
@@ -1036,6 +1104,7 @@ mod tests {
             valid_until_ms: NOW + 60_000,
             master_time_ms: NOW,
             decisions,
+            allowlist: Vec::new(),
         }
     }
 
@@ -1062,7 +1131,12 @@ mod tests {
             valid_until_ms: NOW + 60_000,
             master_time_ms: NOW,
             ops,
+            allowlist: Vec::new(),
         }
+    }
+
+    fn allow_prefix(s: &str) -> IpPrefix {
+        net_to_ip_prefix(&net(s))
     }
 
     #[test]
@@ -1637,5 +1711,132 @@ mod tests {
             r.apply_control(&sign_control(&key, &c).unwrap(), MASTER_TIME, t0),
             Err(BlocklistError::ZoneMismatch { .. })
         ));
+    }
+
+    #[test]
+    fn allowlist_roundtrip_and_cut_out_of_blocks() {
+        let key = HybridKeyPair::generate().unwrap();
+        let mut r = receiver(&key);
+        let snap = BlocklistSnapshot {
+            allowlist: vec![allow_prefix("192.0.2.128/25")],
+            ..snapshot(1, vec![body(1, "192.0.2.0/24", Action::Block)])
+        };
+        r.apply_snapshot(&sign_snapshot(&key, &snap).unwrap(), NOW)
+            .unwrap();
+        assert_eq!(r.master_allowlist(), &[net("192.0.2.128/25")]);
+        let d = r.desired_blocks(NOW, &ProtectedSet::new(), 100);
+        assert_eq!(d.cut.len(), 1);
+        let addr = |s: &str| s.parse::<IpAddr>().unwrap();
+        assert!(d.blocks.iter().any(|b| b.0.contains(&addr("192.0.2.5"))));
+        assert!(d.blocks.iter().all(|b| !b.0.contains(&addr("192.0.2.200"))));
+        assert!(r
+            .protected_with_allowlist(&ProtectedSet::new())
+            .overlaps(&net("192.0.2.200/32")));
+    }
+
+    #[test]
+    fn allowlist_is_covered_by_signature() {
+        let key = HybridKeyPair::generate().unwrap();
+        let mut r = receiver(&key);
+        let snap = BlocklistSnapshot {
+            allowlist: vec![allow_prefix("203.0.113.0/24")],
+            ..snapshot(1, vec![])
+        };
+        let s = sign_snapshot(&key, &snap).unwrap();
+        // Manipulation: zusätzliches Netz in den signierten Bytes, alte Signatur.
+        let mut forged = BlocklistSnapshot::decode(s.payload.as_slice()).unwrap();
+        forged.allowlist.clear();
+        let tampered = Signed {
+            payload: forged.encode_to_vec(),
+            ..s.clone()
+        };
+        assert!(matches!(
+            r.apply_snapshot(&tampered, NOW),
+            Err(BlocklistError::Signature(_))
+        ));
+        assert!(r.master_allowlist().is_empty());
+        r.apply_snapshot(&s, NOW).unwrap();
+        assert_eq!(r.master_allowlist(), &[net("203.0.113.0/24")]);
+    }
+
+    #[test]
+    fn delta_replaces_allowlist_and_rejected_delta_keeps_it() {
+        let key = HybridKeyPair::generate().unwrap();
+        let mut r = receiver(&key);
+        let snap = BlocklistSnapshot {
+            allowlist: vec![allow_prefix("203.0.113.0/24")],
+            ..snapshot(1, vec![])
+        };
+        r.apply_snapshot(&sign_snapshot(&key, &snap).unwrap(), NOW)
+            .unwrap();
+        let d = BlocklistDelta {
+            allowlist: vec![allow_prefix("198.51.100.0/24")],
+            ..delta(1, 2, vec![])
+        };
+        r.apply_delta(&sign_delta(&key, &d).unwrap(), NOW).unwrap();
+        assert_eq!(r.master_allowlist(), &[net("198.51.100.0/24")]);
+        // Ungültige Allowlist (/0) im Delta: abgelehnt, Stand unverändert.
+        let bad = BlocklistDelta {
+            allowlist: vec![allow_prefix("0.0.0.0/0")],
+            ..delta(2, 3, vec![])
+        };
+        assert!(matches!(
+            r.apply_delta(&sign_delta(&key, &bad).unwrap(), NOW),
+            Err(BlocklistError::AllowlistMalformed(_))
+        ));
+        assert_eq!(r.master_allowlist(), &[net("198.51.100.0/24")]);
+        assert_eq!(r.current_version(), Some(2));
+    }
+
+    #[test]
+    fn oversized_and_malformed_allowlist_rejected() {
+        let key = HybridKeyPair::generate().unwrap();
+        let mut r = receiver(&key);
+        let too_many: Vec<IpPrefix> = (0..=MAX_SIGNED_ALLOWLIST_ENTRIES)
+            .map(|i| allow_prefix(&format!("10.{}.{}.1/32", i / 256 % 256, i % 256)))
+            .collect();
+        let s = sign_snapshot(
+            &key,
+            &BlocklistSnapshot {
+                allowlist: too_many,
+                ..snapshot(1, vec![])
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            r.apply_snapshot(&s, NOW),
+            Err(BlocklistError::AllowlistTooLarge { max, .. }) if max == MAX_SIGNED_ALLOWLIST_ENTRIES
+        ));
+        let zero = BlocklistSnapshot {
+            allowlist: vec![allow_prefix("::/0")],
+            ..snapshot(1, vec![])
+        };
+        assert!(matches!(
+            r.apply_snapshot(&sign_snapshot(&key, &zero).unwrap(), NOW),
+            Err(BlocklistError::AllowlistMalformed(_))
+        ));
+        let short = BlocklistSnapshot {
+            allowlist: vec![IpPrefix {
+                addr: vec![10, 0, 0],
+                prefix_len: 24,
+            }],
+            ..snapshot(1, vec![])
+        };
+        assert!(matches!(
+            r.apply_snapshot(&sign_snapshot(&key, &short).unwrap(), NOW),
+            Err(BlocklistError::AllowlistMalformed(_))
+        ));
+        assert_eq!(r.status(NOW), ListStatus::Empty);
+        // Exakt die Obergrenze ist erlaubt.
+        let max: Vec<IpPrefix> = (0..MAX_SIGNED_ALLOWLIST_ENTRIES)
+            .map(|i| allow_prefix(&format!("10.{}.{}.1/32", i / 256 % 256, i % 256)))
+            .collect();
+        let ok = BlocklistSnapshot {
+            allowlist: max,
+            ..snapshot(1, vec![])
+        };
+        r.apply_snapshot(&sign_snapshot(&key, &ok).unwrap(), NOW)
+            .unwrap();
+        assert_eq!(r.master_allowlist().len(), MAX_SIGNED_ALLOWLIST_ENTRIES);
     }
 }

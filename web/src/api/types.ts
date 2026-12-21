@@ -46,7 +46,7 @@ export interface DecisionPage { decisions: DecisionView[]; next_after_version: n
 export interface DecisionFilter { action?: string; source?: string; target?: string; enforced?: boolean }
 export interface BlockResponse { decisions: DecisionView[]; cut_out: string[]; audit_id: number }
 export interface AllowResponse { decision: DecisionView; removed_blocks: string[]; audit_id: number }
-export interface AllowlistBody { entries: string[]; reason?: string }
+export interface AllowlistBody { entries: string[]; reason?: string; decisions_revoked?: number; decisions_cut?: number }
 
 export interface StatsView {
   zone_id: string;

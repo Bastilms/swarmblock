@@ -327,6 +327,33 @@ impl<S: MasterStore> MasterState<S> {
                 .await;
             return Err("allowlisted");
         }
+        // Eigene aktive Clients (jede Zone dieses Masters) und Admin-/Peer-Netze nie sperren.
+        if self.active_client_overlaps_any_zone(&inc.net) {
+            self.peers
+                .alarm(
+                    self.store.as_ref(),
+                    &inc.sender.peer_id,
+                    "community_own_client",
+                    serde_json::json!({ "target": inc.net.to_string(), "origin": inc.origin }),
+                )
+                .await;
+            self.peer_trust_penalty_limited(&inc.sender.peer_id, "own_client")
+                .await;
+            return Err("own_client");
+        }
+        if self.infra_overlaps(&inc.net) {
+            self.peers
+                .alarm(
+                    self.store.as_ref(),
+                    &inc.sender.peer_id,
+                    "community_never_block",
+                    serde_json::json!({ "target": inc.net.to_string(), "origin": inc.origin }),
+                )
+                .await;
+            self.peer_trust_penalty_limited(&inc.sender.peer_id, "allowlisted")
+                .await;
+            return Err("never_block");
+        }
         let _guard = self.peers.community_lock.lock().await;
         // Not-Aus/Entfernen/Deaktivieren koennen seit dem Lesen des Absenders gelaufen
         // sein (sie halten ebenfalls `community_lock`): Absender erneut pruefen.

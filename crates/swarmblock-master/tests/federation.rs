@@ -563,19 +563,173 @@ async fn admin_and_unshareable_decisions_are_never_sent() {
     admin
         .add_manual_block(
             "z",
-            "45.67.89.50/32".parse().unwrap(),
+            "45.67.0.0/16".parse().unwrap(),
             Duration::from_secs(600),
             &Actor::admin("root"),
-            "test",
+            "wide test",
         )
         .await
         .unwrap();
+    eventually("wide admin block active", || async {
+        a.active()
+            .await
+            .iter()
+            .any(|d| d.override_class == i32::from(OverrideClass::AdminWide))
+    })
+    .await;
     let mut k1 = body("fed-a", 9, [45, 67, 89, 60], 32);
     k1.shareable = false;
     local_decision(&a, k1).await;
     assert_eq!(a.state.run_peer_forward().await.unwrap(), 0);
     assert!(b.state.peers.stats("fed-a").decisions.is_empty());
     assert_eq!(b.store.count_peer_inbox("fed-a").await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn narrow_manual_block_goes_as_single_source_only_to_send_enabled_peers() {
+    // A sendet an B, aber nicht an C (`send_enabled = false`).
+    let (a, b, c) = trio(2, |me, other| {
+        let send = !(me == "fed-a" && other == "fed-c");
+        import_params(ReceiveMode::Apply, send, &accept(""))
+    })
+    .await;
+    b.set_peer_policy(1, 0.4).await;
+    c.set_peer_policy(1, 0.4).await;
+    Admin::new(a.state.clone())
+        .add_manual_block(
+            "z",
+            "45.67.89.9/32".parse().unwrap(),
+            Duration::from_secs(600),
+            &Actor::admin("root"),
+            "test",
+        )
+        .await
+        .unwrap();
+    forward_until(&a, 1).await;
+    // Mit k_peer = 1 und t_peer = 0.4 wuerde eine Decision mit Quorum uebernommen
+    // (vgl. `local_decision_is_applied_on_peer_and_reaches_its_clients`). Hier bleibt
+    // sie pending: der Beitrag ist `single_source` und zaehlt nie auf k_peer.
+    eventually("b pending (single_source)", || async {
+        b.results("fed-a", "pending") == 1
+    })
+    .await;
+    assert!(b.active().await.is_empty());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(c.state.peers.stats("fed-a").decisions.is_empty());
+    assert_eq!(c.store.count_peer_inbox("fed-a").await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn removing_a_shared_manual_block_revokes_it_at_peers() {
+    let (a, b, _c) = trio(2, default_params).await;
+    b.set_peer_policy(1, 0.4).await;
+    let manual = Admin::new(a.state.clone())
+        .add_manual_block(
+            "z",
+            "45.67.89.9/32".parse().unwrap(),
+            Duration::from_secs(600),
+            &Actor::admin("root"),
+            "test",
+        )
+        .await
+        .unwrap();
+    forward_until(&a, 1).await;
+    eventually("b pending (single_source)", || async {
+        b.results("fed-a", "pending") == 1
+    })
+    .await;
+    admin_remove(&a, &manual.decisions[0].decision_id).await;
+    forward_until(&a, 1).await;
+    eventually("b revoked", || async { b.results("fed-a", "revoked") == 1 }).await;
+    assert!(b.active().await.is_empty());
+}
+
+#[tokio::test]
+async fn allowlist_change_revokes_shared_manual_block_at_peers() {
+    let (a, b, _c) = trio(2, default_params).await;
+    b.set_peer_policy(1, 0.4).await;
+    Admin::new(a.state.clone())
+        .add_manual_block(
+            "z",
+            "45.67.89.9/32".parse().unwrap(),
+            Duration::from_secs(600),
+            &Actor::admin("root"),
+            "test",
+        )
+        .await
+        .unwrap();
+    forward_until(&a, 1).await;
+    eventually("b pending (single_source)", || async {
+        b.results("fed-a", "pending") == 1
+    })
+    .await;
+    // Die Allowlist deckt den /32 ab (wie `put_allowlist` im Handler).
+    a.state
+        .replace_allowlist(Some("z"), vec!["45.67.89.9/32".parse().unwrap()]);
+    let adjusted = a
+        .state
+        .apply_allowlist_change(Some("z"), "root")
+        .await
+        .unwrap();
+    assert_eq!(adjusted.revoked, 1);
+    assert_eq!(adjusted.cut, 0);
+    a.state.bump_control();
+    assert!(a
+        .store
+        .active_decisions("z", now_ms())
+        .await
+        .unwrap()
+        .is_empty());
+    forward_until(&a, 1).await;
+    eventually("b revoked", || async { b.results("fed-a", "revoked") == 1 }).await;
+    assert!(b.active().await.is_empty());
+}
+
+#[tokio::test]
+async fn allowlist_cut_of_shared_manual_block_revokes_original_at_peers() {
+    let (a, b, _c) = trio(2, default_params).await;
+    b.set_peer_policy(1, 0.4).await;
+    Admin::new(a.state.clone())
+        .add_manual_block(
+            "z",
+            "45.67.89.0/24".parse().unwrap(),
+            Duration::from_secs(600),
+            &Actor::admin("root"),
+            "test",
+        )
+        .await
+        .unwrap();
+    forward_until(&a, 1).await;
+    eventually("b pending /24 (single_source)", || async {
+        b.results("fed-a", "pending") == 1
+    })
+    .await;
+    // /28 innerhalb des geteilten /24: Das Original wird ersetzt.
+    a.state
+        .replace_allowlist(Some("z"), vec!["45.67.89.16/28".parse().unwrap()]);
+    let adjusted = a
+        .state
+        .apply_allowlist_change(Some("z"), "root")
+        .await
+        .unwrap();
+    assert_eq!(adjusted.cut, 1);
+    assert_eq!(adjusted.revoked, 0);
+    a.state.bump_control();
+    let parts = a.store.active_decisions("z", now_ms()).await.unwrap();
+    assert_eq!(parts.len(), 4);
+    assert!(parts.iter().all(|d| d.shareable && d.single_source));
+    forward_until(&a, 1).await;
+    // Das Original wird bei den Peers zurueckgenommen ...
+    eventually("b revoked original", || async {
+        b.results("fed-a", "revoked") == 1
+    })
+    .await;
+    assert!(b.active().await.is_empty());
+    // ... und die ausgeschnittenen Teile werden als neue Decisions weitergegeben.
+    eventually("b pending parts", || async {
+        b.results("fed-a", "pending") == 1 + parts.len() as u64
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -687,6 +841,35 @@ async fn allowlist_hit_costs_trust_and_admin_removal_too_while_confirmation_rais
         "local_allow"
     );
     let _ = OverrideClass::None;
+}
+
+#[tokio::test]
+async fn decision_on_other_peers_endpoint_is_discarded() {
+    let (a, b, _c) = trio(2, default_params).await;
+    // Der Endpunkt von fed-c liegt bei B in einem nicht eingebauten Netz.
+    let mut recs: Vec<_> = b
+        .state
+        .peers
+        .registry
+        .all()
+        .iter()
+        .map(|p| (**p).clone())
+        .collect();
+    for r in recs.iter_mut().filter(|r| r.peer_id == "fed-c") {
+        r.endpoint = "45.67.89.79:7445".into();
+    }
+    b.state.peers.registry.replace_all(recs);
+    let dir = PeerTableDirectory::new(b.state.peers.registry.clone());
+    let dec = Decision {
+        origin: Some(sign_origin(&a.key, &body("fed-a", 1, [45, 67, 89, 79], 32)).unwrap()),
+        provenance: Vec::new(),
+    };
+    assert_eq!(
+        b.state.handle_peer_decision(&dir, "fed-a", dec).await,
+        "never_block"
+    );
+    assert!(b.active().await.is_empty());
+    assert!(b.trust("fed-a").await < 0.5, "penalty applied");
 }
 
 // ------------------------------------------------------- Sicherheitsfixes (Peers)

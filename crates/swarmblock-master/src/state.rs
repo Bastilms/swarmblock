@@ -15,13 +15,14 @@ use governor::{Quota, RateLimiter};
 use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 use swarmblock_core::blocklist::{DecisionLimits, DEFAULT_MAX_PAYLOAD_BYTES};
+use swarmblock_core::net::{normalize_ip, normalize_net, ProtectedSet};
 use swarmblock_core::scoring::{ClientInfo, ScoreBoard, TrustLedger, ZonePolicy};
 use swarmblock_proto::v1::{
     target_dry_run, BlocklistSnapshot, ControlInfo, DecisionBody, DryRunSetting, TargetDryRun,
 };
 use tokio::sync::{watch, Mutex as AsyncMutex};
 
-use crate::allowlist::Allowlists;
+use crate::allowlist::{overlapping_nets, Allowlists};
 use crate::bus::{BroadcastBus, DecisionBus, DeltaEvent};
 use crate::clock::Clock;
 use crate::config::{MasterConfig, ServiceConfig};
@@ -96,6 +97,8 @@ pub(crate) const MAX_REPORTERS_PER_KEY: usize = 32;
 const ACTIVE_CLIENTS_TTL_MS: Millis = 10_000;
 /// Hoechstzahl gemerkter Client-Adressen.
 const MAX_CLIENT_IPS: usize = 100_000;
+/// Mindestabstand zwischen zwei Meldungen wegen verworfener Client-Adressen.
+const CLIENT_IP_OVERFLOW_THROTTLE_MS: Millis = 60 * 1000;
 /// Breite eines Statistik-Buckets fuer Signalzaehler.
 const STATS_BUCKET_MS: Millis = 10 * 60 * 1000;
 /// Aufbewahrung der Signalzaehler im Speicher.
@@ -192,6 +195,88 @@ pub(crate) struct ZoneRuntime {
     pub active_clients: Option<(u32, Millis)>,
 }
 
+/// Ergebnis des Merkens einer Client-Adresse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClientIpInsert {
+    /// Neu gemerkt oder geaendert.
+    Changed,
+    /// Unveraendert.
+    Unchanged,
+    /// Tabelle voll: die Adresse wurde verworfen.
+    Dropped,
+}
+
+/// Merkt `ip` unter `key`, solange die Tabelle `cap` Eintraege nicht erreicht hat.
+pub(crate) fn insert_client_ip(
+    map: &mut HashMap<(String, String), IpAddr>,
+    cap: usize,
+    key: (String, String),
+    ip: IpAddr,
+) -> ClientIpInsert {
+    if map.len() >= cap && !map.contains_key(&key) {
+        return ClientIpInsert::Dropped;
+    }
+    let ip = normalize_ip(ip);
+    if map.insert(key, ip) == Some(ip) {
+        ClientIpInsert::Unchanged
+    } else {
+        ClientIpInsert::Changed
+    }
+}
+
+/// Zaehler verworfener Client-Adressen seit der letzten Meldung.
+#[derive(Debug, Default)]
+pub(crate) struct ClientIpOverflow {
+    dropped: u64,
+    last_report: Option<Millis>,
+}
+
+impl ClientIpOverflow {
+    /// Ist jetzt eine Meldung faellig (mindestens eine Verwerfung und Drosselfrist abgelaufen)?
+    pub(crate) fn report_due(&self, now: Millis) -> bool {
+        if self.dropped == 0 {
+            return false;
+        }
+        match self.last_report {
+            None => true,
+            Some(at) => now.saturating_sub(at) >= CLIENT_IP_OVERFLOW_THROTTLE_MS,
+        }
+    }
+}
+
+/// Zerlegt `host:port` (IPv6-Literale in eckigen Klammern); `None` bei anderer Form.
+pub(crate) fn split_host_port(endpoint: &str) -> Option<(&str, u16)> {
+    let (host, port) = endpoint.rsplit_once(':')?;
+    let port = port.parse().ok()?;
+    let host = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    (!host.is_empty()).then_some((host, port))
+}
+
+/// Admin- und Management-Netze (`admin_networks` und `admin_source_nets`), dedupliziert.
+/// Ein Netz mit Praefixlaenge 0 (Wildcard) wird NICHT uebernommen: sonst waere alles
+/// geschuetzt. Der Standard ist leer (kein Wildcard-Default), Loopback ist ohnehin
+/// eingebaut.
+pub(crate) fn admin_protected_nets(cfg: &MasterConfig) -> Result<Vec<IpNet>, MasterError> {
+    let conv = |e: crate::config::ConfigError| MasterError::Invalid(e.to_string());
+    let mut nets = cfg.admin_networks().map_err(conv)?;
+    nets.extend(cfg.admin_source_nets().map_err(conv)?);
+    let mut out = Vec::new();
+    for n in nets {
+        let n = normalize_net(n);
+        if n.prefix_len() == 0 {
+            tracing::warn!(net = %n, "wildcard admin network is not treated as protected");
+            continue;
+        }
+        if !out.contains(&n) {
+            out.push(n);
+        }
+    }
+    Ok(out)
+}
+
 /// Gemeinsamer Zustand (hinter `Arc` geteilt).
 pub struct MasterState<S> {
     /// Persistenz.
@@ -218,6 +303,14 @@ pub struct MasterState<S> {
     pub(crate) zones: Mutex<HashMap<String, ZoneRuntime>>,
     pub(crate) decide_lock: AsyncMutex<()>,
     pub(crate) client_ips: Mutex<HashMap<(String, String), IpAddr>>,
+    /// Admin-/Management-Netze (nie sperren).
+    admin_nets: Vec<IpNet>,
+    /// Aufgeloeste Adressen der Peer-Endpunkte mit Hostnamen (Schluessel: `host:port`).
+    peer_addrs: Mutex<HashMap<String, Vec<IpAddr>>>,
+    /// Clients im Status `active` (Zone, Client).
+    active_client_keys: Mutex<HashSet<(String, String)>>,
+    /// Verworfene Client-Adressen (fuer die gedrosselte Meldung).
+    client_ip_overflow: Mutex<ClientIpOverflow>,
     signal_stats: Mutex<SignalStats>,
     pub(crate) push_limiter: KeyedLimiter,
     pub(crate) verify_limiter: KeyedLimiter,
@@ -269,6 +362,7 @@ impl<S: MasterStore> MasterState<S> {
         bus: Arc<dyn DecisionBus>,
     ) -> Result<Arc<Self>, MasterError> {
         let svc = cfg.service.clone();
+        let admin_nets = admin_protected_nets(cfg)?;
         let allow = Allowlists::from_config(&cfg.allowlist).map_err(MasterError::Invalid)?;
         let limits = DecisionLimits {
             prefix: svc.prefix_limits()?,
@@ -306,6 +400,10 @@ impl<S: MasterStore> MasterState<S> {
             zones: Mutex::new(HashMap::new()),
             decide_lock: AsyncMutex::new(()),
             client_ips: Mutex::new(HashMap::new()),
+            admin_nets,
+            peer_addrs: Mutex::new(HashMap::new()),
+            active_client_keys: Mutex::new(HashSet::new()),
+            client_ip_overflow: Mutex::new(ClientIpOverflow::default()),
             signal_stats: Mutex::new(HashMap::new()),
             push_limiter,
             verify_limiter,
@@ -428,14 +526,197 @@ impl<S: MasterStore> MasterState<S> {
     /// Merkt die zuletzt gesehene Adresse eines Clients (Schutz eigener IPs).
     /// Liefert `true`, wenn sich die gemerkte Adresse geaendert hat (der Aufrufer
     /// persistiert sie dann).
+    ///
+    /// Ist die Tabelle voll (`MAX_CLIENT_IPS`), wird die Adresse verworfen. Dann ist
+    /// dieser Client NICHT gegen Sperren geschuetzt (eigene-Client-Schutz fehlt), bis
+    /// wieder Platz ist. Der Aufrufer ruft danach [`Self::report_client_ip_overflow`].
     pub fn note_client_ip(&self, zone_id: &str, client_id: &str, ip: IpAddr) -> bool {
-        let mut map = self.client_ips();
         let key = (zone_id.to_owned(), client_id.to_owned());
-        if map.len() >= MAX_CLIENT_IPS && !map.contains_key(&key) {
-            return false;
+        let outcome = insert_client_ip(&mut self.client_ips(), MAX_CLIENT_IPS, key, ip);
+        match outcome {
+            ClientIpInsert::Changed => true,
+            ClientIpInsert::Unchanged => false,
+            ClientIpInsert::Dropped => {
+                self.client_ip_overflow
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .dropped += 1;
+                false
+            }
         }
-        let ip = swarmblock_core::net::normalize_ip(ip);
-        map.insert(key, ip) != Some(ip)
+    }
+
+    /// Meldet verworfene Client-Adressen: Alarm, Audit und Metrik, hoechstens einmal je
+    /// Minute. Ohne neue Verwerfung geschieht nichts.
+    pub async fn report_client_ip_overflow(&self) {
+        let now = self.now();
+        let dropped = {
+            let mut st = self
+                .client_ip_overflow
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !st.report_due(now) {
+                return;
+            }
+            let n = st.dropped;
+            st.dropped = 0;
+            st.last_report = Some(now);
+            n
+        };
+        tracing::error!(
+            dropped,
+            cap = MAX_CLIENT_IPS,
+            "ALARM: client address table is full; addresses of further clients are not protected"
+        );
+        crate::metrics::client_ip_overflow(dropped);
+        self.audit(
+            "system",
+            "alarm.client_ip_overflow",
+            None,
+            serde_json::json!({ "dropped": dropped, "cap": MAX_CLIENT_IPS }),
+        )
+        .await;
+    }
+
+    /// Merkt, dass ein Client im Status `active` ist (oder nicht mehr).
+    pub(crate) fn set_client_active(&self, zone_id: &str, client_id: &str, active: bool) {
+        let mut keys = self
+            .active_client_keys
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let key = (zone_id.to_owned(), client_id.to_owned());
+        if active {
+            keys.insert(key);
+        } else {
+            keys.remove(&key);
+        }
+    }
+
+    /// Netze, die der Master nie sperrt, ausser den Allowlists: Admin-/Management-Netze
+    /// sowie die Adressen der Peer-Endpunkte (IP-Literale direkt, Hostnamen aus dem
+    /// Cache der Namensaufloesung).
+    pub(crate) fn infra_nets(&self) -> Vec<IpNet> {
+        let mut out = self.admin_nets.clone();
+        let resolved = self
+            .peer_addrs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for p in self.peers.registry.all() {
+            let Some((host, _)) = split_host_port(&p.endpoint) else {
+                continue;
+            };
+            match host.parse::<IpAddr>() {
+                Ok(ip) => out.push(IpNet::from(normalize_ip(ip))),
+                Err(_) => {
+                    if let Some(ips) = resolved.get(&p.endpoint) {
+                        out.extend(ips.iter().map(|ip| IpNet::from(*ip)));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Adressen aktiver Clients, deren Zone `keep` zulaesst.
+    fn active_client_nets_where(&self, keep: impl Fn(&str) -> bool) -> Vec<IpNet> {
+        let keys = self
+            .active_client_keys
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let ips = self.client_ips();
+        keys.iter()
+            .filter(|(z, _)| keep(z))
+            .filter_map(|k| ips.get(k))
+            .map(|ip| IpNet::from(*ip))
+            .collect()
+    }
+
+    /// Ueberlappt das Netz einen Admin-Netz oder Peer-Endpunkt?
+    pub(crate) fn infra_overlaps(&self, net: &IpNet) -> bool {
+        self.infra_nets()
+            .iter()
+            .any(|n| n.contains(net) || net.contains(n))
+    }
+
+    /// Ueberlappt das Netz die Adresse eines aktiven Clients (irgendeiner Zone)?
+    pub(crate) fn active_client_overlaps_any_zone(&self, net: &IpNet) -> bool {
+        self.active_client_nets_where(|_| true)
+            .iter()
+            .any(|n| n.contains(net) || net.contains(n))
+    }
+
+    /// Alles, was der Master zusaetzlich zu den Allowlists nie sperrt, fuer eine Zone:
+    /// Admin-/Management-Netze, Peer-Endpunkte und Adressen aktiver Clients der Zone.
+    pub(crate) fn never_block_extra(&self, zone_id: &str) -> Vec<IpNet> {
+        let mut out = self.infra_nets();
+        out.extend(self.active_client_nets_where(|z| z == zone_id));
+        out
+    }
+
+    /// Menge, die der Master nie sperrt (Allowlists der Zone plus [`Self::never_block_extra`]).
+    /// Grundlage des Ausschneidens manueller Blocks.
+    #[must_use]
+    pub fn never_block_set(&self, zone_id: &str) -> ProtectedSet {
+        let mut set = self.allow().protected_set(zone_id);
+        for n in self.never_block_extra(zone_id) {
+            set.insert(n);
+        }
+        set
+    }
+
+    /// Die eingetragenen Netze aus [`Self::never_block_set`], die `net` schneiden
+    /// (fuer die Meldung ausgeschnittener Bereiche).
+    #[must_use]
+    pub fn never_block_overlapping(&self, zone_id: &str, net: &IpNet) -> Vec<IpNet> {
+        let mut all = self.allow().protected_nets(zone_id);
+        all.extend(self.never_block_extra(zone_id));
+        overlapping_nets(&all, net)
+    }
+
+    /// Erneuert den Cache der aufgeloesten Peer-Hostnamen. Ein fehlgeschlagener
+    /// Aufloesungsversuch behaelt die letzten bekannten Adressen (Warnung im Log).
+    /// Liefert die Zahl der Hostnamen, die aufgeloest wurden.
+    pub async fn refresh_peer_addresses(&self) -> Result<usize, MasterError> {
+        let endpoints: Vec<String> = self
+            .peers
+            .registry
+            .all()
+            .iter()
+            .map(|p| p.endpoint.clone())
+            .collect();
+        let mut resolved: Vec<(String, Vec<IpAddr>)> = Vec::new();
+        let mut seen = HashSet::new();
+        for ep in &endpoints {
+            let Some((host, port)) = split_host_port(ep) else {
+                continue;
+            };
+            if host.parse::<IpAddr>().is_ok() || !seen.insert(ep.clone()) {
+                continue;
+            }
+            match tokio::net::lookup_host((host, port)).await {
+                Ok(addrs) => {
+                    let ips: Vec<IpAddr> = addrs.map(|a| normalize_ip(a.ip())).collect();
+                    if ips.is_empty() {
+                        tracing::warn!(endpoint = %ep, "peer endpoint resolved to no address; keeping last known");
+                    } else {
+                        resolved.push((ep.clone(), ips));
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(endpoint = %ep, error = %e, "cannot resolve peer endpoint; keeping last known addresses");
+                }
+            }
+        }
+        let count = resolved.len();
+        let mut cache = self
+            .peer_addrs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache.retain(|ep, _| endpoints.contains(ep));
+        for (ep, ips) in resolved {
+            cache.insert(ep, ips);
+        }
+        Ok(count)
     }
 
     /// Lesezugriff auf die Allowlists (nicht ueber ein `await` halten).
@@ -461,7 +742,17 @@ impl<S: MasterStore> MasterState<S> {
     /// Konfiguration ihres Geltungsbereichs) und die zuletzt gesehenen Client-Adressen.
     pub async fn restore_runtime(&self) -> Result<(), MasterError> {
         for (scope, entries) in self.store.list_allowlists().await? {
-            let nets = crate::allowlist::parse_entries(&entries).map_err(MasterError::Invalid)?;
+            if entries.len() > crate::allowlist::MAX_ALLOWLIST_ENTRIES {
+                tracing::warn!(
+                    scope = %scope,
+                    entries = entries.len(),
+                    max = crate::allowlist::MAX_ALLOWLIST_ENTRIES,
+                    "stored allowlist exceeds the API cap; loaded unchanged, receivers reject \
+                     signed snapshots above the signed limit until it is reduced"
+                );
+            }
+            let nets =
+                crate::allowlist::parse_entries_uncapped(&entries).map_err(MasterError::Invalid)?;
             match scope.strip_prefix("zone:") {
                 Some(zone) => self.replace_allowlist(Some(zone), nets),
                 None if scope == "global" => self.replace_allowlist(None, nets),
@@ -475,6 +766,9 @@ impl<S: MasterStore> MasterState<S> {
         let mut loaded = Vec::new();
         for zone in self.store.list_zones().await? {
             for c in self.store.list_clients(&zone.zone_id).await? {
+                if c.status == ClientStatus::Active {
+                    self.set_client_active(&c.zone_id, &c.client_id, true);
+                }
                 if let Some(ip) = c
                     .last_addr
                     .as_deref()
@@ -487,6 +781,7 @@ impl<S: MasterStore> MasterState<S> {
         for (z, c, ip) in loaded {
             self.note_client_ip(&z, &c, ip);
         }
+        self.report_client_ip_overflow().await;
         Ok(())
     }
 
@@ -791,6 +1086,7 @@ impl<S: MasterStore> MasterState<S> {
                 valid_until_ms: self.valid_until(now),
                 master_time_ms: now,
                 decisions,
+                allowlist: crate::service::zone_allowlist(&self.allow(), zone_id),
             },
             omitted,
         ))
@@ -800,5 +1096,90 @@ impl<S: MasterStore> MasterState<S> {
     #[must_use]
     pub fn max_message_len(&self) -> usize {
         self.cfg.max_push_bytes.saturating_add(16 * 1024)
+    }
+}
+
+#[cfg(test)]
+mod never_block_tests {
+    use super::*;
+
+    fn ip(s: &str) -> IpAddr {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn default_config_adds_no_wildcard_admin_network() {
+        let cfg = MasterConfig::for_tests("m1", std::env::temp_dir().join("swb-unit-default"));
+        let nets = admin_protected_nets(&cfg).unwrap();
+        assert!(!nets.is_empty(), "loopback is kept");
+        assert!(nets.iter().all(|n| n.prefix_len() > 0));
+        let public = ip("8.8.8.8");
+        assert!(!nets.iter().any(|n| n.contains(&public)));
+    }
+
+    #[test]
+    fn explicit_wildcard_is_skipped_but_explicit_network_counts() {
+        let mut cfg = MasterConfig::for_tests("m1", std::env::temp_dir().join("swb-unit-wild"));
+        cfg.admin_allowed_networks = vec!["0.0.0.0/0".into(), "::/0".into(), "46.44.0.0/16".into()];
+        let nets = admin_protected_nets(&cfg).unwrap();
+        assert!(nets.iter().all(|n| n.prefix_len() > 0));
+        assert!(nets.contains(&"46.44.0.0/16".parse().unwrap()));
+        assert!(!nets.iter().any(|n| n.contains(&ip("8.8.8.8"))));
+    }
+
+    #[test]
+    fn overflow_drops_new_keys_but_keeps_known_ones() {
+        let mut map = HashMap::new();
+        let key = |c: &str| ("z".to_owned(), c.to_owned());
+        assert_eq!(
+            insert_client_ip(&mut map, 2, key("a"), ip("46.1.1.1")),
+            ClientIpInsert::Changed
+        );
+        assert_eq!(
+            insert_client_ip(&mut map, 2, key("b"), ip("46.1.1.2")),
+            ClientIpInsert::Changed
+        );
+        assert_eq!(
+            insert_client_ip(&mut map, 2, key("c"), ip("46.1.1.3")),
+            ClientIpInsert::Dropped
+        );
+        assert!(!map.contains_key(&key("c")));
+        // Bekannter Client bleibt aktualisierbar.
+        assert_eq!(
+            insert_client_ip(&mut map, 2, key("a"), ip("46.1.1.1")),
+            ClientIpInsert::Unchanged
+        );
+        assert_eq!(
+            insert_client_ip(&mut map, 2, key("a"), ip("46.1.1.9")),
+            ClientIpInsert::Changed
+        );
+    }
+
+    #[test]
+    fn overflow_report_is_due_once_per_minute_and_only_with_drops() {
+        let mut st = ClientIpOverflow::default();
+        assert!(!st.report_due(0), "nothing dropped");
+        st.dropped = 1;
+        assert!(st.report_due(0), "first report is due");
+        st.dropped = 0;
+        st.last_report = Some(0);
+        st.dropped = 1;
+        assert!(!st.report_due(30_000), "throttled within a minute");
+        assert!(st.report_due(60_000), "due after a minute");
+    }
+
+    #[test]
+    fn endpoints_split_into_host_and_port() {
+        assert_eq!(
+            split_host_port("peer.example.com:7445"),
+            Some(("peer.example.com", 7445))
+        );
+        assert_eq!(
+            split_host_port("[2001:db8::1]:7445"),
+            Some(("2001:db8::1", 7445))
+        );
+        assert_eq!(split_host_port("192.0.2.1:7445"), Some(("192.0.2.1", 7445)));
+        assert_eq!(split_host_port("nohostport"), None);
+        assert_eq!(split_host_port(":7445"), None);
     }
 }

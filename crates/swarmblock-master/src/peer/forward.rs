@@ -2,10 +2,12 @@
 //! (nach `forward_policy`) uebernommene fremde Decisions werden an Peers mit
 //! `send_enabled` gesendet.
 //!
-//! * Nur `source = local`, `action = block`, `shareable = true`; Admin-/manuelle
-//!   Decisions und `shareable = false` verlassen den Master nie.
-//! * `single_source` stammt aus der lokalen Quorum-Berechnung und ist von der
-//!   neuen Origin-Signatur abgedeckt (kein Eingriff moeglich).
+//! * `action = block`, `shareable = true`, `override_class = none`: eigene lokale
+//!   Decisions sowie manuelle Blocks bis /24 bzw. /64. Breite Admin-Blocks
+//!   (`admin_wide`) und `shareable = false` verlassen den Master nie.
+//! * Manuelle Blocks gehen als `source = local` mit `single_source = true` hinaus
+//!   (TECH_STACK 5.3, Entscheidung 45): sie haben kein Diversitaets-Quorum. Fuer
+//!   lokale Decisions stammt `single_source` aus der Quorum-Berechnung.
 //! * Datenumfang: nur Ziel, Szenarien, Score/Konfidenz, Zeiten, Flags; Zone,
 //!   Version, Strike und Audit-Verweis werden nicht uebertragen.
 //! * Weiterleitung: `add_hop`, Hop-Limit, nie an Peers der Kette oder an die
@@ -29,6 +31,33 @@ use crate::util::hex;
 
 fn local_key(id: &[u8]) -> String {
     format!("l:{}", hex(id))
+}
+
+/// Form, in der eine eigene teilbare Block-Decision an Peers geht. Ausgang und
+/// Revocation (`revocation.rs`) verwenden dieselbe Funktion, damit ein Peer die
+/// Revocation genau der gesendeten Decision zuordnen kann (`decision_id`, Version 0,
+/// Ursprung). Manuelle Blocks haben kein Quorum und gehen immer als `single_source`.
+pub(super) fn wire_body(d: &DecisionBody, origin_master_id: &str) -> DecisionBody {
+    DecisionBody {
+        decision_id: d.decision_id.clone(),
+        version: 0,
+        zone_id: String::new(),
+        shareable: true,
+        override_class: OverrideClass::None.into(),
+        audit_id: String::new(),
+        single_source: d.source == i32::from(DecisionSource::Manual) || d.single_source,
+        target: d.target.clone(),
+        action: Action::Block.into(),
+        source: DecisionSource::Local.into(),
+        score: d.score,
+        confidence: d.confidence,
+        scenarios: d.scenarios.clone(),
+        created_at_ms: d.created_at_ms,
+        expires_at_ms: d.expires_at_ms,
+        strike: 0,
+        origin_master_id: origin_master_id.to_owned(),
+        access_evidence: d.access_evidence,
+    }
 }
 
 impl<S: MasterStore> MasterState<S> {
@@ -60,7 +89,8 @@ impl<S: MasterStore> MasterState<S> {
         let mut locals: Vec<DecisionBody> = Vec::new();
         for z in self.store.list_zones().await? {
             for d in self.store.active_decisions(&z.zone_id, now).await? {
-                if d.source == i32::from(DecisionSource::Local)
+                if (d.source == i32::from(DecisionSource::Local)
+                    || d.source == i32::from(DecisionSource::Manual))
                     && d.action == i32::from(Action::Block)
                     && d.override_class == i32::from(OverrideClass::None)
                     && d.shareable
@@ -100,26 +130,7 @@ impl<S: MasterStore> MasterState<S> {
                     continue;
                 }
                 if !signed.contains_key(&d.decision_id) {
-                    let body = DecisionBody {
-                        decision_id: d.decision_id.clone(),
-                        version: 0,
-                        zone_id: String::new(),
-                        shareable: true,
-                        override_class: OverrideClass::None.into(),
-                        audit_id: String::new(),
-                        single_source: d.single_source,
-                        target: d.target.clone(),
-                        action: Action::Block.into(),
-                        source: DecisionSource::Local.into(),
-                        score: d.score,
-                        confidence: d.confidence,
-                        scenarios: d.scenarios.clone(),
-                        created_at_ms: d.created_at_ms,
-                        expires_at_ms: d.expires_at_ms,
-                        strike: 0,
-                        origin_master_id: self.master_id.clone(),
-                        access_evidence: d.access_evidence,
-                    };
+                    let body = wire_body(d, &self.master_id);
                     let origin = sign_origin(&self.identity.signing_key, &body)
                         .map_err(|e| MasterError::Invalid(format!("signing failed: {e}")))?;
                     signed.insert(

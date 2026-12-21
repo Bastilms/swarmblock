@@ -9,6 +9,7 @@
 pub mod access;
 pub mod admin;
 pub mod allowlist;
+pub mod allowlist_apply;
 pub mod api;
 pub mod bus;
 pub mod clock;

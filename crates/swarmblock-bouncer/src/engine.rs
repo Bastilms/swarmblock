@@ -598,6 +598,7 @@ mod tests {
             valid_until_ms: NOW + 60_000,
             master_time_ms: NOW,
             decisions: ds,
+            allowlist: Vec::new(),
         };
         SyncMessage {
             message: Some(sync_message::Message::Snapshot(
@@ -649,6 +650,38 @@ mod tests {
         assert_eq!(got, [net("45.33.32.156/32")].into_iter().collect());
         assert_eq!(e.subscribe_from(), 5);
         assert!(e.published().snapshot.is_some());
+    }
+
+    #[test]
+    fn master_allowlist_from_signed_snapshot_is_cut_out() {
+        let key = HybridKeyPair::generate().unwrap();
+        let mut e = engine(&key, None);
+        let s = BlocklistSnapshot {
+            zone_id: ZONE.into(),
+            version: 5,
+            valid_until_ms: NOW + 60_000,
+            master_time_ms: NOW,
+            decisions: vec![
+                body(1, "45.33.32.0/24", Action::Block),
+                body(2, "45.33.33.9/32", Action::Block),
+            ],
+            // Master-Allowlist: schneidet eine Lücke (/25) und entfernt einen Block ganz.
+            allowlist: vec![
+                net_to_ip_prefix(&net("45.33.32.128/25")),
+                net_to_ip_prefix(&net("45.33.33.0/24")),
+            ],
+        };
+        let msg = SyncMessage {
+            message: Some(sync_message::Message::Snapshot(
+                sign_snapshot(&key, &s).unwrap(),
+            )),
+        };
+        assert!(matches!(
+            e.handle(msg, NOW, Instant::now()),
+            Handled::Applied(MsgKind::Snapshot)
+        ));
+        let got = nets(&e.desired(NOW).entries);
+        assert_eq!(got, [net("45.33.32.0/25")].into_iter().collect());
     }
 
     #[test]
@@ -765,6 +798,7 @@ mod tests {
                         Action::Block,
                     ))),
                 }],
+                allowlist: Vec::new(),
             };
             SyncMessage {
                 message: Some(sync_message::Message::Delta(sign_delta(&key, &d).unwrap())),

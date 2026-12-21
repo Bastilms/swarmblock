@@ -9,13 +9,14 @@ use super::access::{
 };
 use super::error::ErrorBody;
 use super::types::{
-    AllowResponse, AllowlistBody, ApiTokenView, AuditPage, AuditView, BlockResponse, ClientCounts,
-    ClientView, CommunityCandidateView, CommunityDecisionView, CommunityDisputeView,
-    CommunityStatusView, CreateApiToken, CreateUser, CreateZone, CreatedApiToken, CreatedUser,
-    DecisionCounts, DecisionPage, DecisionView, DisabledRequest, DisputeRequest, DryRunRequest,
-    EnrollmentTokenRequest, EnrollmentTokenResponse, Health, ImportPeerRequest, LoginRequest,
-    ManualDecisionRequest, MasterDryRun, Me, PeerEnabledRequest, PeerView, SignalCount, StatsView,
-    TopTarget, UpdatePeerRequest, UserView, WithdrawResponse, ZoneView,
+    AllowResponse, AllowlistBody, AllowlistChangeBody, ApiTokenView, AuditPage, AuditView,
+    BlockResponse, ClientCounts, ClientView, CommunityCandidateView, CommunityDecisionView,
+    CommunityDisputeView, CommunityStatusView, CreateApiToken, CreateUser, CreateZone,
+    CreatedApiToken, CreatedUser, DecisionCounts, DecisionPage, DecisionView, DisabledRequest,
+    DisputeRequest, DryRunRequest, EnrollmentTokenRequest, EnrollmentTokenResponse, Health,
+    ImportPeerRequest, LoginRequest, ManualDecisionRequest, MasterDryRun, Me, PeerEnabledRequest,
+    PeerView, SignalCount, StatsView, TopTarget, UpdatePeerRequest, UserView, WithdrawResponse,
+    ZoneView,
 };
 use super::{access, handlers, session, user_admin};
 
@@ -109,7 +110,7 @@ impl Modify for BearerAuth {
     components(schemas(
         ErrorBody, Health, ZoneView, CreateZone, DryRunRequest, ClientView,
         EnrollmentTokenRequest, EnrollmentTokenResponse, DecisionView, DecisionPage,
-        ManualDecisionRequest, BlockResponse, AllowResponse, AllowlistBody, ClientCounts,
+        ManualDecisionRequest, BlockResponse, AllowResponse, AllowlistBody, AllowlistChangeBody, ClientCounts,
         DecisionCounts, TopTarget, SignalCount, StatsView, AuditView, AuditPage,
         ApiTokenView, CreateApiToken, CreatedApiToken, PeerView, ImportPeerRequest,
         UpdatePeerRequest, PeerEnabledRequest, WithdrawResponse, DisputeRequest,

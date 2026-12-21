@@ -14,7 +14,9 @@ use governor::state::keyed::DefaultKeyedStateStore;
 use governor::{Quota, RateLimiter};
 
 use prost::Message;
-use swarmblock_core::blocklist::{sign_control, sign_delta, sign_snapshot, BlocklistError};
+use swarmblock_core::blocklist::{
+    net_to_ip_prefix, sign_control, sign_delta, sign_snapshot, BlocklistError,
+};
 use swarmblock_core::crypto::{
     HybridKeyPair, HybridPublicKey, HybridSignature, CTX_RENEW, CTX_SIGNAL_BATCH,
     HYBRID_SIGNATURE_LEN,
@@ -26,13 +28,14 @@ use swarmblock_core::transport::PeerInfo;
 use swarmblock_proto::v1::client_service_server::ClientService;
 use swarmblock_proto::v1::{
     delta_op, sync_message, BlocklistDelta, BlocklistSnapshot, DeltaOp, HeartbeatRequest,
-    HeartbeatResponse, PushAck, Remove, RenewRequest, RenewResponse, SignalBatch, Signed,
+    HeartbeatResponse, IpPrefix, PushAck, Remove, RenewRequest, RenewResponse, SignalBatch, Signed,
     SubscribeRequest, SyncMessage,
 };
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status};
 
+use crate::allowlist::Allowlists;
 use crate::bus::{BusError, DeltaEvent, DeltaStream};
 use crate::resolver::prev_serial_in_grace;
 use crate::sessions::{SessionGuard, TooManyStreams};
@@ -76,9 +79,19 @@ struct CachedSnapshot {
     built_at_ms: i64,
 }
 
+/// Master-Allowlist einer Zone für die Verteilung an Clients und Bouncer: globale
+/// plus zonale Netze, ohne die eingebauten Schutznetze (die hat jeder Empfänger selbst).
+pub(crate) fn zone_allowlist(allow: &Allowlists, zone_id: &str) -> Vec<IpPrefix> {
+    let mut nets = allow.global_nets();
+    nets.extend(allow.zone_nets(zone_id));
+    nets.sort();
+    nets.dedup();
+    nets.iter().map(net_to_ip_prefix).collect()
+}
+
 /// Letzter signierter Snapshot je Zone: gleichzeitige Subscribes derselben Version
-/// signieren nicht erneut. Wiederverwendet wird nur bei identischem Inhalt (Version
-/// und Decisions) und jungem Alter; die Zone-Sperre serialisiert Bau und Signatur.
+/// signieren nicht erneut. Wiederverwendet wird nur bei identischem Inhalt (Version,
+/// Decisions, Allowlist) und jungem Alter; die Zone-Sperre serialisiert Bau und Signatur.
 #[derive(Default)]
 struct SnapshotCache {
     zones: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Option<CachedSnapshot>>>>>,
@@ -255,7 +268,9 @@ impl<S: MasterStore> ClientServiceImpl<S> {
             return Err(unauthenticated("client not active or key mismatch"));
         }
         let addr = peer.remote_addr.ip();
-        if self.state.note_client_ip(&zone_id, &client_id, addr) {
+        let changed = self.state.note_client_ip(&zone_id, &client_id, addr);
+        self.state.report_client_ip_overflow().await;
+        if changed {
             let text = swarmblock_core::net::normalize_ip(addr).to_string();
             if let Err(e) = self
                 .state
@@ -638,6 +653,7 @@ impl<S: MasterStore> ClientService for ClientServiceImpl<S> {
             kind: auth.kind,
             key_id: auth.record.key_id,
             cursor: 0,
+            sent_allowlist: Vec::new(),
             truncation_audited: false,
             tx,
             guard,
@@ -717,6 +733,8 @@ struct SubscribeTask<S> {
     key_id: [u8; 32],
     /// Version, die der Client nach den bisher gesendeten Nachrichten hat.
     cursor: u64,
+    /// Master-Allowlist, die der Client mit der letzten Nachricht erhalten hat.
+    sent_allowlist: Vec<IpPrefix>,
     truncation_audited: bool,
     tx: mpsc::Sender<Result<SyncMessage, Status>>,
     guard: SessionGuard,
@@ -773,7 +791,7 @@ impl<S: MasterStore> SubscribeTask<S> {
                         }
                         Err(_) => Err(End),
                     },
-                    Wake::Control => self.send_control().await,
+                    Wake::Control => self.on_control().await,
                     Wake::Renew => self.send_snapshot().await,
                     Wake::ControlTick => match self.still_active().await {
                         true => self.send_control().await,
@@ -798,6 +816,23 @@ impl<S: MasterStore> SubscribeTask<S> {
             self.send_delta_since(from_version).await?;
         }
         self.send_control().await
+    }
+
+    /// Steuerinformation neu prüfen. Hat sich die Master-Allowlist der Zone geändert,
+    /// geht vorher ein neuer signierter Snapshot hinaus (gleiche Version, neuer Inhalt).
+    async fn on_control(&mut self) -> Result<(), End> {
+        if self.allowlist_changed() {
+            self.send_snapshot().await?;
+        }
+        self.send_control().await
+    }
+
+    fn current_allowlist(&self) -> Vec<IpPrefix> {
+        zone_allowlist(&self.state.allow(), &self.zone_id)
+    }
+
+    fn allowlist_changed(&self) -> bool {
+        self.current_allowlist() != self.sent_allowlist
     }
 
     async fn still_active(&self) -> bool {
@@ -841,6 +876,7 @@ impl<S: MasterStore> SubscribeTask<S> {
         let reusable = cached.as_ref().is_some_and(|c| {
             c.snapshot.version == snapshot.version
                 && c.snapshot.decisions == snapshot.decisions
+                && c.snapshot.allowlist == snapshot.allowlist
                 && c.omitted == omitted
                 && now.saturating_sub(c.built_at_ms) < SNAPSHOT_REUSE_MS
                 && now >= c.built_at_ms
@@ -878,9 +914,11 @@ impl<S: MasterStore> SubscribeTask<S> {
             }
         }
         let version = snapshot.version;
+        let allowlist = snapshot.allowlist;
         self.send(sync_message::Message::Snapshot(signed)).await?;
         crate::metrics::snapshot_sent(&self.zone_id);
         self.cursor = version;
+        self.sent_allowlist = allowlist;
         Ok(())
     }
 
@@ -893,11 +931,13 @@ impl<S: MasterStore> SubscribeTask<S> {
             valid_until_ms: self.state.valid_until(now),
             master_time_ms: now,
             ops,
+            allowlist: self.current_allowlist(),
         }
     }
 
     async fn send_delta(&mut self, delta: BlocklistDelta) -> Result<(), End> {
         let to = delta.to_version;
+        let allowlist = delta.allowlist.clone();
         let signed = sign_blocking(&self.state.identity.signing_key, "delta", move |k| {
             sign_delta(k, &delta)
         })
@@ -905,6 +945,7 @@ impl<S: MasterStore> SubscribeTask<S> {
         self.send(sync_message::Message::Delta(signed)).await?;
         crate::metrics::delta_sent(&self.zone_id);
         self.cursor = to;
+        self.sent_allowlist = allowlist;
         Ok(())
     }
 

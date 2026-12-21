@@ -108,6 +108,11 @@ pub fn trust_penalty(zone: &str, reason: &'static str) {
         .increment(1);
 }
 
+/// Verworfene Client-Adressen, weil die Adresstabelle voll ist (Schutz eigener Clients fehlt).
+pub fn client_ip_overflow(dropped: u64) {
+    counter!("swarmblock_client_ip_overflow_total").increment(dropped);
+}
+
 /// Ergebnis eines Enrollments (`success`, `rate_limited`, `invalid`, `denied`, `internal`).
 pub fn enrollment(result: &'static str) {
     counter!("swarmblock_enrollments_total", "result" => result).increment(1);

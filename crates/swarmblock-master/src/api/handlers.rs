@@ -9,7 +9,6 @@ use axum::http::StatusCode;
 use axum::Json;
 use ipnet::IpNet;
 use swarmblock_core::blocklist::ip_prefix_to_net;
-use swarmblock_core::net::{check_prefix, PrefixClass};
 use swarmblock_core::scoring::ZonePolicy;
 use swarmblock_proto::v1::{Action, DecisionSource, OverrideClass};
 
@@ -17,15 +16,15 @@ use super::auth::{ApiState, Auth, Principal};
 use super::error::{ApiError, ErrorBody};
 use super::tokens::{create_api_token, validate_name};
 use super::types::{
-    AllowResponse, AllowlistBody, ApiJson, ApiQuery, ApiTokenView, AuditPage, AuditQuery,
-    AuditView, BlockResponse, ClientCounts, ClientView, CommunityStatusView, CreateApiToken,
-    CreateZone, CreatedApiToken, DecisionCounts, DecisionPage, DecisionQuery, DecisionView,
-    DisputeRequest, DryRunRequest, EnrollmentTokenRequest, EnrollmentTokenResponse, Health,
-    ImportPeerRequest, ManualDecisionRequest, MasterDryRun, PeerEnabledRequest, PeerView,
+    AllowResponse, AllowlistBody, AllowlistChangeBody, ApiJson, ApiQuery, ApiTokenView, AuditPage,
+    AuditQuery, AuditView, BlockResponse, ClientCounts, ClientView, CommunityStatusView,
+    CreateApiToken, CreateZone, CreatedApiToken, DecisionCounts, DecisionPage, DecisionQuery,
+    DecisionView, DisputeRequest, DryRunRequest, EnrollmentTokenRequest, EnrollmentTokenResponse,
+    Health, ImportPeerRequest, ManualDecisionRequest, MasterDryRun, PeerEnabledRequest, PeerView,
     SignalCount, StatsQuery, StatsView, TopTarget, UpdatePeerRequest, WithdrawResponse, ZoneView,
 };
 use crate::admin::DryRunScope;
-use crate::allowlist::parse_entries;
+use crate::allowlist::{check_widths, parse_entries};
 use crate::peer::{ImportParams, PeerUpdate};
 use crate::store::{
     AllowlistStore, ApiRole, ApiScope, ApiTokenStore, AuditFilter, AuditLog, ClientKind,
@@ -627,21 +626,14 @@ fn check_allowlist_widths(
     reason: Option<&str>,
 ) -> Result<bool, ApiError> {
     let admin = p.role == ApiRole::Admin;
-    let limits = &st.master.limits.prefix;
-    let mut wide = false;
-    for net in nets {
-        match check_prefix(net, limits, admin) {
-            Ok(PrefixClass::Standard) => {}
-            Ok(PrefixClass::Wide) => wide = true,
-            Err(e) => {
-                // Nur an der Rolle gescheitert (mit Adminrechten zulaessig): 403.
-                if !admin && check_prefix(net, limits, true).is_ok() {
-                    return Err(ApiError::forbidden());
-                }
-                return Err(ApiError::unprocessable(format!("{net}: {e}")));
-            }
+    let wide = check_widths(&st.master.limits.prefix, nets, admin).map_err(|e| {
+        // Nur an der Rolle gescheitert (mit Adminrechten zulaessig): 403.
+        if e.forbidden {
+            ApiError::forbidden()
+        } else {
+            ApiError::unprocessable(format!("{}: {}", e.net, e.source))
         }
-    }
+    })?;
     if wide && reason.is_none_or(|r| r.trim().is_empty()) {
         return Err(ApiError::unprocessable(
             "a reason is required for entries wider than the standard prefix width",
@@ -659,7 +651,7 @@ async fn put_allowlist(
     zone: Option<&str>,
     entries: &[String],
     reason: Option<&str>,
-) -> Result<AllowlistBody, ApiError> {
+) -> Result<AllowlistChangeBody, ApiError> {
     let nets = parse_entries(entries).map_err(ApiError::bad_request)?;
     let wide = check_allowlist_widths(st, p, &nets, reason)?;
     let scope = zone.map_or_else(|| "global".to_owned(), |z| format!("zone:{z}"));
@@ -700,9 +692,14 @@ async fn put_allowlist(
         .set_allowlist(&scope, &text, st.master.now(), &p.name)
         .await?;
     st.master.replace_allowlist(zone, nets);
-    Ok(AllowlistBody {
+    // Bestehende Block-Decisions im Geltungsbereich an die neue Allowlist anpassen.
+    let adjusted = st.master.apply_allowlist_change(zone, &p.name).await?;
+    // Laufende Subscriptions prüfen die Allowlist und schicken einen neuen Snapshot.
+    st.master.bump_control();
+    Ok(AllowlistChangeBody {
         entries: text,
-        reason: None,
+        decisions_revoked: adjusted.revoked,
+        decisions_cut: adjusted.cut,
     })
 }
 
@@ -728,13 +725,13 @@ pub async fn get_global_allowlist(State(st): St, Auth(p): Auth) -> Res<Allowlist
 /// Globale Allowlist ersetzen (nur `admin@master`); wirkt sofort.
 #[utoipa::path(put, path = "/api/v1/allowlist/global", tag = "allowlist",
     request_body = AllowlistBody,
-    responses((status = 200, body = AllowlistBody), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
+    responses((status = 200, body = AllowlistChangeBody), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
     security(("bearer" = [])))]
 pub async fn put_global_allowlist(
     State(st): St,
     Auth(p): Auth,
     ApiJson(body): ApiJson<AllowlistBody>,
-) -> Res<AllowlistBody> {
+) -> Res<AllowlistChangeBody> {
     p.require_master_admin()?;
     Ok(Json(
         put_allowlist(&st, &p, None, &body.entries, body.reason.as_deref()).await?,
@@ -770,14 +767,14 @@ pub async fn get_zone_allowlist(
 #[utoipa::path(put, path = "/api/v1/zones/{zone}/allowlist", tag = "allowlist",
     params(("zone" = String, Path, description = "Zone-ID")),
     request_body = AllowlistBody,
-    responses((status = 200, body = AllowlistBody), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
+    responses((status = 200, body = AllowlistChangeBody), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
     security(("bearer" = [])))]
 pub async fn put_zone_allowlist(
     State(st): St,
     Auth(p): Auth,
     Path(zone): Path<String>,
     ApiJson(body): ApiJson<AllowlistBody>,
-) -> Res<AllowlistBody> {
+) -> Res<AllowlistChangeBody> {
     p.require_zone(&zone, ApiRole::Operator)?;
     require_zone_exists(&st, &zone).await?;
     Ok(Json(

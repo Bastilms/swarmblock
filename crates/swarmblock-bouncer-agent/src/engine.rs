@@ -583,6 +583,7 @@ pub(crate) mod testutil {
                 valid_until_ms,
                 master_time_ms: valid_until_ms - 60_000,
                 decisions: ds,
+                allowlist: Vec::new(),
             },
         )
         .unwrap()
@@ -618,6 +619,7 @@ pub(crate) mod testutil {
                 valid_until_ms,
                 master_time_ms: valid_until_ms - 60_000,
                 ops,
+                allowlist: Vec::new(),
             },
         )
         .unwrap()

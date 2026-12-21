@@ -297,6 +297,18 @@ pub struct BlockResponse {
     pub audit_id: i64,
 }
 
+/// Antwort `PUT /allowlist` (global und zonal): die neue Allowlist und die Zahl der
+/// dadurch angepassten bestehenden Block-Decisions.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct AllowlistChangeBody {
+    /// Eintraege.
+    pub entries: Vec<String>,
+    /// Zurueckgezogene Decisions (vollstaendig geschuetzt, zu viele Teile oder Peer-Quelle).
+    pub decisions_revoked: u64,
+    /// Durch Teilnetze ersetzte Decisions.
+    pub decisions_cut: u64,
+}
+
 /// Antwort `POST .../decisions/allow`.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct AllowResponse {

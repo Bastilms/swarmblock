@@ -12,8 +12,8 @@
 //!
 //! # Ausgang
 //!
-//! Wird eine eigene, teilbare lokale Block-Decision vorzeitig entfernt (Admin-Remove,
-//! Allow-Override), wird die Revocation signiert und in `peer_revocations`
+//! Wird eine eigene, teilbare lokale oder manuelle Block-Decision vorzeitig entfernt (Admin-Remove,
+//! Allow-Override, Allowlist-Anpassung), wird die Revocation signiert und in `peer_revocations`
 //! persistiert (bis zum urspruenglichen Ablauf der Decision) - **vor** dem Entfernen
 //! (fail-closed: scheitert das, bleibt die Decision bestehen und der Admin erhaelt
 //! einen Fehler, Audit `peer.revocation_failed`). Der Abgleich sendet sie an alle
@@ -48,6 +48,7 @@ use swarmblock_proto::v1::{
 };
 
 use super::directory::KeyDirectory;
+use super::forward::wire_body;
 use super::receive::PeerBody;
 use super::{ForwardPolicy, SendError};
 use crate::error::MasterError;
@@ -77,12 +78,18 @@ impl<S: MasterStore> MasterState<S> {
     /// ein Fehler hier waere dort ebenfalls aufgetreten. Scheitert das anschliessende
     /// Entfernen, bleibt die (vom Admin bereits auditierte) Revocation bestehen: Die
     /// Absicht der Ruecknahme gilt, der Admin wiederholt die Aktion.
+    ///
+    /// Eigene lokale und manuelle Blocks (`shareable`, nicht `admin_wide`) werden in
+    /// derselben Form zurueckgezogen, in der sie gesendet wurden (`forward::wire_body`);
+    /// alle anderen Decisions sind ein No-op. Der Aufrufer uebergibt die lokal gespeicherte Decision.
     pub(crate) async fn revoke_own_decision(
         &self,
         body: &DecisionBody,
         reason: &str,
     ) -> Result<bool, MasterError> {
-        if body.source != i32::from(DecisionSource::Local)
+        let own = body.source == i32::from(DecisionSource::Local)
+            || body.source == i32::from(DecisionSource::Manual);
+        if !own
             || body.action != i32::from(Action::Block)
             || body.override_class != i32::from(OverrideClass::None)
             || !body.shareable
@@ -90,7 +97,8 @@ impl<S: MasterStore> MasterState<S> {
         {
             return Ok(false);
         }
-        match self.store_own_revocation(body, reason).await {
+        let wire = wire_body(body, &self.master_id);
+        match self.store_own_revocation(&wire, reason).await {
             Ok(created) => Ok(created),
             Err(e) => {
                 tracing::error!(error = %e, "ALARM: creating peer revocation failed");

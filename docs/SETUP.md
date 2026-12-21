@@ -372,6 +372,10 @@ swarmblockctl allowlist set --zone kunde-a allow.txt   # je Zone
 swarmblockctl allowlist get --zone kunde-a
 ```
 
+Der Master sperrt nie: die Admin- und Management-Netze (`admin_allowed_networks`, `admin_allowed_sources`; ein Wildcard `/0` zählt nicht), die Adressen der konfigurierten Peers und Community-Master sowie die Adressen aktiver eigener Clients der Zone. Automatische und eingehende Entscheidungen, die solche Adressen treffen, werden verworfen. Manuelle Blocks werden an diesen Bereichen ausgeschnitten; die Antwort nennt die ausgeschnittenen Bereiche (`cut_out`), und ist nichts übrig, wird die Anfrage mit 422 abgelehnt. Hostnamen der Peers werden beim Start, bei Änderungen und alle 10 Minuten neu aufgelöst; schlägt eine Auflösung fehl, gelten die letzten bekannten Adressen weiter. Passt eine Client-Adresse nicht mehr in die Adresstabelle (100.000 Einträge), ist dieser Client nicht geschützt; der Master meldet das als Alarm, höchstens einmal je Minute.
+
+Nach einer Änderung der Allowlist passt der Master die bestehenden aktiven Blocks im geänderten Geltungsbereich an: Vollständig erfasste Decisions werden zurückgezogen, teilweise überlappende durch die verbleibenden Teilnetze ersetzt (bei mehr Teilen als `max_block_parts` ebenfalls zurückgezogen). Decisions aus Peer- oder Community-Quellen werden immer ganz zurückgezogen. Die Antwort von `PUT /allowlist` nennt die Zahl der zurückgezogenen (`decisions_revoked`) und ersetzten (`decisions_cut`) Decisions.
+
 Enrollment-Token (einmalig verwendbar, an Zone und Art gebunden):
 
 ```sh
@@ -774,8 +778,11 @@ Hinweise:
 - **Trust:** Stufen `untrusted`, `observer`, `trusted`, `core`; `min_trust_level` der Annahme-Policy
   filtert danach. Rollen: `peer`, `upstream_community`, `downstream_submaster` (die Community-/Sub-
   Master-Logik darüber hinaus ist nicht implementiert, siehe STATUS.md).
-- **Nicht fertig:** Widerruf an Peers, Peer-Aggregate und ein Community-Schlüsselverzeichnis sind in
-  Arbeit (STATUS.md).
+- **Manuelle Blocks:** Schmale manuelle Blocks (bis /24 bzw. /64) gehen an Peers mit `send_enabled` und
+  werden dort als `single_source` gewertet, also nie allein für eine Übernahme. Breite Admin-Blocks
+  (`admin_wide`) verlassen den Master dagegen nie. Wird ein geteilter Block entfernt, wird die Rücknahme an die Peers gesendet.
+  Das gilt auch für Allowlist-Änderungen: Das ursprüngliche Original wird zurückgenommen, ausgeschnittene Teile werden als neue Decisions gesendet.
+- **Nicht fertig:** Peer-Aggregate und ein Community-Schlüsselverzeichnis sind in Arbeit (STATUS.md).
 
 ---
 

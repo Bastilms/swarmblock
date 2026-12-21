@@ -6,7 +6,9 @@ use std::collections::HashMap;
 use std::net::IpAddr;
 
 use ipnet::IpNet;
-use swarmblock_core::net::{normalize_ip, normalize_net, ProtectedSet};
+use swarmblock_core::net::{
+    check_prefix, normalize_ip, normalize_net, NetError, PrefixClass, PrefixLimits, ProtectedSet,
+};
 
 use crate::config::AllowlistConfig;
 
@@ -86,18 +88,7 @@ impl AllowSet {
     /// ein breiteres geschuetztes Netz wird als `net` selbst gemeldet).
     #[must_use]
     pub fn overlapping(&self, net: &IpNet) -> Vec<IpNet> {
-        let net = normalize_net(*net);
-        let mut out: Vec<IpNet> = self
-            .nets
-            .iter()
-            .filter(|n| n.contains(&net) || net.contains(*n))
-            .map(|n| if n.contains(&net) { net } else { *n })
-            .collect();
-        out.sort();
-        out.dedup();
-        let all = out.clone();
-        out.retain(|n| !all.iter().any(|m| m != n && m.contains(n)));
-        out
+        overlapping_nets(&self.nets, net)
     }
 
     /// Die Menge als `ProtectedSet`.
@@ -105,6 +96,25 @@ impl AllowSet {
     pub fn protected(&self) -> &ProtectedSet {
         &self.set
     }
+}
+
+/// Eintraege aus `nets`, die sich mit `net` ueberschneiden (auf `net` begrenzt: ein
+/// breiteres geschuetztes Netz wird als `net` selbst gemeldet; enthaltene Treffer
+/// fallen weg).
+#[must_use]
+pub fn overlapping_nets(nets: &[IpNet], net: &IpNet) -> Vec<IpNet> {
+    let net = normalize_net(*net);
+    let mut out: Vec<IpNet> = nets
+        .iter()
+        .map(|n| normalize_net(*n))
+        .filter(|n| n.contains(&net) || net.contains(n))
+        .map(|n| if n.contains(&net) { net } else { n })
+        .collect();
+    out.sort();
+    out.dedup();
+    let all = out.clone();
+    out.retain(|n| !all.iter().any(|m| m != n && m.contains(n)));
+    out
 }
 
 /// Die eingebaute Schutzliste.
@@ -147,6 +157,11 @@ pub fn parse_entries(entries: &[String]) -> Result<Vec<IpNet>, String> {
             "at most {MAX_ALLOWLIST_ENTRIES} entries are allowed"
         ));
     }
+    parse_entries_uncapped(entries)
+}
+
+/// Wie [`parse_entries`], aber ohne Hoechstzahl (nur fuer bereits gespeicherte Daten).
+pub fn parse_entries_uncapped(entries: &[String]) -> Result<Vec<IpNet>, String> {
     let mut nets = entries
         .iter()
         .map(|e| parse_entry(e))
@@ -154,6 +169,77 @@ pub fn parse_entries(entries: &[String]) -> Result<Vec<IpNet>, String> {
     nets.sort();
     nets.dedup();
     Ok(nets)
+}
+
+/// Ein Eintrag verletzt die Breitenregel (5.6).
+#[derive(Debug)]
+pub struct WidthError {
+    /// Der betroffene Eintrag.
+    pub net: IpNet,
+    /// Grund aus den Netz-Primitiven.
+    pub source: NetError,
+    /// `true`: nur fuer Admins mit Begruendung zulaessig.
+    pub forbidden: bool,
+}
+
+/// Prueft die Breite der Eintraege (5.6) fuer eine Rolle. Liefert, ob ein Eintrag breiter
+/// als der Standard ist (nur `admin`; die Begruendung prueft der Aufrufer).
+pub fn check_widths(
+    limits: &PrefixLimits,
+    nets: &[IpNet],
+    admin: bool,
+) -> Result<bool, WidthError> {
+    let mut wide = false;
+    for net in nets {
+        match check_prefix(net, limits, admin) {
+            Ok(PrefixClass::Standard) => {}
+            Ok(PrefixClass::Wide) => wide = true,
+            Err(e) => {
+                let forbidden = !admin && check_prefix(net, limits, true).is_ok();
+                return Err(WidthError {
+                    net: *net,
+                    source: e,
+                    forbidden,
+                });
+            }
+        }
+    }
+    Ok(wide)
+}
+
+/// Prueft eine konfigurierte Liste (`scope` fuer die Meldung) wie `PUT /allowlist`:
+/// Hoechstzahl, kein /0, Breite.
+///
+/// Die Datei `master.toml` ist die privilegierteste Quelle (nur wer Root- bzw. Dateizugriff
+/// hat, kann sie aendern). Deshalb gelten hier die Admin-Breiten bis zur Admin-Untergrenze
+/// (IPv4 /16, IPv6 /32); eine Begruendung ist nicht noetig, weil die Datei kein
+/// Begruendungsfeld hat. Breiter als die Untergrenze und /0 bleiben verboten.
+pub fn check_config_list(
+    scope: &str,
+    entries: &[String],
+    limits: &PrefixLimits,
+) -> Result<(), String> {
+    if entries.len() > MAX_ALLOWLIST_ENTRIES {
+        return Err(format!(
+            "{scope}: at most {MAX_ALLOWLIST_ENTRIES} entries are allowed, found {}",
+            entries.len()
+        ));
+    }
+    let nets = entries
+        .iter()
+        .map(|e| parse_entry(e).map_err(|m| format!("{scope}: {m}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    check_widths(limits, &nets, true).map_err(|e| format!("{scope}: {}: {}", e.net, e.source))?;
+    Ok(())
+}
+
+/// Prueft die globale und alle zonalen Listen der Konfiguration (siehe [`check_config_list`]).
+pub fn check_config_lists(cfg: &AllowlistConfig, limits: &PrefixLimits) -> Result<(), String> {
+    check_config_list("allowlist.global", &cfg.global, limits)?;
+    for (zone, entries) in &cfg.zones {
+        check_config_list(&format!("allowlist.zones.{zone}"), entries, limits)?;
+    }
+    Ok(())
 }
 
 /// Eingebaute, globale und zonale Allowlist.
@@ -247,6 +333,17 @@ impl Allowlists {
         out.dedup();
         let all = out.clone();
         out.retain(|n| !all.iter().any(|m| m != n && m.contains(n)));
+        out
+    }
+
+    /// Alle eingetragenen Netze (eingebaut, global, zonal) der Zone als Liste.
+    #[must_use]
+    pub fn protected_nets(&self, zone_id: &str) -> Vec<IpNet> {
+        let mut out = self.builtin.nets().to_vec();
+        out.extend_from_slice(self.global.nets());
+        if let Some(z) = self.zones.get(zone_id) {
+            out.extend_from_slice(z.nets());
+        }
         out
     }
 
@@ -370,5 +467,71 @@ mod tests {
         assert!(o.is_empty());
         let o = a.overlapping("z", &"10.1.0.0/16".parse().unwrap());
         assert_eq!(o.len(), 1);
+    }
+
+    fn limits() -> PrefixLimits {
+        crate::config::ServiceConfig::default()
+            .prefix_limits()
+            .unwrap()
+    }
+
+    #[test]
+    fn config_list_at_cap_is_accepted_and_one_over_is_rejected() {
+        let entries = |n: u32| -> Vec<String> {
+            (0..n)
+                .map(|i| std::net::Ipv4Addr::from(0x2000_0000 + i).to_string())
+                .collect()
+        };
+        assert!(check_config_list("g", &entries(0), &limits()).is_ok());
+        assert!(check_config_list("g", &entries(MAX_ALLOWLIST_ENTRIES as u32), &limits()).is_ok());
+        let err = check_config_list(
+            "allowlist.global",
+            &entries(MAX_ALLOWLIST_ENTRIES as u32 + 1),
+            &limits(),
+        )
+        .unwrap_err();
+        assert!(err.contains("allowlist.global"), "{err}");
+        assert!(err.contains("at most"), "{err}");
+    }
+
+    #[test]
+    fn config_list_rejects_default_route_and_too_wide_entries() {
+        for bad in ["0.0.0.0/0", "::/0"] {
+            let err = check_config_list("allowlist.zones.a", &[bad.into()], &limits()).unwrap_err();
+            assert!(err.contains("allowlist.zones.a"), "{err}");
+        }
+        // Unterhalb der Admin-Untergrenze (IPv4 /16, IPv6 /32): auch mit Admin-Regeln verboten.
+        let err =
+            check_config_list("allowlist.global", &["45.0.0.0/8".into()], &limits()).unwrap_err();
+        assert!(err.contains("45.0.0.0/8"), "{err}");
+        let err = check_config_list("allowlist.global", &["2606:4700::/31".into()], &limits())
+            .unwrap_err();
+        assert!(err.contains("2606:4700::/31"), "{err}");
+    }
+
+    #[test]
+    fn config_list_accepts_admin_wide_entries_down_to_floor() {
+        // Breiter als der Standard, aber an der Admin-Untergrenze: ohne Begruendung erlaubt.
+        let ok: Vec<String> = vec!["45.0.0.0/16".into(), "2606:4700::/32".into()];
+        assert!(check_config_list("allowlist.global", &ok, &limits()).is_ok());
+    }
+
+    #[test]
+    fn config_list_accepts_valid_entries() {
+        let ok: Vec<String> = vec![
+            "45.33.32.0/24".into(),
+            "8.8.8.8".into(),
+            "2606:4700::/64".into(),
+        ];
+        assert!(check_config_list("allowlist.global", &ok, &limits()).is_ok());
+        let mut cfg = AllowlistConfig {
+            global: ok,
+            ..AllowlistConfig::default()
+        };
+        cfg.zones.insert("zone-a".into(), vec!["8.8.4.4".into()]);
+        assert!(check_config_lists(&cfg, &limits()).is_ok());
+        cfg.zones.insert("zone-b".into(), vec!["0.0.0.0/0".into()]);
+        let err = check_config_lists(&cfg, &limits()).unwrap_err();
+        assert!(err.contains("allowlist.zones.zone-b"), "{err}");
     }
 }

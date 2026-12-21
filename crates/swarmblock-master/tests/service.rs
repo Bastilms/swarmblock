@@ -117,8 +117,19 @@ impl Env {
         service: ServiceConfig,
         allowlist: AllowlistConfig,
     ) -> Self {
+        Self::start_tuned(policy, service, allowlist, |_| {}).await
+    }
+
+    /// Wie [`Self::start_with`]; `tune` passt die Master-Konfiguration an (z. B. Admin-Netze).
+    async fn start_tuned(
+        policy: ZonePolicy,
+        service: ServiceConfig,
+        allowlist: AllowlistConfig,
+        tune: impl FnOnce(&mut MasterConfig),
+    ) -> Self {
         let tmp = TempDir::new();
-        let cfg = test_config(&tmp, service, allowlist);
+        let mut cfg = test_config(&tmp, service, allowlist);
+        tune(&mut cfg);
         init(&cfg).await.unwrap();
         let store = Arc::new(open_initialized_store(&cfg).await.unwrap());
         let identity = Arc::new(
@@ -980,6 +991,127 @@ async fn decision_for_address_of_own_active_client_is_suppressed() {
 }
 
 #[tokio::test]
+async fn manual_block_cuts_out_addresses_of_own_active_clients() {
+    let env = Env::start().await;
+    let a = env.active(ClientKind::Client).await;
+    env.state
+        .note_client_ip(ZONE, &a.client_id, "46.33.8.9".parse().unwrap());
+    let r = env
+        .admin
+        .add_manual_block(
+            ZONE,
+            net("46.33.8.0/24"),
+            Duration::from_secs(3600),
+            &op(),
+            "x",
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.cut_out, vec![net("46.33.8.9/32")]);
+    assert!(!r.decisions.is_empty());
+    for d in &r.decisions {
+        let n = swarmblock_core::blocklist::ip_prefix_to_net(d.target.as_ref().unwrap()).unwrap();
+        assert!(!n.contains(&net("46.33.8.9/32")));
+    }
+}
+
+#[tokio::test]
+async fn manual_block_on_admin_network_is_fully_protected() {
+    let env = Env::start_tuned(
+        test_policy(),
+        ServiceConfig::default(),
+        AllowlistConfig::default(),
+        |c| c.admin_allowed_networks = vec!["46.44.0.0/16".into()],
+    )
+    .await;
+    match env
+        .admin
+        .add_manual_block(
+            ZONE,
+            net("46.44.0.0/16"),
+            Duration::from_secs(3600),
+            &adm(),
+            "x",
+        )
+        .await
+    {
+        Err(AdminError::FullyProtected(cut)) => assert_eq!(cut, vec![net("46.44.0.0/16")]),
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn automatic_decision_on_admin_network_is_suppressed() {
+    let env = Env::start_tuned(
+        test_policy(),
+        ServiceConfig::default(),
+        AllowlistConfig::default(),
+        |c| c.admin_allowed_networks = vec!["46.44.0.0/16".into()],
+    )
+    .await;
+    let a = env.active(ClientKind::Client).await;
+    let b = env.active(ClientKind::Client).await;
+    let now = env.now();
+    let ctx = |c: &TestClient, addr: &str| ClientCtx {
+        zone_id: ZONE.into(),
+        client_id: c.client_id.clone(),
+        remote_addr: addr.parse().unwrap(),
+        trust: 0.5,
+    };
+    env.state
+        .process_batch(
+            &ctx(&a, "198.18.1.1:1"),
+            &batch(now, vec![sig("46.44.1.1", "ssh-bruteforce", now - 5_000)]),
+        )
+        .await
+        .unwrap();
+    env.state
+        .process_batch(
+            &ctx(&b, "198.18.2.2:1"),
+            &batch(now, vec![sig("46.44.1.1", "ssh-bruteforce", now)]),
+        )
+        .await
+        .unwrap();
+    assert!(env
+        .store
+        .active_decisions(ZONE, now)
+        .await
+        .unwrap()
+        .is_empty());
+    let audit = env.store.list(50, None).await.unwrap();
+    assert!(audit
+        .iter()
+        .any(|e| e.action == "decision.suppressed_never_block"));
+}
+
+#[tokio::test]
+async fn client_ip_table_overflow_is_reported_once_per_minute() {
+    let env = Env::start().await;
+    let ip: std::net::IpAddr = "46.55.1.1".parse().unwrap();
+    for i in 0..100_000 {
+        env.state.note_client_ip(ZONE, &format!("c{i}"), ip);
+    }
+    // Die Tabelle ist voll: der neue Client wird nicht gemerkt.
+    assert!(!env.state.note_client_ip(ZONE, "overflow-1", ip));
+    env.state.report_client_ip_overflow().await;
+    let overflow_count = |entries: &[swarmblock_master::store::AuditEvent]| {
+        entries
+            .iter()
+            .filter(|e| e.action == "alarm.client_ip_overflow")
+            .count()
+    };
+    assert_eq!(overflow_count(&env.store.list(200, None).await.unwrap()), 1);
+    // Weitere Verwerfung innerhalb der Minute: keine zweite Meldung.
+    env.state.note_client_ip(ZONE, "overflow-2", ip);
+    env.state.report_client_ip_overflow().await;
+    assert_eq!(overflow_count(&env.store.list(200, None).await.unwrap()), 1);
+    env.clock.advance(60_000);
+    env.state.note_client_ip(ZONE, "overflow-3", ip);
+    env.state.report_client_ip_overflow().await;
+    assert_eq!(overflow_count(&env.store.list(200, None).await.unwrap()), 2);
+}
+
+#[tokio::test]
 async fn last_addr_is_persisted_restored_and_signals_are_counted() {
     let env = Env::start().await;
     let a = env.active(ClientKind::Client).await;
@@ -1086,7 +1218,9 @@ async fn manual_block_prefix_rules() {
         ok.decisions[0].override_class,
         i32::from(OverrideClass::None)
     );
-    assert!(!ok.decisions[0].shareable);
+    // Schmale manuelle Blocks sind teilbar und gehen als Einzelquelle an Peers.
+    assert!(ok.decisions[0].shareable);
+    assert!(ok.decisions[0].single_source);
     assert!(matches!(
         env.admin
             .add_manual_block(

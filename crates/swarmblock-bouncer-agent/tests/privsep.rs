@@ -82,6 +82,7 @@ fn snap(
             valid_until_ms: valid_until,
             master_time_ms: now_ms(),
             decisions: ds,
+            allowlist: Vec::new(),
         },
     )
     .unwrap()
@@ -118,6 +119,7 @@ fn delta(
             valid_until_ms: valid_until,
             master_time_ms: now_ms(),
             ops,
+            allowlist: Vec::new(),
         },
     )
     .unwrap()
@@ -600,6 +602,40 @@ async fn never_block_and_allowlist_are_applied() {
         backend.entries(),
         set(&["45.33.32.156/32", "45.33.35.0/25"])
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn master_allowlist_from_signed_data_is_applied() {
+    let env = Env::new();
+    let src = Arc::new(FakeSource::default());
+    let now = now_ms();
+    // Die Master-Allowlist kommt im signierten Snapshot; die lokale Konfiguration ist leer.
+    let signed = sign_snapshot(
+        &env.key,
+        &BlocklistSnapshot {
+            zone_id: ZONE.into(),
+            version: 1,
+            valid_until_ms: now + 600_000,
+            master_time_ms: now,
+            decisions: vec![
+                body(1, "45.33.36.9/32", now), // vollständig in Master-Allowlist
+                body(2, "45.33.37.0/24", now), // Master-Allowlist schneidet eine Lücke
+                body(3, "45.33.38.1/32", now), // normal
+            ],
+            allowlist: vec![
+                net_to_ip_prefix(&net("45.33.36.0/24")),
+                net_to_ip_prefix(&net("45.33.37.128/25")),
+            ],
+        },
+    )
+    .unwrap();
+    src.set_snapshot(signed);
+    let backend = MockBackend::new(1000);
+    let cfg = env.config();
+    let core = env.core(&cfg, &backend).await;
+    let mut agent = local_agent(cfg, &src, &core);
+    agent.poll(now).await.unwrap();
+    assert_eq!(backend.entries(), set(&["45.33.37.0/25", "45.33.38.1/32"]));
 }
 
 #[tokio::test(flavor = "multi_thread")]

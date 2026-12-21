@@ -219,6 +219,7 @@ impl<S: MasterStore> Admin<S> {
         st.store
             .set_client_status(zone_id, client_id, ClientStatus::Active)
             .await?;
+        st.set_client_active(zone_id, client_id, true);
         st.invalidate_active_clients(zone_id);
         Ok(())
     }
@@ -241,6 +242,7 @@ impl<S: MasterStore> Admin<S> {
         st.store
             .set_client_status(zone_id, client_id, ClientStatus::Suspended)
             .await?;
+        st.set_client_active(zone_id, client_id, false);
         st.sessions.terminate(zone_id, client_id);
         st.invalidate_active_clients(zone_id);
         Ok(())
@@ -283,6 +285,7 @@ impl<S: MasterStore> Admin<S> {
             .await?;
         st.store.remove_client(zone_id, client_id).await?;
         st.sessions.terminate(zone_id, client_id);
+        st.set_client_active(zone_id, client_id, false);
         st.forget_client_ip(zone_id, client_id);
         st.invalidate_active_clients(zone_id);
         Ok(())
@@ -390,7 +393,9 @@ impl<S: MasterStore> Admin<S> {
             decision_id: id.to_vec(),
             version: 0,
             zone_id: zone_id.to_owned(),
-            shareable: false,
+            // Manuelle Blocks bis /24 bzw. /64 sind teilbar (TECH_STACK 5.3, 6.2, Entscheidung 45);
+            // breite Admin-Blocks verlassen den Master nie.
+            shareable: action == Action::Block && !wide,
             override_class: if wide {
                 OverrideClass::AdminWide.into()
             } else {
@@ -426,7 +431,8 @@ impl<S: MasterStore> Admin<S> {
 
     /// Manueller Block (5.6). `Operator`: bis /24 bzw. /64. `Admin`: breiter nur als
     /// `ADMIN_WIDE` (Begruendung, TTL-Deckel, Untergrenze, Obergrenze der Anzahl).
-    /// Geschuetzte Bereiche (Allowlists) werden ausgeschnitten und zurueckgegeben.
+    /// Geschuetzte Bereiche (Allowlists, Admin-Netze, Peer-Endpunkte, Adressen aktiver
+    /// Clients der Zone) werden ausgeschnitten und zurueckgegeben.
     pub async fn add_manual_block(
         &self,
         zone_id: &str,
@@ -443,13 +449,8 @@ impl<S: MasterStore> Admin<S> {
         Self::check_reason(reason, wide)?;
         self.check_ttl(ttl, wide)?;
 
-        let (cut_out, protected) = {
-            let allow = st.allow();
-            (
-                allow.overlapping(zone_id, &target),
-                allow.protected_set(zone_id),
-            )
-        };
+        let cut_out = st.never_block_overlapping(zone_id, &target);
+        let protected = st.never_block_set(zone_id);
         let parts = protected.cut_gaps_limited(&target, st.cfg.max_block_parts)?;
         if parts.is_empty() {
             return Err(AdminError::FullyProtected(cut_out));

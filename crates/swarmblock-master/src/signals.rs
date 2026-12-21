@@ -466,6 +466,16 @@ impl<S: MasterStore> MasterState<S> {
                     .await;
                     continue;
                 }
+                if self.infra_overlaps(target) {
+                    self.audit(
+                        "system",
+                        "decision.suppressed_never_block",
+                        Some(format!("{zone}/{target}")),
+                        serde_json::json!({ "score": proposal.score }),
+                    )
+                    .await;
+                    continue;
+                }
                 let prefix = net_to_ip_prefix(target);
                 let prev = self
                     .store

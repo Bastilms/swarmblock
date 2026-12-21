@@ -335,8 +335,9 @@ Details (aus `crates/swarmblock-master/src/peer/`):
 
 - **Wer verbindet?** Die Seite mit der lexikografisch kleineren `master_id` wählt sich ein
   (Backoff mit Jitter); die andere akzeptiert nur. Je Peer-Paar genau ein Stream.
-- **Senden**: nur eigene Decisions mit `source = local`, `action = block`, `shareable = true`
-  und nur an Peers mit `send_enabled`. Manuelle/Admin-Decisions verlassen den Master nie.
+- **Senden**: nur eigene Decisions mit `action = block`, `shareable = true` und nur an Peers mit
+  `send_enabled`. Schmale manuelle Blocks (bis /24 bzw. /64) gehen mit `single_source = true` hinaus,
+  da sie kein Diversitäts-Quorum haben; breite Admin-Blocks (`admin_wide`) verlassen den Master nie.
   Übernommene fremde Decisions werden nur nach `forward_policy` weitergereicht.
 - **Empfangsmodi** `apply` / `observe` / `none` (Import-Voreinstellung: `none`, kein Senden,
   Rolle `peer`, Trust `untrusted`).
@@ -355,8 +356,11 @@ Details (aus `crates/swarmblock-master/src/peer/`):
   `trust_cap`).
 - **Not-Aus**: `swarmblockctl peer withdraw <id>` zieht alle von diesem Peer übernommenen
   Decisions zurück; `disable` trennt Streams; `remove` setzt den Schlüssel auf die Sperrliste.
-- **Noch nicht fertig**: Siehe [STATUS.md](STATUS.md), Abschnitt „In Arbeit“ (Widerruf an Peers,
-  Peer-Aggregate, Community-Schlüsselverzeichnis).
+- **Widerruf an Peers**: Entfernt der Master eine eigene geteilte Decision (Admin-Remove, Allow-Override,
+  Allowlist-Änderung oder Ausschneiden), wird die Rücknahme signiert an die Peers mit `send_enabled` gesendet.
+  Gilt auch für geteilte manuelle Blocks.
+- **Noch nicht fertig**: Siehe [STATUS.md](STATUS.md), Abschnitt „In Arbeit“ (Peer-Aggregate,
+  Community-Schlüsselverzeichnis).
 
 ---
 
@@ -443,9 +447,19 @@ nur **keine neuen Sperren** durch.
   `PUT …/allowlist`). Per API darf `operator` höchstens /24 (v4) bzw. /64 (v6) eintragen; breiter nur
   `admin` mit Begründung; Untergrenze für alle /16 bzw. /32. Signale auf Allowlist-Adressen werden
   verworfen und senken den Trust des Meldenden bei Häufung.
+- **Verteilung**: Die Master-Allowlist der Zone (global und zonal, ohne eingebaute Netze) gelangt im signierten
+  Snapshot bzw. Delta zu Clients, Bouncern und Bouncer-Agents und wird dort zusätzlich zu den lokalen Listen
+  ausgeschnitten. Eine Änderung per API erreicht laufende Abonnements als neuer signierter Snapshot; Empfänger
+  verwerfen überlange oder ungültige Allowlists (höchstens 2.000 Einträge) vollständig.
 - **Blockumfang** nie breiter als /24 (v4) bzw. /64 (v6) automatisch; breite manuelle Blocks nur
   durch `admin`, mit TTL-Deckel (`admin_wide_max_ttl`, Standard 7 Tage) und Mengenlimit
   (`max_admin_wide_blocks`). Manuelle Blocks werden um Allowlist-Einträge ausgeschnitten.
+- **Master, zusätzlich nie gesperrt**: Admin-/Management-Netze (`admin_allowed_networks`, `admin_allowed_sources`;
+  ein Wildcard `/0` zählt nicht), Adressen der konfigurierten Peers und Community-Master (Hostnamen beim Start,
+  bei Änderungen und alle 10 Minuten neu aufgelöst, bei Fehlschlag bleiben die letzten Adressen) sowie Adressen
+  aktiver eigener Clients der Zone. Manuelle Blocks schneiden diese Bereiche aus; die Antwort nennt sie
+  (`cut_out`). Eine Client-Adresse, die wegen voller Tabelle (100.000 Einträge) nicht gemerkt werden kann, ist
+  ungeschützt; der Master meldet das als Alarm (höchstens einmal je Minute).
 
 ### 6.7 Quellen-Limits und Missbrauchsschutz
 

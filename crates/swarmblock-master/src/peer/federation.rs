@@ -379,7 +379,9 @@ impl<S: MasterStore> MasterState<S> {
             || OverrideClass::try_from(b.override_class) != Ok(OverrideClass::None)
             || !b.score.is_finite()
             || !b.confidence.is_finite()
-            || b.scenarios.is_empty()
+            // Manuelle Blocks tragen keine Szenarien; sie sind immer `single_source`
+            // und zaehlen nie auf `k_peer` (TECH_STACK 5.3, 5.7).
+            || (b.scenarios.is_empty() && !b.single_source)
             || b.scenarios.len() > MAX_SCENARIOS
             || b.scenarios
                 .iter()
@@ -463,6 +465,22 @@ impl<S: MasterStore> MasterState<S> {
                 .await;
             self.auto_dispute(inc, "allowlisted").await;
             return Err("allowlisted");
+        }
+        // Admin-/Management-Netze und Peer-Endpunkte werden nie gesperrt (5.5); wie ein
+        // Allowlist-Treffer behandelt (Trust-Abzug und Dispute).
+        if self.infra_overlaps(&inc.net) {
+            self.peers
+                .alarm(
+                    self.store.as_ref(),
+                    &inc.sender.peer_id,
+                    "decision_never_block",
+                    serde_json::json!({ "zone": zone, "target": inc.net.to_string(), "origin": inc.origin }),
+                )
+                .await;
+            self.peer_trust_penalty_limited(&inc.sender.peer_id, "allowlisted")
+                .await;
+            self.auto_dispute(inc, "allowlisted").await;
+            return Err("never_block");
         }
         let own_hit = self
             .known_client_ips()

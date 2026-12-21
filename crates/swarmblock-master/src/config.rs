@@ -1802,6 +1802,8 @@ impl MasterConfig {
             return invalid("limits.api_* rates and bursts must be > 0");
         }
         self.service.validate()?;
+        crate::allowlist::check_config_lists(&self.allowlist, &self.service.prefix_limits()?)
+            .map_err(ConfigError::Invalid)?;
         crate::allowlist::Allowlists::from_config(&self.allowlist)
             .map_err(|e| ConfigError::Invalid(format!("allowlist: {e}")))?;
         Ok(())
@@ -2103,6 +2105,28 @@ passphrase_file = "/tmp/pass"
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn allowlist_config_is_capped_and_width_checked_at_load() {
+        let entries: Vec<String> = (0..=crate::allowlist::MAX_ALLOWLIST_ENTRIES as u32)
+            .map(|i| format!("\"{}\"", std::net::Ipv4Addr::from(0x2000_0000 + i)))
+            .collect();
+        let over = format!("{BASE}[allowlist]\nglobal = [{}]\n", entries.join(","));
+        let err = load(&over).unwrap_err().to_string();
+        assert!(err.contains("allowlist.global"), "{err}");
+        assert!(err.contains("at most"), "{err}");
+        let zero = format!("{BASE}[allowlist.zones]\nzone-a = [\"0.0.0.0/0\"]\n");
+        let err = load(&zero).unwrap_err().to_string();
+        assert!(err.contains("allowlist.zones.zone-a"), "{err}");
+        // Unterhalb der Admin-Untergrenze (IPv4 /16): verboten.
+        let wide = format!("{BASE}[allowlist]\nglobal = [\"45.0.0.0/8\"]\n");
+        assert!(load(&wide).is_err());
+        // Standardbreite und Admin-Breite bis zur Untergrenze (IPv4 /16, IPv6 /32): erlaubt.
+        let ok = format!(
+            "{BASE}[allowlist]\nglobal = [\"45.33.32.0/24\", \"45.0.0.0/16\", \"2606:4700::/32\"]\n"
+        );
+        assert!(load(&ok).is_ok());
     }
 
     #[test]

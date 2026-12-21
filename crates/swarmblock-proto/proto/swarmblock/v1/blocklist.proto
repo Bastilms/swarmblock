@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package swarmblock.v1;
 
+import "swarmblock/v1/common.proto";
 import "swarmblock/v1/decision.proto";
 
 // Blocklisten-Synchronisation (TECH_STACK.md Abschnitt 3).
@@ -16,6 +17,9 @@ message BlocklistSnapshot {
   // Signierte Master-Zeit (Unix-Millisekunden).
   int64 master_time_ms = 4;
   repeated DecisionBody decisions = 5;
+  // Master-Allowlist der Zone (globale plus zonale Netze, ohne eingebaute
+  // Schutznetze). Vollstaendige Liste, ersetzt den Stand des Empfaengers.
+  repeated IpPrefix allowlist = 6;
 }
 
 message DeltaOp {
@@ -38,6 +42,9 @@ message BlocklistDelta {
   int64 valid_until_ms = 4;
   int64 master_time_ms = 5;
   repeated DeltaOp ops = 6;
+  // Vollstaendige Master-Allowlist der Zone nach diesem Delta (ersetzt den
+  // Stand des Empfaengers), siehe BlocklistSnapshot.allowlist.
+  repeated IpPrefix allowlist = 7;
 }
 
 // Dry-Run-Schalter mit optionalem Ablaufzeitpunkt.

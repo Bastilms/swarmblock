@@ -2296,3 +2296,153 @@ async fn access_endpoints_are_admin_only_mask_identities_and_limit_open_tokens()
         StatusCode::CONFLICT
     );
 }
+
+/// Aktive Decisions einer Zone aus dem Store: (Ziel, Ablauf).
+async fn active_targets(env: &Env, zone: &str) -> Vec<(ipnet::IpNet, i64)> {
+    use swarmblock_master::store::DecisionStore;
+    env.store
+        .active_decisions(zone, env.clock.now_millis())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|d| {
+            let net =
+                swarmblock_core::blocklist::ip_prefix_to_net(d.target.as_ref().unwrap()).unwrap();
+            (net, d.expires_at_ms)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn allowlist_change_revokes_decisions_inside_the_new_range() {
+    let env = Env::start().await;
+    let op = env.token("op", ApiRole::Operator, "master").await;
+    let am = env.token("adm", ApiRole::Admin, "master").await;
+    let (s, _) = env
+        .post(
+            "/api/v1/zones/zone-a/decisions/block",
+            &op,
+            json!({"target": "46.5.5.5", "ttl_secs": 600}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED);
+    assert_eq!(active_targets(&env, "zone-a").await.len(), 1);
+
+    let (s, v) = env
+        .put(
+            "/api/v1/zones/zone-a/allowlist",
+            &op,
+            json!({"entries": ["46.5.5.5"]}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["decisions_revoked"], 1);
+    assert_eq!(v["decisions_cut"], 0);
+    assert!(active_targets(&env, "zone-a").await.is_empty());
+    let events = audit_events(&env, &am, "allowlist.adjust_decisions").await;
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["target"], "zone-a");
+}
+
+#[tokio::test]
+async fn allowlist_change_cuts_partially_overlapping_decisions_and_keeps_expiry() {
+    let env = Env::start().await;
+    let op = env.token("op", ApiRole::Operator, "master").await;
+    let (s, _) = env
+        .post(
+            "/api/v1/zones/zone-a/decisions/block",
+            &op,
+            json!({"target": "46.6.6.0/24", "ttl_secs": 600}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED);
+    let before = active_targets(&env, "zone-a").await;
+    assert_eq!(before.len(), 1);
+    let expires = before[0].1;
+
+    let (s, v) = env
+        .put(
+            "/api/v1/zones/zone-a/allowlist",
+            &op,
+            json!({"entries": ["46.6.6.16/28"]}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["decisions_cut"], 1);
+    assert_eq!(v["decisions_revoked"], 0);
+
+    let after = active_targets(&env, "zone-a").await;
+    assert!(!after.is_empty());
+    let allowed: ipnet::IpNet = "46.6.6.16/28".parse().unwrap();
+    let mut covered: u64 = 0;
+    for (net, exp) in &after {
+        assert_eq!(*exp, expires, "expiry must stay unchanged");
+        assert!(
+            !net.contains(&allowed.network()),
+            "{net} must exclude {allowed}"
+        );
+        assert!(
+            !net.contains(&allowed.broadcast()),
+            "{net} must exclude {allowed}"
+        );
+        assert!("46.6.6.0/24".parse::<ipnet::IpNet>().unwrap().contains(net));
+        covered += 1u64 << (32 - net.prefix_len());
+    }
+    assert_eq!(
+        covered,
+        256 - 16,
+        "remaining parts must cover the /24 minus the /28"
+    );
+}
+
+#[tokio::test]
+async fn allowlist_change_is_scoped_to_its_zone() {
+    let env = Env::start().await;
+    let op = env.token("op", ApiRole::Operator, "master").await;
+    for zone in ["zone-a", "zone-b"] {
+        let (s, _) = env
+            .post(
+                &format!("/api/v1/zones/{zone}/decisions/block"),
+                &op,
+                json!({"target": "46.7.7.7", "ttl_secs": 600}),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED);
+    }
+    let (s, v) = env
+        .put(
+            "/api/v1/zones/zone-a/allowlist",
+            &op,
+            json!({"entries": ["46.7.7.7"]}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["decisions_revoked"], 1);
+    assert!(active_targets(&env, "zone-a").await.is_empty());
+    assert_eq!(active_targets(&env, "zone-b").await.len(), 1);
+}
+
+#[tokio::test]
+async fn allowlist_cut_beyond_max_block_parts_revokes_the_decision() {
+    let env = Env::start_with(|c| c.service.max_block_parts = 1).await;
+    let op = env.token("op", ApiRole::Operator, "master").await;
+    let (s, _) = env
+        .post(
+            "/api/v1/zones/zone-a/decisions/block",
+            &op,
+            json!({"target": "46.8.8.0/24", "ttl_secs": 600}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED);
+    let (s, v) = env
+        .put(
+            "/api/v1/zones/zone-a/allowlist",
+            &op,
+            json!({"entries": ["46.8.8.16/28"]}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["decisions_revoked"], 1);
+    assert_eq!(v["decisions_cut"], 0);
+    assert!(active_targets(&env, "zone-a").await.is_empty());
+}

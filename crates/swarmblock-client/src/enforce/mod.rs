@@ -476,7 +476,7 @@ impl<B: Enforcer> EnforcerCore<B> {
     // ----------------------------------------------------- Sofortsperre
 
     fn master_allow_shield(&self, now: Now) -> ProtectedSet {
-        let mut shield = self.protected.clone();
+        let mut shield = self.receiver.protected_with_allowlist(&self.protected);
         for d in self.receiver.current_entries(now.wall_ms) {
             if d.action == Action::Allow && d.expires_at_ms > now.wall_ms {
                 shield.insert(d.net);
@@ -710,7 +710,7 @@ impl<B: Enforcer> EnforcerCore<B> {
             self.fallback = false;
         }
         let mut cands: Vec<Cand> = Vec::new();
-        let mut shield = self.protected.clone();
+        let mut shield = self.receiver.protected_with_allowlist(&self.protected);
         let (mut cut, mut rejected, mut wide_rejected) = (0u64, 0u64, 0u64);
         if list_valid {
             let entries = self.receiver.current_entries(now.wall_ms);
@@ -765,10 +765,11 @@ impl<B: Enforcer> EnforcerCore<B> {
             }
             self.last_valid = cands.clone();
         } else if self.fallback {
+            let protected = self.receiver.protected_with_allowlist(&self.protected);
             cands = self
                 .last_valid
                 .iter()
-                .filter(|c| c.expires_ms > now.wall_ms && !self.protected.overlaps(&c.net))
+                .filter(|c| c.expires_ms > now.wall_ms && !protected.overlaps(&c.net))
                 .cloned()
                 .collect();
         }

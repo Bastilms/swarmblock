@@ -109,6 +109,7 @@ fn snapshot(version: u64, decisions: Vec<DecisionBody>, now: Now) -> BlocklistSn
         valid_until_ms: now.wall_ms + 60_000,
         master_time_ms: now.wall_ms,
         decisions,
+        allowlist: Vec::new(),
     }
 }
 
@@ -307,6 +308,45 @@ async fn local_allowlist_and_own_addresses_are_cut_out() {
     );
     f.send_snapshot(&s2).await;
     assert!(f.mock.entries().is_empty());
+}
+
+#[tokio::test]
+async fn master_allowlist_is_cut_out_of_blocks_and_immediate_blocks() {
+    let mut f = fx();
+    let s = BlocklistSnapshot {
+        allowlist: vec![net_to_ip_prefix(&net("192.0.2.128/25"))],
+        ..snapshot(
+            1,
+            vec![body(1, "192.0.2.0/24", Action::Block, 5.0, f.now)],
+            f.now,
+        )
+    };
+    f.send_snapshot(&s).await;
+    let idx = f.entries();
+    assert!(idx.covers(&net("192.0.2.5/32")));
+    assert!(
+        !idx.covers(&net("192.0.2.200/32")),
+        "master allowlist must not be blocked"
+    );
+    // Sofortsperre innerhalb der Master-Allowlist wird abgelehnt
+    let r = f.immediate("192.0.2.200", BlockScope::Address, 120).await;
+    assert_eq!(r.outcome(), Outcome::RejectedProtected, "{}", r.detail);
+    // Sofortsperre außerhalb wird gesetzt
+    let r = f.immediate("198.51.100.5", BlockScope::Address, 120).await;
+    assert_eq!(r.outcome(), Outcome::Blocked, "{}", r.detail);
+    assert!(f.entries().covers(&net("198.51.100.5/32")));
+    // Neue Master-Allowlist (Snapshot, gleiche Version) entfernt die Sofortsperre sofort
+    let s2 = BlocklistSnapshot {
+        allowlist: vec![net_to_ip_prefix(&net("198.51.100.0/24"))],
+        ..snapshot(
+            1,
+            vec![body(1, "192.0.2.0/24", Action::Block, 5.0, f.now)],
+            f.now,
+        )
+    };
+    f.send_snapshot(&s2).await;
+    assert!(!f.entries().covers(&net("198.51.100.5/32")));
+    assert!(f.entries().covers(&net("192.0.2.5/32")));
 }
 
 #[tokio::test]
@@ -554,6 +594,7 @@ async fn allow_override_removes_local_immediate_block() {
                 f.now,
             ))),
         }],
+        allowlist: Vec::new(),
     };
     let r = f.send_delta(&d).await;
     assert_eq!(r.outcome(), Outcome::Applied, "{}", r.detail);
@@ -653,6 +694,7 @@ async fn master_dry_run_keeps_existing_removes_and_leaving_reconciles() {
                 })),
             },
         ],
+        allowlist: Vec::new(),
     };
     let r = f.send_delta(&d).await;
     assert_eq!(f.nets(), vec!["192.0.2.2/32"]);
@@ -697,6 +739,37 @@ async fn dry_run_max_duration_ends_dry_run_without_extension() {
     // bleibt beendet (keine Verlängerung)
     f.core.tick(f.now.after(Duration::from_secs(20))).await;
     assert_eq!(f.mock.entries().len(), 1);
+}
+
+#[tokio::test]
+async fn master_allowlist_removal_still_applies_in_dry_run() {
+    let mut f = fx();
+    f.send_snapshot(&snapshot(
+        1,
+        vec![
+            body(1, "192.0.2.1/32", Action::Block, 5.0, f.now),
+            body(2, "192.0.2.2/32", Action::Block, 5.0, f.now),
+        ],
+        f.now,
+    ))
+    .await;
+    assert_eq!(f.mock.entries().len(), 2);
+    let r = f.send_control(&control(1, true, f.now)).await;
+    assert_eq!(r.outcome(), Outcome::Applied);
+    // Neue Master-Allowlist im Dry-Run: der betroffene Block wird trotzdem entfernt.
+    let s = BlocklistSnapshot {
+        allowlist: vec![net_to_ip_prefix(&net("192.0.2.2/32"))],
+        ..snapshot(
+            1,
+            vec![
+                body(1, "192.0.2.1/32", Action::Block, 5.0, f.now),
+                body(2, "192.0.2.2/32", Action::Block, 5.0, f.now),
+            ],
+            f.now,
+        )
+    };
+    f.send_snapshot(&s).await;
+    assert_eq!(f.nets(), vec!["192.0.2.1/32"]);
 }
 
 #[tokio::test]
@@ -846,6 +919,7 @@ async fn rollback_protection_survives_restart() {
         valid_until_ms: now.wall_ms + 60_000,
         master_time_ms: now.wall_ms,
         ops: vec![],
+        allowlist: Vec::new(),
     };
     let r = core
         .handle(

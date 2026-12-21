@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use swarmblock_core::crypto::HybridKeyPair;
 use swarmblock_core::scoring::ZonePolicy;
 use swarmblock_master::clock::SystemClock;
 use swarmblock_master::config::{CommunityConfig, MasterConfig, PeerConfig};
@@ -20,8 +21,9 @@ use swarmblock_master::peer::{
 };
 use swarmblock_master::state::MasterState;
 use swarmblock_master::store::{
-    AuditFilter, AuditLog, CommunityDecisionRecord, CommunityState, CommunityStore, DecisionStore,
-    PeerRole, PeerStore, ReceiveMode, SqliteStore, TrustLevel, ZoneStore,
+    AuditFilter, AuditLog, ClientKind, ClientStatus, ClientStore, CommunityDecisionRecord,
+    CommunityState, CommunityStore, DecisionStore, NewClient, PeerRole, PeerStore, ReceiveMode,
+    SqliteStore, TrustLevel, ZoneStore,
 };
 use swarmblock_proto::v1::{Action, DecisionBody, DecisionSource, IpPrefix};
 use tokio::net::TcpListener;
@@ -536,6 +538,52 @@ async fn allowlisted_ips_are_never_collected_or_distributed() {
     })
     .await;
     assert_eq!(w.c.decisions().await.len(), 1);
+}
+
+#[tokio::test]
+async fn community_decision_on_own_active_client_ip_is_not_applied() {
+    let w = world(&three(), plain, plain_sub).await;
+    // Aktiver eigener Client des Community-Masters (Zone "z") mit Adresse IP.
+    let now = now_ms();
+    w.c.store
+        .add_client(&NewClient {
+            zone_id: "z".into(),
+            client_id: "own-client".into(),
+            kind: ClientKind::Client,
+            hybrid_public_key: HybridKeyPair::generate().unwrap().public_key().to_bytes(),
+            cert_serial: None,
+            enrolled_at: now,
+        })
+        .await
+        .unwrap();
+    w.c.store
+        .set_client_status("z", "own-client", ClientStatus::Active)
+        .await
+        .unwrap();
+    w.c.store
+        .set_client_last_addr("z", "own-client", &std::net::Ipv4Addr::from(IP).to_string())
+        .await
+        .unwrap();
+    w.c.state.restore_runtime().await.unwrap();
+    for (n, id) in [(1u8, "com-s1"), (2, "com-s2"), (3, "com-s3")] {
+        w.s(id).contribute(n, IP, false).await;
+    }
+    w.wait("own client", || async {
+        w.c.results("com-s1", "own_client")
+            + w.c.results("com-s2", "own_client")
+            + w.c.results("com-s3", "own_client")
+            == 3
+    })
+    .await;
+    assert!(w.c.decisions().await.is_empty());
+    assert!(w
+        .c
+        .state
+        .community_status(10)
+        .await
+        .unwrap()
+        .candidates
+        .is_empty());
 }
 
 // ------------------------------------------------------------------ Canary

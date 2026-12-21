@@ -14,6 +14,9 @@ use crate::state::{MasterState, MasterStore};
 
 /// Ab dieser Restlaufzeit der Master-CA warnt der Master (Log und Metrik).
 pub const CA_EXPIRY_WARN: Duration = Duration::from_secs(90 * 86_400);
+/// Intervall der Namensaufloesung der Peer-Endpunkte (Schutz vor Sperren, siehe
+/// [`MasterState::refresh_peer_addresses`]). Zusaetzlich bei jeder Aenderung der Peers.
+pub const PEER_ADDR_REFRESH: Duration = Duration::from_secs(10 * 60);
 
 fn ms(d: Duration) -> i64 {
     i64::try_from(d.as_millis()).unwrap_or(i64::MAX)
@@ -204,10 +207,15 @@ pub fn spawn_jobs<S: MasterStore>(state: Arc<MasterState<S>>) -> JoinHandle<()> 
         let mut flush = mk(cfg.trust_flush_interval);
         let mut forward = mk(state.peers.cfg.forward_interval);
         let mut server_cert = mk(cfg.server_cert_check_interval);
+        // Der erste Tick feuert sofort: so wird beim Start aufgeloest.
+        let mut peer_addr = mk(PEER_ADDR_REFRESH);
+        let mut peers_changed = state.peers.registry.subscribe();
         let mut shutdown = state.shutdown_watch();
         loop {
             tokio::select! {
                 _ = expire.tick() => timed("expire", state.run_expire()).await,
+                _ = peer_addr.tick() => timed("peer_addresses", state.refresh_peer_addresses()).await,
+                Ok(()) = peers_changed.changed() => timed("peer_addresses", state.refresh_peer_addresses()).await,
                 _ = compact.tick() => timed("compact", state.run_compact()).await,
                 _ = prune.tick() => timed("prune", state.run_prune()).await,
                 _ = forward.tick() => timed("peer_forward", state.run_peer_forward()).await,
