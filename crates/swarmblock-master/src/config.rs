@@ -13,6 +13,7 @@ use swarmblock_core::enroll_token::MAX_ENDPOINT_LEN;
 use swarmblock_core::pki::MAX_ID_LEN;
 
 use crate::access::portal::MAX_LINKS_PER_ADDRESS;
+use crate::access::{parse_email, CanonRules};
 use crate::keystore::PassphraseSource;
 
 /// Standard-Umgebungsvariable fuer die Keystore-Passphrase.
@@ -1048,6 +1049,21 @@ pub struct OidcProviderConfig {
     /// Angeforderte Scopes; `openid` ist Pflicht, `email` nötig für die Anmeldung.
     #[serde(default = "default_oidc_scopes")]
     pub scopes: Vec<String>,
+    /// Erlaubte E-Mail-Domains dieses Anbieters: Domains genau wie geschrieben (`example.com`,
+    /// ohne Subdomains), oder allein `"*"` für alle Domains. Pflichtfeld, kein Standardwert.
+    /// `"*"` nur für Anbieter, die Adressen wirklich prüfen (z. B. Google für gmail.com).
+    pub allowed_email_domains: Vec<String>,
+    /// Vertraut diesem Anbieter, dass er Adressen prüft, auch wenn er `email_verified` nicht oder
+    /// als `false` liefert (z. B. Microsoft Entra ID). Nur mit konkreter Domain-Liste, nie mit
+    /// `"*"`; nur für eigene Firmen-Tenants gedacht.
+    #[serde(default)]
+    pub trust_unverified_email: bool,
+}
+
+/// Normalisiert eine Domain wie die E-Mail-Adressen (IDNA, Kleinschreibung); `None`, wenn sie
+/// keine gültige Domain ist.
+pub(crate) fn normalize_email_domain(raw: &str) -> Option<String> {
+    parse_email(&format!("user@{raw}"), &CanonRules::default()).map(|p| p.domain)
 }
 
 impl OidcProviderConfig {
@@ -1101,6 +1117,48 @@ impl OidcProviderConfig {
                 "access.portal.oidc '{}': scopes must contain \"openid\" and only plain scope names",
                 self.name
             ));
+        }
+        self.validate_allowed_domains()
+    }
+
+    fn validate_allowed_domains(&self) -> Result<(), ConfigError> {
+        let domains = &self.allowed_email_domains;
+        if domains.is_empty() {
+            return invalid(format!(
+                "access.portal.oidc '{}': allowed_email_domains must not be empty",
+                self.name
+            ));
+        }
+        if domains.iter().any(|d| d == "*") {
+            if domains.len() != 1 {
+                return invalid(format!(
+                    "access.portal.oidc '{}': \"*\" must be the only entry in allowed_email_domains",
+                    self.name
+                ));
+            }
+            if self.trust_unverified_email {
+                return invalid(format!(
+                    "access.portal.oidc[{}].trust_unverified_email requires a concrete allowed_email_domains list, not \"*\"",
+                    self.name
+                ));
+            }
+            return Ok(());
+        }
+        let mut seen: Vec<String> = Vec::with_capacity(domains.len());
+        for d in domains {
+            let Some(domain) = normalize_email_domain(d) else {
+                return invalid(format!(
+                    "access.portal.oidc '{}': allowed_email_domains entry '{d}' is not a valid domain",
+                    self.name
+                ));
+            };
+            if seen.contains(&domain) {
+                return invalid(format!(
+                    "access.portal.oidc '{}': allowed_email_domains entry '{d}' is listed more than once",
+                    self.name
+                ));
+            }
+            seen.push(domain);
         }
         Ok(())
     }
@@ -2182,6 +2240,78 @@ passphrase_file = "/tmp/pass"
         for t in bad {
             assert!(load(&t).is_err(), "should fail: {t}");
         }
+    }
+
+    #[test]
+    fn oidc_allowed_email_domains_are_required_and_validated() {
+        let base = "name = \"google\"\nissuer_url = \"https://accounts.google.com\"\n\
+                    client_id = \"id\"\nclient_secret_file = \"/s\"\n";
+        let parse = |extra: &str| {
+            Figment::new()
+                .merge(Toml::string(&format!("{base}{extra}")))
+                .extract::<OidcProviderConfig>()
+                .ok()
+        };
+        assert!(parse("").is_none(), "the field is required");
+        let check = |extra: &str| parse(extra).unwrap().validate();
+        assert!(check("allowed_email_domains = []").is_err(), "empty list");
+        assert!(
+            check("allowed_email_domains = [\"*\", \"example.com\"]").is_err(),
+            "* mixed with domains"
+        );
+        assert!(
+            check("allowed_email_domains = [\"example.com\", \"EXAMPLE.com\"]").is_err(),
+            "duplicate after normalization"
+        );
+        assert!(
+            check("allowed_email_domains = [\"*.example.com\"]").is_err(),
+            "wildcard subdomains are not a domain"
+        );
+        assert!(
+            check("allowed_email_domains = [\"exa mple.com\"]").is_err(),
+            "invalid domain"
+        );
+        assert!(
+            check("allowed_email_domains = [\"example.com\", \"example.org\"]").is_ok(),
+            "a list of domains"
+        );
+        assert!(
+            check("allowed_email_domains = [\"*\"]").is_ok(),
+            "all domains"
+        );
+        assert_eq!(
+            normalize_email_domain("EXAMPLE.com."),
+            Some("example.com".to_owned())
+        );
+        assert_eq!(normalize_email_domain("x@example.com"), None);
+    }
+
+    #[test]
+    fn oidc_trust_unverified_email_needs_concrete_domains() {
+        let base = "name = \"entra\"\nissuer_url = \"https://login.microsoftonline.com/t/v2.0\"\n\
+                    client_id = \"id\"\nclient_secret_file = \"/s\"\n";
+        let parse = |extra: &str| {
+            Figment::new()
+                .merge(Toml::string(&format!("{base}{extra}")))
+                .extract::<OidcProviderConfig>()
+                .unwrap()
+        };
+        assert!(
+            !parse("allowed_email_domains = [\"example.com\"]").trust_unverified_email,
+            "the default is false"
+        );
+        assert!(
+            parse("trust_unverified_email = true\nallowed_email_domains = [\"*\"]")
+                .validate()
+                .is_err(),
+            "trust with all domains"
+        );
+        assert!(
+            parse("trust_unverified_email = true\nallowed_email_domains = [\"example.com\"]")
+                .validate()
+                .is_ok(),
+            "trust with a concrete list"
+        );
     }
 
     #[test]

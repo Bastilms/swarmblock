@@ -14,7 +14,7 @@
 //! Weiterleitungen, Zeitlimits. Dieses Modul nutzt ausschliesslich aws-lc-rs (kein `ring`).
 
 use std::collections::HashMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -31,7 +31,7 @@ use zeroize::Zeroizing;
 use super::service::{Login, LoginIdentity, PortalError};
 use super::{ip_key, random_b64, PortalState};
 use crate::access::{mask_identity, parse_email};
-use crate::config::OidcProviderConfig;
+use crate::config::{normalize_email_domain, OidcProviderConfig};
 use crate::error::MasterError;
 use crate::store::Millis;
 use crate::util::{hex, read_secret_file};
@@ -136,8 +136,28 @@ struct Provider {
     client_id: String,
     secret: Zeroizing<String>,
     scopes: Vec<String>,
+    /// `true` bei `allowed_email_domains = ["*"]`: alle Domains erlaubt.
+    allow_all_domains: bool,
+    /// Erlaubte Domains (normalisiert), nur wenn nicht `allow_all_domains`.
+    allowed_domains: Vec<String>,
+    /// `trust_unverified_email`: fehlendes oder falsches `email_verified` wird akzeptiert.
+    trust_unverified_email: bool,
     redirect_uri: String,
+    /// Eigener Client je Anbieter: sein Resolver kennt den Issuer-Host dieses Anbieters.
+    http: reqwest::Client,
+    policy: Arc<HostPolicy>,
     known: Mutex<Known>,
+}
+
+impl Provider {
+    /// Ob die Adresse-Domain (wie eingegeben oder kanonisch) bei diesem Anbieter erlaubt ist.
+    fn allows_domain(&self, domain: &str, canonical_domain: &str) -> bool {
+        self.allow_all_domains
+            || self
+                .allowed_domains
+                .iter()
+                .any(|d| d == domain || d == canonical_domain)
+    }
 }
 
 /// Discovery-Stand: letzte gueltige Metadaten (mit JWKS) und Zeitpunkte der Versuche.
@@ -161,7 +181,6 @@ impl std::fmt::Debug for Provider {
 /// Laufzeitzustand aller OIDC-Anbieter des Portals.
 pub(crate) struct OidcRuntime {
     providers: Vec<Provider>,
-    http: reqwest::Client,
     pending: Mutex<HashMap<[u8; 32], Pending>>,
     /// Ein Discovery-Lauf ist im Gang (keine ueberlappenden Laeufe).
     busy: AtomicBool,
@@ -205,11 +224,14 @@ fn asymmetric_algs() -> [CoreJwsSigningAlgorithm; 10] {
     ]
 }
 
-/// HTTP-Client zu den Anbietern: rustls mit aws-lc-rs, TLS 1.3, `X25519MLKEM768` bevorzugt
+/// HTTP-Client zu einem Anbieter: rustls mit aws-lc-rs, TLS 1.3, `X25519MLKEM768` bevorzugt
 /// mit klassischem Fallback, Web-PKI-Wurzeln (wie SMTP), keine Weiterleitungen, Zeitlimits.
 /// `extra` sind zusaetzliche Vertrauensanker; nur Tests nutzen sie (siehe
-/// [`PortalState::new_with_oidc_roots`]).
-fn http_client(extra: &[CertificateDer<'static>]) -> Result<reqwest::Client, MasterError> {
+/// [`PortalState::new_with_oidc_roots`]). Der Resolver prueft jede Zieladresse ([`PolicyResolver`]).
+fn http_client(
+    extra: &[CertificateDer<'static>],
+    policy: Arc<HostPolicy>,
+) -> Result<reqwest::Client, MasterError> {
     let bad = |m: &str| MasterError::Invalid(format!("access.portal.oidc: {m}"));
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
@@ -236,8 +258,200 @@ fn http_client(extra: &[CertificateDer<'static>]) -> Result<reqwest::Client, Mas
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(HTTP_TIMEOUT)
         .timeout(HTTP_TIMEOUT)
+        .dns_resolver(Arc::new(PolicyResolver { policy }))
         .build()
         .map_err(|_| bad("cannot build the HTTP client"))
+}
+
+/// Einordnung einer Zieladresse der Anbieter-Verbindung.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Class {
+    /// Oeffentliche Adresse.
+    Public,
+    /// Privat oder sonst nicht oeffentlich (RFC1918, CGNAT, ULA, reserviert, ...).
+    Private,
+    /// Loopback (127.0.0.0/8, ::1); nur im Test-Opt-out erlaubt.
+    Loopback,
+    /// Link-Local (169.254.0.0/16, fe80::/10), etwa Cloud-Metadaten; nie erlaubt.
+    LinkLocal,
+}
+
+/// IPv4-abgebildete IPv6-Adressen (`::ffff:a.b.c.d`) gelten als IPv4.
+fn canonical_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
+        IpAddr::V4(_) => ip,
+    }
+}
+
+fn classify(ip: IpAddr) -> Class {
+    match canonical_ip(ip) {
+        IpAddr::V4(v4) => classify_v4(v4),
+        IpAddr::V6(v6) => classify_v6(v6),
+    }
+}
+
+fn classify_v4(a: Ipv4Addr) -> Class {
+    let o = a.octets();
+    if a.is_loopback() {
+        return Class::Loopback;
+    }
+    if a.is_link_local() {
+        return Class::LinkLocal;
+    }
+    let private = a.is_private()                          // 10/8, 172.16/12, 192.168/16
+        || o[0] == 0                                      // 0/8 (dieses Netz)
+        || (o[0] == 100 && (o[1] & 0xc0) == 64)           // 100.64/10 (CGNAT)
+        || a.is_multicast()                               // 224/4
+        || a.is_documentation()                           // 192.0.2/24, 198.51.100/24, 203.0.113/24
+        || (o[0] == 192 && o[1] == 0 && o[2] == 0)        // 192.0.0/24 (IETF-Protokolle)
+        || (o[0] == 192 && o[1] == 88 && o[2] == 99)      // 192.88.99/24 (6to4-Relay)
+        || (o[0] == 198 && (o[1] & 0xfe) == 18)           // 198.18/15 (Benchmarking)
+        || (o[0] & 0xf0) == 0xf0; // 240/4 (reserviert, inkl. Broadcast)
+    if private {
+        Class::Private
+    } else {
+        Class::Public
+    }
+}
+
+fn classify_v6(a: Ipv6Addr) -> Class {
+    let s = a.segments();
+    if a.is_loopback() {
+        return Class::Loopback;
+    }
+    if (s[0] & 0xffc0) == 0xfe80 {
+        return Class::LinkLocal;
+    }
+    // Eingebettete IPv4-Adressen: 6to4 (2002::/16) und NAT64 (64:ff9b::/96) werden nach
+    // ihrer IPv4-Einordnung beurteilt.
+    if s[0] == 0x2002 {
+        return classify_v4(v4_of(s[1], s[2]));
+    }
+    if s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0 {
+        return classify_v4(v4_of(s[6], s[7]));
+    }
+    // Nur 2000::/3 ist globaler Unicast; alles uebrige gilt nicht als oeffentlich.
+    let private = a.is_unspecified()                               // ::
+        || (s[0] & 0xfe00) == 0xfc00                               // fc00::/7 (ULA)
+        || (s[0] & 0xffc0) == 0xfec0                               // fec0::/10 (Site-Local, veraltet)
+        || a.is_multicast()                                        // ff00::/8
+        || (s[0] == 0x0100 && s[1] == 0 && s[2] == 0 && s[3] == 0) // 100::/64 (Discard)
+        || (s[0] == 0x2001 && s[1] == 0x0db8)                      // 2001:db8::/32 (Dokumentation)
+        || (s[0] == 0x2001 && s[1] == 0)                           // 2001::/32 (Teredo)
+        || (s[0] == 0x2001 && s[1] == 0x0002 && s[2] == 0)         // 2001:2::/48 (Benchmarking)
+        || (s[0] == 0x2001 && (s[1] & 0xfff0) == 0x0010)           // 2001:10::/28 (ORCHID)
+        || (s[0] == 0x2001 && (s[1] & 0xfff0) == 0x0020); // 2001:20::/28 (ORCHIDv2)
+    if private || (s[0] & 0xe000) != 0x2000 {
+        Class::Private
+    } else {
+        Class::Public
+    }
+}
+
+fn v4_of(hi: u16, lo: u16) -> Ipv4Addr {
+    let [a, b] = hi.to_be_bytes();
+    let [c, d] = lo.to_be_bytes();
+    Ipv4Addr::new(a, b, c, d)
+}
+
+/// Ob eine Verbindung zu einer Adresse erlaubt ist. Loopback nur mit dem Test-Opt-out,
+/// Link-Local nie, private Adressen nur fuer den Issuer-Host (`issuer_host`), oeffentliche immer.
+fn target_allowed(ip: IpAddr, issuer_host: bool, allow_loopback_for_tests: bool) -> bool {
+    match classify(ip) {
+        Class::Public => true,
+        Class::Private => issuer_host,
+        Class::Loopback => allow_loopback_for_tests,
+        Class::LinkLocal => false,
+    }
+}
+
+/// Ein Host der Anbieter-Verbindung: Name oder IP-Literal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum HostKey {
+    Name(String),
+    Ip(IpAddr),
+}
+
+impl HostKey {
+    /// Schluessel eines Hosts, mit oder ohne Klammern eines IPv6-Literals. Namen sind
+    /// kleingeschrieben und ohne abschliessenden Punkt.
+    fn of(host: &str) -> Self {
+        let bare = host.trim_start_matches('[').trim_end_matches(']');
+        match bare.parse::<IpAddr>() {
+            Ok(ip) => Self::Ip(canonical_ip(ip)),
+            Err(_) => Self::Name(bare.trim_end_matches('.').to_ascii_lowercase()),
+        }
+    }
+}
+
+/// Richtlinie eines Anbieters. Private Ziele sind nur fuer dessen Issuer-Host erlaubt.
+#[derive(Debug)]
+struct HostPolicy {
+    provider: String,
+    issuer_host: Option<HostKey>,
+    /// Nur Tests (Hook `new_with_oidc_roots`): Loopback erlaubt. Kein Konfigurationsfeld.
+    allow_loopback_for_tests: bool,
+}
+
+impl HostPolicy {
+    fn new(provider: &str, issuer_url: &str, allow_loopback_for_tests: bool) -> Self {
+        Self {
+            provider: provider.to_owned(),
+            issuer_host: reqwest::Url::parse(issuer_url)
+                .ok()
+                .and_then(|u| u.host_str().map(HostKey::of)),
+            allow_loopback_for_tests,
+        }
+    }
+
+    /// Ob eine Verbindung zum Host `host` mit der Adresse `ip` erlaubt ist.
+    fn allows(&self, host: &HostKey, ip: IpAddr) -> bool {
+        let issuer = self.issuer_host.as_ref() == Some(host);
+        target_allowed(canonical_ip(ip), issuer, self.allow_loopback_for_tests)
+    }
+}
+
+type DynError = Box<dyn std::error::Error + Send + Sync>;
+
+/// Loest den Namen einer Anbieter-Verbindung auf und behaelt nur erlaubte Adressen. Geprueft
+/// werden die Adressen, mit denen die Verbindung tatsaechlich aufgebaut wird; so greift das
+/// auch bei DNS-Rebinding (jede Namensaufloesung der Verbindung laeuft hier durch).
+async fn resolve_allowed(
+    policy: Arc<HostPolicy>,
+    name: String,
+) -> Result<reqwest::dns::Addrs, DynError> {
+    let host = HostKey::of(&name);
+    let mut refused = 0usize;
+    let allowed: Vec<SocketAddr> = tokio::net::lookup_host((name.as_str(), 0))
+        .await?
+        .filter(|a| {
+            let ok = policy.allows(&host, a.ip());
+            refused += usize::from(!ok);
+            ok
+        })
+        .collect();
+    if refused > 0 {
+        tracing::warn!(provider = %policy.provider, refused, "oidc: forbidden address refused");
+    }
+    if allowed.is_empty() {
+        return Err("the provider name resolves to no allowed address".into());
+    }
+    Ok(Box::new(allowed.into_iter()))
+}
+
+/// Resolver des Anbieter-Clients (siehe [`resolve_allowed`]).
+struct PolicyResolver {
+    policy: Arc<HostPolicy>,
+}
+
+impl reqwest::dns::Resolve for PolicyResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(resolve_allowed(
+            self.policy.clone(),
+            name.as_str().to_owned(),
+        ))
+    }
 }
 
 /// Fehler einer Anbieter-Anfrage. Er enthaelt bewusst weder Adresse noch Antwortinhalt.
@@ -247,17 +461,35 @@ enum ProviderHttpError {
     Request,
     #[error("the provider response is too large")]
     TooLarge,
+    #[error("the provider address is not allowed")]
+    Refused,
+}
+
+/// Ein IP-Literal im Ziel umgeht den Resolver, daher wird es vor dem Senden geprueft.
+fn check_literal(policy: &HostPolicy, url: &reqwest::Url) -> Result<(), ProviderHttpError> {
+    let host = HostKey::of(url.host_str().unwrap_or_default());
+    if let HostKey::Ip(ip) = &host {
+        if !policy.allows(&host, *ip) {
+            tracing::warn!(provider = %policy.provider, "oidc: forbidden address refused");
+            return Err(ProviderHttpError::Refused);
+        }
+    }
+    Ok(())
 }
 
 /// Fuehrt eine Anfrage ueber den gehaerteten Client aus (https, keine Weiterleitungen,
-/// Zeitlimits) und liest die Antwort hoechstens bis [`MAX_PROVIDER_RESPONSE_BYTES`].
+/// Zeitlimits, geprueftes Ziel) und liest die Antwort hoechstens bis [`MAX_PROVIDER_RESPONSE_BYTES`].
 async fn send_capped(
     client: reqwest::Client,
+    policy: Arc<HostPolicy>,
     request: HttpRequest,
 ) -> Result<HttpResponse, ProviderHttpError> {
     let (parts, body) = request.into_parts();
+    let url =
+        reqwest::Url::parse(&parts.uri.to_string()).map_err(|_| ProviderHttpError::Request)?;
+    check_literal(&policy, &url)?;
     let mut response = client
-        .request(parts.method, parts.uri.to_string())
+        .request(parts.method, url)
         .headers(parts.headers)
         .body(body)
         .send()
@@ -295,6 +527,7 @@ impl OidcRuntime {
         cfg: &[OidcProviderConfig],
         public_url: &str,
         extra_roots: &[CertificateDer<'static>],
+        allow_loopback_for_tests: bool,
     ) -> Result<Self, MasterError> {
         let mut providers = Vec::with_capacity(cfg.len());
         for p in cfg {
@@ -306,19 +539,42 @@ impl OidcRuntime {
                     path.display()
                 ))
             })?;
+            let policy = Arc::new(HostPolicy::new(
+                &p.name,
+                &p.issuer_url,
+                allow_loopback_for_tests,
+            ));
+            if let Some(HostKey::Ip(ip)) = &policy.issuer_host {
+                if !target_allowed(*ip, true, allow_loopback_for_tests) {
+                    tracing::warn!(
+                        provider = %p.name,
+                        "oidc: the issuer address is forbidden; discovery will fail"
+                    );
+                }
+            }
+            // Die Konfiguration ist geprueft; eine nicht normalisierbare Domain fiele weg
+            // (Ablehnung statt Erlaubnis).
             providers.push(Provider {
                 name: p.name.clone(),
                 issuer: p.issuer_url.clone(),
                 client_id: p.client_id.clone(),
                 secret,
                 scopes: p.scopes.clone(),
+                allow_all_domains: p.allowed_email_domains.iter().any(|d| d == "*"),
+                allowed_domains: p
+                    .allowed_email_domains
+                    .iter()
+                    .filter_map(|d| normalize_email_domain(d))
+                    .collect(),
+                trust_unverified_email: p.trust_unverified_email,
                 redirect_uri: format!("{public_url}/oidc/{}/callback", p.name),
+                http: http_client(extra_roots, policy.clone())?,
+                policy,
                 known: Mutex::new(Known::default()),
             });
         }
         Ok(Self {
             providers,
-            http: http_client(extra_roots)?,
             pending: Mutex::new(HashMap::new()),
             busy: AtomicBool::new(false),
         })
@@ -362,7 +618,8 @@ impl OidcRuntime {
                     continue;
                 }
             };
-            let http = |req: HttpRequest| send_capped(self.http.clone(), req);
+            let (client, policy) = (p.http.clone(), p.policy.clone());
+            let http = |req: HttpRequest| send_capped(client.clone(), policy.clone(), req);
             let result = CoreProviderMetadata::discover_async(issuer, &http).await;
             let mut k = lock(&p.known);
             k.attempted_at = Some(now);
@@ -537,7 +794,7 @@ impl PortalState {
         };
 
         let client = client_of!(p, meta);
-        let http = |req: HttpRequest| send_capped(oidc.http.clone(), req);
+        let http = |req: HttpRequest| send_capped(p.http.clone(), p.policy.clone(), req);
         let token = match client
             .exchange_code(AuthorizationCode::new(code.to_owned()))
             .map_err(|_| OidcError::Internal)?
@@ -562,9 +819,15 @@ impl PortalState {
         let Some(email) = claims.email() else {
             return Err(self.failed(name, "email_missing", None).await);
         };
-        if claims.email_verified() != Some(true) {
+        // Ohne `email_verified = true` nur, wenn der Anbieter per Konfiguration vertraut; die
+        // Domain-Liste (unten) gilt in jedem Fall.
+        let email_trust = if claims.email_verified() == Some(true) {
+            None
+        } else if p.trust_unverified_email {
+            Some("provider_policy")
+        } else {
             return Err(self.failed(name, "email_unverified", None).await);
-        }
+        };
         let keys = self.master.access_keys().await?;
         let issuer = claims.issuer().as_str();
         let subject = claims.subject().as_str();
@@ -573,6 +836,9 @@ impl PortalState {
             return Err(self.failed(name, "email_invalid", None).await);
         };
         let identity_ref = Some(hex(&keys.identity.hash(&parsed.canonical)[..8]));
+        if !p.allows_domain(&parsed.domain, &parsed.canonical_domain) {
+            return Err(self.failed(name, "domain_not_allowed", identity_ref).await);
+        }
         if self.disposable.contains(&parsed.domain)
             || self.disposable.contains(&parsed.canonical_domain)
         {
@@ -593,6 +859,7 @@ impl PortalState {
             oidc: Some(oidc_hash),
             method: "oidc",
             provider: Some(name),
+            email_trust,
         };
         match self.log_in(&id, Some(client_ip)).await {
             Ok(Some(login)) => Ok(login),
@@ -674,7 +941,6 @@ mod tests {
     fn the_state_store_is_capped_and_single_use() {
         let oidc = OidcRuntime {
             providers: Vec::new(),
-            http: http_client(&[]).unwrap(),
             pending: Mutex::new(HashMap::new()),
             busy: AtomicBool::new(false),
         };
@@ -716,7 +982,6 @@ mod tests {
     fn one_ip_holds_at_most_max_open_attempts() {
         let oidc = OidcRuntime {
             providers: Vec::new(),
-            http: http_client(&[]).unwrap(),
             pending: Mutex::new(HashMap::new()),
             busy: AtomicBool::new(false),
         };
@@ -749,5 +1014,101 @@ mod tests {
         // Ein verbrauchter Versuch zaehlt nicht mehr: die erste IP darf wieder starten.
         assert!(oidc.take(&key(0), 1).is_some());
         assert!(oidc.insert(key(102), mk(a), 1).is_ok());
+    }
+
+    fn ip(s: &str) -> IpAddr {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn loopback_is_forbidden_unless_the_test_opt_out_is_set() {
+        for s in ["127.0.0.1", "127.8.9.10", "::1", "::ffff:127.0.0.1"] {
+            assert_eq!(classify(ip(s)), Class::Loopback, "{s}");
+            assert!(!target_allowed(ip(s), true, false), "{s} without opt-out");
+            assert!(!target_allowed(ip(s), false, false), "{s} without opt-out");
+            assert!(
+                target_allowed(ip(s), false, true),
+                "{s} with the test opt-out"
+            );
+        }
+    }
+
+    #[test]
+    fn link_local_is_always_forbidden_even_with_the_test_opt_out() {
+        for s in [
+            "169.254.169.254",
+            "169.254.0.1",
+            "fe80::1",
+            "febf::1",
+            "::ffff:169.254.1.1",
+        ] {
+            assert_eq!(classify(ip(s)), Class::LinkLocal, "{s}");
+            assert!(!target_allowed(ip(s), true, false), "{s}");
+            assert!(
+                !target_allowed(ip(s), true, true),
+                "{s} with the test opt-out"
+            );
+        }
+    }
+
+    #[test]
+    fn rfc1918_is_private() {
+        for s in ["10.0.0.1", "172.16.5.5", "172.31.255.255", "192.168.1.1"] {
+            assert_eq!(classify(ip(s)), Class::Private, "{s}");
+        }
+    }
+
+    #[test]
+    fn cgnat_is_private() {
+        for s in ["100.64.0.1", "100.127.255.254"] {
+            assert_eq!(classify(ip(s)), Class::Private, "{s}");
+        }
+        assert_eq!(classify(ip("100.128.0.1")), Class::Public);
+    }
+
+    #[test]
+    fn ula_is_private() {
+        for s in ["fc00::1", "fd12:3456::1"] {
+            assert_eq!(classify(ip(s)), Class::Private, "{s}");
+        }
+    }
+
+    #[test]
+    fn ipv4_mapped_ipv6_is_judged_as_ipv4() {
+        assert_eq!(classify(ip("::ffff:10.0.0.1")), Class::Private);
+        assert_eq!(classify(ip("::ffff:127.0.0.1")), Class::Loopback);
+        assert_eq!(classify(ip("::ffff:8.8.8.8")), Class::Public);
+        assert!(!target_allowed(ip("::ffff:10.0.0.1"), false, true));
+    }
+
+    #[test]
+    fn public_addresses_are_allowed() {
+        for s in ["8.8.8.8", "93.184.216.34", "2606:4700:4700::1111"] {
+            assert_eq!(classify(ip(s)), Class::Public, "{s}");
+            assert!(target_allowed(ip(s), false, false), "{s}");
+        }
+    }
+
+    #[test]
+    fn private_addresses_are_allowed_only_for_the_issuer_host() {
+        let policy = HostPolicy::new("idp", "https://idp.internal:8443/realms/x", false);
+        let host = |h: &str| HostKey::of(h);
+        assert!(
+            policy.allows(&host("idp.internal"), ip("10.0.0.5")),
+            "issuer host"
+        );
+        assert!(
+            policy.allows(&host("IDP.internal."), ip("10.0.0.5")),
+            "normalized name"
+        );
+        assert!(
+            !policy.allows(&host("other.internal"), ip("10.0.0.5")),
+            "another host"
+        );
+        assert!(!policy.allows(&host("idp.internal"), ip("169.254.169.254")));
+        assert!(!policy.allows(&host("idp.internal"), ip("127.0.0.1")));
+        let literal = HostPolicy::new("idp", "https://10.0.0.5/", false);
+        assert!(literal.allows(&HostKey::of("10.0.0.5"), ip("10.0.0.5")));
+        assert!(!literal.allows(&HostKey::of("10.0.0.6"), ip("10.0.0.6")));
     }
 }

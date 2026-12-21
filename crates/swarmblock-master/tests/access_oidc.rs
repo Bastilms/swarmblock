@@ -187,7 +187,8 @@ enum Token {
 #[derive(Clone, Debug)]
 struct Who {
     email: String,
-    verified: bool,
+    /// `None`: der Claim `email_verified` fehlt im Token.
+    verified: Option<bool>,
     sub: String,
     token: Token,
 }
@@ -195,9 +196,17 @@ struct Who {
 fn who(email: &str, verified: bool, sub: &str) -> Who {
     Who {
         email: email.into(),
-        verified,
+        verified: Some(verified),
         sub: sub.into(),
         token: Token::Good,
+    }
+}
+
+/// Wie [`who`], aber ohne den Claim `email_verified` im ID-Token.
+fn who_without_email_verified(email: &str, sub: &str) -> Who {
+    Who {
+        verified: None,
+        ..who(email, false, sub)
     }
 }
 
@@ -477,7 +486,7 @@ fn id_token(inner: &IdpInner, who: &Who, nonce: &str) -> String {
     } else {
         nonce.to_owned()
     };
-    let payload = serde_json::json!({
+    let mut payload = serde_json::json!({
         "iss": inner.issuer,
         "sub": who.sub,
         "aud": CLIENT_ID,
@@ -485,8 +494,10 @@ fn id_token(inner: &IdpInner, who: &Who, nonce: &str) -> String {
         "iat": now,
         "nonce": nonce,
         "email": who.email,
-        "email_verified": who.verified,
     });
+    if let Some(verified) = who.verified {
+        payload["email_verified"] = serde_json::json!(verified);
+    }
     let p = URL_SAFE_NO_PAD.encode(payload.to_string());
     match who.token {
         Token::AlgNone => {
@@ -532,6 +543,32 @@ async fn start_portal(
     idp_ca: Vec<u8>,
     tune: impl FnOnce(&mut PortalConfig),
 ) -> Portal {
+    let all: Vec<(&str, String, &[&str])> = providers
+        .iter()
+        .map(|(name, issuer)| (*name, issuer.clone(), &["*"][..]))
+        .collect();
+    start_portal_with_domains(&all, idp_ca, tune).await
+}
+
+/// Wie [`start_portal`], mit je Anbieter erlaubten E-Mail-Domains (`allowed_email_domains`).
+async fn start_portal_with_domains(
+    providers: &[(&str, String, &[&str])],
+    idp_ca: Vec<u8>,
+    tune: impl FnOnce(&mut PortalConfig),
+) -> Portal {
+    let trusting: Vec<(&str, String, &[&str], bool)> = providers
+        .iter()
+        .map(|(name, issuer, domains)| (*name, issuer.clone(), *domains, false))
+        .collect();
+    start_portal_with_trust(&trusting, idp_ca, tune).await
+}
+
+/// Wie [`start_portal_with_domains`], zusätzlich mit `trust_unverified_email` je Anbieter.
+async fn start_portal_with_trust(
+    providers: &[(&str, String, &[&str], bool)],
+    idp_ca: Vec<u8>,
+    tune: impl FnOnce(&mut PortalConfig),
+) -> Portal {
     init_logs();
     let tmp = TempDir::new();
     let dir = tmp.0.clone();
@@ -557,7 +594,7 @@ async fn start_portal(
     );
     let oidc: Vec<OidcProviderConfig> = providers
         .iter()
-        .map(|(name, issuer)| {
+        .map(|(name, issuer, domains, trust)| {
             let secret = dir.join(format!("secret-{name}"));
             write_secret(&secret, CLIENT_SECRET);
             OidcProviderConfig {
@@ -566,6 +603,8 @@ async fn start_portal(
                 client_id: CLIENT_ID.into(),
                 client_secret_file: secret,
                 scopes: vec!["openid".into(), "email".into()],
+                allowed_email_domains: domains.iter().map(|d| (*d).to_owned()).collect(),
+                trust_unverified_email: *trust,
             }
         })
         .collect();
@@ -1198,6 +1237,8 @@ async fn config_validation_rejects_http_issuers_and_duplicate_names() {
         client_id: CLIENT_ID.into(),
         client_secret_file: tmp.0.join("secret"),
         scopes: vec!["openid".into(), "email".into()],
+        allowed_email_domains: vec!["*".into()],
+        trust_unverified_email: false,
     };
 
     let mut ok = base();
@@ -1559,4 +1600,310 @@ async fn new_oidc_accounts_from_one_ip_are_limited_but_logins_of_known_accounts_
     assert_eq!(login.status, StatusCode::SEE_OTHER, "{}", login.body);
     assert!(login.session_cookie().is_some());
     assert_eq!(accounts(&p).await.len(), 2);
+}
+
+#[tokio::test]
+async fn a_domain_outside_the_provider_allowlist_is_rejected_and_creates_nothing() {
+    let idp = Idp::start().await;
+    let p = start_portal_with_domains(
+        &[(PROVIDER, idp.issuer.clone(), &["example.com"])],
+        idp.ca.clone(),
+        |_| {},
+    )
+    .await;
+    idp.set(who("user@other.org", true, "sub-other"));
+    let r = oidc_login(&p, &idp, PROVIDER).await;
+    assert_failed(&r);
+    assert!(accounts(&p).await.is_empty());
+    assert_eq!(audit_rejections(&p, "domain_not_allowed").await, 1);
+    assert!(
+        !audit_text(&p).await.contains("user@other.org"),
+        "no address in the audit"
+    );
+}
+
+#[tokio::test]
+async fn a_domain_on_the_provider_allowlist_is_accepted() {
+    let idp = Idp::start().await;
+    let p = start_portal_with_domains(
+        &[(PROVIDER, idp.issuer.clone(), &["example.com"])],
+        idp.ca.clone(),
+        |_| {},
+    )
+    .await;
+    idp.set(who("user@example.com", true, "sub-user"));
+    let r = oidc_login(&p, &idp, PROVIDER).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    assert_eq!(accounts(&p).await.len(), 1);
+    assert_eq!(audit_rejections(&p, "domain_not_allowed").await, 0);
+}
+
+async fn wait_for_mails(p: &Portal, n: usize) {
+    for _ in 0..500 {
+        if p.mailer.sent().len() >= n {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("expected {n} mails, got {}", p.mailer.sent().len());
+}
+
+#[tokio::test]
+async fn binding_a_subject_to_an_existing_account_sends_one_notice_and_later_logins_none() {
+    let idp = Idp::start().await;
+    let p = start_portal(&[(PROVIDER, idp.issuer.clone())], idp.ca.clone(), |_| {}).await;
+
+    // Registrierung per Anmelde-Link: die erste Mail ist der Link selbst.
+    let sent = post_form(&p, "/login", &[("email", "ana@example.com")]).await;
+    assert_eq!(sent.status, StatusCode::OK);
+    let mail = wait_for_mail(&p).await;
+    let at = mail.body.find("/confirm?t=").unwrap() + "/confirm?t=".len();
+    let token: String = mail.body[at..]
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    let confirmed = post_form(&p, "/confirm", &[("t", token.as_str())]).await;
+    assert_eq!(confirmed.status, StatusCode::SEE_OTHER);
+    wait_for_mails(&p, 1).await;
+    assert_eq!(p.mailer.sent().len(), 1);
+
+    // Erste OIDC-Anmeldung: bindet das Subject und schickt genau einen Hinweis.
+    let first = oidc_login(&p, &idp, PROVIDER).await;
+    assert_eq!(first.status, StatusCode::SEE_OTHER);
+    wait_for_mails(&p, 2).await;
+    let mails = p.mailer.sent();
+    assert_eq!(mails.len(), 2, "exactly one binding notice");
+    let notice = &mails[1];
+    assert_eq!(notice.to, "ana@example.com");
+    assert!(notice.body.contains(&format!("\"{PROVIDER}\"")));
+    assert!(!notice.body.contains("sub-ana"), "no subject in the mail");
+    assert!(!notice.body.contains("/confirm?t="), "no token in the mail");
+
+    // Zweite Anmeldung (schon gebunden): keine weitere Mail.
+    let second = oidc_login(&p, &idp, PROVIDER).await;
+    assert_eq!(second.status, StatusCode::SEE_OTHER);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(p.mailer.sent().len(), 2, "a bound subject sends no mail");
+}
+
+// ------------------------------------------ Ziele des Anbieters (SSRF-Schutz)
+
+/// Anbieter mit frei waehlbaren `jwks_uri` und `token_endpoint` (Funktion des Ausstellers).
+/// Liefert Discovery und eine leere JWKS; die Zieladressen selbst beantwortet er nie.
+/// Liefert Port und Vertrauensanker (DER) fuer das Portal.
+async fn provider_with_endpoints(endpoints: fn(&str) -> (String, String)) -> (u16, Vec<u8>) {
+    let ca = CertificateAuthority::generate("oidc-targets-ca").unwrap();
+    let (cert, key) = ca
+        .issue_server_cert(
+            &Identity::Master {
+                master_id: "oidc-targets".into(),
+            },
+            &["localhost".into()],
+            &[],
+            Duration::from_secs(86_400),
+        )
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = ServerConfig::builder_with_provider(Arc::new(default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![CertificateDer::from(cert)],
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.to_vec())),
+        )
+        .unwrap();
+    let acceptor = TlsAcceptor::from(Arc::new(server));
+    let issuer = format!("https://localhost:{port}");
+    let (jwks_uri, token_endpoint) = endpoints(&issuer);
+    let discovery = serde_json::json!({
+        "issuer": issuer,
+        "authorization_endpoint": format!("{issuer}/authorize"),
+        "token_endpoint": token_endpoint,
+        "jwks_uri": jwks_uri,
+        "response_types_supported": ["code"],
+        "subject_types_supported": ["public"],
+        "id_token_signing_alg_values_supported": ["ES256"],
+    });
+    let jwks = serde_json::json!({ "keys": [] });
+    tokio::spawn(async move {
+        loop {
+            let Ok((tcp, _)) = listener.accept().await else {
+                return;
+            };
+            let (acc, discovery, jwks) = (acceptor.clone(), discovery.clone(), jwks.clone());
+            tokio::spawn(async move {
+                let Ok(mut tls) = acc.accept(tcp).await else {
+                    return;
+                };
+                if let Some((method, target, _headers, _body)) = read_request(&mut tls).await {
+                    let path = Url::parse(&format!("https://localhost{target}"))
+                        .unwrap()
+                        .path()
+                        .to_owned();
+                    let out = match (method.as_str(), path.as_str()) {
+                        ("GET", "/.well-known/openid-configuration") => {
+                            json_response("200 OK", &discovery)
+                        }
+                        ("GET", "/jwks") => json_response("200 OK", &jwks),
+                        _ => respond("404 Not Found", &[], ""),
+                    };
+                    let _ = tls.write_all(&out).await;
+                }
+                let _ = tls.shutdown().await;
+            });
+        }
+    });
+    (port, ca.cert_der().to_vec())
+}
+
+/// Wartet (begrenzt), bis ein Teiltext in den Logs steht.
+async fn wait_for_log(text: &str) -> bool {
+    for _ in 0..100 {
+        if logs().contains(text) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    false
+}
+
+#[tokio::test]
+async fn a_jwks_uri_on_link_local_metadata_is_refused_and_discovery_fails() {
+    let (port, ca) = provider_with_endpoints(|issuer: &str| {
+        (
+            "https://169.254.169.254/latest/meta-data/".to_owned(),
+            format!("{issuer}/token"),
+        )
+    })
+    .await;
+    let p = start_portal(
+        &[(PROVIDER, format!("https://localhost:{port}"))],
+        ca,
+        |_| {},
+    )
+    .await;
+    assert!(
+        wait_for_log("forbidden address").await,
+        "the JWKS fetch to the metadata address is refused"
+    );
+    let start = get(
+        &portal_client(&p),
+        &format!("{}/oidc/{PROVIDER}/start", p.url),
+        None,
+    )
+    .await;
+    assert_eq!(
+        start.status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "discovery failed, so the provider stays unavailable"
+    );
+    assert!(start.session_cookie().is_none());
+    assert!(
+        !logs().contains("169.254.169.254"),
+        "the refused address is not logged"
+    );
+}
+
+#[tokio::test]
+async fn a_token_endpoint_on_link_local_metadata_is_never_contacted() {
+    let (port, ca) = provider_with_endpoints(|issuer: &str| {
+        (
+            format!("{issuer}/jwks"),
+            "https://169.254.169.254/latest/api/token".to_owned(),
+        )
+    })
+    .await;
+    let p = start_portal(
+        &[(PROVIDER, format!("https://localhost:{port}"))],
+        ca,
+        |_| {},
+    )
+    .await;
+    let client = portal_client(&p);
+    // Die Discovery gelingt (JWKS erreichbar), also startet der Login.
+    let start = get(&client, &format!("{}/oidc/{PROVIDER}/start", p.url), None).await;
+    assert_eq!(start.status, StatusCode::SEE_OTHER, "start redirects");
+    let binding = start
+        .cookie_value(OIDC_COOKIE)
+        .expect("the start sets the pre-session cookie");
+    let state = Url::parse(&start.location())
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "state")
+        .map(|(_, v)| v.into_owned())
+        .expect("the authorization URL carries a state");
+    let callback = format!(
+        "{}/oidc/{PROVIDER}/callback?code=test-code&state={state}",
+        p.url
+    );
+    let r = get(
+        &client,
+        &callback,
+        Some(&format!("{OIDC_COOKIE}={binding}")),
+    )
+    .await;
+    assert_failed(&r);
+    assert!(accounts(&p).await.is_empty(), "no account is created");
+    assert_eq!(
+        audit_rejections(&p, "token_exchange").await,
+        1,
+        "the token request failed at the address check"
+    );
+    assert!(
+        logs().contains("forbidden address"),
+        "the refusal is logged with the provider name"
+    );
+    assert!(
+        !logs().contains("169.254.169.254"),
+        "the refused address is not logged"
+    );
+}
+
+#[tokio::test]
+async fn a_missing_email_verified_claim_is_rejected_by_default() {
+    let idp = Idp::start().await;
+    let p = start_portal(&[(PROVIDER, idp.issuer.clone())], idp.ca.clone(), |_| {}).await;
+    idp.set(who_without_email_verified("ana@example.com", "sub-ana"));
+    let r = oidc_login(&p, &idp, PROVIDER).await;
+    assert_failed(&r);
+    assert!(accounts(&p).await.is_empty());
+    assert_eq!(audit_rejections(&p, "email_unverified").await, 1);
+}
+
+#[tokio::test]
+async fn a_trusted_provider_accepts_a_missing_email_verified_claim_on_its_domains() {
+    let idp = Idp::start().await;
+    let p = start_portal_with_trust(
+        &[(PROVIDER, idp.issuer.clone(), &["example.com"], true)],
+        idp.ca.clone(),
+        |_| {},
+    )
+    .await;
+    idp.set(who_without_email_verified("user@example.com", "sub-user"));
+    let r = oidc_login(&p, &idp, PROVIDER).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    assert_eq!(accounts(&p).await.len(), 1);
+    assert_eq!(audit_rejections(&p, "email_unverified").await, 0);
+    assert!(
+        audit_text(&p).await.contains("provider_policy"),
+        "the login audit names the provider trust policy"
+    );
+}
+
+#[tokio::test]
+async fn a_trusted_provider_still_rejects_domains_outside_its_list() {
+    let idp = Idp::start().await;
+    let p = start_portal_with_trust(
+        &[(PROVIDER, idp.issuer.clone(), &["example.com"], true)],
+        idp.ca.clone(),
+        |_| {},
+    )
+    .await;
+    idp.set(who_without_email_verified("user@other.org", "sub-other"));
+    let r = oidc_login(&p, &idp, PROVIDER).await;
+    assert_failed(&r);
+    assert!(accounts(&p).await.is_empty());
+    assert_eq!(audit_rejections(&p, "domain_not_allowed").await, 1);
 }

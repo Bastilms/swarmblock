@@ -870,6 +870,8 @@ beim E-Mail-Link.
 unterstützt:** GitHub bietet für Benutzeranmeldungen kein OIDC, nur OAuth2, und liefert eine
 verifizierte E-Mail-Adresse nur über einen zusätzlichen API-Aufruf.
 
+**Netzwerkziele:** Der Master verbindet sich zu Anbietern nur mit öffentlichen Adressen. Ein Anbieter im internen Netz funktioniert, wenn alle seine Endpunkte (Discovery, JWKS, Token) auf demselben Host wie `issuer_url` liegen. Loopback- und Link-Local-Adressen (etwa 127.0.0.1 oder 169.254.169.254) sind immer gesperrt.
+
 ### 11a.1 Konfiguration
 
 ```toml
@@ -884,16 +886,30 @@ issuer_url = "https://accounts.google.com"   # nur https
 client_id = "1234-abc.apps.googleusercontent.com"
 client_secret_file = "/etc/swarmblock/oidc-google-secret"
 scopes = ["openid", "email"]                 # Standard; "openid" ist Pflicht
+allowed_email_domains = ["gmail.com"]        # Pflicht: erlaubte E-Mail-Domains dieses Anbieters
 
 [[access.portal.oidc]]
 name = "keycloak"
 issuer_url = "https://sso.example.org/realms/main"
 client_id = "swarmblock"
 client_secret_file = "/etc/swarmblock/oidc-keycloak-secret"
+allowed_email_domains = ["example.org"]
 ```
 
 - `name` erscheint als Beschriftung des Anmeldeknopfs und im Pfad
   (`/oidc/<name>/start`). Namen müssen eindeutig sein.
+- `allowed_email_domains` ist **Pflichtfeld** (keine Voreinstellung; fehlt es oder ist die Liste leer,
+  startet der Dienst nicht). Es nennt die E-Mail-Domains, deren Adressen dieser Anbieter ausstellt.
+  Jeder Eintrag ist genau eine Domain, ohne Subdomains: `example.org` erlaubt nicht
+  `mail.example.org`. Die Domains werden wie die Adressen normalisiert (IDNA, Kleinschreibung);
+  doppelte Einträge und ungültige Domains weist die Konfiguration ab. Adressen anderer Domains
+  werden abgelehnt (Audit-Grund `domain_not_allowed`).
+- `allowed_email_domains = ["*"]` erlaubt **alle** Domains. Der Eintrag `"*"` muss dann allein stehen.
+  Verwenden Sie ihn nur bei Anbietern, die Adressen wirklich prüfen, etwa Google für `gmail.com`.
+  Bei einem selbst betriebenen Keycloak oder GitLab mit offener Registrierung, oder bei einer
+  weiterverkauften Domain kann ein Angreifer dort die Adresse `opfer@example.org` anlegen, die der
+  Anbieter als verifiziert meldet. Damit meldet er sich im Konto des Opfers an, oder er bindet sich
+  an die Adresse, bevor das Opfer sich registriert. Setzen Sie die Liste daher für jeden Anbieter einzeln.
 - Das Client-Secret steht **nie** in der Konfiguration, sondern in der Datei `client_secret_file`:
   eine Zeile, reguläre Datei (keine Symlinks, keine Sonderdateien), höchstens 4 KiB. Die Datei muss
   Modus `0600` haben (nur der Eigentümer hat Zugriff); andere Rechte weist der Dienst beim Start ab.
@@ -918,14 +934,36 @@ Client-Secret ist dafür beim Anbieter als „Web-Anwendung“ anzulegen.
 ### 11a.3 Was akzeptiert wird
 
 - **Nur verifizierte E-Mail-Adressen.** Der Anbieter muss `email` und `email_verified = true` im
-  ID-Token liefern. Ohne bestätigte Adresse gibt es keine Anmeldung. Prüfen Sie das für jeden
-  Anbieter vor dem Einrichten: **Microsoft Entra ID liefert den Claim `email_verified` in der Regel
-  nicht.** Dort lehnt das Portal die Anmeldung deshalb ab (Audit-Grund `email_unverified`). Das ist
-  so gewollt; ein Entra-Login funktioniert damit nur, wenn der Anbieter den Claim mitliefert.
+  ID-Token liefern. Ohne bestätigte Adresse gibt es keine Anmeldung (Audit-Grund
+  `email_unverified`). Prüfen Sie das für jeden Anbieter vor dem Einrichten.
+- **Microsoft Entra ID (eigener Firmen-Tenant).** Entra liefert `email_verified` in der Regel nicht.
+  Damit Anmeldungen über Entra funktionieren, setzen Sie für diesen Anbieter
+  `trust_unverified_email = true` und tragen in `allowed_email_domains` nur die eigenen Domains des
+  Tenants ein, etwa `["example.org"]`. Das Portal akzeptiert dann Adressen ohne `email_verified`, aber
+  nur auf diesen Domains; andere Domains werden wie gewohnt abgelehnt (`domain_not_allowed`).
+  ```toml
+  [[access.portal.oidc]]
+  name = "entra"
+  issuer_url = "https://login.microsoftonline.com/<tenant-id>/v2.0"
+  client_id = "<application-id>"
+  client_secret_file = "/etc/swarmblock/oidc-entra-secret"
+  allowed_email_domains = ["example.org"]
+  trust_unverified_email = true
+  ```
+  **Warnung:** Mit diesem Schalter vertrauen Sie dem Anbieter, dass er die Adressen dieser Domains
+  prüft. Ein Konto auf diesen Domains kann dann auch ohne bestätigte Adresse angelegt werden. Setzen
+  Sie den Schalter nur für Tenants ein, die Ihrer Organisation gehören, und nie zusammen mit `"*"`
+  (die Konfiguration weist das ab). Die Anmeldung wird im Audit-Eintrag `access.portal_login` mit
+  `email_trust = "provider_policy"` vermerkt.
 - **Wegwerf-Adressen** (Liste `disposable_domains_file`) werden auch beim OIDC-Login abgelehnt.
 - **Gesperrte Identitäten** werden abgewiesen, egal über welchen Weg: sowohl die E-Mail-Adresse als
   auch das Anbieter-Konto (Aussteller und Subject) können gesperrt sein.
 - **Wartezeit nach Selbstlöschung** gilt auch für OIDC-Anmeldungen.
+- **Erste OIDC-Bindung wird per Mail gemeldet.** Wird ein Anbieter-Konto erstmals an ein bestehendes
+  Konto gebunden (siehe 11a.4), schickt das Portal eine Benachrichtigung an die Kontaktadresse des
+  Kontos. Sie nennt den Anbieter und bittet bei Unbekanntem, den Betreiber zu informieren. Die Mail
+  enthält weder das Subject noch einen Token. Hat das Konto keine Kontaktadresse, unterbleibt sie
+  stillschweigend. Ein Fehler beim Versand bricht den Login nicht ab.
 - **Tokens nur asymmetrisch signiert** (RS256, PS256, ES256, EdDSA u. a.). `alg: none` und HMAC-Tokens
   werden zurückgewiesen.
 
@@ -951,7 +989,7 @@ Ein Konto gehört zu einer E-Mail-Adresse, unabhängig davon, wie man sich anmel
 - `curl`-Test der Discovery: `curl -fsS https://accounts.google.com/.well-known/openid-configuration`.
 - Schlägt der Login fehl, zeigt die Seite bewusst nur „fehlgeschlagen“. Den Grund nennt der
   Audit-Eintrag `access.oidc_rejected` (Feld `reason`, z. B. `email_unverified`, `disposable`,
-  `subject_bound_elsewhere`, `state_unknown`, `token_exchange`).
+  `subject_bound_elsewhere`, `domain_not_allowed`, `state_unknown`, `token_exchange`).
 
 ## 12. Troubleshooting
 

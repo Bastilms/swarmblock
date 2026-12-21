@@ -519,11 +519,13 @@ impl PortalState {
         cfg: &PortalConfig,
         mail: MailQueue,
     ) -> Result<Arc<Self>, MasterError> {
-        Self::build(master, cfg, mail, &[])
+        Self::build(master, cfg, mail, &[], false)
     }
 
     /// Wie [`Self::new`], mit zusaetzlichen Vertrauensankern fuer die OIDC-Anbieter. Nur fuer
-    /// Tests (eine Test-CA fuer den Anbieter); im Betrieb gelten die Web-PKI-Wurzeln.
+    /// Tests (eine Test-CA fuer den Anbieter); im Betrieb gelten die Web-PKI-Wurzeln. Dieser
+    /// Hook erlaubt zusaetzlich Loopback-Ziele der Anbieter (Test-Anbieter auf 127.0.0.1);
+    /// Link-Local bleibt immer gesperrt. Die Konfiguration kennt dafuer kein Feld.
     #[doc(hidden)]
     pub fn new_with_oidc_roots(
         master: Arc<MasterState<SqliteStore>>,
@@ -531,7 +533,7 @@ impl PortalState {
         mail: MailQueue,
         oidc_roots: &[rustls::pki_types::CertificateDer<'static>],
     ) -> Result<Arc<Self>, MasterError> {
-        Self::build(master, cfg, mail, oidc_roots)
+        Self::build(master, cfg, mail, oidc_roots, true)
     }
 
     fn build(
@@ -539,6 +541,7 @@ impl PortalState {
         cfg: &PortalConfig,
         mail: MailQueue,
         oidc_roots: &[rustls::pki_types::CertificateDer<'static>],
+        allow_loopback_for_tests: bool,
     ) -> Result<Arc<Self>, MasterError> {
         let disposable = match &cfg.disposable_domains_file {
             Some(path) => DisposableDomains::from_file(path)?,
@@ -558,7 +561,12 @@ impl PortalState {
             sessions,
             links_alarm: AlarmThrottle::new(ALARM_INTERVAL_MS),
             banned_audit: Mutex::new(HashMap::new()),
-            oidc: oidc::OidcRuntime::new(&cfg.oidc, &cfg.public_url, oidc_roots)?,
+            oidc: oidc::OidcRuntime::new(
+                &cfg.oidc,
+                &cfg.public_url,
+                oidc_roots,
+                allow_loopback_for_tests,
+            )?,
             cfg: cfg.clone(),
             master,
         }))

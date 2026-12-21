@@ -291,3 +291,8 @@ enroll_burst = 3
 # client_id = "1234-abc.apps.googleusercontent.com"
 # client_secret_file = "/etc/swarmblock/oidc-google-secret"
 # scopes = ["openid", "email"]          # Standard; "openid" ist Pflicht
+# allowed_email_domains = ["example.com"]  # Pflicht: erlaubte Domains dieses Anbieters (genau, ohne Subdomains).
+#                                    ["*"] (alle Domains) nur fuer Anbieter, die Adressen wirklich pruefen,
+#                                    z. B. Google fuer gmail.com. Sonst kann sich jemand mit einer fremden Adresse anmelden.
+# trust_unverified_email = false       # nur fuer eigene Firmen-Tenants (z. B. Entra ID ohne email_verified):
+#                                    akzeptiert fehlendes/falsches email_verified; nur mit konkreter Domain-Liste, nie mit ["*"].

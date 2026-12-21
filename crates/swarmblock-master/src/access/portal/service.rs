@@ -97,21 +97,6 @@ impl<S: MasterStore> MasterState<S> {
         if !mail {
             return;
         }
-        let Some(queue) = self.access.mail() else {
-            return;
-        };
-        let sealed = match self.store.get_access_contact(account_id).await {
-            Ok(Some(s)) => s,
-            Ok(None) => return,
-            Err(e) => {
-                tracing::warn!(error = %e, "portal: cannot read the contact address");
-                return;
-            }
-        };
-        let Some(to) = self.access_open_contact(account_id, &sealed).await else {
-            tracing::warn!("portal: contact address cannot be decrypted");
-            return;
-        };
         let (subject, what) = match kind {
             "token_issued" => (
                 "Enrollment-Token ausgestellt",
@@ -138,12 +123,46 @@ impl<S: MasterStore> MasterState<S> {
              Diese Nachricht enthält kein Token.\n",
             self.access.cfg.portal.public_url
         );
+        self.mail_contact(account_id, subject, body).await;
+    }
+
+    /// Schickt eine Benachrichtigung an die Kontaktadresse des Kontos, mit Vorrang vor den
+    /// Anmelde-Links. Ohne Kontaktadresse oder ohne Mailqueue geschieht nichts; Fehler werden
+    /// geloggt, nie weitergegeben.
+    async fn mail_contact(&self, account_id: &str, subject: &str, body: String) {
+        let Some(queue) = self.access.mail() else {
+            return;
+        };
+        let sealed = match self.store.get_access_contact(account_id).await {
+            Ok(Some(s)) => s,
+            Ok(None) => return,
+            Err(e) => {
+                tracing::warn!(error = %e, "portal: cannot read the contact address");
+                return;
+            }
+        };
+        let Some(to) = self.access_open_contact(account_id, &sealed).await else {
+            tracing::warn!("portal: contact address cannot be decrypted");
+            return;
+        };
         // Benachrichtigungen haben Vorrang vor Anmelde-Links (siehe `MailQueue`).
         queue.enqueue_priority(Mail {
             to,
             subject: format!("[swarmblock] {subject}"),
             body,
         });
+    }
+
+    /// Erste OIDC-Bindung an ein bestehendes Konto: Hinweis an die Kontaktadresse. Ohne
+    /// Subject, Hash oder Token; beste Bemühung wie bei den übrigen Benachrichtigungen.
+    async fn notify_oidc_bound(&self, account_id: &str, provider: &str) {
+        let body = format!(
+            "Hallo,\n\nIhr Account kann jetzt auch über den OIDC-Anbieter \"{provider}\" angemeldet \
+             werden.\n\nWar das nicht Ihre Absicht, wenden Sie sich an den Betreiber dieses \
+             Access-Masters.\n\nDiese Nachricht enthält kein Token.\n"
+        );
+        self.mail_contact(account_id, "OIDC-Anmeldung eingerichtet", body)
+            .await;
     }
 }
 
@@ -167,6 +186,8 @@ pub(crate) struct LoginIdentity<'a> {
     pub method: &'static str,
     /// Anbieter (nur OIDC).
     pub provider: Option<&'a str>,
+    /// Ohne `email_verified` akzeptierte Adresse: Grund fuer Audit (`provider_policy`).
+    pub email_trust: Option<&'static str>,
 }
 
 /// Ergebnis einer Anfrage nach einem Anmelde-Link.
@@ -398,6 +419,7 @@ impl PortalState {
             oidc: None,
             method: "link",
             provider: None,
+            email_trust: None,
         };
         self.log_in(&id, None).await
     }
@@ -477,6 +499,7 @@ impl PortalState {
                     "suspended": account.status == AccessStatus::Suspended,
                     "method": id.method,
                     "provider": id.provider,
+                    "email_trust": id.email_trust,
                 }),
             )
             .await
@@ -534,7 +557,7 @@ impl PortalState {
                 // gleichzeitiges Entfernen liest seinen Snapshot entweder vor dem Bind (dann
                 // landet das Subject nicht im Ban/Cooldown) oder danach (dann sieht es das
                 // Subject). Deshalb wird der Account erst unter dem Lock neu gelesen.
-                let _status = self.master.access.lock_status().await;
+                let status = self.master.access.lock_status().await;
                 let Some(mut a) = self
                     .master
                     .store
@@ -595,6 +618,10 @@ impl PortalState {
                     )
                     .await
                     .map_err(PortalError::from)?;
+                drop(status);
+                if let Some(provider) = id.provider {
+                    self.master.notify_oidc_bound(&a.account_id, provider).await;
+                }
                 a.oidc_identity_hash = Some(sub);
                 Ok(Some((a, false)))
             }
