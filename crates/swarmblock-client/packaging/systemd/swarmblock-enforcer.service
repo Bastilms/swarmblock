@@ -1,0 +1,64 @@
+[Unit]
+Description=swarmblock enforcer (privileged firewall process)
+After=network-pre.target
+Wants=network-pre.target
+# Der Parser-/Netzwerkprozess verbindet sich mit dem Socket dieses Dienstes.
+Before=swarmblockd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/swarmblock-client enforcer --config /etc/swarmblock/enforcer.toml
+Restart=on-failure
+RestartSec=2s
+
+# Eigener Benutzer; die Gruppe `swarmblock` ist die Gruppe des unprivilegierten
+# Parser-Prozesses (Socket 0660, Verzeichnis 0750, zusätzlich SO_PEERCRED-Prüfung
+# gegen ipc.peer_uid/ipc.peer_gid in der Konfiguration).
+# Alternative: User=root (CapabilityBoundingSet bleibt wirksam).
+User=swarmblock-enforcer
+Group=swarmblock
+AmbientCapabilities=CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+
+# Dateisystem: nur Socket-Verzeichnis ist beschreibbar.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RuntimeDirectory=swarmblock
+RuntimeDirectoryMode=0750
+ReadWritePaths=/run/swarmblock
+# Zustand (zuletzt akzeptierte Listenversion, Rollback-Schutz): /var/lib/swarmblock-enforcer
+StateDirectory=swarmblock-enforcer
+StateDirectoryMode=0700
+ConfigurationDirectory=swarmblock
+UMask=0077
+
+# Netz: nur lokale IPC und netlink (nftables). Kein IP-Netzwerkzugriff.
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+# Backend iptables/ipset statt nftables (backend = "iptables"):
+#   AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+#   CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+#   RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+#   ReadWritePaths=/run/swarmblock /run/xtables.lock
+# Das ufw-Backend (experimentell) benötigt Schreibzugriff auf /etc/ufw und
+# /lib/ufw und wird mit diesem gehärteten Profil nicht unterstützt.
+
+[Install]
+WantedBy=multi-user.target

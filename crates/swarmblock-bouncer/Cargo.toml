@@ -1,0 +1,54 @@
+[package]
+name = "swarmblock-bouncer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "swarmblock_bouncer"
+path = "src/lib.rs"
+
+[[bin]]
+name = "swarmblock-bouncer"
+path = "src/main.rs"
+
+[dependencies]
+swarmblock-core = { path = "../swarmblock-core" }
+swarmblock-proto = { path = "../swarmblock-proto" }
+prost = "0.14"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "sync", "macros", "time", "fs", "io-util", "signal"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.9"
+ipnet = "2.12"
+async-trait = "0.1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "ansi"] }
+clap = { version = "4", features = ["derive"] }
+tonic = { version = "0.14", default-features = false, features = ["transport", "codegen"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
+aws-lc-rs = "1.20"
+blake3 = "1.8"
+base64 = "0.22"
+zeroize = "1.9"
+uuid = { version = "1", default-features = false, features = ["std", "v7"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-manual-roots-no-provider"] }
+webpki-roots = "1"
+axum = { version = "0.8", default-features = false, features = ["http1", "http2", "tokio", "query"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio", "server-auto", "service", "http1", "http2"] }
+governor = "0.10"
+rustix = { version = "1", default-features = false, features = ["std", "fs", "process"] }
+
+[dev-dependencies]
+swarmblock-bouncer-agent = { path = "../swarmblock-bouncer-agent" }
+swarmblock-master = { path = "../swarmblock-master" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+hyper = { version = "1", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+http-body-util = "0.1"
+bytes = "1"
+uuid = { version = "1", default-features = false, features = ["std", "v7"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }

@@ -1,0 +1,125 @@
+syntax = "proto3";
+
+package swarmblock.v1;
+
+import "swarmblock/v1/common.proto";
+import "swarmblock/v1/decision.proto";
+
+// Master <-> Master (TECH_STACK.md 1.3, 5.2, 5.7). Identitaet/Rolle aus der
+// lokalen Peer-Tabelle anhand des gepinnten Zertifikats/Schluessels. Die
+// hybride Kanalbindung laeuft auf Transportebene (siehe ChannelBindingMessage).
+service PeerService {
+  // Bidirektionaler Austausch. Jedes Stream-Element ist ein Signed des
+  // sendenden Masters mit payload = PeerEnvelope. Replay-Schutz (Sequenz und
+  // Gueltigkeitsfenster) und Pruefreihenfolge: TECH_STACK.md 5.2
+  // "Replay-Schutz" und "Pruefreihenfolge".
+  rpc Exchange(stream Signed /*PeerEnvelope*/) returns (stream Signed /*PeerEnvelope*/);
+}
+
+// Payload von Signed bei PeerService.Exchange; vom sendenden Master
+// signiert. `sequence` ist pro Absender monoton steigend; Sequenz und
+// Gueltigkeitsfenster sind von der Signatur abgedeckt.
+message PeerEnvelope {
+  uint64 sequence = 1;
+  int64 valid_from_ms = 2;
+  int64 valid_until_ms = 3;
+  oneof body {
+    Decision decision = 10;
+    AggregateBatch aggregates = 11;
+    // Origin-signierte Ruecknahme einer Decision (Signed mit payload =
+    // DecisionRevocation, Kontext CTX_DECISION_REVOCATION). Weiterleiter reichen
+    // sie unveraendert weiter; nur der Ursprungs-Master darf widerrufen.
+    Signed revocation = 12;
+    // Vom Community-Master signiertes Schluesselverzeichnis (Signed mit payload =
+    // KeyDirectory, Kontext CTX_KEY_DIRECTORY); nur von Peers mit Rolle
+    // upstream_community akzeptiert.
+    Signed key_directory = 13;
+    // Origin-signierter Einspruch eines Sub-Masters gegen eine Community-Decision
+    // (Signed mit payload = Dispute, Kontext CTX_DISPUTE); nur vom direkten
+    // Absender (Origin = Absender) und nur von Peers mit Rolle downstream_submaster
+    // an einen Community-Master akzeptiert (TECH_STACK 5.8).
+    Signed dispute = 14;
+  }
+}
+
+// Gegen-Evidenz ("legitimer Traffic dieser IP") zu einer Community-Decision
+// (TECH_STACK 5.8). Payload eines `Signed` (Origin-Signatur, Kontext CTX_DISPUTE).
+message Dispute {
+  // Betroffenes Ziel (IP oder Praefix); muss im Ziel der Community-Decision liegen.
+  IpPrefix target = 1;
+  // decision_id der Community-Decision (16 Byte), gegen die sich der Einspruch richtet.
+  bytes community_decision_id = 2;
+  // Freitext, hoechstens 256 Zeichen; nur fuer Audit.
+  string reason = 3;
+  // Zeitpunkt der Beobachtung (Unix-ms).
+  int64 observed_at_ms = 4;
+  // Muss mit der aus dem Schluessel aufgeloesten Identitaet uebereinstimmen.
+  string origin_master_id = 5;
+}
+
+// Ruecknahme einer an Peers gesendeten Decision durch den Ursprungs-Master
+// (TECH_STACK 3 "Revocation"). Payload eines `Signed` (Origin-Signatur).
+// Gebunden an decision_id UND version: hebt nur genau diese Decision auf.
+message DecisionRevocation {
+  // decision_id der Ursprungs-Decision (DecisionBody.decision_id, 16 Byte).
+  bytes origin_decision_id = 1;
+  // DecisionBody.version der Ursprungs-Decision (an Peers gesendet: 0).
+  uint64 version = 2;
+  // Muss mit der aus dem Schluessel aufgeloesten Identitaet uebereinstimmen.
+  string origin_master_id = 3;
+  int64 revoked_at_ms = 4;
+  // Freitext, hoechstens 256 Zeichen; nur fuer Audit.
+  string reason = 5;
+}
+
+enum KeyStatus {
+  KEY_STATUS_UNSPECIFIED = 0;
+  KEY_STATUS_ACTIVE = 1;
+  KEY_STATUS_REVOKED = 2;
+  // Abgeloest (Key-Rollover); keine neuen Signaturen mehr gueltig.
+  KEY_STATUS_RETIRED = 3;
+}
+
+message KeyDirectoryEntry {
+  string master_id = 1;
+  string operator_id = 2;
+  // HybridPublicKey::to_bytes.
+  bytes public_key = 3;
+  KeyStatus status = 4;
+  int64 valid_from_ms = 5;
+  int64 valid_until_ms = 6;
+  // Key-IDs frueherer Schluessel desselben Masters (Rollover), je 32 Byte.
+  repeated bytes previous_key_ids = 7;
+}
+
+// Schluesselverzeichnis des Community-Masters (TECH_STACK 2.4, 5.2). Payload
+// eines `Signed` (Kontext CTX_KEY_DIRECTORY); `version` ist monoton steigend.
+message KeyDirectory {
+  string issuer_master_id = 1;
+  uint64 version = 2;
+  int64 issued_at_ms = 3;
+  int64 valid_until_ms = 4;
+  repeated KeyDirectoryEntry entries = 5;
+}
+
+// Aggregierte Signale (Community-Upstream etc.); Body von PeerEnvelope.
+// Platzhalter nach 1.3/5.10 ("IP, Szenario, Zeit, Aggregat-Evidenz").
+message AggregateBatch {
+  // Der Empfaenger bestimmt den Absender aus Zertifikat/Peer-Tabelle; dieses
+  // Feld dient nur der Herkunft weitergeleiteter Aggregate (z. B. von einem
+  // Access-Master) und ist von der Signatur abgedeckt.
+  string origin_master_id = 1;
+  repeated Aggregate aggregates = 2;
+}
+
+message Aggregate {
+  IpPrefix target = 1;
+  string scenario = 2;
+  int64 first_seen_ms = 3;
+  int64 last_seen_ms = 4;
+  // Aggregat-Evidenz, vom Master berechnet.
+  uint32 distinct_clients = 5;
+  uint32 count = 6;
+  // true, wenn das volle Diversitaets-Quorum nicht erfuellt ist (5.3).
+  bool single_source = 7;
+}

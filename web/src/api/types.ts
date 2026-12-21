@@ -1,0 +1,273 @@
+// Typen der Master-Admin-API (/api/v1), abgeleitet aus crates/swarmblock-master/src/api/types.rs.
+
+export interface Health { status: string; master_id: string }
+
+export interface ZoneView {
+  zone_id: string;
+  dry_run: boolean;
+  dry_run_until: number | null;
+  created_at: number;
+  version: number;
+}
+
+export interface ClientView {
+  client_id: string;
+  kind: 'client' | 'bouncer';
+  status: 'pending' | 'active' | 'suspended';
+  trust: number;
+  dry_run: boolean;
+  dry_run_until: number | null;
+  enrolled_at: number;
+  last_seen: number | null;
+  last_addr: string | null;
+}
+
+export interface EnrollmentTokenResponse { token: string; expires_at_ms: number }
+
+export interface DecisionView {
+  decision_id: string;
+  version: number;
+  target: string;
+  action: string;
+  source: string;
+  override_class: string;
+  score: number;
+  confidence: number;
+  scenarios: string[];
+  created_at_ms: number;
+  expires_at_ms: number;
+  strike: number;
+  audit_id: string;
+  origin_master_id: string;
+  enforced: boolean;
+}
+
+export interface DecisionPage { decisions: DecisionView[]; next_after_version: number | null }
+export interface DecisionFilter { action?: string; source?: string; target?: string; enforced?: boolean }
+export interface BlockResponse { decisions: DecisionView[]; cut_out: string[]; audit_id: number }
+export interface AllowResponse { decision: DecisionView; removed_blocks: string[]; audit_id: number }
+export interface AllowlistBody { entries: string[]; reason?: string }
+
+export interface StatsView {
+  zone_id: string;
+  generated_at_ms: number;
+  since_ms: number;
+  clients: { pending: number; active: number; suspended: number };
+  decisions: { total: number; block: number; allow: number; admin_wide: number };
+  top_targets: { target: string; score: number; expires_at_ms: number; scenarios: string[] }[];
+  signals: { client_id: string; scenario: string; count: number }[];
+  signals_total: number;
+}
+
+export interface AuditView {
+  id: number;
+  at: number;
+  actor: string;
+  action: string;
+  target: string | null;
+  details: unknown;
+}
+export interface AuditPage { events: AuditView[]; next_before_id: number | null }
+
+export interface ApiTokenView {
+  token_id: string;
+  name: string;
+  role: 'viewer' | 'operator' | 'admin';
+  scope: string;
+  expires_at: number;
+  created_at: number;
+  last_used_at: number | null;
+  revoked_at: number | null;
+}
+export interface CreateApiToken { name: string; role: string; scope: string; ttl_secs: number }
+export interface CreatedApiToken { token: string; info: ApiTokenView }
+
+export interface PeerView {
+  peer_id: string;
+  endpoint: string;
+  tls_server_name: string;
+  operator_id: string | null;
+  canary: boolean;
+  role: string;
+  trust_level: string;
+  trust_score: number;
+  send_enabled: boolean;
+  receive_mode: string;
+  accept_policy: unknown;
+  forward_policy: unknown;
+  rate_limits: unknown;
+  enabled: boolean;
+  created_at: number;
+  ca_fingerprint: string;
+  key_id: string;
+  cert_fingerprint: string | null;
+  connected: boolean;
+  out_seq: number;
+  in_seq: number;
+  decision_results: Record<string, number>;
+  active_applied: number;
+  active_observed: number;
+  warnings?: string[];
+}
+
+export interface ImportPeerRequest {
+  offer: string;
+  role?: string;
+  trust_level?: string;
+  trust_score?: number;
+  send_enabled?: boolean;
+  receive_mode?: string;
+  operator_id?: string;
+  canary?: boolean;
+  accept_policy?: unknown;
+  forward_policy?: unknown;
+  rate_limits?: unknown;
+  enabled?: boolean;
+}
+
+export interface UpdatePeerRequest {
+  endpoint?: string;
+  tls_server_name?: string;
+  operator_id?: string;
+  canary?: boolean;
+  role?: string;
+  trust_level?: string;
+  trust_score?: number;
+  send_enabled?: boolean;
+  receive_mode?: string;
+  accept_policy?: unknown;
+  forward_policy?: unknown;
+  rate_limits?: unknown;
+}
+
+/** Body von POST /peers/{id}/dispute (Antwort 204). */
+export interface DisputeRequest {
+  target: string;
+  /** decision_id der Community-Decision (32 Hex-Zeichen). */
+  community_decision_id: string;
+  /** hoechstens 256 Zeichen */
+  reason?: string;
+}
+
+export interface CommunityCandidateView { target: string; voters: number; weight: number }
+
+export interface CommunityDisputeView {
+  operator_id: string;
+  peer_id: string;
+  at: number;
+  reason: string;
+  weight: number;
+  penalized: boolean;
+}
+
+export interface CommunityDecisionView {
+  observe_id: string;
+  block_id: string;
+  target: string;
+  state: 'canary' | 'distributed' | 'withdrawn';
+  created_at: number;
+  canary_until: number;
+  promoted_at: number | null;
+  expires_at: number;
+  score: number;
+  confidence: number;
+  scenarios: string[];
+  contributors: string[];
+  disputed_at: number | null;
+  /** Unix-ms; 0 = nicht pausiert */
+  paused_until: number;
+  confirmed_at: number | null;
+  withdrawn_at: number | null;
+  withdrawn_reason: string | null;
+  disputes: CommunityDisputeView[];
+  confirmations: number;
+}
+
+/** Antwort von GET /community. */
+export interface CommunityStatusView {
+  enabled: boolean;
+  candidates: CommunityCandidateView[];
+  decisions: CommunityDecisionView[];
+}
+
+export type ZonePolicy = Record<string, unknown>;
+
+export type Role = 'viewer' | 'operator' | 'admin';
+
+/** Antwort von GET /me (und Login). */
+export interface Me {
+  kind: 'token' | 'session';
+  name: string;
+  role: Role;
+  /** `master` oder `zone:<id>` */
+  scope: string;
+  expires_at: number;
+  idle_timeout_secs: number | null;
+  csrf_token: string | null;
+}
+
+export interface MasterDryRunStatus { enabled: boolean; until_ms: number | null }
+
+export interface AuditFilter { action?: string; actor?: string; zone?: string; since?: number; until?: number }
+
+export interface UserView {
+  name: string;
+  role: Role;
+  scope: string;
+  disabled: boolean;
+  created_at: number;
+  last_login: number | null;
+}
+export interface CreateUser { name: string; password: string; role: string; scope: string }
+export interface CreatedUser { user: UserView; totp_uri: string; totp_secret: string }
+
+/** Account in Listen (GET /access/accounts); die Identitaet ist nur maskiert. */
+export interface AccessAccountView {
+  account_id: string;
+  login_identity: string | null;
+  trust: number;
+  status: 'active' | 'suspended' | 'removed';
+  created_at: number;
+  removed_at: number | null;
+}
+
+export interface AccessKeyView {
+  /** Fingerprint (hex, 64 Zeichen). */
+  key_id: string;
+  registered_at: number;
+  grace_until: number;
+  revoked_at: number | null;
+  connected: boolean;
+}
+
+export interface AccountStats {
+  accepted: number;
+  rejected: Record<string, number>;
+  decisions: number;
+  last_accepted_at: number | null;
+}
+
+/** GET /access/accounts/{id}: Account (flach) mit Schluesseln und Zaehlern. */
+export interface AccessAccountDetailView extends AccessAccountView {
+  keys: AccessKeyView[];
+  open_tokens: number;
+  stats: AccountStats;
+}
+
+export interface CreateAccessAccount { login_identity?: string; approve_banned?: boolean }
+
+/** Antwort von POST /access/accounts/{id}/tokens (Klartext-Token nur hier). */
+export interface AccessTokenResponse { token: string; expires_at: number }
+
+export interface JoinRequest {
+  token: string;
+  send_enabled: boolean;
+  receive_mode: 'apply' | 'observe' | 'none';
+}
+
+export interface JoinResponse {
+  account_id: string;
+  access_master_id: string;
+  community_master_id: string;
+  grace_until_ms: number;
+}

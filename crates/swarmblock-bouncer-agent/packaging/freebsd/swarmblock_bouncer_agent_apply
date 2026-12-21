@@ -1,0 +1,53 @@
+#!/bin/sh
+#
+# PROVIDE: swarmblock_bouncer_agent_apply
+# REQUIRE: NETWORKING pf
+# KEYWORD: shutdown
+#
+# Privilegierter Prozess des swarmblock-Bouncer-Agents (`apply-daemon`): prueft
+# die signierten Listen und gleicht die pf-Tabelle ab. Nimmt nur typisierte
+# Werte ueber den Unix-Socket entgegen (Peer-Pruefung per UID, ipc.peer_uid).
+#
+# In /etc/rc.conf:
+#
+#   swarmblock_bouncer_agent_apply_enable="YES"
+#   swarmblock_bouncer_agent_apply_config="/usr/local/etc/swarmblock/bouncer-agent.toml"  # optional
+#   swarmblock_bouncer_agent_apply_user="_swarmblock_apply"                                # optional, Standard root
+#
+# Rechte: Das Schreiben der pf-Tabelle braucht Zugriff auf /dev/pf. Der
+# Prozess ist klein und nimmt keine Netzwerkverbindungen an; er laeuft
+# trotzdem nicht als root, wenn /dev/pf fuer seine Gruppe freigegeben ist
+# (/etc/devfs.rules):
+#
+#   [swarmblock=10]
+#   add path pf mode 0660 group _swarmblock_apply
+#
+# und in /etc/rc.conf `devfs_system_ruleset="swarmblock"` (Hinweis: /dev/pf
+# erlaubt dem Prozess alle pf-Operationen, nicht nur die eigene Tabelle; die
+# Einschraenkung auf `pfctl -t swarmblock -T ...` leistet ein doas-Wrapper,
+# siehe README). Zustand (apply_state_dir) und Socket-Verzeichnis gehoeren
+# diesem Benutzer; der unprivilegierte Benutzer darf apply_state_dir nicht
+# schreiben.
+
+. /etc/rc.subr
+
+name="swarmblock_bouncer_agent_apply"
+rcvar="swarmblock_bouncer_agent_apply_enable"
+
+load_rc_config "$name"
+
+: "${swarmblock_bouncer_agent_apply_enable:=NO}"
+: "${swarmblock_bouncer_agent_apply_config:=/usr/local/etc/swarmblock/bouncer-agent.toml}"
+: "${swarmblock_bouncer_agent_apply_user:=root}"
+
+pidfile="/var/run/${name}.pid"
+agent="/usr/local/bin/swarmblock-bouncer-agent"
+
+# daemon(8): -P Pidfile des Supervisors, -r bei Absturz neu starten,
+# -S/-T Ausgabe nach syslog, -u Benutzer.
+command="/usr/sbin/daemon"
+command_args="-P ${pidfile} -r -S -T swarmblock-bouncer-agent-apply -u ${swarmblock_bouncer_agent_apply_user} ${agent} apply-daemon --config ${swarmblock_bouncer_agent_apply_config}"
+
+required_files="${swarmblock_bouncer_agent_apply_config}"
+
+run_rc_command "$1"

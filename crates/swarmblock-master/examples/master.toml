@@ -1,0 +1,293 @@
+# Beispielkonfiguration fuer swarmblock-master.
+# Jeder Wert ist per Umgebungsvariable ueberschreibbar: Praefix SWARMBLOCK_,
+# Verschachtelung mit "__" (z. B. SWARMBLOCK_LIMITS__ENROLL_BURST=2).
+
+master_id = "master-1"
+data_dir = "/var/lib/swarmblock"
+
+# Datenpfad (Client/Bouncer, Strict-mTLS) und Enrollment (eigener Listener).
+grpc_listen = "0.0.0.0:7443"
+enroll_listen = "0.0.0.0:7444"
+
+# REST-Admin-API (TLS, API-Token). Nicht-Loopback-Adressen nur, wenn sie in
+# admin_allowed_networks liegen (sonst Startfehler).
+admin_listen = "127.0.0.1:8443"
+# admin_allowed_networks = ["10.0.0.0/24"]
+# Erlaubte Origin-Werte schreibender Anfragen (nur wenn ein Webpanel genutzt wird).
+# admin_allowed_origins = ["https://panel.example.com"]
+
+# Vertrauenswuerdige Reverse-Proxys (CIDR) der Admin-API. Nur wenn der direkte
+# Peer hier steht, wird X-Forwarded-For (von rechts nach links, vertrauenswuerdige
+# Hops uebersprungen) fuer Rate-Limits, Fehl-Auth-Sperre und Audit ausgewertet.
+# Default: leer (Header wird ignoriert, es gilt die TCP-Peer-Adresse).
+# admin_trusted_proxies = ["10.0.0.5/32"]
+# Erlaubte echte Client-IPs (CIDR, nach der Proxy-Auswertung) der Admin-API; alle
+# anderen erhalten 403 vor der Token-Pruefung. Default (leer): Loopback plus
+# admin_allowed_networks. Eine gesetzte Liste ersetzt den Default.
+# admin_allowed_sources = ["127.0.0.0/8", "::1/128", "10.0.0.0/24"]
+
+# Peering (Master <-> Master): eigener Listener (TLS 1.3 nur X25519MLKEM768,
+# Client-Zertifikat Pflicht, nur gepinnte Peers). Ohne peer_listen ist das Peering
+# aus. Weitere Einstellungen in der Tabelle [peer] weiter unten.
+#  * Peers pinnen sich gegenseitig (keine gemeinsame CA): `swarmblock-master peer
+#    export` gibt das Peer-Angebot aus, `swarmblockctl peer add <datei>` importiert es.
+#    Die Fingerprints (CA, Master-Key-ID) beim Export und beim Import out-of-band
+#    (Telefon, Signal, persoenlich) mit dem Betreiber des anderen Masters abgleichen.
+#  * Die Seite mit der lexikografisch kleineren master_id baut die Verbindung auf;
+#    die andere akzeptiert nur (genau ein Stream je Peer-Paar).
+#  * Migration: Das Master-Zertifikat braucht serverAuth + clientAuth. `run` stellt
+#    ein aelteres Zertifikat (nur serverAuth) beim naechsten Start automatisch mit
+#    neuem TLS-Schluessel neu aus (gleiche CA; Audit `master.server_cert_reissued`).
+# peer_listen = "0.0.0.0:7445"
+
+# Metriken (Prometheus, GET /metrics) und Health (GET /healthz, nur "ok") auf eigenem
+# HTTP-Listener. Nicht-Loopback-Adressen nur, wenn sie in admin_allowed_networks liegen
+# UND metrics_token_file gesetzt ist (sonst Startfehler). Die DB-gestuetzten Gauges
+# werden hoechstens alle 15 Sekunden neu berechnet.
+metrics_listen = "127.0.0.1:9464"
+# Optional: Bearer-Token fuer /metrics (Datei mit Rechten 0600, 16 bis 512 sichtbare
+# ASCII-Zeichen). Wenn gesetzt, ist das Token Pflicht; /healthz bleibt ohne Token.
+# metrics_token_file = "/etc/swarmblock/metrics-token"
+
+# Oeffentlich erreichbarer host:port des Enrollment-Listeners (steht im Token).
+enroll_public_endpoint = "master.example.com:7444"
+
+# DNS-Namen und IP-Adressen im Serverzertifikat.
+server_names = ["master.example.com", "192.0.2.10"]
+
+# Gueltigkeit ausgestellter Client-/Bouncer-Zertifikate (s, m, h, d).
+cert_validity_client = "7d"
+handshake_timeout = "10s"
+max_concurrent_handshakes = 256
+
+[keystore]
+# dir = "/var/lib/swarmblock/keys"   # Default: <data_dir>/keys
+# Genau eine Passphrasen-Quelle; ohne Angabe: Umgebungsvariable
+# SWARMBLOCK_KEYSTORE_PASSPHRASE. Mindestlaenge 16 Zeichen.
+# Bevorzugt passphrase_file (z. B. systemd-Credential, ${CREDENTIALS_DIRECTORY}/...):
+# Datei mit Rechten 0600, Eigentuemer root oder der Master-Benutzer, kein Symlink.
+# Die Umgebungsvariable ist in /proc/<pid>/environ lesbar und vererbt sich an
+# Kindprozesse. Das Keystore-Verzeichnis muss root oder dem Master-Benutzer gehoeren
+# und darf nicht group-/world-writable sein.
+# passphrase_file = "/etc/swarmblock/passphrase"
+passphrase_env = "SWARMBLOCK_KEYSTORE_PASSPHRASE"
+
+[limits]
+# Enrollment-Versuche je Quell-IP.
+enroll_per_minute = 6
+enroll_burst = 3
+# Admin-API: fehlgeschlagene Authentifizierungen je Quell-IP (danach 60 s Sperre)
+# und schreibende Aufrufe je Token bzw. Quell-IP.
+# api_auth_fail_per_minute = 10
+# api_auth_fail_burst = 5
+# Login-Sperre je (Benutzername, Quell-IP bzw. IPv6-/64) nutzt dieselben Werte.
+# Zusaetzliche Bremse je Benutzername, nur fuer Quell-Adressen, von denen sich der
+# Benutzer in den letzten 30 Tagen nicht erfolgreich angemeldet hat (Merkliste im Speicher):
+# api_auth_name_fail_per_minute = 3
+# api_auth_name_fail_burst = 30
+# api_write_per_minute = 60
+# api_write_burst = 20
+
+# Client-Dienst, Bewertung, Verteilung und Hintergrundjobs (alle Werte optional;
+# gezeigt sind die Standardwerte). Dauern: s, m, h, d.
+[service]
+# max_push_bytes = 1048576            # Groesse eines Signal-Batches
+# max_signals_per_batch = 500
+# push_per_minute = 60                # PushSignals je Client (Dauerrate)
+# push_burst = 20
+# verify_per_minute = 60              # Pruefkosten-Budget: Signaturpruefungen je Client
+# verify_burst = 20
+# abuse_report_interval = "5m"        # Mindestabstand Trust-Abzug/Audit je Client
+# signal_window = "10m"               # zulaessige Abweichung von observed_at (+/-)
+# max_severity = 10
+# abuse_allowlist_hits = 10           # Allowlist-Treffer je Batch bis Trust-Abzug
+# blocklist_valid_for = "1h"          # valid_until von Snapshots/Deltas/Steuerinfo
+# snapshot_renew_interval = "30m"     # muss kuerzer als blocklist_valid_for sein
+# control_interval = "5m"             # muss kuerzer als blocklist_valid_for sein
+# snapshot_max_entries = 100000       # darueber entfallen niedrigste Scores
+# bus_capacity = 1024
+# manual_max_ttl = "30d"
+# admin_wide_max_ttl = "7d"
+# max_admin_wide_blocks = 20
+# prefix_width_v4 = 24                # nur engere Werte als /24 bzw. /64
+# prefix_width_v6 = 64
+# admin_floor_v4 = 16                 # nur engere Werte als /16 bzw. /32
+# admin_floor_v6 = 32
+# max_block_parts = 64                # Zerlegung manueller Blocks um Allowlists
+# expire_interval = "10s"
+# compact_interval = "5m"
+# prune_interval = "10m"
+# trust_flush_interval = "1m"
+# seen_batch_retention = "1h"         # mindestens 2 x signal_window
+# strike_retention = "30d"            # sollte >= ttl_max der Zonen-Policy sein
+# audit_retention = "90d"
+# max_streams_per_client = 2          # darueber wird der aelteste Stream beendet
+# max_streams_total = 20000           # darueber resource_exhausted
+# subscribe_per_minute = 10           # Subscribe-Rate je Client
+# subscribe_burst = 5
+# heartbeat_per_minute = 12           # Heartbeat-Rate je Client
+# heartbeat_burst = 4
+
+# Konfigurierbare Allowlists (IP oder CIDR); die eingebaute Liste (RFC 1918,
+# Loopback, Link-Local, ULA, Multicast, Dokumentationsnetze, ...) gilt immer.
+# Diese Datei-Eintraege sind Betreiber-Konfiguration (nur /0 wird abgelehnt). Per API
+# (PUT .../allowlist): operator hoechstens /24 bzw. /64; breiter nur admin mit
+# "reason"; harte Untergrenze fuer alle Rollen /16 bzw. /32 (wie admin_floor_*).
+[allowlist]
+# global = ["203.0.113.0/24"]
+# [allowlist.zones]
+# default = ["198.51.100.7"]
+
+# Peering (Master <-> Master). Ohne `peer_listen` ist das Peering aus. Peers werden
+# per Peer-Angebot importiert (`swarmblock-master peer export`, `swarmblockctl peer add`).
+# [peer]
+# public_endpoint = "master.example.com:7445"   # kommt ins Peer-Angebot
+# tls_server_name = "master.example.com"        # Standard: erster Eintrag aus server_names
+# hop_limit = 3                       # mehr Hops in einer Decision: verworfen
+# envelope_validity = "5m"            # Gueltigkeitsfenster ausgehender Huellen
+# clock_skew_tolerance = "1m"         # zulaessiger Vorlauf von valid_from
+# max_message_bytes = 1048576
+# messages_per_minute = 600           # Standard-Rate-Limit je Peer (ueberschreibbar je Peer)
+# message_burst = 100
+# verify_per_minute = 600             # Pruefkosten-Budget (Signaturpruefungen) je Peer
+# verify_burst = 100
+# dial_backoff_min = "1s"             # Wiederverbindung mit Backoff und Jitter
+# dial_backoff_max = "60s"
+# inbox_retention = "7d"              # Aufbewahrung der Eingangsablage peer_inbox
+# audit_throttle = "60s"              # Audit-Drosselung je Peer und Verwerfungsgrund
+# Fremde Decisions (5.7): Quellen-Limits je Peer (je Peer ueberschreibbar ueber
+# rate_limits: max_new_decisions_per_hour, max_covered_addresses).
+# source_max_new_per_hour = 100       # neu uebernommene Decisions je Peer und Stunde
+# source_max_covered = 65536          # abgedeckte Adress-Einheiten (/32 = 1, /24 = 256)
+# Trust-Rueckkopplung: Abzug bei lokal verworfenen/entfernten Peer-Decisions, Zuwachs
+# nur bei lokaler Bestaetigung, begrenzt durch Unter- und Obergrenze.
+# trust_penalty = 0.1
+# trust_gain = 0.02
+# trust_floor = 0.0
+# trust_cap = 0.8
+# forward_interval = "30s"            # Abgleich ausgehender Decisions an Peers
+# decision_retention = "7d"           # Aufbewahrung zurueckgezogener/abgelaufener fremder Decisions
+# trust_penalty_interval = "10m"      # hoechstens ein Trust-Abzug je Peer in diesem Fenster
+#                                     # (eingehende Decisions, die lokal verworfen werden)
+# Eingangsablage und Quorum-Speicher sind je Peer begrenzt:
+# inbox_max_rows_per_peer = 10000     # peer_inbox: Metadaten-Zeilen je Peer, aelteste werden verdraengt
+#                                     # (volle Payload nur fuer uebernommene/beobachtete Decisions)
+# quorum_max_per_sender = 1000        # gesammelte Quorum-Beitraege je Absender und Zone
+# quorum_max_per_voter = 1000         # ... je Stimme (operator_id bzw. Ursprungs-Master)
+#
+# Quorum-Unabhaengigkeit (5.7): Eine Stimme ist der Ursprung (operator_id, sonst
+# Master-ID). Beitraege, die einen Ursprungs- oder Absender-Betreiber (operator_id)
+# bzw. denselben Absender teilen, zaehlen zusammen als EINE Stimme. Peers ohne
+# operator_id zaehlen deshalb je als eigene, unabhaengige Stimme: receive_mode =
+# "apply" ohne operator_id darf nur manuell als vertrauenswuerdig geprueften Peers
+# gegeben werden (die Admin-API warnt und schreibt einen Audit-Hinweis "peer.warning").
+
+# Community-Master (TECH_STACK 2.4, 5.8). `enabled = true` macht diesen Master zum
+# Community-Master: Schluesselverzeichnis der `downstream_submaster`-Peers (mit
+# `operator_id`) plus Unabhaengigkeits-Quorum `k_c`, Canary-Stufe und Disputes.
+# `auto_dispute` gilt auch auf Sub-Mastern.
+# [community]
+# enabled = false
+# directory_validity = "7d"
+# k_c = 3                          # mindestens 3 verschiedene operator_id (>= 2)
+# t_c = 1.0                        # Schwelle fuer die Summe der gewichteten Stimmen
+# window = "1h"                    # Zeitfenster der Kandidatensammlung
+# max_weight_per_vote = 0.6        # Gewichtsdeckel je Stimme (muss < t_c sein)
+# single_source_weight = 0.1       # Hoechstgewicht eines single_source-Beitrags
+# max_candidates = 10000           # Speichergrenze der Kandidatensammlung
+# max_decisions = 10000            # Speichergrenze aktiver Community-Decisions
+# max_ttl = "24h"                  # hoechste TTL einer Community-Decision
+# canary_period = "1h"             # Beobachtungszeit (action = observe), mindestens 10m
+# canary_required = true           # Hochstufung nur nach nachweislicher Zustellung an einen Canary-Peer
+# dispute_pause = "30m"            # Verteilungspause nach einem einzelnen Dispute
+# dispute_pause_max = "24h"        # hoechste Gesamtpause je Decision (ab erstem Dispute)
+# dispute_min_trust = 0.2          # Mindest-Trust eines Disputers
+# k_dispute = 3                    # Dispute-Quorum: verschiedene operator_id (2 <= k_dispute <= k_c)
+# t_dispute = 0.8                  # Summe der gewichteten Disputes/Bestaetigungen (> max_weight_per_vote)
+# max_new_per_hour = 200           # Community-Limits: neue Decisions je Stunde
+# max_new_per_operator_per_hour = 50
+# max_covered_addresses = 20000    # abgedeckte Adress-Einheiten aktiver Decisions
+# withdraw_cooldown = "24h"        # Sperrzeit eines Ziels nach Rueckzug per Dispute-Quorum
+# penalize_contributors_on_withdraw = true
+# dispute_max_per_hour = 10        # Disputes je operator_id und Stunde
+# auto_dispute = true              # Sub-Master: Dispute bei lokalem Allowlist-/Allow-Treffer
+# Community-Allowlist (Schutz vor Abschneiden): nie gesammelt, nie verteilt. Eingebaut sind nur
+# reservierte/private Netze; Suchmaschinen, CDNs, Rootserver, Resolver hier pflegen (Datei wird
+# alle 5 Minuten neu gelesen). Zusaetzlich gilt die API-gepflegte globale Allowlist.
+# allowlist = ["1.1.1.1/32"]
+# allowlist_file = "/etc/swarmblock/community-allowlist.txt"   # siehe examples/community-allowlist.txt
+# ASN-Gewichtung ist noch nicht umgesetzt (keine ASN-Datenbank); `operator_id` ist
+# das einzige Unabhaengigkeitskriterium.
+
+# Access-Master (TECH_STACK 2.12): nimmt kleine Master als Accounts auf (Token + `swarmblockctl
+# community join`). Braucht `peer_listen` und einen Peer der Rolle `upstream_community`.
+# [access]
+# enabled = true
+# data_endpoint = "master.example.com:7443"   # oeffentliches grpc_listen, kommt in die Join-Antwort
+#
+# Oeffentliches Portal (Selbstregistrierung per E-Mail, Self-Service fuer Tokens und Schluessel):
+# eigener HTTPS-Listener, serverseitig gerendertes HTML ohne JavaScript, strikte CSP. TLS 1.3 mit
+# X25519MLKEM768 bevorzugt, klassischer Fallback erlaubt (Browser; die einzige Stelle mit Fallback).
+# Zertifikat der oeffentlichen Web-PKI (z. B. Let's Encrypt) aus Dateien; sie werden bei
+# Aenderung neu geladen. Der Schluessel muss PKCS#8 sein (`BEGIN PRIVATE KEY`) und darf fuer
+# "Andere" nicht lesbar sein. Der Listener ist getrennt von Admin-API und Datenpfad.
+# [access.portal]
+# enabled = true
+# listen = "0.0.0.0:9443"
+# public_url = "https://portal.example.org"       # Basis der Links in den Mails und einziger Origin
+# cert_file = "/etc/swarmblock/portal/fullchain.pem"
+# key_file = "/etc/swarmblock/portal/privkey.pem"
+# trusted_proxies = []                  # Reverse-Proxys (CIDR), deren X-Forwarded-For zaehlt
+# link_ttl = "15m"                      # Gueltigkeit eines Anmelde-Links (1m .. 24h)
+# session_ttl = "8h"                    # Hoechstdauer einer Portal-Sitzung
+# session_idle = "30m"                  # Leerlauf-Timeout
+# dot_insensitive_domains = ["gmail.com"]   # Punkte im lokalen Teil sind dort bedeutungslos
+#                                           # (googlemail.com gilt immer als Alias von gmail.com)
+# plus_insensitive = true               # "+tag" gilt bei allen Domains als Alias (Konzept 6.7).
+#                                       # Hinweis: eine E-Mail-Identitaet verhindert Sybil-Angriffe
+#                                       # NICHT (eigene Domain mit Catch-All = beliebig viele
+#                                       # Adressen); der Schutz kommt aus Quorum, Trust und Karenzzeit.
+# reregister_cooldown = "7d"            # Wartezeit nach Selbstloeschung bis zur Neuregistrierung
+#                                       # derselben Identitaet ("0s" = keine); gesperrte Accounts
+#                                       # koennen sich nie selbst loeschen
+# disposable_domains_file = "/etc/swarmblock/disposable-domains.txt"   # siehe examples/
+# reload_interval = "60s"               # Pruefung von Zertifikat und Wegwerf-Liste auf Aenderungen
+# max_connections = 512
+# max_connections_per_ip = 32           # IPv6: je /64
+# max_sessions = 10000
+# mail_queue = 256
+# link_ip_per_hour = 10                 # Anmelde-Links je Client-IP (IPv6: /64)
+# link_address_per_hour = 3             # ... je Ziel-Adresse (muss <= 3 bleiben: sonst kann ein Dritter gueltige Links verdraengen)
+# link_net_per_hour = 60                # ... je Client-Netz (IPv4 /24, IPv6 /48)
+# link_domain_per_hour = 60             # ... je Ziel-Domain: nur Alarm (Metrik + Warnung), sperrt nie;
+#                                       # grosse Anbieter haben legitim viele Nutzer. 0 = aus
+# mail_per_hour = 500                   # ausgehende Anmelde-Mails insgesamt je Stunde (Benachrichtigungen
+#                                       # sind nie betroffen und haben in der Warteschlange Vorrang)
+# token_account_per_hour = 6            # Enrollment-Tokens je Account
+# token_ip_per_hour = 20                # ... je Client-IP
+# request_ip_per_minute = 120           # alle Anfragen je Client-IP
+#
+# SMTP-Relay (Pflicht, wenn das Portal an ist): immer verschluesselt, Zertifikat und Hostname
+# werden immer geprueft. Das Passwort steht in einer Datei mit Rechten 0600.
+# [access.portal.smtp]
+# host = "smtp.example.org"
+# port = 587
+# tls = "starttls"                      # oder "implicit" (SMTPS, Port 465)
+# username = "swarmblock"
+# password_file = "/etc/swarmblock/smtp-password"
+# from = "swarmblock <noreply@example.org>"
+# ca_file = "/etc/swarmblock/relay-ca.pem"   # optional: zusaetzliche Vertrauensanker (private CA)
+# timeout = "30s"
+#
+# OIDC-Login am Portal (optional, beliebig viele Anbieter mit OIDC-Discovery, z. B. Google,
+# Microsoft Entra, GitLab, Keycloak). GitHub gehoert nicht dazu: es bietet fuer Benutzeranmeldungen
+# kein OIDC, nur OAuth2. Der Anbieter muss als Redirect-URI genau
+# "<public_url>/oidc/<name>/callback" eingetragen haben. Nur verifizierte E-Mail-Adressen werden
+# akzeptiert; Anmeldung per OIDC und per Anmelde-Link fuehren zum selben Konto.
+# Das Client-Secret steht in einer eigenen Datei (eine Zeile, Rechte ohne Zugriff fuer andere).
+# [[access.portal.oidc]]
+# name = "google"                       # Slug [a-z0-9-], eindeutig; Knopfbeschriftung und URL-Teil
+# issuer_url = "https://accounts.google.com"   # nur https; Discovery unter <issuer>/.well-known/openid-configuration
+# client_id = "1234-abc.apps.googleusercontent.com"
+# client_secret_file = "/etc/swarmblock/oidc-google-secret"
+# scopes = ["openid", "email"]          # Standard; "openid" ist Pflicht

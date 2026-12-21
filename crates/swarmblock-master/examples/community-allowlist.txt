@@ -1,0 +1,35 @@
+# Beispiel einer Community-Allowlist (TECH_STACK 5.8 "Schutz vor Abschneiden").
+#
+# Verwendung in der master.toml:
+#
+#   [community]
+#   enabled = true
+#   allowlist_file = "/etc/swarmblock/community-allowlist.txt"
+#
+# Eine IP oder ein CIDR-Netz je Zeile, `#` beginnt einen Kommentar. Adressen aus
+# dieser Liste (und die eingebaute Schutzliste privater/reservierter Netze) werden
+# vom Community-Master nie gesammelt und nie als Community-Decision verteilt; aus
+# der Liste selbst werden keine IPs verteilt.
+#
+# Die Eintraege unten sind nur ein Beispiel (oeffentliche DNS-Resolver und
+# Rootserver-Adressen). Suchmaschinen-Crawler und CDNs veroeffentlichen ihre
+# Adressbereiche selbst und aendern sie: bitte die aktuellen Listen der Anbieter
+# einpflegen und vor dem Einsatz pruefen.
+
+# Grosse oeffentliche Resolver
+1.1.1.1/32          # Cloudflare
+1.0.0.1/32          # Cloudflare
+8.8.8.8/32          # Google Public DNS
+8.8.4.4/32          # Google Public DNS
+9.9.9.9/32          # Quad9
+149.112.112.112/32  # Quad9
+208.67.222.222/32   # OpenDNS
+208.67.220.220/32   # OpenDNS
+
+# Rootserver (Beispiele)
+198.41.0.4/32       # a.root-servers.net
+199.9.14.201/32     # b.root-servers.net
+192.33.4.12/32      # c.root-servers.net
+199.7.91.13/32      # d.root-servers.net
+192.203.230.10/32   # e.root-servers.net
+193.0.14.129/32     # k.root-servers.net

@@ -1,0 +1,61 @@
+# swarmblock-bouncer-agent: Beispielkonfiguration (FreeBSD/OpenBSD, pf).
+# Dieselbe Datei lesen beide Prozesse (`run` und `apply-daemon`). Schluessel-
+# material steht nie hier: die Identitaet des Agents liegt nach
+# `swarmblock-bouncer-agent enroll` in <state_dir>/identity.bin.
+zone_id = "zone-1"
+# Zustand des UNPRIVILEGIERTEN Prozesses (Identitaet); gehoert dem Benutzer von `run`.
+state_dir = "/var/db/swarmblock-bouncer-agent"
+# Zustand des PRIVILEGIERTEN Prozesses (Rollback-Zaehler, angewendete Eintraege mit
+# expires_at); gehoert root bzw. dem Benutzer von `apply-daemon`, fuer den
+# unprivilegierten Benutzer nicht schreibbar. Pflicht fuer `apply-daemon`.
+apply_state_dir = "/var/db/swarmblock-bouncer-agent-apply"
+master_public_key_file = "/usr/local/etc/swarmblock/master.pub"   # HybridPublicKey::to_bytes
+interval_secs = 30
+dry_run = false                       # lokaler Dry-Run: keine neuen Eintraege, Entfernungen laufen weiter
+allowlist = ["203.0.113.0/24"]        # wird nie gesperrt
+# Zusaetzlich zur automatischen Ableitung (Interface-IPs, Default-Gateway,
+# DNS-Resolver, Endpunkt des Remote-Bouncers): Admin-Netze, Master, Egress-IPs.
+never_block = ["198.51.100.7"]
+
+[pull]
+# Agent-Listener des Remote-Bouncers ([agent_pull]); der Host muss in dessen
+# server_names stehen. CA und hybrider Endpunkt-Schluessel sind nach dem
+# Enrollment gepinnt.
+url = "https://bouncer.example.org:8444"
+# connect_timeout_secs = 10
+# request_timeout_secs = 60
+# max_response_bytes = 67108864
+# snapshot_refresh_secs = 600
+# backoff_min_secs = 2
+# backoff_max_secs = 300
+# renew_remaining_fraction = 0.3333     # Zertifikat erneuern, wenn weniger als ein Drittel Laufzeit uebrig
+
+[ipc]
+# Unix-Socket des privilegierten Prozesses (Verzeichnis 0750, Socket 0660).
+socket_path = "/var/run/swarmblock-bouncer-agent/apply.sock"
+# Nur fuer `apply-daemon`: UID des unprivilegierten Benutzers (Peer-Pruefung).
+peer_uid = 1001
+# peer_gid = 1001
+# max_frame_bytes = 68157440
+# io_timeout_secs = 120
+
+# Optional: Metriken im Prometheus-Format fuer den Textfile-Collector des
+# node_exporter (Alarm "Bouncer nicht synchron": swarmblock_agent_in_sync == 0).
+# [metrics]
+# textfile = "/var/tmp/node_exporter/swarmblock_agent.prom"
+
+[limits]
+max_entries = 100000
+max_parts = 1000
+max_wide_blocks = 16
+
+[backend]
+type = "pf"
+table = "swarmblock"
+pfctl = "/sbin/pfctl"
+
+# Windows-Firewall statt pf:
+# [backend]
+# type = "windows_firewall"
+# powershell = 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
+# directions = ["inbound"]            # und/oder "outbound"

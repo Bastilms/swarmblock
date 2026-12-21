@@ -1,0 +1,65 @@
+syntax = "proto3";
+
+package swarmblock.v1;
+
+import "swarmblock/v1/blocklist.proto";
+import "swarmblock/v1/common.proto";
+
+// Datenpfad Client/Bouncer <-> Master. Rolle, client_id/bouncer_id und
+// zone_id kommen ausschliesslich aus dem mTLS-Zertifikat, nie aus Feldern
+// dieser Requests. Die Rolle `bouncer` darf PushSignals nicht aufrufen.
+service ClientService {
+  // Request: Signed mit payload = SignalBatch (nur Rolle `client`).
+  rpc PushSignals(Signed) returns (PushAck);
+  // Snapshot (falls Cursor zu alt), dann Deltas; ControlInfo bei Aenderung.
+  rpc Subscribe(SubscribeRequest) returns (stream SyncMessage);
+  rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+  // Erneuerung des Client-/Bouncer-Zertifikats (Rolle `client` und `bouncer`).
+  // Laeuft auf dem Strict-mTLS-Listener: Identitaet (Zone, ID, Art) und
+  // hybrider Schluessel stammen aus dem noch gueltigen Zertifikat und dem Store,
+  // nie aus dem CSR.
+  rpc Renew(RenewRequest) returns (RenewResponse);
+}
+
+message RenewRequest {
+  // PKCS#10-CSR (DER) mit neuem Ed25519-TLS-Schluessel. Namen und Extensions
+  // des CSR werden ignoriert; der hybride Identitaetsschluessel bleibt gleich.
+  bytes csr_der = 1;
+  // Hybride Signatur (Kontext `swarmblock-renew-v1`) des registrierten
+  // hybriden Schluessels ueber BLAKE3(csr_der) || tls_exporter.
+  bytes proof = 2;
+}
+
+message RenewResponse {
+  // Neues Zertifikat (DER, neue Seriennummer, gleiche Identitaet).
+  bytes cert_der = 1;
+  // CA-Kette (DER-Zertifikate); der Client uebernimmt nur die gepinnte CA.
+  repeated bytes ca_chain_der = 2;
+  // Ende der Gueltigkeit (Unix-Millisekunden).
+  int64 not_after_ms = 3;
+}
+
+message SubscribeRequest {
+  // Zuletzt akzeptierte Version (Cursor); 0 = noch kein Stand.
+  uint64 from_version = 1;
+}
+
+// Jede Variante ist ein Signed der Master-Signatur:
+//   snapshot -> payload = BlocklistSnapshot
+//   delta    -> payload = BlocklistDelta
+//   control  -> payload = ControlInfo
+message SyncMessage {
+  oneof message {
+    Signed snapshot = 1;
+    Signed delta = 2;
+    Signed control = 3;
+  }
+}
+
+message HeartbeatRequest {}
+
+message HeartbeatResponse {
+  // Unsignierte Master-Zeit (Unix-Millisekunden); nur informativ, nicht
+  // sicherheitsrelevant (signierte Zeit: master_time_ms in Snapshot/Delta/ControlInfo).
+  int64 server_time_ms = 1;
+}

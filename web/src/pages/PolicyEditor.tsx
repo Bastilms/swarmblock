@@ -1,0 +1,162 @@
+import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useApi } from '../api/ApiProvider';
+import { ErrorView, Loading, Notice } from '../components/common';
+import { PEER_FIELDS, TOP_FIELDS, TRUST_FIELDS, validatePolicy, type NumField, type Obj } from '../lib/policy';
+
+const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+function NumInputs({ fields, value, onChange, prefix }: { fields: NumField[]; value: Obj; onChange: (k: string, v: number) => void; prefix: string }) {
+  return (
+    <div className="grid">
+      {fields.map((f) => (
+        <label key={f.key} className="field">
+          <span>{f.label}</span>
+          <input
+            type="number"
+            step={f.int ? 1 : 'any'}
+            aria-label={`${prefix}${f.key}`}
+            value={typeof value[f.key] === 'number' ? (value[f.key] as number) : ''}
+            onChange={(e) => onChange(f.key, e.target.value === '' ? NaN : Number(e.target.value))}
+          />
+        </label>
+      ))}
+    </div>
+  );
+}
+
+function Editor({ zone, initial }: { zone: string; initial: Obj }) {
+  const api = useApi();
+  const qc = useQueryClient();
+  const [policy, setPolicy] = useState<Obj>(initial);
+  const [tab, setTab] = useState<'form' | 'json'>('form');
+  const [jsonText, setJsonText] = useState('');
+  const [jsonErr, setJsonErr] = useState<string | null>(null);
+  const errs = validatePolicy(policy);
+  const save = useMutation({
+    mutationFn: () => api.putPolicy(zone, policy),
+    onSuccess: (p) => {
+      setPolicy(p);
+      return qc.invalidateQueries({ queryKey: ['policy', zone] });
+    },
+  });
+  const set = (path: string[], v: unknown) =>
+    setPolicy((p) => {
+      const n: Obj = { ...p };
+      if (path.length === 1) n[path[0]!] = v;
+      else n[path[0]!] = { ...(isObj(p[path[0]!]) ? (p[path[0]!] as Obj) : {}), [path[1]!]: v };
+      return n;
+    });
+  const tiers = Array.isArray(policy.k_tiers) ? (policy.k_tiers as number[][]) : [];
+  const scenarios = isObj(policy.scenarios) ? (policy.scenarios as Record<string, Obj>) : {};
+  const trust = isObj(policy.trust) ? policy.trust : {};
+  const peer = isObj(policy.peer) ? policy.peer : {};
+  const setScenario = (name: string, k: string, v: unknown) => set(['scenarios'], { ...scenarios, [name]: { ...scenarios[name], [k]: v } });
+
+  const switchTab = (t: 'form' | 'json') => {
+    if (t === 'json') setJsonText(JSON.stringify(policy, null, 2));
+    setTab(t);
+  };
+  const applyJson = () => {
+    try {
+      const v: unknown = JSON.parse(jsonText);
+      if (!isObj(v)) throw new Error('Policy muss ein JSON-Objekt sein');
+      setPolicy(v);
+      setJsonErr(null);
+      setTab('form');
+    } catch (e) {
+      setJsonErr(e instanceof Error ? e.message : 'Ungueltiges JSON');
+    }
+  };
+
+  return (
+    <div>
+      <div className="tabs" role="tablist">
+        <button type="button" role="tab" aria-selected={tab === 'form'} onClick={() => switchTab('form')}>Formular</button>
+        <button type="button" role="tab" aria-selected={tab === 'json'} onClick={() => switchTab('json')}>JSON</button>
+      </div>
+      {tab === 'json' ? (
+        <div>
+          <textarea rows={22} value={jsonText} onChange={(e) => setJsonText(e.target.value)} spellCheck={false} aria-label="Policy-JSON" />
+          {jsonErr && <div className="alert error">{jsonErr}</div>}
+          <button type="button" onClick={applyJson}>Uebernehmen</button>
+        </div>
+      ) : (
+        <div>
+          <NumInputs fields={TOP_FIELDS} value={policy} prefix="" onChange={(k, v) => set([k], v)} />
+          <label className="check">
+            <input type="checkbox" checked={policy.allow_single_client === true} onChange={(e) => set(['allow_single_client'], e.target.checked)} /> Einzel-Client-Modus (ein Client darf allein sperren)
+          </label>
+          {policy.allow_single_client === true && (
+            <div className="alert warn">
+              Nur fuer Setups mit einem einzigen Host gedacht. Decisions verlassen die Zone nie. Der Modus verringert den Schutz gegen einen kompromittierten oder fehlkonfigurierten Client.
+            </div>
+          )}
+          <h4>k-Stufen (ab Clients, k)</h4>
+          {tiers.map((t, i) => (
+            <div key={i} className="inline-form">
+              <input type="number" aria-label={`Stufe ${i} min`} value={t[0] ?? ''} onChange={(e) => set(['k_tiers'], tiers.map((x, j) => (j === i ? [Number(e.target.value), x[1]] : x)))} />
+              <input type="number" aria-label={`Stufe ${i} k`} value={t[1] ?? ''} onChange={(e) => set(['k_tiers'], tiers.map((x, j) => (j === i ? [x[0], Number(e.target.value)] : x)))} />
+              <button type="button" onClick={() => set(['k_tiers'], tiers.filter((_, j) => j !== i))}>Entfernen</button>
+            </div>
+          ))}
+          <button type="button" onClick={() => set(['k_tiers'], [...tiers, [(tiers[tiers.length - 1]?.[0] ?? 0) + 1, 1]])}>Stufe hinzufuegen</button>
+          <h4>Szenarien</h4>
+          <table>
+            <thead><tr><th>Name</th><th>Gewicht</th><th>Halbwertszeit (s)</th><th>Sperrumfang</th><th /></tr></thead>
+            <tbody>
+              {Object.entries(scenarios).map(([name, s]) => (
+                <tr key={name}>
+                  <td><code>{name}</code></td>
+                  <td><input type="number" step="any" aria-label={`${name} Gewicht`} value={typeof s.weight === 'number' ? s.weight : ''} onChange={(e) => setScenario(name, 'weight', Number(e.target.value))} /></td>
+                  <td><input type="number" aria-label={`${name} Halbwertszeit`} value={typeof s.half_life_secs === 'number' ? s.half_life_secs : ''} onChange={(e) => setScenario(name, 'half_life_secs', Number(e.target.value))} /></td>
+                  <td>
+                    <select aria-label={`${name} Sperrumfang`} value={typeof s.block_scope === 'string' ? s.block_scope : 'single'} onChange={(e) => setScenario(name, 'block_scope', e.target.value)}>
+                      <option value="single">single</option>
+                      <option value="slash64">slash64</option>
+                    </select>
+                  </td>
+                  <td><button type="button" onClick={() => { const n = { ...scenarios }; delete n[name]; set(['scenarios'], n); }}>Entfernen</button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <NewScenario existing={Object.keys(scenarios)} onAdd={(n) => set(['scenarios'], { ...scenarios, [n]: { weight: 1, half_life_secs: 3600, block_scope: 'single' } })} />
+          <h4>Trust</h4>
+          <NumInputs fields={TRUST_FIELDS} value={trust} prefix="trust." onChange={(k, v) => set(['trust', k], v)} />
+          <label className="check"><input type="checkbox" checked={trust.require_both === true} onChange={(e) => set(['trust', 'require_both'], e.target.checked)} /> Bestaetigung nur bei anderem Subnetz UND ASN</label>
+          <h4>Peer-Quorum</h4>
+          <NumInputs fields={PEER_FIELDS} value={peer} prefix="peer." onChange={(k, v) => set(['peer', k], v)} />
+          <label className="check"><input type="checkbox" checked={peer.include_local_score === true} onChange={(e) => set(['peer', 'include_local_score'], e.target.checked)} /> Lokalen Score zur Summe addieren</label>
+        </div>
+      )}
+      {errs.length > 0 && (
+        <div className="alert warn" role="alert">
+          <ul>{errs.map((e) => <li key={e}>{e}</li>)}</ul>
+        </div>
+      )}
+      <ErrorView error={save.error} />
+      {save.isSuccess && <Notice kind="ok">Policy gespeichert.</Notice>}
+      <button type="button" disabled={errs.length > 0 || save.isPending} onClick={() => save.mutate()}>Policy speichern</button>
+    </div>
+  );
+}
+
+function NewScenario({ existing, onAdd }: { existing: string[]; onAdd: (n: string) => void }) {
+  const [name, setName] = useState('');
+  const n = name.trim();
+  return (
+    <div className="inline-form">
+      <input aria-label="Neues Szenario" value={name} onChange={(e) => setName(e.target.value)} placeholder="neues-szenario" />
+      <button type="button" disabled={!n || existing.includes(n)} onClick={() => { onAdd(n); setName(''); }}>Szenario hinzufuegen</button>
+    </div>
+  );
+}
+
+export function PolicyEditor({ zone }: { zone: string }) {
+  const api = useApi();
+  const q = useQuery({ queryKey: ['policy', zone], queryFn: () => api.policy(zone) });
+  if (q.isLoading || q.error) return <Loading q={q} />;
+  // key erzwingt frischen Editor-Zustand je Zone und Serverstand.
+  return <Editor key={`${zone}:${JSON.stringify(q.data)}`} zone={zone} initial={q.data as Obj} />;
+}

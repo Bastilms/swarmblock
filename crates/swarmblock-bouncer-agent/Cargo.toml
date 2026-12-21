@@ -1,0 +1,49 @@
+[package]
+name = "swarmblock-bouncer-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "swarmblock_bouncer_agent"
+path = "src/lib.rs"
+
+[[bin]]
+name = "swarmblock-bouncer-agent"
+path = "src/main.rs"
+
+[dependencies]
+swarmblock-core = { path = "../swarmblock-core" }
+swarmblock-proto = { path = "../swarmblock-proto" }
+prost = "0.14"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "sync", "macros", "time", "fs", "io-util", "signal", "process"] }
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"
+ipnet = "2.12"
+async-trait = "0.1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "ansi"] }
+clap = { version = "4", features = ["derive"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+aws-lc-rs = "1.20"
+uuid = { version = "1", default-features = false, features = ["std", "v7"] }
+url = "2"
+hyper = { version = "1", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+http-body-util = "0.1"
+bytes = "1"
+zeroize = "1.9"
+serde_json = "1"
+if-addrs = "0.13"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", default-features = false, features = ["std", "fs", "process"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "http2", "tokio", "query"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio", "server-auto", "service", "http1", "http2"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }

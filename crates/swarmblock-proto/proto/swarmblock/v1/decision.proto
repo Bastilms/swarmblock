@@ -1,0 +1,106 @@
+syntax = "proto3";
+
+package swarmblock.v1;
+
+import "swarmblock/v1/common.proto";
+
+// Decision (TECH_STACK.md 6.2).
+
+enum OverrideClass {
+  OVERRIDE_CLASS_NONE = 0;
+  // Breiter Admin-Block (breiter als /24 bzw. /64); nur bei source = MANUAL.
+  OVERRIDE_CLASS_ADMIN_WIDE = 1;
+}
+
+enum Action {
+  ACTION_UNSPECIFIED = 0;
+  ACTION_BLOCK = 1;
+  ACTION_ALLOW = 2;
+  // Canary-Verteilung (nicht zu verwechseln mit receive_mode = observe).
+  ACTION_OBSERVE = 3;
+}
+
+enum DecisionSource {
+  DECISION_SOURCE_UNSPECIFIED = 0;
+  DECISION_SOURCE_LOCAL = 1;
+  DECISION_SOURCE_PEER = 2;
+  DECISION_SOURCE_COMMUNITY = 3;
+  DECISION_SOURCE_MANUAL = 4;
+}
+
+// Die eigentliche Aussage einer Decision, ohne Signatur und Herkunftskette.
+// Wird als Payload eines `Signed` (Origin-Signatur des Ursprungs-Masters)
+// transportiert; innerhalb von BlocklistSnapshot/BlocklistDelta wird die
+// Decision durch die Signatur des gesamten Snapshots/Deltas abgedeckt.
+message DecisionBody {
+  // UUIDv7, 16 Byte.
+  bytes decision_id = 1;
+  // Monoton pro Zone.
+  uint64 version = 2;
+  string zone_id = 3;
+  bool shareable = 4;
+  OverrideClass override_class = 5;
+  // Verweis auf den Audit-Eintrag; Pflicht bei OVERRIDE_CLASS_ADMIN_WIDE.
+  string audit_id = 6;
+  bool single_source = 7;
+  IpPrefix target = 8;
+  Action action = 9;
+  DecisionSource source = 10;
+  float score = 11;
+  float confidence = 12;
+  repeated string scenarios = 13;
+  // Unix-Millisekunden.
+  int64 created_at_ms = 14;
+  int64 expires_at_ms = 15;
+  // Backoff-Stufe (0..=255).
+  uint32 strike = 16;
+  string origin_master_id = 17;
+  // Nur bei Meldungen eines Access-Masters (TECH_STACK 2.12, 5.8): signierte
+  // Evidenz des Diversitaets-Quorums. Selbstauskunft des Access-Masters.
+  AccessEvidence access_evidence = 18;
+}
+
+// Evidenz eines Access-Masters ueber das Quorum, auf dem eine Meldung beruht.
+message AccessEvidence {
+  // Anzahl unabhaengiger Accounts (nicht Master) des Quorums.
+  uint32 accounts = 1;
+  // Anzahl verschiedener ASNs (0, solange der Access-Master keine ASN-Datenbank hat).
+  uint32 asns = 2;
+  // Anzahl verschiedener Subnetze (/24 bzw. /48) der Verbindungs-IPs der Master.
+  uint32 subnets = 3;
+}
+
+// Ein Hop der Herkunftskette: weiterleitender Master + seine hybride
+// Hop-Signatur. Hop.signature.payload = prost-Kodierung von HopStatement.
+// prev_hash = BLAKE3-256 ueber origin.payload (erster Hop) bzw. fuer
+// Folge-Hops ueber die Konkatenation
+// origin.signature || hop_1.signature.signature || ... (bisherige Kette).
+// Die genaue Hash-Berechnung implementiert swarmblock-core.
+//
+// Identitaet des Hops: Der Hop traegt keine eigene Master-ID (frueheres Feld 1
+// lag ausserhalb der Signatur). Empfaenger loesen `signature.key_id` NUR ueber
+// die lokale Pin-Tabelle bzw. das Schluesselverzeichnis zu einer Master-
+// Identitaet auf und pruefen, dass `HopStatement.master_id` (bzw. fuer den
+// Ursprung `DecisionBody.origin_master_id`) mit der aufgeloesten Identitaet
+// uebereinstimmt. `key_id` allein begruendet keine Identitaet.
+message Hop {
+  reserved 1;
+  reserved "master_id";
+  Signed signature = 2;
+}
+
+// Payload von Hop.signature (Signed).
+message HopStatement {
+  // BLAKE3-256 der bisherigen Kette (32 Byte), siehe Hop.
+  bytes prev_hash = 1;
+  // Weiterleitender Master (dieser Hop).
+  string master_id = 2;
+}
+
+// Decision beim Master-Austausch.
+message Decision {
+  // Origin-Signatur des Ursprungs-Masters; payload = DecisionBody.
+  Signed origin = 1;
+  // Herkunftskette, begrenzt durch das Hop-Limit.
+  repeated Hop provenance = 2;
+}

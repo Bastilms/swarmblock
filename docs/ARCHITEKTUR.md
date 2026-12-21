@@ -1,0 +1,475 @@
+# swarmblock – Architektur: wie es funktioniert
+
+Dieses Dokument beschreibt den **implementierten** Stand. Was nur im Konzept
+([TECH_STACK.md](TECH_STACK.md)) steht, ist in [STATUS.md](STATUS.md) aufgeführt. Die Diagramme
+sind als Mermaid (rendert auf GitHub/GitLab) und als ASCII-Fallback angegeben.
+
+Inhalt:
+
+1. [Begriffe](#1-begriffe)
+2. [Komponenten und Datenflüsse](#2-komponenten-und-datenflüsse)
+3. [Enrollment](#3-enrollment)
+4. [Erkennung bis Durchsetzung](#4-erkennung-signal-quorum-decision-verteilung-enforcer)
+5. [Föderation (Peers)](#5-föderation-peers)
+6. [Vertrauens- und Sicherheitsmodell](#6-vertrauens--und-sicherheitsmodell)
+
+---
+
+## 1. Begriffe
+
+| Begriff | Bedeutung |
+|---|---|
+| Zone | Logische Gruppe von Clients/Bouncern eines Masters mit eigener Policy, eigenem Quorum und eigener Allowlist. `swarmblock-master init` legt die Zone `default` an. |
+| Signal | Vom Client signierte Meldung „IP X hat Szenario S ausgelöst“ (aus Logzeilen erzeugt). |
+| Decision | Vom Master erzeugte, signierte Entscheidung (block/allow) über ein IP-Präfix mit TTL, Score und Herkunft (`local`, `peer`, `manual`). |
+| Blocklist | Vom Master signierter Snapshot plus Deltas der aktiven Decisions einer Zone. |
+| Control-Frame | Vom Master signierte Steuerinformation (Dry-Run-Zustand von Master, Zone und Ziel). |
+| Enforcer | Privilegierter Prozess des Clients; setzt die Sperrliste in der Firewall durch. |
+| Daemon | Unprivilegierter Prozess des Clients: Logquellen, Erkennung, Verbindung zum Master. |
+| Bouncer | Remote-Bouncer: überträgt die Blockliste in externe Systeme (Cloudflare, AWS WAF, OPNsense). |
+| Peer | Anderer Master mit bilateralem Vertrauen (gegenseitiges Pinning von CA und hybridem Schlüssel). |
+
+---
+
+## 2. Komponenten und Datenflüsse
+
+### 2.1 Übersicht (Mermaid)
+
+```mermaid
+flowchart LR
+    subgraph Host["Linux-Host (Client)"]
+        LOG["Logquellen<br/>(Dateien, journald, Syslog-TCP)"]
+        DAEMON["swarmblock-client daemon<br/>(unprivilegiert)"]
+        ENF["swarmblock-client enforcer<br/>(CAP_NET_ADMIN)"]
+        FW["nftables / ipset / ufw"]
+        LOG --> DAEMON
+        DAEMON -- "IPC (Unix-Socket):<br/>Sofortsperre, signierte Master-Nachrichten" --> ENF
+        ENF --> FW
+    end
+
+    subgraph M["Master"]
+        GRPC["gRPC-Listener :7443<br/>(Strict-mTLS, PQ-Kanalbindung)"]
+        ENR["Enrollment-Listener :7444<br/>(TLS, Token, Kanalbindung)"]
+        EVAL["Bewertung: ScoreBoard,<br/>Quorum, Trust, Policy"]
+        DB[("SQLite master.db")]
+        KS[("Keystore<br/>CA, Signaturschlüssel, TLS-Schlüssel")]
+        API["Admin-REST-API :8443<br/>(TLS, API-Token / Panel-Session)"]
+        MET["Metriken/Health :9464"]
+        PEERL["Peer-Listener :7445<br/>(optional)"]
+        GRPC --> EVAL --> DB
+        ENR --> DB
+        API --> DB
+        EVAL -.-> KS
+    end
+
+    DAEMON -- "1. PushSignals (signierte Batches)" --> GRPC
+    GRPC -- "2. Subscribe: signierte Snapshots/Deltas/Control" --> DAEMON
+    DAEMON -. "einmalig: enroll" .-> ENR
+
+    subgraph B["Remote-Bouncer"]
+        BR["swarmblock-bouncer run"]
+        PULL["Pull-Endpunkt (HTTPS, Bearer-Token)"]
+        BR --> PULL
+    end
+    BR -- "Subscribe wie ein Client" --> GRPC
+    BR --> CF["Cloudflare-Liste"]
+    BR --> WAF["AWS WAF IPSets"]
+    BR --> OPN["OPNsense-Alias"]
+    PROXY["Reverse-Proxy / Konsumenten"] -- "GET /v1/snapshot, /v1/deltas, /v1/blocklist.txt" --> PULL
+
+    CTL["swarmblockctl"] -- "REST + gepinnte CA" --> API
+    PANEL["Webpanel (SPA)"] -- "/api/v1" --> API
+    PROM["Prometheus"] --> MET
+
+    M2["Peer-Master"] <-- "PeerEnvelope-Stream<br/>(mTLS, PQ, hybride Signaturen)" --> PEERL
+```
+
+### 2.2 Übersicht (ASCII-Fallback)
+
+```
+ Linux-Host (Client)                                   Master
++--------------------------------------+     +--------------------------------------------+
+| Logquellen (Datei/journald/Syslog)   |     |  :7444 Enrollment (TLS, Einmal-Token)      |
+|        |                             |     |  :7443 gRPC Strict-mTLS (Clients/Bouncer)  |
+|        v                             |     |  :8443 Admin-REST (TLS, Token/Session) <---+--- swarmblockctl
+|  swarmblock-client daemon (unpriv.)  |     |  :9464 /metrics, /healthz                  |<-- Prometheus
+|     |  Erkennung -> Signal-Outbox    | (1) |  :7445 Peer-Listener (optional) <----------+--- anderer Master
+|     +--------- PushSignals ----------+---->|      |                                     |
+|     |                                | (2) |      v                                     |
+|     +<-------- Subscribe: Snapshots, +-----+  Bewertung (ScoreBoard, Quorum, Trust)     |
+|     |          Deltas, Control-Frames|     |      |                                     |
+|     v  IPC (Unix-Socket)             |     |      v                                     |
+|  swarmblock-client enforcer (CAP_    |     |  SQLite (master.db) + Keystore (CA,        |
+|  NET_ADMIN, prüft Signaturen selbst) |     |  Master-Signaturschlüssel, TLS-Schlüssel)  |
+|     v                                |     +--------------------------------------------+
+|  nftables / ipset / ufw              |                      ^ Subscribe (wie ein Client)
++--------------------------------------+                      |
+                                            +-----------------+----------------+
+                                            | swarmblock-bouncer run           |
+                                            |  -> Cloudflare / AWS WAF /       |
+                                            |     OPNsense                     |
+                                            |  -> Pull-Endpunkt (HTTPS) <------+--- Reverse-Proxys
+                                            +----------------------------------+
+```
+
+### 2.3 Datenflüsse im Einzelnen
+
+| Pfad | Richtung | Transport | Inhalt |
+|---|---|---|---|
+| Signale | Client-Daemon → Master (`:7443`) | gRPC, mTLS, TLS 1.3 nur X25519MLKEM768, Kanalbindung | `SignalBatch` (hybrid signiert, mit `batch_id`; Replay-Schutz) |
+| Blockliste | Master → Client-Daemon → Enforcer | gRPC-Server-Stream `Subscribe`, dann IPC | signierter `BlocklistSnapshot`, `BlocklistDelta`, `ControlInfo`; der Daemon reicht sie **unverändert** an den Enforcer durch, der sie selbst prüft |
+| Heartbeat | Client/Bouncer → Master | gRPC | Lebenszeichen (`last_seen`) |
+| Blockliste → extern | Master → Bouncer → Cloudflare/AWS WAF/OPNsense | gRPC, dann HTTPS-APIs der Ziele | Sollmenge aus der geprüften Blockliste |
+| Pull | Konsument → Bouncer (Pull-Endpunkt) | HTTPS, TLS 1.3 nur X25519MLKEM768, Bearer-Token | `/v1/snapshot` (signiert), `/v1/deltas?from=N` (signiert), `/v1/blocklist.txt` (Text, CIDR je Zeile, unsigniert) |
+| Verwaltung | `swarmblockctl` / Panel → Master (`:8443`) | HTTPS (REST, `/api/v1`), TLS 1.3 nur X25519MLKEM768 | Zonen, Policies, Clients, Decisions, Allowlists, Peers, API-Tokens, Benutzer, Audit |
+| Föderation | Master ↔ Master (`:7445`) | gRPC-Stream, mTLS (Client-Zertifikat Pflicht), PQ, Kanalbindung | hybrid signierte `PeerEnvelope` mit Decisions (Hop-Kette) |
+| Metriken | Prometheus → Master (`:9464`) | HTTP (optional Bearer-Token) | `/metrics`, `/healthz` |
+
+Adressen sind die Werte der Beispielkonfiguration; alle Listener sind konfigurierbar.
+
+---
+
+## 3. Enrollment
+
+Ein neuer Client (oder Remote-Bouncer) kennt anfangs nur ein **Einmal-Token**. Das Token
+(`swbe1.…`) enthält: Einmal-Geheimnis, Zone, Fingerprint der Master-CA, Key-ID des hybriden
+Master-Schlüssels und den öffentlichen Enrollment-Endpunkt (`enroll_public_endpoint`). Der Master
+speichert nur den Hash des Tokens.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Admin
+    participant M as Master (Enrollment :7444)
+    participant C as Client (swarmblock-client enroll, root)
+
+    Admin->>M: token create --zone Z --kind client --ttl 15m
+    M-->>Admin: swbe1.… (nur Hash gespeichert, an Zone/Art/Ablauf gebunden)
+    Admin->>C: Token out-of-band (Datei oder stdin)
+    C->>C: hybrides Schlüsselpaar (Ed25519+ML-DSA-65) und<br/>Ed25519-TLS-Schlüssel + CSR lokal erzeugen
+    C->>M: TLS 1.3 (X25519MLKEM768), CA-Pinning per Fingerprint aus dem Token
+    M-->>C: Server-Zertifikat + hybride Kanalbindung (Signatur über TLS-Exporter)
+    C->>C: Kanalbindung prüfen; Master-Schlüssel gegen master_key_id aus dem Token prüfen
+    C->>M: Enroll(Token-Geheimnis, CSR, hybrider Public Key, Proof-of-Possession)
+    M->>M: Rate-Limit je IP, Größen, Schlüssel == gebundener Schlüssel,<br/>Proof (CTX_ENROLL), nicht widerrufen/doppelt, CSR-Prüfung,<br/>Token atomar einlösen
+    M-->>C: Client-ID (serverseitig erzeugt), Zertifikat, CA, Status pending
+    C->>C: erst jetzt speichern: Schlüssel 0600 unter state_dir/keys,<br/>gepinnte Werte in state.db, master.pub (root-eigen)
+    Admin->>M: client approve --zone Z <client-id>
+    M-->>Admin: Status active
+    C->>M: danach: mTLS-Verbindung auf :7443 (Signale/Subscribe)
+```
+
+ASCII-Fallback:
+
+```
+Admin        Master (:7444)                         Client (enroll, root)
+  | token create (Zone, kind, ttl)                        |
+  |------------>|                                         |
+  |<-- swbe1.… -|                                         |
+  |------------------ Token out-of-band ----------------->|
+  |             |                    Schluessel + CSR lokal erzeugen
+  |             |<---- TLS 1.3 (PQ), CA-Pin (Token) ------|
+  |             |----- Zertifikat + Kanalbindung -------->|
+  |             |          Bindung + master_key_id pruefen|
+  |             |<---- Enroll(Token, CSR, PubKey, Proof) -|
+  |             | Limits, Proof, Token einloesen (atomar) |
+  |             |----- Client-ID, Zertifikat, pending --->|
+  |             |                    erst jetzt speichern |
+  | client approve                                        |
+  |------------>| status = active                         |
+  |             |<=== mTLS :7443 (Signale/Subscribe) ====>|
+```
+
+Wichtige Eigenschaften (aus `crates/swarmblock-client/src/enroll.rs`,
+`crates/swarmblock-master/src/enroll.rs`, `crates/swarmblock-core/src/enroll_token.rs`):
+
+- Die CA aus der Antwort wird nur übernommen, wenn ihr Fingerprint dem Token entspricht.
+- Private Schlüssel verlassen den Client nie; der Master stellt nur das Zertifikat aus.
+- Bei jedem Fehler nach außen nur generische Meldungen; Details stehen im Master-Log.
+- Ein Client ist nach dem Enrollment `pending`, bis ein Administrator ihn freigibt.
+- Der Remote-Bouncer durchläuft denselben Ablauf (`swarmblock-bouncer enroll`, Token mit
+  `--kind bouncer`); gepinnte Werte liegen unter `state_dir/pinned`.
+
+---
+
+## 4. Erkennung, Signal, Quorum, Decision, Verteilung, Enforcer
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant L as Logquelle
+    participant D as Client-Daemon
+    participant E as Client-Enforcer
+    participant M as Master
+    participant O as Weitere Clients derselben Zone
+    participant B as Remote-Bouncer
+
+    L->>D: Logzeile
+    D->>D: signiertes Szenario-Paket: verankertes Regex, Gruppe ip,<br/>Never-Block/Allowlist verwerfen, Leaky-Bucket je Szenario
+    alt eindeutiger Angriff (Szenario unambiguous) und Limit nicht überschritten
+        D->>E: Sofortsperre (typisierte Einzeladresse, kurze TTL, nur lokal)
+        E->>E: Prüfung: Never-Block, Allowlist, Limits, Dry-Run
+        E->>E: Eintrag in nft-Set/ipset (nur auf diesem Host)
+    end
+    D->>D: Signal in persistente Outbox
+    D->>M: PushSignals(SignalBatch, hybrid signiert, batch_id)
+    M->>M: Identität aus Zertifikat, Rate-/Prüfkosten-Limits, Replay,<br/>Signatur, Signal-Validierung (Zeitfenster, Allowlist, Schutz eigener IPs)
+    M->>M: ScoreBoard: Dedup, Score mit Trust-Gewichtung,<br/>Diversität (Quorum k, Hysterese), Schwelle T_local, Blockumfang
+    M->>M: Decision (TTL mit Backoff), Trust-Anpassung
+    M->>M: Snapshot/Delta erzeugen und hybrid signieren
+    M-->>D: Subscribe-Stream: Delta
+    M-->>O: Subscribe-Stream: Delta
+    M-->>B: Subscribe-Stream: Delta
+    D->>E: signierte Nachricht unverändert (IPC)
+    E->>E: eigene Prüfung: Schlüssel, Signatur, Zone, Version (Rollback),<br/>valid_until; eigene Never-Block-Menge, Allowlist, Limits, Dry-Run
+    E->>E: idempotenter Abgleich des Firewall-Sets
+    E-->>D: Applied -> Cursor wird fortgeschrieben
+    B->>B: gleiche Prüfungen, Sollmenge in Cloudflare/AWS WAF/OPNsense abgleichen
+```
+
+ASCII-Fallback:
+
+```
+Logzeile
+  |
+  v
+Daemon: Szenario-Regex (verankert, Gruppe "ip") -> Never-Block/Allowlist filtern
+  |   -> Leaky-Bucket je Szenario
+  |   +-- eindeutiger Angriff & unter Limit --> Enforcer: Sofortsperre (nur dieser Host, kurze TTL)
+  v
+Outbox (persistent) --PushSignals (signiert, batch_id)--> Master
+                                                           |
+                      Identitaet, Limits, Replay, Signatur |
+                      Dedup, Score*Trust, Quorum k,        |
+                      T_local, Blockumfang                 v
+                                                      Decision (TTL, Backoff)
+                                                           |
+                                          Snapshot/Delta, hybrid signiert
+                                                           |
+              +--------------------------+-----------------+----------------+
+              v                          v                                  v
+         Client A (Daemon)          Client B ...                      Remote-Bouncer
+              | unveraendert (IPC)                                          |
+              v                                                             v
+         Enforcer: prueft SELBST (Schluessel, Signatur, Zone,        Cloudflare / AWS WAF /
+         Version, valid_until, Never-Block, Allowlist, Limits,       OPNsense
+         Dry-Run) -> nft-Set/ipset/ufw
+```
+
+Details:
+
+- **Quellen** (`crates/swarmblock-client/src/source/`): Dateien (Tailer mit Rotations-/Truncate-
+  Erkennung und persistenten Offsets), journald (über `journalctl` mit absolutem Pfad) und
+  Syslog (nur TCP, Absender-Allowlist). Docker-/Kubernetes-Quellen gibt es nicht.
+- **Szenarien** (`scenario.rs`): TOML, vom Master-Schlüssel signiert als Paket
+  (`scenario_package`), Versions-Rollback-Schutz. Patterns müssen verankert sein (`^…$`),
+  die IP stammt nur aus der Gruppe `ip`. Zeilen mit Steuerzeichen werden verworfen.
+- **XFF**: Nur wenn der direkte Peer ein konfigurierter Trusted Proxy ist (von rechts nach links).
+- **Sofortsperre** (`[immediate]`): nur für Szenarien mit `unambiguous = true`, nur auf dem
+  erkennenden Host, mit TTL- und Mengenlimit. Der Enforcer deckelt TTL, Rate und Anzahl zusätzlich
+  und führt im Dry-Run keine neuen Einträge aus.
+- **Bewertung** (`crates/swarmblock-core/src/scoring.rs`): Beobachtungen im Fenster mit
+  Zeitzerfall (Halbwertszeit je Szenario), Deckel je Client, Gewichtung mit Trust, Dedup-Buckets;
+  Quorum `k` aus der Zahl aktiver Clients (Stufen `k_tiers`, mit Hysterese); `confidence` aus
+  Unabhängigkeitsgruppen (gleiches Subnetz); IPv6 wird auf `/64` aggregiert; TTL wächst bei
+  Wiederholung exponentiell (`backoff_factor`) bis `ttl_max_secs`. Diese Parameter stehen in der
+  Zonen-Policy (`swarmblockctl zone policy get/set`).
+- **Verteilung**: Der Master erzeugt Snapshots und Deltas und signiert sie hybrid. Der
+  interne Bus (`DecisionBus`) ist im Prozess (Broadcast je Zone).
+- **Manuelle Decisions** (`swarmblockctl decision block/allow/remove`) laufen durch dieselbe
+  Verteilung; breite Präfixe nur für `admin` mit Begründung, mit TTL- und Mengenlimits.
+
+---
+
+## 5. Föderation (Peers)
+
+Peering verbindet zwei Master **ohne gemeinsame CA**. Jeder Master importiert das *Peer-Angebot*
+des anderen (`swarmblock-master peer export` → `swarmblockctl peer add`). Das Angebot ist öffentlich
+(Master-ID, Endpoint, CA-Zertifikat, hybrider Public Key, Fingerprints); seine Echtheit stellt der
+Out-of-band-Abgleich der Fingerprints sicher.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant A as Master A (kleinere master_id: baut auf)
+    participant B as Master B (nimmt an)
+
+    Note over A,B: Beide haben das Peer-Angebot des anderen importiert (Pinning)
+    A->>B: TLS 1.3 X25519MLKEM768, Client-Zertifikat A, Kanalbindung (Strict)
+    B->>B: nur gepinnter, aktivierter, nicht widerrufener Peer; Zertifikat von der<br/>für A gepinnten CA; Rolle/Modi aus der Peer-Tabelle
+    A->>B: Stream von Signed(PeerEnvelope): Sequenznummer, Fenster, Decision(s)
+    B->>B: (a) Peer-Status, receive_mode=none -> verwerfen<br/>(b) Limits, Größe, key_id, Hop-Limit<br/>(c) Replay (Sequenz, valid_from/until)<br/>(d) Hüllen-Signatur (Ed25519 + ML-DSA-65) -> Sequenz persistieren
+    B->>B: Herkunft: Origin-Signatur und Hop-Kette prüfen;<br/>Annahme-Policy (Szenarien, Score, TTL, Mindest-Trust, Zielzonen);<br/>Schutz eigener Adressen/Allowlist
+    B->>B: Quorum auf Peer-Ebene je (Zone, Ziel): k_peer unabhängige Stimmen,<br/>Summe >= t_peer; Quellen-Limits je Peer
+    alt receive_mode = apply und Quorum erfüllt
+        B->>B: Decision übernehmen (source=peer), an Clients der Zone verteilen
+    else receive_mode = observe
+        B->>B: nur speichern/anzeigen, nie verteilen
+    else receive_mode = none
+        B->>B: sofort verworfen
+    end
+    opt Weiterleitung (forward_policy, send_enabled)
+        B->>B: Hop anhängen (add_hop), Hop-Limit prüfen,<br/>nie an Peers der Kette oder an beteiligte Absender
+    end
+```
+
+ASCII-Fallback:
+
+```
+Master A (kleinere master_id)                 Master B
+  | --- mTLS, PQ, Kanalbindung (Strict) --------> |  nur gepinnte, aktive Peers
+  | --- Signed(PeerEnvelope{Seq, Fenster, Decision}) -->
+  |                                               | (a) Peer/Modus  (b) Limits, Hop-Limit
+  |                                               | (c) Replay      (d) Signatur -> Seq speichern
+  |                                               | Origin-Signatur + Hop-Kette, accept_policy,
+  |                                               | Schutz eigener Adressen
+  |                                               | Quorum je (Zone, Ziel): k_peer Stimmen,
+  |                                               |   Summe >= t_peer, Quellen-Limits
+  |                                               +--> apply:   Decision (source=peer) -> Clients
+  |                                               +--> observe: nur speichern/anzeigen
+  |                                               +--> none:    verworfen
+  |                                               | forward: add_hop, Hop-Limit, nie zurueck
+```
+
+Details (aus `crates/swarmblock-master/src/peer/`):
+
+- **Wer verbindet?** Die Seite mit der lexikografisch kleineren `master_id` wählt sich ein
+  (Backoff mit Jitter); die andere akzeptiert nur. Je Peer-Paar genau ein Stream.
+- **Senden**: nur eigene Decisions mit `source = local`, `action = block`, `shareable = true`
+  und nur an Peers mit `send_enabled`. Manuelle/Admin-Decisions verlassen den Master nie.
+  Übernommene fremde Decisions werden nur nach `forward_policy` weitergereicht.
+- **Empfangsmodi** `apply` / `observe` / `none` (Import-Voreinstellung: `none`, kein Senden,
+  Rolle `peer`, Trust `untrusted`).
+- **Annahme-Policy** (`--accept-policy`, JSON): `scenarios`, `max_ttl_secs`, `min_score`,
+  `min_trust_level`, `target_zones`. Ohne Eintrag wird nichts angenommen.
+- **Weiterleitungs-Policy** (`--forward-policy`, JSON): `only_local`, `min_score`, `scenarios`,
+  `max_ttl_secs`.
+- **Quorum auf Peer-Ebene** (Zonen-Policy, Abschnitt `peer`): `k_peer` (Standard 2), `t_peer`,
+  `single_source_weight`, `window_secs`, `max_ttl_secs`, `include_local_score`. Eine Stimme ist der
+  Ursprung (`operator_id`, sonst Master-ID); Beiträge desselben Betreibers oder Absenders zählen
+  als **eine** Stimme. `single_source`-Beiträge zählen nie auf `k_peer`.
+- **Quellen-Limits** je Peer: `source_max_new_per_hour`, `source_max_covered` (überschreibbar je
+  Peer über `--rate-limits`).
+- **Trust-Rückkopplung**: Abzug bei lokal verworfenen/entfernten Peer-Decisions, Zuwachs nur bei
+  lokaler Bestätigung (Konfiguration `[peer]`: `trust_penalty`, `trust_gain`, `trust_floor`,
+  `trust_cap`).
+- **Not-Aus**: `swarmblockctl peer withdraw <id>` zieht alle von diesem Peer übernommenen
+  Decisions zurück; `disable` trennt Streams; `remove` setzt den Schlüssel auf die Sperrliste.
+- **Noch nicht fertig**: Siehe [STATUS.md](STATUS.md), Abschnitt „In Arbeit“ (Widerruf an Peers,
+  Peer-Aggregate, Community-Schlüsselverzeichnis).
+
+---
+
+## 6. Vertrauens- und Sicherheitsmodell
+
+### 6.1 Post-Quanten-Hybrid
+
+| Ebene | Verfahren | Fundstelle |
+|---|---|---|
+| Schlüsselaustausch (TLS) | TLS 1.3, **ausschließlich `X25519MLKEM768`**, Cipher-Suites AES-256-GCM/ChaCha20-Poly1305, keine Session-Wiederaufnahme | `swarmblock-core/src/tls.rs` (`crypto_provider`); gilt für Datenpfad, Enrollment, Admin-API, Peering, Pull-Endpunkt und `swarmblockctl` |
+| Signaturen | **hybrid: Ed25519 UND ML-DSA-65**, beide müssen gültig sein; Domänentrennung durch Kontext-Label je Nachrichtentyp | `swarmblock-core/src/crypto.rs` |
+| Zertifikate | klassisch (Ed25519, rcgen), interne CA je Master; PQ-Absicherung der Authentifizierung durch die Kanalbindung | `swarmblock-core/src/pki.rs` |
+| Kanalbindung | Beide Seiten signieren hybrid über TLS-Exporter-Wert, Rolle und Zertifikat-Fingerprint (`Strict`-Modus: gegen gepinnten hybriden Schlüssel) | `swarmblock-core/src/channel_binding.rs` |
+
+Kontext-Labels (`CTX_*`) sind je Nachrichtentyp eindeutig (Signalbatch, Decision-Origin, Hop,
+Snapshot, Delta, ControlInfo, PeerEnvelope, Enroll-Proof, Szenario-Set, Kanalbindung, Widerruf).
+Ein Test erzwingt Eindeutigkeit, damit Signaturen nicht typübergreifend verwendet werden können.
+
+### 6.2 Wer vertraut wem
+
+```
+Master-CA (pro Master)  --stellt aus-->  Client-/Bouncer-Zertifikate (Default 7 Tage)
+Master-Signaturschluessel (hybrid) --signiert--> Blocklisten, Control-Frames, Szenario-Pakete
+Client/Bouncer pinnen: Master-CA (Fingerprint aus Token) + hybriden Master-Schluessel (Key-ID aus Token)
+Master pinnt Peers gegenseitig: CA + hybrider Schluessel je Peer (keine gemeinsame CA)
+Enforcer pinnt: master.pub (root-eigene Datei), nicht den Daemon
+```
+
+### 6.3 Privilegientrennung Daemon/Enforcer
+
+- **Daemon** (`swarmblock` Benutzer, keine Capabilities, `RestrictAddressFamilies=AF_INET AF_INET6
+  AF_UNIX`): parst Logs, spricht mit dem Master. Ein Fehler hier führt nicht zu Root-Rechten.
+- **Enforcer** (`CAP_NET_ADMIN`, nur `AF_UNIX AF_NETLINK`, kein IP-Netz): nimmt über den
+  Unix-Socket nur typisierte Einzeladressen (Sofortsperren) und **unverändert durchgereichte,
+  signierte** Master-Nachrichten an. Er prüft Schlüssel, Signatur, Zone und Version **selbst**,
+  berechnet die Sperrmenge mit **eigener** Never-Block-Menge und Allowlist. Es gibt kein Flag, das
+  Prüfungen abschwächt. Der Socket ist 0660 mit `SO_PEERCRED`-Prüfung gegen `ipc.peer_uid`/`peer_gid`.
+- Konfig- und Schlüsseldatei des Enforcers (`enforcer.toml`, `master.pub`) werden abgelehnt, wenn
+  sie Symlinks sind, group-/world-writable, nicht root/Enforcer-eigen oder dem IPC-Peer-UID
+  (Daemon-Benutzer) gehören. Deshalb muss `enroll` als root laufen.
+
+### 6.4 Rollback-Schutz
+
+- Blocklisten tragen eine monotone Version; Snapshots/Deltas mit alter Version werden verworfen.
+  Der Enforcer persistiert die zuletzt akzeptierte Version (`state_dir`, Standard
+  `/var/lib/swarmblock-enforcer`), damit der Schutz Neustarts übersteht.
+- Der Bouncer führt eine Versionsdatei im Zustandsverzeichnis; `run --reset-rollback-state`
+  setzt sie bewusst zurück (z. B. nach Reset des Masters).
+- Szenario-Pakete tragen eine monotone `version` (gepinnt in `state.db`).
+- Peer-Hüllen tragen persistierte, monotone Sequenznummern; Signaturen werden vor der
+  Persistierung der Sequenz geprüft.
+- `valid_until` begrenzt jede Blockliste/jedes Control-Frame zeitlich (Standard 1 h).
+
+### 6.5 Dry-Run
+
+Dry-Run (Einführungsphase): Bewertung und Verteilung laufen unverändert; Clients/Bouncer setzen
+nur **keine neuen Sperren** durch.
+
+- **Wirksam ist die Oder-Verknüpfung** aus: lokalem Schalter (`dry_run` in `enforcer.toml` bzw.
+  `bouncer.toml`), Master-Schalter (`master dry-run`), Zonen-Schalter (`zone dry-run`) und
+  Client-/Bouncer-Schalter (`client dry-run`, an die Client-ID gebunden).
+- Master-, Zonen- und Ziel-Schalter reisen als hybrid signierter **Control-Frame** (mit Version,
+  `valid_until`, optional `until` je Schalter). Der lokale Schalter steht nur in der Datei und ist
+  nur für root änderbar.
+- **Fail-safe**: Solange noch nie ein gültiger Control-Frame akzeptiert wurde, gilt Dry-Run
+  (`AwaitingControl`). Ein frisch gestarteter Client sperrt also nichts, bevor der Master seinen
+  Zustand signiert mitgeteilt hat.
+- Läuft `valid_until` des Control-Frames ab, bleibt der zuletzt gültige Zustand bestehen (kein
+  Scharfschalten durch bloßen Ablauf der Signaturgültigkeit). Ist der Master dabei nicht erreichbar,
+  gibt es zusätzlich den Alarm `ControlExpired` (Log/Status).
+- Im Dry-Run: keine neuen Einträge (auch keine Sofortsperren); Entfernungen laufen weiter;
+  bestehende Einträge laufen per TTL aus. Beim Verlassen wird die Sollmenge als Initial-Abgleich
+  gesetzt. `dry_run_max_secs` (Enforcer) begrenzt die Dauer optional.
+- Der Remote-Bouncer liefert im Dry-Run über den Pull-Endpunkt keine neuen Sperreinträge aus.
+
+### 6.6 Allowlist und Never-Block
+
+- **Eingebaute Never-Block-Menge** (immer aktiv, nicht abschaltbar): Loopback, RFC 1918, Link-Local,
+  CGNAT, ULA, Multicast, Dokumentationsnetze, reservierte Bereiche.
+- **Enforcer**: zusätzlich Master-Endpunkte (`master_endpoints` – mindestens einer Pflicht,
+  damit der Master nie gesperrt wird), eigene Interface-Adressen, Default-Gateway und DNS-Resolver (Ableitung in `protect.rs`),
+  lokale `allowlist`.
+- **Master**: globale und zonenbezogene Allowlists (`[allowlist]` in `master.toml` sowie per API
+  `PUT …/allowlist`). Per API darf `operator` höchstens /24 (v4) bzw. /64 (v6) eintragen; breiter nur
+  `admin` mit Begründung; Untergrenze für alle /16 bzw. /32. Signale auf Allowlist-Adressen werden
+  verworfen und senken den Trust des Meldenden bei Häufung.
+- **Blockumfang** nie breiter als /24 (v4) bzw. /64 (v6) automatisch; breite manuelle Blocks nur
+  durch `admin`, mit TTL-Deckel (`admin_wide_max_ttl`, Standard 7 Tage) und Mengenlimit
+  (`max_admin_wide_blocks`). Manuelle Blocks werden um Allowlist-Einträge ausgeschnitten.
+
+### 6.7 Quellen-Limits und Missbrauchsschutz
+
+- Enrollment: Rate-Limit je Quell-IP (`enroll_per_minute`, `enroll_burst`), Größenprüfungen,
+  Token einmalig und befristet.
+- Datenpfad: Push-/Subscribe-/Heartbeat-Raten je Client, Prüfkosten-Budget (Signaturprüfungen),
+  Batch- und Größenlimits, Streams je Client begrenzt.
+- Trust je Client (Start niedrig, wächst nur durch Bestätigung durch andere unabhängige Clients,
+  Abzug bei Allowlist-Treffern/Fehlverhalten).
+- Peers: Rate-Limits und Prüfkosten-Budget je Peer, Quellen-Limits (`source_max_*`), begrenzter
+  Quorum-Speicher je Absender/Stimme, Hop-Limit.
+- Admin-API: Quell-Netz-Beschränkung (`admin_allowed_networks`/`admin_allowed_sources`),
+  Fehl-Auth-Sperre, Login-Sperre je (Benutzer, Quelladresse), Schreib-Rate-Limits, Origin-Prüfung
+  schreibender Anfragen, Argon2id-Passwörter, TOTP, Sessions (30 min Inaktivität / 8 h absolut,
+  Cookie `__Host-swb_session`, CSRF-Header).
+- Keystore: Verschlüsselte Dateien mit Passphrase (Datei/Credential bevorzugt); CA-, Signatur- und
+  TLS-Schlüssel getrennt.
+
+### 6.8 Bekannte Einschränkungen des Sicherheitsmodells
+
+- Zertifikatserneuerung ist nicht implementiert (siehe [STATUS.md](STATUS.md)): Client-/Bouncer-
+  Zertifikate laufen nach `cert_validity_client` ab (Standard 7 Tage), das Serverzertifikat des
+  Masters nach 365 Tagen.
+- Verbindungen des Bouncers zu externen APIs (Cloudflare, AWS, OPNsense) sind nur „best effort“
+  PQ-geschützt; diese Ziele können die Master-Signatur nicht selbst prüfen. Der Bouncer ist dort
+  die vertrauenswürdige Komponente. Die Ziel-Backends sind nicht gegen echte APIs getestet.
+- Die Textliste des Pull-Endpunkts (`/v1/blocklist.txt`) ist unsigniert.

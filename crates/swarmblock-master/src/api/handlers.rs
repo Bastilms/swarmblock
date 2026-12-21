@@ -1,0 +1,1552 @@
+//! Endpunkte der Admin-API. Jeder Handler prueft Rolle und Geltungsbereich selbst
+//! (`Principal::require*`), bevor er etwas liest oder aendert.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::Json;
+use ipnet::IpNet;
+use swarmblock_core::blocklist::ip_prefix_to_net;
+use swarmblock_core::net::{check_prefix, PrefixClass};
+use swarmblock_core::scoring::ZonePolicy;
+use swarmblock_proto::v1::{Action, DecisionSource, OverrideClass};
+
+use super::auth::{ApiState, Auth, Principal};
+use super::error::{ApiError, ErrorBody};
+use super::tokens::{create_api_token, validate_name};
+use super::types::{
+    AllowResponse, AllowlistBody, ApiJson, ApiQuery, ApiTokenView, AuditPage, AuditQuery,
+    AuditView, BlockResponse, ClientCounts, ClientView, CommunityStatusView, CreateApiToken,
+    CreateZone, CreatedApiToken, DecisionCounts, DecisionPage, DecisionQuery, DecisionView,
+    DisputeRequest, DryRunRequest, EnrollmentTokenRequest, EnrollmentTokenResponse, Health,
+    ImportPeerRequest, ManualDecisionRequest, MasterDryRun, PeerEnabledRequest, PeerView,
+    SignalCount, StatsQuery, StatsView, TopTarget, UpdatePeerRequest, WithdrawResponse, ZoneView,
+};
+use crate::admin::DryRunScope;
+use crate::allowlist::parse_entries;
+use crate::peer::{ImportParams, PeerUpdate};
+use crate::store::{
+    AllowlistStore, ApiRole, ApiScope, ApiTokenStore, AuditFilter, AuditLog, ClientKind,
+    ClientStatus, ClientStore, DecisionStore, PeerStore, StoreError, ZoneStore,
+};
+use crate::token::issue_enrollment_token;
+use crate::util::hex;
+
+type St = State<Arc<ApiState>>;
+type Res<T> = Result<Json<T>, ApiError>;
+
+/// Hoechstgueltigkeit von Enrollment-Tokens ueber die API.
+const MAX_ENROLL_TTL_SECS: u64 = 7 * 86_400;
+const AUDIT_PAGE_SIZE: u32 = 500;
+const AUDIT_MAX_PAGES: u32 = 20;
+
+fn parse_target(text: &str) -> Result<IpNet, ApiError> {
+    let text = text.trim();
+    text.parse::<IpNet>()
+        .or_else(|_| text.parse::<std::net::IpAddr>().map(IpNet::from))
+        .map_err(|_| ApiError::bad_request("target must be an address or a CIDR network"))
+}
+
+fn parse_decision_id(text: &str) -> Option<Vec<u8>> {
+    if text.len() != 32 || !text.is_ascii() {
+        return None;
+    }
+    (0..16)
+        .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok())
+        .collect()
+}
+
+async fn require_zone_exists(st: &ApiState, zone: &str) -> Result<(), ApiError> {
+    st.master
+        .store
+        .get_zone(zone)
+        .await?
+        .map(|_| ())
+        .ok_or_else(ApiError::not_found)
+}
+
+pub(super) async fn audit(
+    st: &ApiState,
+    p: &Principal,
+    action: &str,
+    target: Option<String>,
+    mut details: serde_json::Value,
+) -> Result<(), ApiError> {
+    if let Some(o) = details.as_object_mut() {
+        o.insert("auth".into(), p.kind.as_str().into());
+        o.insert("role".into(), p.role.as_str().into());
+        o.insert("scope".into(), p.scope.to_text().into());
+        o.insert("source_ip".into(), p.source_ip.to_string().into());
+    }
+    st.master
+        .audit_checked(&p.name, action, target, details)
+        .await?;
+    Ok(())
+}
+
+// ------------------------------------------------------------------ Health
+
+/// Zustand des Masters.
+#[utoipa::path(get, path = "/api/v1/health", tag = "master",
+    responses((status = 200, body = Health), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn health(State(st): St, Auth(p): Auth) -> Res<Health> {
+    p.require(ApiRole::Viewer)?;
+    Ok(Json(Health {
+        status: "ok".into(),
+        master_id: st.master.master_id.clone(),
+    }))
+}
+
+// ------------------------------------------------------------------- Zonen
+
+/// Zonen im Geltungsbereich des Tokens.
+#[utoipa::path(get, path = "/api/v1/zones", tag = "zones",
+    responses((status = 200, body = Vec<ZoneView>), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn list_zones(State(st): St, Auth(p): Auth) -> Res<Vec<ZoneView>> {
+    p.require(ApiRole::Viewer)?;
+    let zones = st.master.store.list_zones().await?;
+    Ok(Json(
+        zones
+            .into_iter()
+            .filter(|z| p.scope.covers_zone(&z.zone_id))
+            .map(ZoneView::from)
+            .collect(),
+    ))
+}
+
+/// Legt eine Zone an (nur `admin@master`).
+#[utoipa::path(post, path = "/api/v1/zones", tag = "zones", request_body = CreateZone,
+    responses((status = 201, body = ZoneView), (status = 409, body = ErrorBody), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn create_zone(
+    State(st): St,
+    Auth(p): Auth,
+    ApiJson(req): ApiJson<CreateZone>,
+) -> Result<(StatusCode, Json<ZoneView>), ApiError> {
+    p.require_master_admin()?;
+    crate::store::validate_id(&req.zone_id)?;
+    let policy = match req.policy {
+        Some(v) => serde_json::from_value::<ZonePolicy>(v)
+            .map_err(|e| ApiError::bad_request(format!("invalid policy: {e}")))?,
+        None => ZonePolicy::default(),
+    };
+    policy
+        .validate()
+        .map_err(|e| ApiError::bad_request(format!("invalid policy: {e}")))?;
+    let json = serde_json::to_string(&policy).map_err(|e| ApiError::internal(&e))?;
+    audit(
+        &st,
+        &p,
+        "zone.create",
+        Some(req.zone_id.clone()),
+        serde_json::json!({
+            "policy_blake3": hex(blake3::hash(json.as_bytes()).as_bytes()),
+            "allow_single_client": policy.allow_single_client,
+            "result": "intended"
+        }),
+    )
+    .await?;
+    st.master
+        .store
+        .create_zone(&req.zone_id, &json, st.master.now())
+        .await?;
+    let zone = st
+        .master
+        .store
+        .get_zone(&req.zone_id)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    Ok((StatusCode::CREATED, Json(zone.into())))
+}
+
+/// Policy einer Zone lesen (ab `operator`).
+#[utoipa::path(get, path = "/api/v1/zones/{zone}/policy", tag = "zones",
+    params(("zone" = String, Path, description = "Zone-ID")),
+    responses((status = 200, description = "ZonePolicy als JSON", body = Object), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn get_policy(
+    State(st): St,
+    Auth(p): Auth,
+    Path(zone): Path<String>,
+) -> Res<serde_json::Value> {
+    p.require_zone(&zone, ApiRole::Operator)?;
+    let z = st
+        .master
+        .store
+        .get_zone(&zone)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    let policy: ZonePolicy =
+        serde_json::from_str(&z.policy_json).map_err(|e| ApiError::internal(&e))?;
+    Ok(Json(
+        serde_json::to_value(policy).map_err(|e| ApiError::internal(&e))?,
+    ))
+}
+
+/// Policy einer Zone setzen (`admin`); wirkt sofort fuer die naechste Bewertung.
+#[utoipa::path(put, path = "/api/v1/zones/{zone}/policy", tag = "zones",
+    params(("zone" = String, Path, description = "Zone-ID")),
+    request_body(content = Object, description = "ZonePolicy als JSON"),
+    responses((status = 200, description = "gesetzte Policy", body = Object), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn put_policy(
+    State(st): St,
+    Auth(p): Auth,
+    Path(zone): Path<String>,
+    ApiJson(body): ApiJson<serde_json::Value>,
+) -> Res<serde_json::Value> {
+    p.require_zone(&zone, ApiRole::Admin)?;
+    require_zone_exists(&st, &zone).await?;
+    let policy: ZonePolicy = serde_json::from_value(body)
+        .map_err(|e| ApiError::bad_request(format!("invalid policy: {e}")))?;
+    let json = serde_json::to_vec(&policy).map_err(|e| ApiError::internal(&e))?;
+    let current = st
+        .master
+        .store
+        .get_zone(&zone)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    let previous: ZonePolicy =
+        serde_json::from_str(&current.policy_json).map_err(|e| ApiError::internal(&e))?;
+    audit(
+        &st,
+        &p,
+        "zone.policy_set",
+        Some(zone.clone()),
+        serde_json::json!({ "policy_blake3": hex(blake3::hash(&json).as_bytes()), "allow_single_client": policy.allow_single_client, "allow_single_client_previous": previous.allow_single_client, "result": "intended" }),
+    )
+    .await?;
+    st.master.set_zone_policy(&zone, policy.clone()).await?;
+    Ok(Json(
+        serde_json::to_value(policy).map_err(|e| ApiError::internal(&e))?,
+    ))
+}
+
+/// Zonen-Dry-Run schalten (`admin` der Zone bzw. master-weit).
+#[utoipa::path(put, path = "/api/v1/zones/{zone}/dry-run", tag = "dry-run",
+    params(("zone" = String, Path, description = "Zone-ID")),
+    request_body = DryRunRequest,
+    responses((status = 204, description = "gesetzt"), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn put_zone_dry_run(
+    State(st): St,
+    Auth(p): Auth,
+    Path(zone): Path<String>,
+    ApiJson(req): ApiJson<DryRunRequest>,
+) -> Result<StatusCode, ApiError> {
+    p.require_zone(&zone, ApiRole::Admin)?;
+    st.admin
+        .set_dry_run(
+            &DryRunScope::Zone(zone),
+            req.enabled,
+            req.until_ms,
+            &p.actor(),
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Master-Dry-Run schalten (nur `admin@master`).
+#[utoipa::path(put, path = "/api/v1/master/dry-run", tag = "dry-run",
+    request_body = DryRunRequest,
+    responses((status = 204, description = "gesetzt"), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn put_master_dry_run(
+    State(st): St,
+    Auth(p): Auth,
+    ApiJson(req): ApiJson<DryRunRequest>,
+) -> Result<StatusCode, ApiError> {
+    p.require_master_admin()?;
+    st.admin
+        .set_dry_run(&DryRunScope::Master, req.enabled, req.until_ms, &p.actor())
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Aktueller Master-Dry-Run inklusive Frist (`viewer@master`).
+#[utoipa::path(get, path = "/api/v1/master/dry-run", tag = "dry-run",
+    responses((status = 200, body = MasterDryRun), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn get_master_dry_run(State(st): St, Auth(p): Auth) -> Res<MasterDryRun> {
+    p.require_master(ApiRole::Viewer)?;
+    let state = st.master.master_dry_run().await?;
+    Ok(Json(MasterDryRun {
+        enabled: state.enabled,
+        until_ms: if state.enabled { state.until } else { None },
+    }))
+}
+
+// ----------------------------------------------------------------- Clients
+
+/// Clients und Bouncer einer Zone.
+#[utoipa::path(get, path = "/api/v1/zones/{zone}/clients", tag = "clients",
+    params(("zone" = String, Path, description = "Zone-ID")),
+    responses((status = 200, body = Vec<ClientView>), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn list_clients(
+    State(st): St,
+    Auth(p): Auth,
+    Path(zone): Path<String>,
+) -> Res<Vec<ClientView>> {
+    p.require_zone(&zone, ApiRole::Viewer)?;
+    require_zone_exists(&st, &zone).await?;
+    let with_addr = p.role >= ApiRole::Operator;
+    Ok(Json(
+        st.master
+            .store
+            .list_clients(&zone)
+            .await?
+            .into_iter()
+            .map(|c| ClientView::new(c, with_addr))
+            .collect(),
+    ))
+}
+
+/// Gibt einen wartenden Client frei (`operator`).
+#[utoipa::path(post, path = "/api/v1/zones/{zone}/clients/{client}/approve", tag = "clients",
+    params(("zone" = String, Path, description = "Zone-ID"), ("client" = String, Path, description = "Client-ID")),
+    responses((status = 204, description = "freigegeben"), (status = 409, body = ErrorBody), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn approve_client(
+    State(st): St,
+    Auth(p): Auth,
+    Path((zone, client)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    p.require_zone(&zone, ApiRole::Operator)?;
+    st.admin.approve_client(&zone, &client, &p.actor()).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Sperrt einen Client (`operator`).
+#[utoipa::path(post, path = "/api/v1/zones/{zone}/clients/{client}/suspend", tag = "clients",
+    params(("zone" = String, Path, description = "Zone-ID"), ("client" = String, Path, description = "Client-ID")),
+    responses((status = 204, description = "gesperrt"), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn suspend_client(
+    State(st): St,
+    Auth(p): Auth,
+    Path((zone, client)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    p.require_zone(&zone, ApiRole::Operator)?;
+    st.admin.suspend_client(&zone, &client, &p.actor()).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Entfernt einen Client (`operator`).
+#[utoipa::path(delete, path = "/api/v1/zones/{zone}/clients/{client}", tag = "clients",
+    params(("zone" = String, Path, description = "Zone-ID"), ("client" = String, Path, description = "Client-ID")),
+    responses((status = 204, description = "entfernt"), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn remove_client(
+    State(st): St,
+    Auth(p): Auth,
+    Path((zone, client)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    p.require_zone(&zone, ApiRole::Operator)?;
+    st.admin.remove_client(&zone, &client, &p.actor()).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Client-/Bouncer-Dry-Run schalten (`admin` der Zone bzw. master-weit).
+#[utoipa::path(put, path = "/api/v1/zones/{zone}/clients/{client}/dry-run", tag = "dry-run",
+    params(("zone" = String, Path, description = "Zone-ID"), ("client" = String, Path, description = "Client-ID")),
+    request_body = DryRunRequest,
+    responses((status = 204, description = "gesetzt"), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn put_client_dry_run(
+    State(st): St,
+    Auth(p): Auth,
+    Path((zone, client)): Path<(String, String)>,
+    ApiJson(req): ApiJson<DryRunRequest>,
+) -> Result<StatusCode, ApiError> {
+    p.require_zone(&zone, ApiRole::Admin)?;
+    st.admin
+        .set_dry_run(
+            &DryRunScope::Client {
+                zone_id: zone,
+                client_id: client,
+            },
+            req.enabled,
+            req.until_ms,
+            &p.actor(),
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Erzeugt ein Enrollment-Token (`operator`); der Klartext steht nur in dieser Antwort.
+#[utoipa::path(post, path = "/api/v1/zones/{zone}/enrollment-tokens", tag = "clients",
+    params(("zone" = String, Path, description = "Zone-ID")),
+    request_body = EnrollmentTokenRequest,
+    responses((status = 201, body = EnrollmentTokenResponse), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn create_enrollment_token(
+    State(st): St,
+    Auth(p): Auth,
+    Path(zone): Path<String>,
+    ApiJson(req): ApiJson<EnrollmentTokenRequest>,
+) -> Result<(StatusCode, Json<EnrollmentTokenResponse>), ApiError> {
+    p.require_zone(&zone, ApiRole::Operator)?;
+    let kind = match req.kind.as_str() {
+        "client" => ClientKind::Client,
+        "bouncer" => ClientKind::Bouncer,
+        _ => return Err(ApiError::bad_request("kind must be client or bouncer")),
+    };
+    if req.ttl_secs == 0 || req.ttl_secs > MAX_ENROLL_TTL_SECS {
+        return Err(ApiError::bad_request(
+            "ttl_secs must be between 1 and 604800",
+        ));
+    }
+    require_zone_exists(&st, &zone).await?;
+    let now = st.master.now();
+    let token = issue_enrollment_token(
+        st.master.store.as_ref(),
+        &st.master.identity,
+        &st.enroll_endpoint,
+        &zone,
+        kind,
+        Duration::from_secs(req.ttl_secs),
+        &p.name,
+        now,
+    )
+    .await?;
+    let expires = i64::try_from(req.ttl_secs)
+        .unwrap_or(i64::MAX)
+        .saturating_mul(1000)
+        .saturating_add(now);
+    Ok((
+        StatusCode::CREATED,
+        Json(EnrollmentTokenResponse {
+            token,
+            expires_at_ms: expires,
+        }),
+    ))
+}
+
+// --------------------------------------------------------------- Decisions
+
+fn action_code(text: &str) -> Result<i32, ApiError> {
+    Ok(match text {
+        "block" => Action::Block,
+        "allow" => Action::Allow,
+        "observe" => Action::Observe,
+        _ => return Err(ApiError::bad_request("unknown action filter")),
+    }
+    .into())
+}
+
+fn source_code(text: &str) -> Result<i32, ApiError> {
+    Ok(match text {
+        "local" => DecisionSource::Local,
+        "peer" => DecisionSource::Peer,
+        "community" => DecisionSource::Community,
+        "manual" => DecisionSource::Manual,
+        _ => return Err(ApiError::bad_request("unknown source filter")),
+    }
+    .into())
+}
+
+/// Aktive Decisions einer Zone (Filter, Paging nach Version).
+#[utoipa::path(get, path = "/api/v1/zones/{zone}/decisions", tag = "decisions",
+    params(("zone" = String, Path, description = "Zone-ID"), DecisionQuery),
+    responses((status = 200, body = DecisionPage), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn list_decisions(
+    State(st): St,
+    Auth(p): Auth,
+    Path(zone): Path<String>,
+    ApiQuery(q): ApiQuery<DecisionQuery>,
+) -> Res<DecisionPage> {
+    p.require_zone(&zone, ApiRole::Viewer)?;
+    require_zone_exists(&st, &zone).await?;
+    let action = q.action.as_deref().map(action_code).transpose()?;
+    let source = q.source.as_deref().map(source_code).transpose()?;
+    let target = q.target.as_deref().map(parse_target).transpose()?;
+    let limit = q.limit.unwrap_or(100).clamp(1, 1000);
+    let after = q.after_version.unwrap_or(0);
+    let mut all = st
+        .master
+        .store
+        .active_decisions(&zone, st.master.now())
+        .await?;
+    all.retain(|d| {
+        d.version > after
+            && action.is_none_or(|a| d.action == a)
+            && source.is_none_or(|s| d.source == s)
+            && target.is_none_or(|t| {
+                d.target
+                    .as_ref()
+                    .and_then(|x| ip_prefix_to_net(x).ok())
+                    .is_some_and(|n| n.contains(&t) || t.contains(&n))
+            })
+    });
+    all.sort_by_key(|d| d.version);
+    let more = all.len() > limit;
+    all.truncate(limit);
+    // Beobachtete Decisions haben keine Version; sie erscheinen auf der ersten Seite.
+    let mut observed: Vec<DecisionView> = Vec::new();
+    if after == 0
+        && q.enforced != Some(true)
+        && source.is_none_or(|s| s == i32::from(DecisionSource::Peer))
+        && action.is_none_or(|a| a == i32::from(swarmblock_proto::v1::Action::Block))
+    {
+        for (_, b) in st.master.observed_decisions(&zone).await? {
+            let net_ok = target.is_none_or(|t| {
+                b.target
+                    .as_ref()
+                    .and_then(|x| ip_prefix_to_net(x).ok())
+                    .is_some_and(|n| n.contains(&t) || t.contains(&n))
+            });
+            if net_ok {
+                let mut v = DecisionView::from(b);
+                v.enforced = false;
+                observed.push(v);
+            }
+        }
+    }
+    if q.enforced == Some(false) {
+        all.clear();
+    }
+    let next = if more {
+        all.last().map(|d| d.version)
+    } else {
+        None
+    };
+    Ok(Json(DecisionPage {
+        decisions: all
+            .into_iter()
+            .map(DecisionView::from)
+            .chain(observed)
+            .collect(),
+        next_after_version: next,
+    }))
+}
+
+/// Manueller Block (`operator` bis /24 bzw. /64, `admin` breiter mit Begruendung und TTL).
+#[utoipa::path(post, path = "/api/v1/zones/{zone}/decisions/block", tag = "decisions",
+    params(("zone" = String, Path, description = "Zone-ID")),
+    request_body = ManualDecisionRequest,
+    responses((status = 201, body = BlockResponse), (status = 400, body = ErrorBody),
+        (status = 422, description = "Ziel vollstaendig geschuetzt", body = ErrorBody), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn block(
+    State(st): St,
+    Auth(p): Auth,
+    Path(zone): Path<String>,
+    ApiJson(req): ApiJson<ManualDecisionRequest>,
+) -> Result<(StatusCode, Json<BlockResponse>), ApiError> {
+    p.require_zone(&zone, ApiRole::Operator)?;
+    let target = parse_target(&req.target)?;
+    let res = st
+        .admin
+        .add_manual_block(
+            &zone,
+            target,
+            Duration::from_secs(req.ttl_secs),
+            &p.actor(),
+            &req.reason,
+        )
+        .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(BlockResponse {
+            decisions: res.decisions.into_iter().map(DecisionView::from).collect(),
+            cut_out: res.cut_out.iter().map(ToString::to_string).collect(),
+            audit_id: res.audit_id,
+        }),
+    ))
+}
+
+/// Manueller Allow mit Vorrang (`operator`, Praefixgrenzen wie bei Blocks).
+#[utoipa::path(post, path = "/api/v1/zones/{zone}/decisions/allow", tag = "decisions",
+    params(("zone" = String, Path, description = "Zone-ID")),
+    request_body = ManualDecisionRequest,
+    responses((status = 201, body = AllowResponse), (status = 400, body = ErrorBody), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn allow(
+    State(st): St,
+    Auth(p): Auth,
+    Path(zone): Path<String>,
+    ApiJson(req): ApiJson<ManualDecisionRequest>,
+) -> Result<(StatusCode, Json<AllowResponse>), ApiError> {
+    p.require_zone(&zone, ApiRole::Operator)?;
+    let target = parse_target(&req.target)?;
+    let res = st
+        .admin
+        .add_allow(
+            &zone,
+            target,
+            Duration::from_secs(req.ttl_secs),
+            &p.actor(),
+            &req.reason,
+        )
+        .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(AllowResponse {
+            decision: res.decision.into(),
+            removed_blocks: res.removed_blocks.iter().map(|id| hex(id)).collect(),
+            audit_id: res.audit_id,
+        }),
+    ))
+}
+
+/// Entfernt eine aktive Decision (`operator`).
+#[utoipa::path(delete, path = "/api/v1/zones/{zone}/decisions/{decision}", tag = "decisions",
+    params(("zone" = String, Path, description = "Zone-ID"), ("decision" = String, Path, description = "Decision-ID (hex)")),
+    responses((status = 204, description = "entfernt"), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn remove_decision(
+    State(st): St,
+    Auth(p): Auth,
+    Path((zone, decision)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    p.require_zone(&zone, ApiRole::Operator)?;
+    require_zone_exists(&st, &zone).await?;
+    let id = parse_decision_id(&decision).ok_or_else(ApiError::not_found)?;
+    if st.admin.remove_decision(&zone, &id, &p.actor()).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::not_found())
+    }
+}
+
+// --------------------------------------------------------------- Allowlist
+
+/// Prueft die Breite der Eintraege (5.6): `operator` hoechstens /24 bzw. /64; breitere
+/// Eintraege nur `admin` und mit Begruendung; fuer alle Rollen gilt die harte
+/// Untergrenze (/16 bzw. /32, dieselbe wie bei `admin_wide`-Blocks).
+fn check_allowlist_widths(
+    st: &ApiState,
+    p: &Principal,
+    nets: &[IpNet],
+    reason: Option<&str>,
+) -> Result<bool, ApiError> {
+    let admin = p.role == ApiRole::Admin;
+    let limits = &st.master.limits.prefix;
+    let mut wide = false;
+    for net in nets {
+        match check_prefix(net, limits, admin) {
+            Ok(PrefixClass::Standard) => {}
+            Ok(PrefixClass::Wide) => wide = true,
+            Err(e) => {
+                // Nur an der Rolle gescheitert (mit Adminrechten zulaessig): 403.
+                if !admin && check_prefix(net, limits, true).is_ok() {
+                    return Err(ApiError::forbidden());
+                }
+                return Err(ApiError::unprocessable(format!("{net}: {e}")));
+            }
+        }
+    }
+    if wide && reason.is_none_or(|r| r.trim().is_empty()) {
+        return Err(ApiError::unprocessable(
+            "a reason is required for entries wider than the standard prefix width",
+        ));
+    }
+    if reason.is_some_and(|r| r.len() > 500) {
+        return Err(ApiError::unprocessable("reason too long"));
+    }
+    Ok(wide)
+}
+
+async fn put_allowlist(
+    st: &ApiState,
+    p: &Principal,
+    zone: Option<&str>,
+    entries: &[String],
+    reason: Option<&str>,
+) -> Result<AllowlistBody, ApiError> {
+    let nets = parse_entries(entries).map_err(ApiError::bad_request)?;
+    let wide = check_allowlist_widths(st, p, &nets, reason)?;
+    let scope = zone.map_or_else(|| "global".to_owned(), |z| format!("zone:{z}"));
+    let text: Vec<String> = nets.iter().map(ToString::to_string).collect();
+    let before: Vec<String> = {
+        let allow = st.master.allow();
+        match zone {
+            None => allow.global_nets(),
+            Some(z) => allow.zone_nets(z),
+        }
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+    };
+    let added: Vec<&String> = text
+        .iter()
+        .filter(|e| !before.contains(e))
+        .take(50)
+        .collect();
+    let removed: Vec<&String> = before
+        .iter()
+        .filter(|e| !text.contains(e))
+        .take(50)
+        .collect();
+    audit(
+        st,
+        p,
+        "allowlist.set",
+        Some(zone.map_or_else(|| "master".to_owned(), ToOwned::to_owned)),
+        serde_json::json!({
+            "count": text.len(), "added": added, "removed": removed,
+            "wide": wide, "reason": reason, "result": "intended",
+        }),
+    )
+    .await?;
+    st.master
+        .store
+        .set_allowlist(&scope, &text, st.master.now(), &p.name)
+        .await?;
+    st.master.replace_allowlist(zone, nets);
+    Ok(AllowlistBody {
+        entries: text,
+        reason: None,
+    })
+}
+
+/// Globale Allowlist lesen (nur `admin@master`).
+#[utoipa::path(get, path = "/api/v1/allowlist/global", tag = "allowlist",
+    responses((status = 200, body = AllowlistBody), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn get_global_allowlist(State(st): St, Auth(p): Auth) -> Res<AllowlistBody> {
+    p.require_master_admin()?;
+    let entries = st
+        .master
+        .allow()
+        .global_nets()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    Ok(Json(AllowlistBody {
+        entries,
+        reason: None,
+    }))
+}
+
+/// Globale Allowlist ersetzen (nur `admin@master`); wirkt sofort.
+#[utoipa::path(put, path = "/api/v1/allowlist/global", tag = "allowlist",
+    request_body = AllowlistBody,
+    responses((status = 200, body = AllowlistBody), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn put_global_allowlist(
+    State(st): St,
+    Auth(p): Auth,
+    ApiJson(body): ApiJson<AllowlistBody>,
+) -> Res<AllowlistBody> {
+    p.require_master_admin()?;
+    Ok(Json(
+        put_allowlist(&st, &p, None, &body.entries, body.reason.as_deref()).await?,
+    ))
+}
+
+/// Zonen-Allowlist lesen (`operator`).
+#[utoipa::path(get, path = "/api/v1/zones/{zone}/allowlist", tag = "allowlist",
+    params(("zone" = String, Path, description = "Zone-ID")),
+    responses((status = 200, body = AllowlistBody), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn get_zone_allowlist(
+    State(st): St,
+    Auth(p): Auth,
+    Path(zone): Path<String>,
+) -> Res<AllowlistBody> {
+    p.require_zone(&zone, ApiRole::Operator)?;
+    require_zone_exists(&st, &zone).await?;
+    let entries = st
+        .master
+        .allow()
+        .zone_nets(&zone)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    Ok(Json(AllowlistBody {
+        entries,
+        reason: None,
+    }))
+}
+
+/// Zonen-Allowlist ersetzen (`operator`); wirkt sofort.
+#[utoipa::path(put, path = "/api/v1/zones/{zone}/allowlist", tag = "allowlist",
+    params(("zone" = String, Path, description = "Zone-ID")),
+    request_body = AllowlistBody,
+    responses((status = 200, body = AllowlistBody), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn put_zone_allowlist(
+    State(st): St,
+    Auth(p): Auth,
+    Path(zone): Path<String>,
+    ApiJson(body): ApiJson<AllowlistBody>,
+) -> Res<AllowlistBody> {
+    p.require_zone(&zone, ApiRole::Operator)?;
+    require_zone_exists(&st, &zone).await?;
+    Ok(Json(
+        put_allowlist(&st, &p, Some(&zone), &body.entries, body.reason.as_deref()).await?,
+    ))
+}
+
+// --------------------------------------------------------------- Statistik
+
+/// Statistik einer Zone: Clients je Status, aktive Decisions, Top-Ziele (ab `operator`)
+/// und akzeptierte Signale je Client und Szenario (In-Memory, hoechstens 24 Stunden).
+#[utoipa::path(get, path = "/api/v1/zones/{zone}/stats", tag = "stats",
+    params(("zone" = String, Path, description = "Zone-ID"), StatsQuery),
+    responses((status = 200, body = StatsView), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn zone_stats(
+    State(st): St,
+    Auth(p): Auth,
+    Path(zone): Path<String>,
+    ApiQuery(q): ApiQuery<StatsQuery>,
+) -> Res<StatsView> {
+    p.require_zone(&zone, ApiRole::Viewer)?;
+    require_zone_exists(&st, &zone).await?;
+    let now = st.master.now();
+    let since_secs = q.since_secs.unwrap_or(86_400).clamp(1, 86_400);
+    let since = now.saturating_sub(i64::try_from(since_secs).unwrap_or(86_400) * 1000);
+
+    let mut clients = ClientCounts {
+        pending: 0,
+        active: 0,
+        suspended: 0,
+    };
+    for c in st.master.store.list_clients(&zone).await? {
+        let slot = match c.status {
+            ClientStatus::Pending => &mut clients.pending,
+            ClientStatus::Active => &mut clients.active,
+            ClientStatus::Suspended => &mut clients.suspended,
+        };
+        *slot += 1;
+    }
+
+    let active = st.master.store.active_decisions(&zone, now).await?;
+    let block = i32::from(Action::Block);
+    let allow = i32::from(Action::Allow);
+    let wide = i32::from(OverrideClass::AdminWide);
+    let count = |f: &dyn Fn(&swarmblock_proto::v1::DecisionBody) -> bool| {
+        u32::try_from(active.iter().filter(|d| f(d)).count()).unwrap_or(u32::MAX)
+    };
+    let decisions = DecisionCounts {
+        total: u32::try_from(active.len()).unwrap_or(u32::MAX),
+        block: count(&|d| d.action == block),
+        allow: count(&|d| d.action == allow),
+        admin_wide: count(&|d| d.override_class == wide && d.action == block),
+    };
+    let top_targets = if p.role >= ApiRole::Operator {
+        let mut blocks: Vec<&swarmblock_proto::v1::DecisionBody> =
+            active.iter().filter(|d| d.action == block).collect();
+        blocks.sort_by(|a, b| b.score.total_cmp(&a.score));
+        blocks
+            .into_iter()
+            .take(10)
+            .map(|d| TopTarget {
+                target: DecisionView::from(d.clone()).target,
+                score: d.score,
+                expires_at_ms: d.expires_at_ms,
+                scenarios: d.scenarios.clone(),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let signals: Vec<SignalCount> = st
+        .master
+        .signal_counts(&zone, since)
+        .into_iter()
+        .map(|(client_id, scenario, count)| SignalCount {
+            client_id,
+            scenario,
+            count,
+        })
+        .collect();
+    let signals_total = signals.iter().map(|s| s.count).sum();
+    Ok(Json(StatsView {
+        zone_id: zone,
+        generated_at_ms: now,
+        since_ms: since,
+        clients,
+        decisions,
+        top_targets,
+        signals,
+        signals_total,
+    }))
+}
+
+// ------------------------------------------------------------------- Audit
+
+/// Sichtbarkeit eines Audit-Eintrags. Benutzer- und Session-Ereignisse (`user.*`,
+/// `session.*`) sind master-weit: ihr Ziel ist ein Benutzername (neue Eintraege:
+/// `user:<name>`, aeltere ohne Praefix) und darf nie als Zonen-ID gelesen werden.
+fn audit_visible(scope: &ApiScope, action: &str, target: Option<&str>) -> bool {
+    match scope {
+        ApiScope::Master => true,
+        ApiScope::Zone(_) if action.starts_with("session.") || action.starts_with("user.") => false,
+        ApiScope::Zone(z) => target.is_some_and(|t| {
+            t == z
+                || t.strip_prefix(z.as_str())
+                    .is_some_and(|r| r.starts_with('/'))
+        }),
+    }
+}
+
+/// Audit-Log (nur `admin`; zonengebundene Tokens sehen nur Eintraege ihrer Zone).
+#[utoipa::path(get, path = "/api/v1/audit", tag = "audit",
+    params(AuditQuery),
+    responses((status = 200, body = AuditPage), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn list_audit(
+    State(st): St,
+    Auth(p): Auth,
+    ApiQuery(q): ApiQuery<AuditQuery>,
+) -> Res<AuditPage> {
+    p.require(ApiRole::Admin)?;
+    let limit = q.limit.unwrap_or(100).clamp(1, 500) as usize;
+    let mut cursor = q.before_id;
+    if let Some(zone) = &q.zone {
+        // Zonengebundene Aufrufer: fremde Zonen sind nicht sichtbar (404).
+        p.require_zone(zone, ApiRole::Admin)?;
+    }
+    let too_long = |t: &Option<String>| t.as_ref().is_some_and(|v| v.is_empty() || v.len() > 256);
+    if too_long(&q.action) || too_long(&q.actor) {
+        return Err(ApiError::bad_request("invalid audit filter"));
+    }
+    // Zonengebundene Aufrufer sehen nur ihre Zone, auch ohne Zonenfilter.
+    let zone = q.zone.clone().or_else(|| match &p.scope {
+        ApiScope::Zone(z) => Some(z.clone()),
+        ApiScope::Master => None,
+    });
+    let filter = AuditFilter {
+        action: q.action,
+        actor: q.actor,
+        zone,
+        since: q.since,
+        until: q.until,
+    };
+    let mut events: Vec<AuditView> = Vec::new();
+    let mut exhausted = false;
+    for _ in 0..AUDIT_MAX_PAGES {
+        let page = st
+            .master
+            .store
+            .list_filtered(&filter, AUDIT_PAGE_SIZE, cursor)
+            .await?;
+        let short = page.len() < AUDIT_PAGE_SIZE as usize;
+        cursor = page.last().map(|e| e.id).or(cursor);
+        for e in page {
+            if audit_visible(&p.scope, &e.action, e.target.as_deref()) {
+                events.push(AuditView {
+                    id: e.id,
+                    at: e.at,
+                    actor: e.actor,
+                    action: e.action,
+                    target: e.target,
+                    details: e.details,
+                });
+            }
+        }
+        if short {
+            exhausted = true;
+            break;
+        }
+        if events.len() > limit {
+            break;
+        }
+    }
+    let next = if events.len() > limit {
+        events.truncate(limit);
+        events.last().map(|e| e.id)
+    } else if exhausted {
+        None
+    } else {
+        cursor
+    };
+    Ok(Json(AuditPage {
+        events,
+        next_before_id: next,
+    }))
+}
+
+// -------------------------------------------------------------- API-Tokens
+
+/// Alle API-Tokens (nur `admin@master`).
+#[utoipa::path(get, path = "/api/v1/api-tokens", tag = "api-tokens",
+    responses((status = 200, body = Vec<ApiTokenView>), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn list_api_tokens(State(st): St, Auth(p): Auth) -> Res<Vec<ApiTokenView>> {
+    p.require_master_admin()?;
+    Ok(Json(
+        st.master
+            .store
+            .list_api_tokens()
+            .await?
+            .into_iter()
+            .map(ApiTokenView::from)
+            .collect(),
+    ))
+}
+
+/// Erzeugt ein API-Token (nur `admin@master`); der Klartext steht nur in der Antwort.
+#[utoipa::path(post, path = "/api/v1/api-tokens", tag = "api-tokens",
+    request_body = CreateApiToken,
+    responses((status = 201, body = CreatedApiToken), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn create_api_token_handler(
+    State(st): St,
+    Auth(p): Auth,
+    ApiJson(req): ApiJson<CreateApiToken>,
+) -> Result<(StatusCode, Json<CreatedApiToken>), ApiError> {
+    p.require_master_admin()?;
+    let role: ApiRole = req.role.parse()?;
+    let scope: ApiScope = req.scope.parse()?;
+    validate_name(&req.name)?;
+    audit(
+        &st,
+        &p,
+        "api_token.create",
+        Some(req.name.clone()),
+        serde_json::json!({
+            "token_role": role.as_str(),
+            "token_scope": scope.to_text(),
+            "ttl_secs": req.ttl_secs,
+            "result": "intended",
+        }),
+    )
+    .await?;
+    let now = st.master.now();
+    let token = create_api_token(
+        st.master.store.as_ref(),
+        &req.name,
+        role,
+        &scope,
+        Duration::from_secs(req.ttl_secs),
+        now,
+    )
+    .await?;
+    let token_id = token.split('.').nth(1).unwrap_or_default().to_owned();
+    let record = st
+        .master
+        .store
+        .get_api_token(&token_id)
+        .await?
+        .ok_or_else(|| ApiError::internal(&"created token missing"))?;
+    Ok((
+        StatusCode::CREATED,
+        Json(CreatedApiToken {
+            token,
+            info: record.into(),
+        }),
+    ))
+}
+
+/// Widerruft ein API-Token (nur `admin@master`).
+#[utoipa::path(delete, path = "/api/v1/api-tokens/{token_id}", tag = "api-tokens",
+    params(("token_id" = String, Path, description = "Token-ID")),
+    responses((status = 204, description = "widerrufen"), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn revoke_api_token(
+    State(st): St,
+    Auth(p): Auth,
+    Path(token_id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    p.require_master_admin()?;
+    let record = match st.master.store.get_api_token(&token_id).await {
+        Ok(r) => r,
+        Err(StoreError::InvalidInput(_)) => None,
+        Err(e) => return Err(e.into()),
+    }
+    .ok_or_else(ApiError::not_found)?;
+    audit(
+        &st,
+        &p,
+        "api_token.revoke",
+        Some(record.name),
+        serde_json::json!({ "token_id": token_id, "result": "intended" }),
+    )
+    .await?;
+    if !st
+        .master
+        .store
+        .revoke_api_token(&token_id, st.master.now())
+        .await?
+    {
+        return Err(ApiError::not_found());
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ------------------------------------------------------------------- Peers
+
+async fn peer_view(st: &ApiState, p: &crate::store::PeerRecord) -> Result<PeerView, ApiError> {
+    let seq = st.master.store.get_peer_seq(&p.peer_id).await?;
+    let active = st.master.peer_decision_counts(&p.peer_id).await?;
+    Ok(PeerView::new(
+        p,
+        st.master.peers.is_connected(&p.peer_id),
+        seq,
+        &st.master.peers.stats(&p.peer_id),
+        active,
+    ))
+}
+
+fn policy_text(v: Option<serde_json::Value>) -> Result<Option<String>, ApiError> {
+    v.map(|v| serde_json::to_string(&v).map_err(|e| ApiError::internal(&e)))
+        .transpose()
+}
+
+fn fingerprints(p: &crate::store::PeerRecord) -> serde_json::Value {
+    serde_json::json!({
+        "ca_fingerprint": hex(&swarmblock_core::channel_binding::cert_fingerprint(&p.ca_cert_der)),
+        "key_id": hex(&p.key_id),
+        "cert_fingerprint": p.cert_fingerprint.as_ref().map(|f| hex(f)),
+    })
+}
+
+/// Alt-/Neu-Werte der durch `upd` tatsaechlich geaenderten Felder.
+fn peer_changes(before: &crate::store::PeerRecord, upd: &PeerUpdate) -> serde_json::Value {
+    let json = |t: &str| serde_json::from_str(t).unwrap_or(serde_json::Value::Null);
+    let mut out = serde_json::Map::new();
+    let mut put = |name: &str, old: serde_json::Value, new: serde_json::Value| {
+        if old != new {
+            out.insert(name.into(), serde_json::json!({ "old": old, "new": new }));
+        }
+    };
+    if let Some(v) = &upd.endpoint {
+        put("endpoint", before.endpoint.clone().into(), v.clone().into());
+    }
+    if let Some(v) = &upd.tls_server_name {
+        put(
+            "tls_server_name",
+            before.tls_server_name.clone().into(),
+            v.clone().into(),
+        );
+    }
+    if let Some(v) = &upd.operator_id {
+        put(
+            "operator_id",
+            serde_json::json!(before.operator_id),
+            serde_json::json!(v),
+        );
+    }
+    if let Some(v) = upd.canary {
+        put("canary", before.canary.into(), v.into());
+    }
+    if let Some(v) = upd.role {
+        put("role", before.role.as_str().into(), v.as_str().into());
+    }
+    if let Some(v) = upd.trust_level {
+        put(
+            "trust_level",
+            before.trust_level.as_str().into(),
+            v.as_str().into(),
+        );
+    }
+    if let Some(v) = upd.trust_score {
+        put("trust_score", before.trust_score.into(), v.into());
+    }
+    if let Some(v) = upd.send_enabled {
+        put("send_enabled", before.send_enabled.into(), v.into());
+    }
+    if let Some(v) = upd.receive_mode {
+        put(
+            "receive_mode",
+            before.receive_mode.as_str().into(),
+            v.as_str().into(),
+        );
+    }
+    if let Some(v) = &upd.accept_policy_json {
+        put("accept_policy", json(&before.accept_policy_json), json(v));
+    }
+    if let Some(v) = &upd.forward_policy_json {
+        put("forward_policy", json(&before.forward_policy_json), json(v));
+    }
+    if let Some(v) = &upd.rate_limits_json {
+        put("rate_limits", json(&before.rate_limits_json), json(v));
+    }
+    serde_json::Value::Object(out)
+}
+
+/// Schreibt (fail-closed, vor der Aenderung) den Audit-Hinweis, dass ein Peer mit
+/// `receive_mode = apply` ohne `operator_id` als eigene Stimme im Quorum zaehlt.
+async fn audit_apply_without_operator(
+    st: &ApiState,
+    p: &Principal,
+    peer_id: &str,
+) -> Result<(), ApiError> {
+    audit(
+        st,
+        p,
+        "peer.warning",
+        Some(peer_id.to_owned()),
+        serde_json::json!({ "warning": "apply_without_operator_id", "result": "intended" }),
+    )
+    .await
+}
+
+/// Peers auflisten (master-weit, ab `viewer`).
+#[utoipa::path(get, path = "/api/v1/peers", tag = "peers",
+    responses((status = 200, body = Vec<PeerView>), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn list_peers(State(st): St, Auth(p): Auth) -> Res<Vec<PeerView>> {
+    p.require_master(ApiRole::Viewer)?;
+    let mut out = Vec::new();
+    for peer in st.master.store.list_peers().await? {
+        out.push(peer_view(&st, &peer).await?);
+    }
+    Ok(Json(out))
+}
+
+/// Peer anzeigen (master-weit, ab `viewer`).
+#[utoipa::path(get, path = "/api/v1/peers/{id}", tag = "peers",
+    params(("id" = String, Path, description = "Peer-ID")),
+    responses((status = 200, body = PeerView), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn get_peer(State(st): St, Auth(p): Auth, Path(id): Path<String>) -> Res<PeerView> {
+    p.require_master(ApiRole::Viewer)?;
+    let peer = st
+        .master
+        .store
+        .get_peer(&id)
+        .await
+        .map_err(|_| ApiError::not_found())?
+        .ok_or_else(ApiError::not_found)?;
+    Ok(Json(peer_view(&st, &peer).await?))
+}
+
+/// Importiert ein Peer-Angebot (nur `admin@master`). Die Antwort zeigt die
+/// gepinnten Fingerprints zum Out-of-band-Abgleich mit dem Betreiber des Peers.
+#[utoipa::path(post, path = "/api/v1/peers", tag = "peers", request_body = ImportPeerRequest,
+    responses((status = 201, body = PeerView), (status = 400, body = ErrorBody), (status = 409, body = ErrorBody), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn import_peer(
+    State(st): St,
+    Auth(p): Auth,
+    ApiJson(req): ApiJson<ImportPeerRequest>,
+) -> Result<(StatusCode, Json<PeerView>), ApiError> {
+    p.require_master_admin()?;
+    let mut params = ImportParams::default();
+    if let Some(v) = &req.role {
+        params.role = v.parse()?;
+    }
+    if let Some(v) = &req.trust_level {
+        params.trust_level = v.parse()?;
+    }
+    if let Some(v) = req.trust_score {
+        params.trust_score = v;
+    }
+    if let Some(v) = req.send_enabled {
+        params.send_enabled = v;
+    }
+    if let Some(v) = &req.receive_mode {
+        params.receive_mode = v.parse()?;
+    }
+    params.operator_id = req.operator_id.filter(|o| !o.is_empty());
+    if let Some(v) = req.canary {
+        params.canary = v;
+    }
+    if let Some(v) = policy_text(req.accept_policy)? {
+        params.accept_policy_json = v;
+    }
+    if let Some(v) = policy_text(req.forward_policy)? {
+        params.forward_policy_json = v;
+    }
+    if let Some(v) = policy_text(req.rate_limits)? {
+        params.rate_limits_json = v;
+    }
+    if let Some(v) = req.enabled {
+        params.enabled = v;
+    }
+    // Audit vor der Aenderung (fail-closed); die Angaben stammen noch ungeprueft aus
+    // dem Angebot und werden beim Import validiert.
+    let offer = crate::peer::PeerOffer::decode(&req.offer)?;
+    let will_apply_without_operator =
+        params.receive_mode == crate::store::ReceiveMode::Apply && params.operator_id.is_none();
+    audit(
+        &st,
+        &p,
+        "peer.import",
+        Some(offer.master_id.clone()),
+        serde_json::json!({
+            "result": "intended",
+            "ca_fingerprint": offer.ca_fingerprint,
+            "key_id": offer.key_id,
+            "endpoint": offer.endpoint,
+            "role": params.role.as_str(),
+            "trust_level": params.trust_level.as_str(),
+            "send_enabled": params.send_enabled,
+            "receive_mode": params.receive_mode.as_str(),
+            "enabled": params.enabled,
+        }),
+    )
+    .await?;
+    if will_apply_without_operator {
+        audit_apply_without_operator(&st, &p, &offer.master_id).await?;
+    }
+    let peer = st.master.import_peer(&req.offer, params).await?;
+    let mut details = fingerprints(&peer);
+    if let Some(o) = details.as_object_mut() {
+        o.insert("endpoint".into(), peer.endpoint.clone().into());
+        o.insert("role".into(), peer.role.as_str().into());
+        o.insert("trust_level".into(), peer.trust_level.as_str().into());
+        o.insert("send_enabled".into(), peer.send_enabled.into());
+        o.insert("receive_mode".into(), peer.receive_mode.as_str().into());
+        o.insert("enabled".into(), peer.enabled.into());
+    }
+    if let Some(o) = details.as_object_mut() {
+        o.insert("result".into(), "applied".into());
+    }
+    st.master
+        .audit(&p.name, "peer.import", Some(peer.peer_id.clone()), details)
+        .await;
+    Ok((StatusCode::CREATED, Json(peer_view(&st, &peer).await?)))
+}
+
+/// Aendert Einstellungen eines Peers (nur `admin@master`); Pins sind nicht aenderbar.
+#[utoipa::path(put, path = "/api/v1/peers/{id}", tag = "peers", request_body = UpdatePeerRequest,
+    params(("id" = String, Path, description = "Peer-ID")),
+    responses((status = 200, body = PeerView), (status = 400, body = ErrorBody), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn update_peer(
+    State(st): St,
+    Auth(p): Auth,
+    Path(id): Path<String>,
+    ApiJson(req): ApiJson<UpdatePeerRequest>,
+) -> Res<PeerView> {
+    p.require_master_admin()?;
+    let upd = PeerUpdate {
+        endpoint: req.endpoint,
+        tls_server_name: req.tls_server_name,
+        operator_id: req
+            .operator_id
+            .map(|o| if o.is_empty() { None } else { Some(o) }),
+        canary: req.canary,
+        role: req.role.as_deref().map(str::parse).transpose()?,
+        trust_level: req.trust_level.as_deref().map(str::parse).transpose()?,
+        trust_score: req.trust_score,
+        send_enabled: req.send_enabled,
+        receive_mode: req.receive_mode.as_deref().map(str::parse).transpose()?,
+        accept_policy_json: policy_text(req.accept_policy)?,
+        forward_policy_json: policy_text(req.forward_policy)?,
+        rate_limits_json: policy_text(req.rate_limits)?,
+        enabled: None,
+    };
+    let before = st
+        .master
+        .store
+        .get_peer(&id)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    let changed: Vec<&str> = [
+        ("endpoint", upd.endpoint.is_some()),
+        ("tls_server_name", upd.tls_server_name.is_some()),
+        ("operator_id", upd.operator_id.is_some()),
+        ("canary", upd.canary.is_some()),
+        ("role", upd.role.is_some()),
+        ("trust_level", upd.trust_level.is_some()),
+        ("trust_score", upd.trust_score.is_some()),
+        ("send_enabled", upd.send_enabled.is_some()),
+        ("receive_mode", upd.receive_mode.is_some()),
+        ("accept_policy", upd.accept_policy_json.is_some()),
+        ("forward_policy", upd.forward_policy_json.is_some()),
+        ("rate_limits", upd.rate_limits_json.is_some()),
+    ]
+    .into_iter()
+    .filter_map(|(n, set)| set.then_some(n))
+    .collect();
+    let next_mode = upd.receive_mode.unwrap_or(before.receive_mode);
+    let next_operator = upd
+        .operator_id
+        .clone()
+        .unwrap_or_else(|| before.operator_id.clone());
+    // Audit vor der Aenderung (fail-closed), samt Alt-/Neu-Werten.
+    audit(
+        &st,
+        &p,
+        "peer.update",
+        Some(id.clone()),
+        serde_json::json!({
+            "result": "intended",
+            "fields": changed,
+            "changes": peer_changes(&before, &upd),
+            "role": upd.role.unwrap_or(before.role).as_str(),
+            "trust_level": upd.trust_level.unwrap_or(before.trust_level).as_str(),
+            "send_enabled": upd.send_enabled.unwrap_or(before.send_enabled),
+            "receive_mode": next_mode.as_str(),
+        }),
+    )
+    .await?;
+    let sets_apply = next_mode == crate::store::ReceiveMode::Apply
+        && next_operator.is_none()
+        && (before.receive_mode != next_mode || before.operator_id.is_some());
+    if sets_apply {
+        audit_apply_without_operator(&st, &p, &id).await?;
+    }
+    let peer = st.master.update_peer(&id, upd).await?;
+    Ok(Json(peer_view(&st, &peer).await?))
+}
+
+/// Aktiviert oder deaktiviert einen Peer (nur `admin@master`); Deaktivieren trennt
+/// laufende Streams sofort.
+#[utoipa::path(put, path = "/api/v1/peers/{id}/enabled", tag = "peers", request_body = PeerEnabledRequest,
+    params(("id" = String, Path, description = "Peer-ID")),
+    responses((status = 204, description = "gesetzt"), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn put_peer_enabled(
+    State(st): St,
+    Auth(p): Auth,
+    Path(id): Path<String>,
+    ApiJson(req): ApiJson<PeerEnabledRequest>,
+) -> Result<StatusCode, ApiError> {
+    p.require_master_admin()?;
+    let before = st
+        .master
+        .store
+        .get_peer(&id)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    audit(
+        &st,
+        &p,
+        if req.enabled {
+            "peer.enable"
+        } else {
+            "peer.disable"
+        },
+        Some(id.clone()),
+        serde_json::json!({ "result": "intended", "old": before.enabled, "new": req.enabled }),
+    )
+    .await?;
+    st.master
+        .update_peer(
+            &id,
+            PeerUpdate {
+                enabled: Some(req.enabled),
+                ..PeerUpdate::default()
+            },
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Not-Aus: zieht alle von diesem Peer (bzw. Ursprung) uebernommenen Decisions zurueck
+/// (nur `admin@master`). Die Clients erhalten die Entfernung als Delta.
+#[utoipa::path(post, path = "/api/v1/peers/{id}/withdraw", tag = "peers",
+    params(("id" = String, Path, description = "Peer-ID")),
+    responses((status = 200, body = WithdrawResponse), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn withdraw_peer(
+    State(st): St,
+    Auth(p): Auth,
+    Path(id): Path<String>,
+) -> Res<WithdrawResponse> {
+    p.require_master_admin()?;
+    if st.master.store.get_peer(&id).await?.is_none() {
+        return Err(ApiError::not_found());
+    }
+    audit(
+        &st,
+        &p,
+        "peer.withdraw_requested",
+        Some(id.clone()),
+        serde_json::json!({ "result": "intended" }),
+    )
+    .await?;
+    let withdrawn = st
+        .master
+        .withdraw_peer_decisions(&id, &p.actor().name)
+        .await?;
+    Ok(Json(WithdrawResponse { withdrawn }))
+}
+
+/// Sendet einen origin-signierten Einspruch (`dispute`) gegen eine Community-Decision
+/// an einen `upstream_community`-Peer (nur `admin@master`).
+#[utoipa::path(post, path = "/api/v1/peers/{id}/dispute", tag = "peers", request_body = DisputeRequest,
+    params(("id" = String, Path, description = "Peer-ID des Community-Masters")),
+    responses((status = 204, description = "gesendet"), (status = 400, body = ErrorBody), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found"), (status = 409, body = ErrorBody), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn send_peer_dispute(
+    State(st): St,
+    Auth(p): Auth,
+    Path(id): Path<String>,
+    ApiJson(req): ApiJson<DisputeRequest>,
+) -> Result<StatusCode, ApiError> {
+    p.require_master_admin()?;
+    let target = parse_target(&req.target)?;
+    let decision_id = parse_hex16(&req.community_decision_id)
+        .ok_or_else(|| ApiError::bad_request("community_decision_id must be 32 hex characters"))?;
+    let reason = req.reason.unwrap_or_default();
+    if st.master.store.get_peer(&id).await?.is_none() {
+        return Err(ApiError::not_found());
+    }
+    audit(
+        &st,
+        &p,
+        "peer.dispute",
+        Some(id.clone()),
+        serde_json::json!({
+            "result": "intended",
+            "target": target.to_string(),
+            "community_decision_id": req.community_decision_id,
+            "reason": reason,
+        }),
+    )
+    .await?;
+    st.master
+        .send_dispute(&id, target, decision_id.to_vec(), &reason)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Community-Status: offene Kandidaten, Canary-/verteilte Decisions und Disputes
+/// (master-weit, ab `viewer`).
+#[utoipa::path(get, path = "/api/v1/community", tag = "peers",
+    responses((status = 200, body = CommunityStatusView), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn community_status(State(st): St, Auth(p): Auth) -> Res<CommunityStatusView> {
+    p.require_master(ApiRole::Viewer)?;
+    Ok(Json(st.master.community_status(200).await?.into()))
+}
+
+fn parse_hex16(text: &str) -> Option<[u8; 16]> {
+    if text.len() != 32 || !text.is_ascii() {
+        return None;
+    }
+    let mut out = [0u8; 16];
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+/// Entfernt einen Peer (nur `admin@master`): Streams werden getrennt, der
+/// Schluessel kommt auf die Sperrliste.
+#[utoipa::path(delete, path = "/api/v1/peers/{id}", tag = "peers",
+    params(("id" = String, Path, description = "Peer-ID")),
+    responses((status = 204, description = "entfernt"), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn remove_peer(
+    State(st): St,
+    Auth(p): Auth,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    p.require_master_admin()?;
+    let peer = st
+        .master
+        .store
+        .get_peer(&id)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    audit(
+        &st,
+        &p,
+        "peer.remove",
+        Some(id.clone()),
+        serde_json::json!({
+            "result": "intended",
+            "key_id": hex(&peer.key_id),
+            "key_revoked": true,
+        }),
+    )
+    .await?;
+    st.master.remove_peer(&id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}

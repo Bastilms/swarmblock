@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/swarmblock-proto",
+    "crates/swarmblock-core",
+    "crates/swarmblock-scenario",
+    "crates/swarmblock-client",
+    "crates/swarmblock-master",
+    "crates/swarmblock-cli",
+    "crates/swarmblock-bouncer",
+    "crates/swarmblock-bouncer-agent",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0 OR MIT"
+
+# Nur Abhaengigkeiten (nicht die Workspace-Crates) optimieren: die Krypto-Crates
+# machen die Tests im Debug-Profil sonst sehr langsam.
+[profile.dev.package."*"]
+opt-level = 2

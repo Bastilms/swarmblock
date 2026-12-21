@@ -1,0 +1,71 @@
+syntax = "proto3";
+
+package swarmblock.v1;
+
+import "swarmblock/v1/decision.proto";
+
+// Blocklisten-Synchronisation (TECH_STACK.md Abschnitt 3).
+// Snapshots, Deltas und ControlInfo werden jeweils als Payload eines
+// `Signed` (Master-Signatur) uebertragen, siehe SyncMessage.
+
+// Payload von Signed: kompletter Stand einer Zone.
+message BlocklistSnapshot {
+  string zone_id = 1;
+  uint64 version = 2;
+  int64 valid_until_ms = 3;
+  // Signierte Master-Zeit (Unix-Millisekunden).
+  int64 master_time_ms = 4;
+  repeated DecisionBody decisions = 5;
+}
+
+message DeltaOp {
+  oneof op {
+    DecisionBody upsert = 1;
+    Remove remove = 2;
+  }
+}
+
+message Remove {
+  // UUIDv7, 16 Byte.
+  bytes decision_id = 1;
+}
+
+// Payload von Signed: Aenderungen von from_version nach to_version.
+message BlocklistDelta {
+  string zone_id = 1;
+  uint64 from_version = 2;
+  uint64 to_version = 3;
+  int64 valid_until_ms = 4;
+  int64 master_time_ms = 5;
+  repeated DeltaOp ops = 6;
+}
+
+// Dry-Run-Schalter mit optionalem Ablaufzeitpunkt.
+message DryRunSetting {
+  bool enabled = 1;
+  // Ablaufzeitpunkt (Unix-Millisekunden); nicht gesetzt = unbegrenzt.
+  optional int64 until_ms = 2;
+}
+
+// Dry-Run-Schalter, gebunden an einen Client bzw. Remote-Bouncer.
+message TargetDryRun {
+  oneof target {
+    string client_id = 1;
+    string bouncer_id = 2;
+  }
+  DryRunSetting setting = 3;
+}
+
+// Payload von Signed: signierte Steuerinformation (Dry-Run).
+// Wirksam ist die Oder-Verknuepfung aus lokal, Master, Zone und Ziel.
+message ControlInfo {
+  string zone_id = 1;
+  uint64 version = 2;
+  int64 valid_until_ms = 3;
+  int64 master_time_ms = 4;
+  DryRunSetting master_dry_run = 5;
+  DryRunSetting zone_dry_run = 6;
+  // Nur gesetzt, wenn fuer den empfangenden Client/Bouncer ein eigener
+  // Schalter existiert; gebunden an dessen client_id bzw. bouncer_id.
+  optional TargetDryRun target_dry_run = 7;
+}

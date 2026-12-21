@@ -1,0 +1,170 @@
+# swarmblock - Standard-Szenarien (Quelle).
+#
+# Diese Datei enthaelt bewusst weder `version` noch `issued_at`: beides setzt
+# `swarmblock-master scenario sign` beim Signieren. Format und Grenzen: README.md.
+#
+# Grundsaetze:
+# * Alle Patterns sind verankert (^...$); die IP stammt nur aus der Gruppe `ip`.
+#   Wo Angreifer Text vor der IP beeinflussen koennen (Benutzername, PTR-Name),
+#   steht der variable Teil greedy VOR dem festen Zeilenende, sodass immer die
+#   vom Dienst selbst geschriebene (letzte) IP gilt.
+# * Alle Quellen sind journald-Units: dort steht nur die Meldung (ohne Syslog-
+#   Praefix) in der Zeile. Wer stattdessen Dateien liest (z. B. /var/log/auth.log),
+#   muss die Patterns um den Syslog-Praefix erweitern.
+# * Freitext-Zeilen (ip_field_trust = "free_text") loesen nie eine lokale
+#   Sofortsperre aus. Standardmaessig hat kein Szenario eine Sofortsperre
+#   (unambiguous = false); sie ist fuer http-auth-flood opt-in (siehe dort).
+# * severity: Skala 0..=10 des Masters; hier 2 (Rauschen) bis 6 (deutlicher Angriff).
+
+# ---------------------------------------------------------------------------
+# sshd
+# ---------------------------------------------------------------------------
+
+# Beispiel: Failed password for invalid user admin from 203.0.113.9 port 51234 ssh2
+# Beispiel: Failed password for root from 203.0.113.9 port 51234 ssh2
+[[scenario]]
+name = "ssh-failed-password"
+description = "Fehlgeschlagene SSH-Logins (Passwort, keyboard-interactive)"
+sources = ["journald:sshd", "journald:ssh"]
+patterns = ['^Failed (?:password|keyboard-interactive/pam) for (?:invalid user )?(?P<user>.+) from (?P<ip>[0-9a-fA-F:.]+) port \d+ ssh2$']
+ip_field_trust = "free_text"
+requires_tcp_handshake = true
+protocol = "ssh"
+threshold = 8
+window_secs = 600
+severity = 4
+
+# Beispiel: Invalid user oracle from 203.0.113.9 port 51234
+[[scenario]]
+name = "ssh-invalid-user"
+description = "SSH-Versuche mit vielen nicht existierenden Benutzern"
+sources = ["journald:sshd", "journald:ssh"]
+patterns = ['^Invalid user (?P<user>.*) from (?P<ip>[0-9a-fA-F:.]+) port \d+$']
+ip_field_trust = "free_text"
+requires_tcp_handshake = true
+protocol = "ssh"
+threshold = 10
+window_secs = 600
+distinct_users = 5
+severity = 5
+
+# Beispiel: Connection closed by authenticating user root 203.0.113.9 port 51234 [preauth]
+# Beispiel: Disconnected from invalid user admin 203.0.113.9 port 51234 [preauth]
+# Beispiel: Connection closed by 203.0.113.9 port 51234 [preauth]
+# Beispiel: Unable to negotiate with 203.0.113.9 port 51234: no matching key exchange method found. Their offer: diffie-hellman-group1-sha1 [preauth]
+# Beispiel: banner exchange: Connection from 203.0.113.9 port 51234: invalid format
+[[scenario]]
+name = "ssh-preauth-scan"
+description = "Verbindungen, die vor der Authentifizierung abbrechen (Scans)"
+sources = ["journald:sshd", "journald:ssh"]
+patterns = [
+    '^(?:Connection closed by|Disconnected from) (?:authenticating|invalid) user (?P<user>.+) (?P<ip>[0-9a-fA-F:.]+) port \d+ \[preauth\]$',
+    '^(?:Connection (?:closed|reset) by|Disconnected from) (?P<ip>[0-9a-fA-F:.]+) port \d+ \[preauth\]$',
+    '^Unable to negotiate with (?P<ip>[0-9a-fA-F:.]+) port \d+: no matching .+ \[preauth\]$',
+    '^banner exchange: Connection from (?P<ip>[0-9a-fA-F:.]+) port \d+: .+$',
+]
+ip_field_trust = "free_text"
+requires_tcp_handshake = true
+protocol = "ssh"
+threshold = 15
+window_secs = 300
+severity = 3
+
+# ---------------------------------------------------------------------------
+# nginx / Apache (Access-Log im "combined"-Format)
+#   log_format combined: $remote_addr - $remote_user [$time_local] "$request"
+#                        $status $body_bytes_sent "$http_referer" "$http_user_agent"
+# Die IP ist die erste Spalte (strukturiert). Steht der Webserver hinter einem
+# Reverse-Proxy, ist das die Adresse des Proxys (siehe README).
+# `$remote_user` (Basic-Auth-Name) ist angreiferkontrolliert und kann Leerzeichen,
+# Anfuehrungszeichen oder eine IP enthalten: Die Patterns matchen ihn deshalb als
+# `.*?` zwischen `\S+ ` (ident) und ` [Zeit]`, die IP bleibt in Spalte 1 verankert
+# (`[0-9a-fA-F:.]+` enthaelt kein Leerzeichen, `^` am Zeilenanfang).
+# ---------------------------------------------------------------------------
+
+# Beispiel: 203.0.113.9 - - [10/Oct/2025:13:55:36 +0000] "POST /wp-login.php HTTP/1.1" 403 153 "-" "Mozilla/5.0"
+# Beispiel: 203.0.113.9 - bob [10/Oct/2025:13:55:36 +0000] "POST /login?next=/a HTTP/1.1" 401 153 "-" "curl/8.0"
+# Nur POST auf exakte Credential-Endpunkte (kein Praefix-Match): 401 auf GET /admin
+# (Basic-Auth-Browser), SPA-Token-Refresh oder `/auth/...` zaehlt nicht.
+[[scenario]]
+name = "http-auth-failure"
+description = "Fehlgeschlagene Logins: POST auf konkrete Login-Endpunkte mit 401/403 (nginx/Apache)"
+sources = ["file:/var/log/nginx/access.log", "file:/var/log/apache2/access.log", "file:/var/log/httpd/access_log"]
+patterns = ['^(?P<ip>[0-9a-fA-F:.]+) \S+ .*? \[[^\]]+\] "POST (?P<path>/(?:wp-login\.php|xmlrpc\.php|user/login|users/sign_in|login|signin|api/login|api/auth/login|session|j_security_check|ucp\.php)(?:\?\S*)?) HTTP/[0-9.]+" (?:401|403) (?:\d+|-) "(?:[^"\\]|\\.)*" "(?:[^"\\]|\\.)*"$']
+ip_field_trust = "structured"
+requires_tcp_handshake = true
+protocol = "http"
+threshold = 15
+window_secs = 300
+severity = 4
+
+# Wie http-auth-failure mit sehr hoher Schwelle (60 Fehlversuche in 60 s sind kein
+# Menschen- und kein normaler Client-Verkehr). Standardmaessig OHNE Sofortsperre
+# (`unambiguous = false`): Hinter einem Reverse-Proxy, CDN oder NAT stammt die
+# Spalte 1 nicht vom einzelnen Nutzer, und viele Nutzer teilen sich eine Adresse.
+# `unambiguous = true` (lokale Sofortsperre; kurze TTL, Mengenbegrenzung pro IP)
+# nur setzen, wenn der Webserver direkt von den Clients erreicht wird: kein
+# vorgelagerter Reverse-Proxy/Load-Balancer/CDN, kein Carrier-NAT-Zielpublikum.
+[[scenario]]
+name = "http-auth-flood"
+description = "Massenhafte Login-Fehlversuche (POST auf Login-Endpunkte, 401/403)"
+sources = ["file:/var/log/nginx/access.log", "file:/var/log/apache2/access.log", "file:/var/log/httpd/access_log"]
+patterns = ['^(?P<ip>[0-9a-fA-F:.]+) \S+ .*? \[[^\]]+\] "POST (?P<path>/(?:wp-login\.php|xmlrpc\.php|user/login|users/sign_in|login|signin|api/login|api/auth/login|session|j_security_check|ucp\.php)(?:\?\S*)?) HTTP/[0-9.]+" (?:401|403) (?:\d+|-) "(?:[^"\\]|\\.)*" "(?:[^"\\]|\\.)*"$']
+ip_field_trust = "structured"
+requires_tcp_handshake = true
+protocol = "http"
+threshold = 60
+window_secs = 60
+severity = 6
+unambiguous = false
+
+# Zaehlt nur 404 (Pfad existiert nicht): Auf einer echten WordPress-Seite ist
+# /wp-login.php kein 404 und loest nichts aus. Mindestens 3 verschiedene Pfade.
+# Beispiel: 203.0.113.9 - - [10/Oct/2025:13:55:36 +0000] "GET /.env HTTP/1.1" 404 153 "-" "Mozilla/5.0"
+# Beispiel: 203.0.113.9 - - [10/Oct/2025:13:55:37 +0000] "GET /phpmyadmin/index.php HTTP/1.1" 404 153 "-" "-"
+[[scenario]]
+name = "http-scanner"
+description = "Scanner-Muster: Zugriffe auf typische Angriffspfade (404)"
+sources = ["file:/var/log/nginx/access.log", "file:/var/log/apache2/access.log", "file:/var/log/httpd/access_log"]
+patterns = ['^(?P<ip>[0-9a-fA-F:.]+) \S+ .*? \[[^\]]+\] "[A-Z]+ (?P<path>/(?:\.env|\.git|\.svn|\.hg|\.aws|\.ssh|\.htpasswd|\.htaccess|\.DS_Store|phpmyadmin|phpMyAdmin|pma|myadmin|wp-login\.php|wp-admin|wp-content/plugins|xmlrpc\.php|vendor/phpunit|cgi-bin|actuator|server-status|shell\.php)(?:[/?.]\S*)?) HTTP/[0-9.]+" 404 (?:\d+|-) "(?:[^"\\]|\\.)*" "(?:[^"\\]|\\.)*"$']
+ip_field_trust = "structured"
+requires_tcp_handshake = true
+protocol = "http"
+threshold = 6
+window_secs = 600
+distinct_paths = 3
+severity = 2
+
+# ---------------------------------------------------------------------------
+# Mail
+# ---------------------------------------------------------------------------
+
+# Beispiel: warning: unknown[203.0.113.9]: SASL LOGIN authentication failed: UGFzc3dvcmQ6
+# Beispiel: warning: mail.example.net[203.0.113.9]: SASL PLAIN authentication failed: authentication failure
+[[scenario]]
+name = "postfix-sasl-failure"
+description = "Fehlgeschlagene SMTP-SASL-Anmeldungen (Postfix)"
+sources = ["journald:postfix", "journald:postfix@-"]
+patterns = ['^warning: \S+\[(?P<ip>[0-9a-fA-F:.]+)\]: SASL [A-Za-z0-9_-]+ authentication failed(?::.*)?$']
+ip_field_trust = "free_text"
+requires_tcp_handshake = true
+protocol = "smtp"
+threshold = 6
+window_secs = 600
+severity = 5
+
+# Beispiel: imap-login: Disconnected: Connection closed (auth failed, 1 attempts in 2 secs): user=<bob>, method=PLAIN, rip=203.0.113.9, lip=192.0.2.10, TLS, session=<AbCdEf+/12>
+# Beispiel: pop3-login: Aborted login (auth failed, 1 attempts in 4 secs): user=<bob>, method=PLAIN, rip=203.0.113.9, lip=192.0.2.10, session=<AbCdEf12>
+# `user` ist greedy und das Zeilenende fest (lip/TLS/session stammen von Dovecot):
+# ein Benutzername mit ">, rip=..." kann die IP nicht verschieben.
+[[scenario]]
+name = "dovecot-auth-failure"
+description = "Fehlgeschlagene IMAP/POP3/Submission-Anmeldungen (Dovecot)"
+sources = ["journald:dovecot"]
+patterns = ['^(?:imap|pop3|submission|managesieve)-login: (?:Disconnected|Aborted login)[^(]*\(auth failed, \d+ attempts? in \d+ secs\): user=<(?P<user>.*)>, (?:method=[A-Za-z0-9-]+, )?rip=(?P<ip>[0-9a-fA-F:.]+), lip=[0-9a-fA-F:.]+(?:, (?:TLS|secured)[^,]*)?(?:, session=<[A-Za-z0-9+/=]+>)?$']
+ip_field_trust = "free_text"
+requires_tcp_handshake = true
+protocol = "imap"
+threshold = 6
+window_secs = 600
+severity = 4

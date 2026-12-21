@@ -1,0 +1,14 @@
+# BEISPIEL fuer `[access.portal] disposable_domains_file` -- keine vollstaendige Liste!
+#
+# Diese Datei zeigt nur das Format und enthaelt einige wenige, offensichtliche Beispiele.
+# Wegwerf-Anbieter entstehen und verschwinden laufend: Der Betreiber muss die Liste aus einer
+# gepflegten Quelle bestuecken und aktuell halten (die Datei wird bei Aenderung automatisch
+# neu geladen, ein fehlerhafter Stand wird verworfen und der bisherige behalten).
+#
+# Format: eine Domain je Zeile, `#` leitet einen Kommentar ein, Leerzeilen werden ignoriert.
+# Eine Domain deckt auch alle ihre Subdomains ab (`mailinator.com` -> `x.mailinator.com`).
+# Ein vorangestelltes `*.` oder `.` ist erlaubt und aendert nichts.
+
+mailinator.com
+guerrillamail.com
+10minutemail.com

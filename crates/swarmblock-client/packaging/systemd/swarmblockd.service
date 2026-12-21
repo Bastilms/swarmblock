@@ -1,0 +1,49 @@
+[Unit]
+Description=swarmblock client daemon (unprivileged parser and network process)
+After=network-online.target swarmblock-enforcer.service
+Wants=network-online.target
+Requires=swarmblock-enforcer.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/swarmblock-client daemon --config /etc/swarmblock/client.toml
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5s
+
+# Unprivilegiert, ohne Capabilities.
+User=swarmblock
+Group=swarmblock
+# Logs lesen (journald, /var/log/*): systemd-journal und adm.
+SupplementaryGroups=systemd-journal adm
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+StateDirectory=swarmblock
+ConfigurationDirectory=swarmblock
+UMask=0077
+
+# Netz: Master (TLS), lokale Sockets (Enforcer-IPC, journald).
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

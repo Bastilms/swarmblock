@@ -1,0 +1,74 @@
+[Unit]
+Description=swarmblock docker reader (reads configured container logs, hands them to the daemon)
+After=docker.service
+Wants=docker.service
+# Der Daemon verbindet sich mit dem Socket dieses Dienstes (er wiederholt
+# Verbindungsversuche, die Reihenfolge ist daher nicht zwingend).
+Before=swarmblockd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/swarmblock-client docker-reader --config /etc/swarmblock/client.toml
+Restart=on-failure
+RestartSec=5s
+
+# Eigener Benutzer mit eigener Primärgruppe `swarmblock-docker` und
+# Zusatzgruppe `docker`: der Docker-Socket ist faktisch root-Zugriff, deshalb
+# hat NUR dieser Prozess ihn; der Daemon nicht. Der Daemon erreicht den Socket
+# unter /run/swarmblock-docker (Verzeichnis 0750, Socket 0660, Gruppe
+# `swarmblock-docker`), indem er Mitglied dieser Gruppe ist (sysusers.d:
+# `m swarmblock swarmblock-docker`); zusätzlich prüft der Reader per
+# SO_PEERCRED die UID des Daemons. Bewusst NICHT die Gruppe `swarmblock`: sie
+# gäbe dem Reader (der den Docker-Socket hält) Gruppenrechte auf Dateien und
+# Sockets des Daemons und des Enforcers (z. B. /run/swarmblock).
+# Benutzer anlegen, z. B.: useradd --system --no-create-home \
+#   -G docker --shell /usr/sbin/nologin swarmblock-docker \
+#   && usermod -aG swarmblock-docker swarmblock
+User=swarmblock-docker
+Group=swarmblock-docker
+SupplementaryGroups=docker
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+
+# Dateisystem: nur das Socket-Verzeichnis ist beschreibbar; die
+# Client-Konfiguration muss für diesen Benutzer lesbar sein.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RuntimeDirectory=swarmblock-docker
+RuntimeDirectoryMode=0750
+ReadWritePaths=/run/swarmblock-docker
+ConfigurationDirectory=swarmblock
+UMask=0077
+
+# Netz: nur lokale Unix-Sockets (Docker-Socket, Daemon). Kein IP-Netz.
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+# Ressourcen: der Reader puffert nichts Nennenswertes (beschränkte Warteschlange,
+# Zeilenlimit, Ratenlimit je Container).
+MemoryMax=256M
+TasksMax=64
+LimitNOFILE=1024
+
+[Install]
+WantedBy=multi-user.target

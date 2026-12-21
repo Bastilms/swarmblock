@@ -1,0 +1,73 @@
+syntax = "proto3";
+
+package swarmblock.v1;
+
+// Gemeinsame Typen. Konventionen fuer das gesamte Paket swarmblock.v1:
+//  - Zeitstempel: int64 Unix-Millisekunden (UTC), Suffix *_ms.
+//  - UUIDv7: bytes (genau 16 Byte).
+//  - IP-Adressen: bytes (4 = IPv4, 16 = IPv6), siehe IpPrefix.
+//  - Identitaet (client_id, zone_id, Rolle) steht NIE in Request-Payloads,
+//    sondern wird vom Empfaenger aus dem mTLS-Zertifikat (SAN/URI) bzw. der
+//    lokalen Peer-Tabelle abgeleitet (TECH_STACK.md Abschnitt 3, "Auth-Identitaet").
+
+// Signatur-Umschlag (verbindlich).
+//
+// Signierte Daten werden NIE ueber ein re-serialisiertes Objekt signiert,
+// sondern als Bytes transportiert: `payload` ist die prost-Kodierung der
+// eigentlichen Nachricht (z. B. SignalBatch, DecisionBody, BlocklistSnapshot,
+// BlocklistDelta, ControlInfo). Die Signatur wird ueber exakt diese Bytes
+// gebildet (ggf. mit Kontext-Label, das ausserhalb dieses Pakets festgelegt
+// wird). Empfaenger pruefen die Signatur ueber `payload` und dekodieren
+// `payload` erst nach erfolgreicher Pruefung.
+message Signed {
+  // prost-Kodierung der signierten Nachricht.
+  bytes payload = 1;
+  // Key-ID des hybriden Public Keys des Signierers (32 Byte; BLAKE3 derive_key,
+  // siehe swarmblock-core KeyId). Nur ein Suchschluessel: Empfaenger loesen
+  // sie ausschliesslich ueber die lokale Pin-Tabelle/das Schluesselverzeichnis
+  // auf und pruefen die in der Payload genannte Master-Identitaet (z. B.
+  // HopStatement.master_id, DecisionBody.origin_master_id) auf Gleichheit mit
+  // der aufgeloesten Identitaet.
+  bytes key_id = 2;
+  // Hybride Signatur: Ed25519 (64 B) + ML-DSA-65 (3.309 B); beide muessen
+  // gueltig sein. Das Verbindungsformat (Reihenfolge/Laenge) legt der
+  // Krypto-Code fest.
+  bytes signature = 3;
+}
+
+// IP-Praefix: Adresse + Praefixlaenge.
+message IpPrefix {
+  // 4 Byte (IPv4) oder 16 Byte (IPv6), Netzwerk-Byte-Order.
+  bytes addr = 1;
+  // 0..=32 (IPv4) bzw. 0..=128 (IPv6); einzelne Hosts: 32 bzw. 128.
+  uint32 prefix_len = 2;
+}
+
+// Antwort auf Push-Operationen.
+message PushAck {
+  // Anzahl akzeptierter Eintraege.
+  uint32 accepted = 1;
+  // Anzahl verworfener Eintraege (z. B. Duplikat, Replay, Rate-Limit).
+  uint32 rejected = 2;
+}
+
+// Kanalbindung (TECH_STACK.md Abschnitt 3, "Kanalbindung"). Direkt nach dem
+// Handshake und vor jeglichen Anwendungsdaten. Wird auf dem rohen TLS-Stream
+// VOR dem HTTP/2-Start (kein gRPC-Aufruf) als Laengenpraefix-Rahmen
+// ausgetauscht: u32 big-endian Laenge + prost-Bytes dieser Nachricht. Der
+// Initiator (Verbindungsaufbauer) sendet zuerst. Die signierte kanonische
+// Struktur (Kontext-Label, Rolle/Richtung, Key-IDs, Zertifikats-
+// Fingerprints, Protokollversion, TLS-Exporter-Wert) wird von jeder Seite
+// lokal rekonstruiert und NICHT uebertragen.
+message ChannelBindingMessage {
+  // Key-ID (BLAKE3 derive_key) des hybriden Public Keys des Absenders (32 Byte).
+  bytes key_id = 1;
+  // Hybride Signatur ueber die lokal rekonstruierte Struktur.
+  bytes signature = 2;
+  uint32 protocol_version = 3;
+  // Nur beim Enrollment gesetzt (Master: sein hybrider Public Key, den der
+  // Client per BLAKE3-KeyId gegen den Fingerprint aus dem Token prueft;
+  // Client: sein neuer Public Key, den der Master vorlaeufig akzeptiert).
+  // Ausserhalb des Enrollments wird das Feld ignoriert.
+  bytes public_key = 4;
+}

@@ -1,0 +1,95 @@
+import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useApi } from '../api/ApiProvider';
+import { ConfirmButton, ErrorView, Field, Loading, SecretOnce } from '../components/common';
+import { fmtTime, ttlSecs } from '../lib/format';
+import { useZones } from '../lib/queries';
+
+const NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+
+export function ApiTokens() {
+  const api = useApi();
+  const qc = useQueryClient();
+  const zones = useZones();
+  const list = useQuery({ queryKey: ['api-tokens'], queryFn: () => api.apiTokens() });
+  const [name, setName] = useState('');
+  const [role, setRole] = useState('viewer');
+  const [scope, setScope] = useState('master');
+  const [days, setDays] = useState('30');
+  const secs = ttlSecs(days, 'd');
+  const valid = NAME_RE.test(name) && secs !== null && secs <= 365 * 86400;
+  // Das Token liegt nur im Komponentenzustand, nie im Mutation-Cache.
+  const [secret, setSecret] = useState<string | null>(null);
+  const create = useMutation({
+    mutationFn: () => api.createApiToken({ name, role, scope, ttl_secs: secs! }),
+    gcTime: 0,
+    onSettled: () => qc.invalidateQueries({ queryKey: ['api-tokens'] }),
+  });
+  const revoke = useMutation({
+    mutationFn: (id: string) => api.revokeApiToken(id),
+    onSettled: () => qc.invalidateQueries({ queryKey: ['api-tokens'] }),
+  });
+  return (
+    <>
+      <h2>API-Tokens</h2>
+      <p className="muted">Erfordert die Rolle admin.</p>
+      <form
+        className="inline-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          setSecret(null);
+          create.mutate(undefined, { onSuccess: (r) => { setSecret(r.token); create.reset(); } });
+        }}
+      >
+        <Field label="Name">
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="ops-readonly" />
+        </Field>
+        <Field label="Rolle">
+          <select value={role} onChange={(e) => setRole(e.target.value)}>
+            <option>viewer</option>
+            <option>operator</option>
+            <option>admin</option>
+          </select>
+        </Field>
+        <Field label="Scope">
+          <select value={scope} onChange={(e) => setScope(e.target.value)}>
+            <option value="master">master</option>
+            {(zones.data ?? []).map((z) => (
+              <option key={z.zone_id} value={`zone:${z.zone_id}`}>zone:{z.zone_id}</option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Gueltigkeit (Tage, max. 365)">
+          <input type="number" min="1" max="365" value={days} onChange={(e) => setDays(e.target.value)} />
+        </Field>
+        <button type="submit" disabled={!valid || create.isPending}>Token erzeugen</button>
+        {name && !NAME_RE.test(name) && <span className="field-error">Name: [a-z0-9][a-z0-9._-]{'{0,63}'}</span>}
+      </form>
+      <ErrorView error={create.error ?? revoke.error} />
+      {secret && <SecretOnce label="API-Token" value={secret} onDismiss={() => setSecret(null)} />}
+      <Loading q={list} />
+      {list.data && (
+        <table>
+          <thead><tr><th>Name</th><th>Rolle</th><th>Scope</th><th>Ablauf</th><th>Zuletzt genutzt</th><th>Status</th><th /></tr></thead>
+          <tbody>
+            {list.data.map((t) => (
+              <tr key={t.token_id}>
+                <td>{t.name}</td>
+                <td>{t.role}</td>
+                <td>{t.scope}</td>
+                <td>{fmtTime(t.expires_at)}</td>
+                <td>{fmtTime(t.last_used_at)}</td>
+                <td>{t.revoked_at ? `widerrufen ${fmtTime(t.revoked_at)}` : 'aktiv'}</td>
+                <td>
+                  {!t.revoked_at && (
+                    <ConfirmButton label="Widerrufen" confirmLabel="Ja, widerrufen" danger onConfirm={() => revoke.mutate(t.token_id)} />
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </>
+  );
+}

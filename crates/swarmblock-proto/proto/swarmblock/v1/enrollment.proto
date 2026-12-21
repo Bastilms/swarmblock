@@ -1,0 +1,50 @@
+syntax = "proto3";
+
+package swarmblock.v1;
+
+import "swarmblock/v1/common.proto";
+
+// Enrollment (TECH_STACK.md 5.2 "Enrollment", 2.3 "Client-Freigabe").
+// Nur ueber TLS mit Server-Authentifizierung (Master-CA gepinnt). Die hybride
+// Kanalbindung laeuft auf Transportebene (siehe ChannelBindingMessage), nicht
+// als RPC: Der Client prueft die Bindung des Masters gegen den Fingerprint
+// aus dem Token und pinnt erst dann den hybriden Master-Schluessel. Der
+// Master prueft die Bindung des Clients gegen den im EnrollRequest
+// mitgelieferten hybriden Schluessel (einzige Stelle, an der das zulaessig
+// ist, weil der Schluessel erst registriert wird) und erst danach `proof`.
+// Zone und Rolle sind durch das Token festgelegt, nicht durch Felder dieses
+// Requests.
+service EnrollmentService {
+  rpc Enroll(EnrollRequest) returns (EnrollResponse);
+}
+
+message EnrollRequest {
+  // Geheimes Einmal-Token; der Master speichert nur dessen Hash.
+  bytes token = 1;
+  // PKCS#10-CSR (DER) fuer das klassische Ed25519-Zertifikat.
+  bytes csr_der = 2;
+  // Hybrider Public Key (Ed25519 32 B + ML-DSA-65 1.952 B).
+  bytes hybrid_public_key = 3;
+  // Proof-of-Possession: hybride Signatur (Kontext `swarmblock-enroll-v1`)
+  // mit dem zu registrierenden Schluessel ueber
+  //   BLAKE3(token) || BLAKE3(csr_der) || hybrid_public_key || tls_exporter
+  // (gebunden an Token und TLS-Kanal).
+  bytes proof = 4;
+}
+
+enum EnrollStatus {
+  ENROLL_STATUS_UNSPECIFIED = 0;
+  // Warten auf Freigabe durch operator/admin.
+  ENROLL_STATUS_PENDING = 1;
+  ENROLL_STATUS_ACTIVE = 2;
+}
+
+message EnrollResponse {
+  // Client-Zertifikat (DER), ausgestellt von der Master-CA.
+  bytes client_cert_der = 1;
+  // CA-Kette (DER-Zertifikate).
+  repeated bytes ca_chain_der = 2;
+  // Hybrider Master-Public-Key; vom Client gegen den Token-Fingerprint geprueft.
+  bytes master_hybrid_public_key = 3;
+  EnrollStatus status = 4;
+}

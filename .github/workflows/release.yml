@@ -1,0 +1,185 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  REGISTRY: ghcr.io
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          # glibc 2.28 als Mindestversion (breite Distro-Kompatibilitaet).
+          - target: x86_64-unknown-linux-gnu
+          - target: aarch64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build-Abhaengigkeiten (protoc, cmake, clang)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler cmake clang
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        with:
+          tool: cargo-zigbuild
+      - name: Binaries bauen
+        env:
+          CARGO_PROFILE_RELEASE_STRIP: symbols
+        run: |
+          cargo zigbuild --release --locked --target "${{ matrix.target }}.2.28" \
+            -p swarmblock-master -p swarmblock-client -p swarmblock-cli -p swarmblock-bouncer
+      - name: Archiv packen
+        env:
+          TARGET: ${{ matrix.target }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          dir="swarmblock-${TAG}-${TARGET}"
+          mkdir -p "dist/${dir}"
+          for bin in swarmblock-master swarmblock-client swarmblockctl swarmblock-bouncer; do
+            if [ -f "target/${TARGET}/release/${bin}" ]; then
+              cp "target/${TARGET}/release/${bin}" "dist/${dir}/"
+            fi
+          done
+          cp LICENSE-APACHE LICENSE-MIT "dist/${dir}/"
+          test "$(find "dist/${dir}" -type f | wc -l)" -ge 4
+          tar -C dist -czf "dist/${dir}.tar.gz" "${dir}"
+          rm -r "dist/${dir}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  sbom:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        with:
+          tool: cargo-cyclonedx
+      - name: CycloneDX-SBOM je Crate erzeugen
+        run: |
+          mkdir -p sbom
+          cargo cyclonedx --format json --spec-version 1.5
+          for f in crates/*/*.cdx.json; do
+            cp "$f" "sbom/$(basename "$f")"
+          done
+          ls sbom
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom
+          path: sbom/*.json
+          if-no-files-found: error
+
+  sign-and-release:
+    needs: [build, sbom]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write # GitHub-Release anlegen
+      id-token: write # Sigstore keyless (OIDC), nur in diesem Job
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: artifacts
+          merge-multiple: true
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Pruefsummen und Signaturen
+        run: |
+          set -euo pipefail
+          cd artifacts
+          sha256sum -- *.tar.gz *.json > SHA256SUMS
+          cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+      - name: GitHub-Release anlegen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" --verify-tag --generate-notes --title "$TAG" \
+            artifacts/*.tar.gz artifacts/*.json artifacts/SHA256SUMS
+
+  images:
+    needs: [build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write # Push nach GHCR
+      id-token: write # keyless cosign-Signatur der Images
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: master
+            file: docker/master.Dockerfile
+            target: master-panel
+          - name: bouncer
+            file: docker/bouncer.Dockerfile
+            target: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.REGISTRY }}/${{ github.repository }}-${{ matrix.name }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ${{ matrix.file }}
+          target: ${{ matrix.target }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          provenance: mode=max
+          sbom: true
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Image-Digest signieren (keyless)
+        env:
+          REPO: ${{ github.repository }}
+          NAME: ${{ matrix.name }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          repo_lc="${REPO,,}"
+          cosign sign --yes "${REGISTRY}/${repo_lc}-${NAME}@${DIGEST}"
