@@ -24,6 +24,9 @@ RestartSec=5s
 # Benutzer anlegen, z. B.: useradd --system --no-create-home \
 #   -G docker --shell /usr/sbin/nologin swarmblock-docker \
 #   && usermod -aG swarmblock-docker swarmblock
+# The group `docker` is not declared in sysusers.d. If it did not exist when the user was created,
+# or after Docker is installed later, add the membership with:
+#   usermod -aG docker swarmblock-docker
 User=swarmblock-docker
 Group=swarmblock-docker
 SupplementaryGroups=docker

@@ -1,0 +1,26 @@
+#!/bin/sh
+# swarmblock-client post-removal script.
+#
+# Used as Debian postrm (arguments: "remove", "purge", ...) and as RPM %postun
+# (argument: 0 = last instance is removed, 1 = upgrade).
+#
+# Deliberately keeps /etc/swarmblock, the state directories (/var/lib/swarmblock*, which hold the
+# client's keys) and the system users: they are not removed even on purge.
+set -eu
+
+case "${1:-}" in
+    remove|purge|0) ;;
+    *) exit 0 ;;
+esac
+
+if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+    if ! systemctl daemon-reload; then
+        echo "swarmblock-client: warning: systemctl daemon-reload failed" >&2
+    fi
+fi
+
+cat <<'EOF'
+swarmblock-client is removed. The following were KEPT because they contain the client's
+configuration and keys: /etc/swarmblock, /var/lib/swarmblock, /var/lib/swarmblock-enforcer,
+/var/lib/swarmblock-bouncer, and the system users. Delete them manually if they are no longer needed.
+EOF

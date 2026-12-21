@@ -6,25 +6,25 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-# Vorher einmalig: swarmblock-master init --config /etc/swarmblock/master.toml
-# (als derselbe Benutzer, z. B. systemd-run mit denselben Credentials).
+# Run once beforehand: swarmblock-master init --config /etc/swarmblock/master.toml
+# (as the same user, e.g. systemd-run with the same credentials).
 ExecStart=/usr/bin/swarmblock-master run --config /etc/swarmblock/master.toml
 Restart=on-failure
 RestartSec=5s
 
-# Dynamischer Benutzer; Zustand unter /var/lib/swarmblock (data_dir), Keystore darin.
+# Dynamic user; state under /var/lib/swarmblock (data_dir), keystore inside it.
 DynamicUser=yes
 StateDirectory=swarmblock
 StateDirectoryMode=0700
 ConfigurationDirectory=swarmblock
 UMask=0077
 
-# Keystore-Passphrase als Credential (Datei, z. B. /etc/swarmblock/passphrase, nur root lesbar).
+# Keystore passphrase as a credential (file, e.g. /etc/swarmblock/passphrase, readable only by root).
 # In master.toml:  [keystore]  passphrase_file = "/run/credentials/swarmblock-master.service/keystore_passphrase"
-# (entspricht ${CREDENTIALS_DIRECTORY}/keystore_passphrase; die Konfiguration expandiert keine Variablen).
+# (corresponds to ${CREDENTIALS_DIRECTORY}/keystore_passphrase; the configuration does not expand variables).
 LoadCredential=keystore_passphrase:/etc/swarmblock/passphrase
 
-# Keine Capabilities noetig (alle Ports > 1024).
+# No capabilities needed (all ports > 1024).
 CapabilityBoundingSet=
 AmbientCapabilities=
 NoNewPrivileges=yes

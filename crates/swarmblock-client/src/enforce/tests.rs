@@ -1006,3 +1006,111 @@ async fn control_with_master_dry_run_keeps_the_enforcer_silent() {
     f.send_control(&control(1, true, f.now)).await;
     assert!(f.mock.entries().is_empty());
 }
+
+fn extra_host(ip: &str) -> ProtectedAddr {
+    ProtectedAddr::host(ip.parse().unwrap())
+}
+
+async fn set_extra(f: &mut Fx, addrs: Vec<ProtectedAddr>) -> Response {
+    f.core
+        .handle(Request::extra_protected(ExtraProtected { addrs }), f.now)
+        .await
+}
+
+#[tokio::test]
+async fn extra_protected_addresses_are_cut_out_of_blocks() {
+    let mut f = fx();
+    let r = set_extra(&mut f, vec![extra_host("198.51.100.9")]).await;
+    assert_eq!(r.outcome(), Outcome::Applied, "{}", r.detail);
+    let s = snapshot(
+        1,
+        vec![body(1, "198.51.100.0/24", Action::Block, 5.0, f.now)],
+        f.now,
+    );
+    f.send_snapshot(&s).await;
+    let idx = f.entries();
+    assert!(
+        !idx.covers(&net("198.51.100.9/32")),
+        "master address must not be blocked"
+    );
+    assert!(idx.covers(&net("198.51.100.8/32")));
+    // Sofortsperre der gemeldeten Master-Adresse wird abgelehnt.
+    let r = f.immediate("198.51.100.9", BlockScope::Address, 120).await;
+    assert_eq!(r.outcome(), Outcome::RejectedProtected, "{}", r.detail);
+}
+
+#[tokio::test]
+async fn extra_protected_rejects_oversized_and_non_host_sets() {
+    let mut f = fx();
+    let r = set_extra(&mut f, vec![extra_host("203.0.113.1")]).await;
+    assert_eq!(r.outcome(), Outcome::Applied);
+    // Zu viele Einträge.
+    let many: Vec<ProtectedAddr> = (0..=MAX_EXTRA_PROTECTED as u32)
+        .map(|i| extra_host(&format!("198.51.100.{}", i % 256)))
+        .collect();
+    assert!(many.len() > MAX_EXTRA_PROTECTED);
+    let r = set_extra(&mut f, many).await;
+    assert_eq!(r.outcome(), Outcome::RejectedLimit, "{}", r.detail);
+    // Kein Host-Präfix (/24 statt /32) und falsche Länge.
+    let wide = ProtectedAddr {
+        ip: vec![198, 51, 100, 0],
+        prefix_len: 24,
+    };
+    let r = set_extra(&mut f, vec![wide]).await;
+    assert_eq!(r.outcome(), Outcome::RejectedInvalid, "{}", r.detail);
+    let short = ProtectedAddr {
+        ip: vec![198, 51, 100],
+        prefix_len: 32,
+    };
+    let r = set_extra(&mut f, vec![short]).await;
+    assert_eq!(r.outcome(), Outcome::RejectedInvalid, "{}", r.detail);
+    // Abgelehnte Nachrichten lassen die bisherige Menge unverändert.
+    let s = snapshot(
+        1,
+        vec![body(1, "203.0.113.0/24", Action::Block, 5.0, f.now)],
+        f.now,
+    );
+    f.send_snapshot(&s).await;
+    assert!(!f.entries().covers(&net("203.0.113.1/32")));
+}
+
+#[tokio::test]
+async fn new_extra_set_replaces_old_and_keeps_derived_protection() {
+    let mut f = fx();
+    f.core
+        .set_derived_protected(vec![net("192.0.2.7/32")], f.now)
+        .await;
+    let s = snapshot(
+        1,
+        vec![body(1, "192.0.2.0/24", Action::Block, 5.0, f.now)],
+        f.now,
+    );
+    f.send_snapshot(&s).await;
+    // Erste Menge: 198.51.100.9 ist geschützt.
+    set_extra(&mut f, vec![extra_host("198.51.100.9")]).await;
+    let s2 = snapshot(
+        1,
+        vec![
+            body(1, "192.0.2.0/24", Action::Block, 5.0, f.now),
+            body(2, "198.51.100.0/24", Action::Block, 5.0, f.now),
+        ],
+        f.now,
+    );
+    f.send_snapshot(&s2).await;
+    assert!(!f.entries().covers(&net("198.51.100.9/32")));
+    assert!(!f.entries().covers(&net("192.0.2.7/32")));
+    // Neue Menge ersetzt die alte: 198.51.100.9 ist wieder sperrbar,
+    // 203.0.113.4 geschützt; die abgeleitete Eigen-Adresse bleibt geschützt.
+    let r = set_extra(&mut f, vec![extra_host("203.0.113.4")]).await;
+    assert_eq!(r.outcome(), Outcome::Applied, "{}", r.detail);
+    let idx = f.entries();
+    assert!(
+        idx.covers(&net("198.51.100.9/32")),
+        "old extra set must be released"
+    );
+    assert!(!idx.covers(&net("203.0.113.4/32")));
+    assert!(
+        !idx.covers(&net("192.0.2.7/32")),
+        "derived protection must stay"
+    );
+}

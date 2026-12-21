@@ -1,18 +1,18 @@
-# Beispiel: swarmblock-Master mit Webpanel. Vor dem Start:
-#   1. Images bauen (siehe packaging/README.md) oder aus GHCR beziehen.
-#   2. ./config/master.toml anlegen (Vorlage: crates/swarmblock-master/examples/master.toml)
-#      mit data_dir = "/var/lib/swarmblock" und im Abschnitt [keystore]
-#      passphrase_file = "/run/secrets/keystore_passphrase" (passphrase_env entfernen).
-#   3. ./secrets/keystore_passphrase anlegen (mind. 16 Zeichen), Rechte 0600, Eigentuemer UID 65532:
+# Example: swarmblock master with web panel. Before starting:
+#   1. Build the images (see packaging/README.md) or pull them from GHCR.
+#   2. Create ./config/master.toml (template: crates/swarmblock-master/examples/master.toml)
+#      with data_dir = "/var/lib/swarmblock" and in the [keystore] section
+#      passphrase_file = "/run/secrets/keystore_passphrase" (remove passphrase_env).
+#   3. Create ./secrets/keystore_passphrase (at least 16 characters), mode 0600, owner UID 65532:
 #        install -d -m 0700 -o 65532 secrets
-#        install -m 0600 -o 65532 /dev/null secrets/keystore_passphrase   # dann Passphrase eintragen
-#      Webpanel (Variante A, empfohlen): MASTER_IMAGE=swarmblock-master:panel (Target master-panel) und in
+#        install -m 0600 -o 65532 /dev/null secrets/keystore_passphrase   # then enter the passphrase
+#      Web panel (variant A, recommended): MASTER_IMAGE=swarmblock-master:panel (target master-panel) and in
 #      master.toml admin_panel_dir = "/usr/share/swarmblock/panel", admin_listen = "0.0.0.0:8443",
-#      admin_allowed_networks = ["<Docker-Netz, z. B. 172.18.0.0/16>"] (Ports bleiben auf 127.0.0.1 gemappt),
-#      admin_allowed_origins = ["https://<Host>:8443"] (Origin des Panels = die Admin-API selbst).
-#      Webpanel (Variante B): Service "panel" (nginx) per `--profile nginx-panel`; Origin dann z. B.
-#      "https://panel.example.com" (TLS-Reverse-Proxy) in admin_allowed_origins.
-#   4. Einmalig initialisieren:  docker compose run --rm master init --config /etc/swarmblock/master.toml
+#      admin_allowed_networks = ["<Docker network, e.g. 172.18.0.0/16>"] (ports stay mapped to 127.0.0.1),
+#      admin_allowed_origins = ["https://<Host>:8443"] (origin of the panel = the admin API itself).
+#      Web panel (variant B): service "panel" (nginx) via `--profile nginx-panel`; origin then e.g.
+#      "https://panel.example.com" (TLS reverse proxy) in admin_allowed_origins.
+#   4. Initialize once:  docker compose run --rm master init --config /etc/swarmblock/master.toml
 services:
   master:
     image: ${MASTER_IMAGE:-swarmblock-master:latest}
@@ -23,10 +23,10 @@ services:
     security_opt:
       - no-new-privileges:true
     ports:
-      # Datenpfad (Clients/Bouncer, mTLS) und Enrollment muessen von den Clients erreichbar sein.
+      # Data path (clients/bouncers, mTLS) and enrollment must be reachable by the clients.
       - "7443:7443"
       - "7444:7444"
-      # Admin-API nur Loopback bzw. Admin-Netz (im Master zusaetzlich admin_allowed_networks).
+      # Admin API only on loopback or the admin network (in the master additionally admin_allowed_networks).
       - "127.0.0.1:8443:8443"
     volumes:
       - master-data:/var/lib/swarmblock
@@ -45,7 +45,7 @@ services:
     security_opt:
       - no-new-privileges:true
     ports:
-      # Nur Loopback; fuer Zugriff aus dem Admin-Netz einen Reverse-Proxy mit TLS davorsetzen.
+      # Loopback only; for access from the admin network, put a reverse proxy with TLS in front of it.
       - "127.0.0.1:8080:8080"
     tmpfs:
       - /tmp

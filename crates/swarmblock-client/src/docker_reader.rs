@@ -858,9 +858,16 @@ mod tests {
         assert!(!conf
             .iter()
             .any(|l| fields(l) == ["m", "swarmblock-docker", "swarmblock"]));
-        assert!(conf
+        // Die Gruppe docker wird bewusst NICHT in sysusers.d deklariert (der RPM-Builder würde
+        // daraus eine harte Abhängigkeit machen). Die Mitgliedschaft setzt das Post-Install-Skript.
+        assert!(!conf
             .iter()
             .any(|l| fields(l) == ["m", "swarmblock-docker", "docker"]));
+        let postinst = include_str!("../../../packaging/client/scripts/postinst");
+        assert!(
+            postinst.contains("usermod -aG docker swarmblock-docker"),
+            "postinst must add swarmblock-docker to group docker"
+        );
     }
 
     #[test]

@@ -61,7 +61,8 @@ use crate::detect::{Detection, Detector, DetectorConfig};
 use crate::enroll::{install_renewed, Credentials};
 use crate::error::{ClientError, Result};
 use crate::ipc::{
-    self, BlockScope, ForwardKind, ImmediateBlock, Outcome, Request, DEFAULT_MAX_FRAME_BYTES,
+    self, BlockScope, ExtraProtected, ForwardKind, ImmediateBlock, Outcome, ProtectedAddr, Request,
+    DEFAULT_MAX_FRAME_BYTES,
 };
 use crate::scenario_reload::{accept_package, read_package, ScenarioReloader, DEBOUNCE};
 use crate::source::file::{FileTailer, FileTailerConfig};
@@ -322,6 +323,18 @@ async fn run_inner(
         tasks.spawn(async move { ("network", net.run(rx).await) });
     }
 
+    // Selbstschutz: Master-Adressen dem Enforcer als zusätzlich geschützt melden.
+    {
+        let rx = stop_rx.clone();
+        let (socket, master) = (cfg.enforcer_socket.clone(), cfg.master.addr.clone());
+        tasks.spawn(async move {
+            (
+                "master protection",
+                protect_master(socket, master, rx).await,
+            )
+        });
+    }
+
     let mut failure = None;
     tokio::select! {
         () = shutdown => info!("shutdown requested"),
@@ -346,6 +359,57 @@ async fn run_inner(
     }
     info!("daemon stopped");
     failure.map_or(Ok(()), Err)
+}
+
+// ---------------------------------------------------------------------
+// Selbstschutz: Master-Adressen
+// ---------------------------------------------------------------------
+
+/// Abstand, in dem der Daemon die Master-Adresse neu auflöst.
+const MASTER_RESOLVE_INTERVAL: Duration = Duration::from_secs(600);
+
+/// Löst `master` (`host:port`) auf und meldet die Adressen dem Enforcer als
+/// zusätzlich geschützt. Die erste Auflösung erfolgt sofort. Schlägt eine
+/// Auflösung fehl, bleibt die zuletzt gemeldete Menge gültig.
+async fn protect_master(
+    socket: std::path::PathBuf,
+    master: String,
+    mut stop: watch::Receiver<bool>,
+) -> Result<()> {
+    let mut iv = tokio::time::interval(MASTER_RESOLVE_INTERVAL);
+    loop {
+        tokio::select! {
+            _ = iv.tick() => {}
+            _ = stop.changed() => return Ok(()),
+        }
+        let addrs = match resolve_addrs(&master).await {
+            Ok(a) => a,
+            Err(e) => {
+                warn!("master protection: {e}; keeping the last reported set");
+                continue;
+            }
+        };
+        let body = ExtraProtected {
+            addrs: addrs.iter().map(|a| ProtectedAddr::host(a.ip())).collect(),
+        };
+        match ipc::request(
+            &socket,
+            &Request::extra_protected(body),
+            DEFAULT_MAX_FRAME_BYTES,
+            IPC_TIMEOUT,
+        )
+        .await
+        {
+            Ok(resp) => match resp.outcome() {
+                Outcome::Applied => debug!("master protection: {}", resp.detail),
+                other => warn!(
+                    "enforcer rejected master protection ({other:?}): {}",
+                    resp.detail
+                ),
+            },
+            Err(e) => warn!("master protection: enforcer unreachable: {e}"),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------

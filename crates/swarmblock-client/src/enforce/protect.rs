@@ -43,7 +43,8 @@ impl ProtectSources {
 
 /// Parst Master-Endpunkte: nur IP-Literale (`1.2.3.4`, `[::1]:8443`,
 /// `1.2.3.4:8443`). Hostnamen werden abgelehnt, weil der Enforcer-Prozess
-/// keinen Netzwerkzugriff (DNS) hat.
+/// keinen Netzwerkzugriff (DNS) hat. Den Master-Hostnamen aus `client.toml`
+/// löst der Client-Daemon auf und schützt ihn automatisch.
 pub fn parse_endpoints(entries: &[String]) -> Result<Vec<IpAddr>> {
     entries
         .iter()
@@ -52,7 +53,9 @@ pub fn parse_endpoints(entries: &[String]) -> Result<Vec<IpAddr>> {
                 .or_else(|_| e.parse::<SocketAddr>().map(|s| s.ip()))
                 .map_err(|_| {
                     ClientError::Config(format!(
-                        "master endpoint {e:?} is not an IP literal (the enforcer cannot resolve hostnames)"
+                        "master endpoint {e:?} is not an IP literal: the enforcer has no DNS, \
+                         so use an IP address here. The client daemon protects the master \
+                         hostname from client.toml (master.addr) automatically"
                     ))
                 })
         })
@@ -190,7 +193,23 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(ok.len(), 3);
-        assert!(parse_endpoints(&["master.example.org:8443".into()]).is_err());
+    }
+
+    #[test]
+    fn endpoints_reject_hostnames_with_hint() {
+        for entry in [
+            "master.example.org:8443",
+            "master.example.org",
+            "-bad.example.org",
+            "bad_name.example.org:8443",
+            "",
+        ] {
+            let err = parse_endpoints(&[entry.into()]).unwrap_err().to_string();
+            assert!(err.contains("has no DNS"), "{err}");
+            assert!(err.contains("use an IP address"), "{err}");
+            assert!(err.contains("master.addr"), "{err}");
+            assert!(err.contains("client.toml"), "{err}");
+        }
     }
 
     #[test]

@@ -16,6 +16,7 @@
 
 use std::future::Future;
 use std::io;
+use std::net::IpAddr;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -90,6 +91,41 @@ pub struct ImmediateBlock {
     pub ttl_secs: u32,
 }
 
+/// Eine vom unprivilegierten Daemon aufgelöste, zusätzlich zu schützende Adresse.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct ProtectedAddr {
+    /// Adresse: 4 (IPv4) oder 16 (IPv6) Byte.
+    #[prost(bytes = "vec", tag = "1")]
+    pub ip: Vec<u8>,
+    /// Präfixlänge; muss 32 (IPv4) bzw. 128 (IPv6) sein.
+    #[prost(uint32, tag = "2")]
+    pub prefix_len: u32,
+}
+
+impl ProtectedAddr {
+    /// Einzelne Host-Adresse (`/32` bzw. `/128`).
+    #[must_use]
+    pub fn host(ip: IpAddr) -> Self {
+        let (bytes, prefix_len) = match ip {
+            IpAddr::V4(a) => (a.octets().to_vec(), 32),
+            IpAddr::V6(a) => (a.octets().to_vec(), 128),
+        };
+        Self {
+            ip: bytes,
+            prefix_len,
+        }
+    }
+}
+
+/// Vom Daemon aufgelöste Master-Adressen. Der Enforcer nimmt sie nur additiv
+/// in die geschützte Menge auf; jede Nachricht ersetzt die vorherige Menge.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct ExtraProtected {
+    /// Geschützte Adressen (höchstens 64, nur Host-Präfixe).
+    #[prost(message, repeated, tag = "1")]
+    pub addrs: Vec<ProtectedAddr>,
+}
+
 /// Statusabfrage.
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct StatusRequest {}
@@ -98,13 +134,13 @@ pub struct StatusRequest {}
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct Request {
     /// Inhalt.
-    #[prost(oneof = "request::Body", tags = "1, 2, 3")]
+    #[prost(oneof = "request::Body", tags = "1, 2, 3, 4")]
     pub body: Option<request::Body>,
 }
 
 /// Varianten von [`Request`].
 pub mod request {
-    use super::{ForwardSigned, ImmediateBlock, StatusRequest};
+    use super::{ExtraProtected, ForwardSigned, ImmediateBlock, StatusRequest};
 
     /// Inhalt einer Anfrage.
     #[derive(Clone, PartialEq, prost::Oneof)]
@@ -118,6 +154,9 @@ pub mod request {
         /// Statusabfrage.
         #[prost(message, tag = "3")]
         Status(StatusRequest),
+        /// Vom Daemon aufgelöste Master-Adressen (nur zusätzlicher Schutz).
+        #[prost(message, tag = "4")]
+        ExtraProtected(ExtraProtected),
     }
 }
 
@@ -138,6 +177,14 @@ impl Request {
     pub fn immediate(b: ImmediateBlock) -> Self {
         Self {
             body: Some(request::Body::ImmediateBlock(b)),
+        }
+    }
+
+    /// Vom Daemon aufgelöste Master-Adressen melden.
+    #[must_use]
+    pub fn extra_protected(e: ExtraProtected) -> Self {
+        Self {
+            body: Some(request::Body::ExtraProtected(e)),
         }
     }
 
@@ -659,6 +706,9 @@ mod tests {
                     Outcome::Applied,
                     format!("{}:{}", f.kind, f.signed.map_or(0, |s| s.payload.len())),
                 ),
+                Some(request::Body::ExtraProtected(e)) => {
+                    Response::simple(Outcome::Applied, e.addrs.len().to_string())
+                }
                 None => Response::simple(Outcome::RejectedInvalid, "empty"),
             }
         }

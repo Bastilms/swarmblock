@@ -51,8 +51,8 @@ use crate::enforcer::{Desired, Enforcer};
 use crate::error::{ClientError, Result};
 use crate::fsutil::write_atomic;
 use crate::ipc::{
-    request, BlockScope, Counters, DryRunSourceKind, ForwardKind, ForwardSigned, Handler,
-    ImmediateBlock, ListState, Outcome, Request, Response, StatusInfo,
+    request, BlockScope, Counters, DryRunSourceKind, ExtraProtected, ForwardKind, ForwardSigned,
+    Handler, ImmediateBlock, ListState, Outcome, ProtectedAddr, Request, Response, StatusInfo,
 };
 
 pub mod config;
@@ -61,6 +61,20 @@ pub mod netindex;
 pub mod protect;
 
 use netindex::NetIndex;
+
+/// Höchstzahl vom Daemon gemeldeter Master-Adressen.
+pub const MAX_EXTRA_PROTECTED: usize = 64;
+
+/// Einzeladresse aus einem [`ProtectedAddr`]; `None` bei falscher Länge oder
+/// einem Präfix, das nicht genau einem Host entspricht (/32 bzw. /128).
+fn host_net(a: &ProtectedAddr) -> Option<IpNet> {
+    let ip = match (a.ip.len(), a.prefix_len) {
+        (4, 32) => IpAddr::V4(<[u8; 4]>::try_from(a.ip.as_slice()).ok()?.into()),
+        (16, 128) => IpAddr::V6(<[u8; 16]>::try_from(a.ip.as_slice()).ok()?.into()),
+        _ => return None,
+    };
+    Some(IpNet::from(normalize_ip(ip)))
+}
 
 /// Zeitpunkt (Wanduhr für Signaturfristen, monoton für Dry-Run-Fristen).
 #[derive(Debug, Clone, Copy)]
@@ -169,6 +183,8 @@ pub struct EnforcerCore<B: Enforcer> {
     control: ControlReceiver,
     builtin: ProtectedSet,
     derived: Vec<IpNet>,
+    /// Vom Daemon gemeldete Master-Adressen (nur zusätzlicher Schutz).
+    extra: Vec<IpNet>,
     protected: ProtectedSet,
     local: BTreeMap<IpNet, i64>,
     rate: VecDeque<Instant>,
@@ -236,6 +252,7 @@ impl<B: Enforcer> EnforcerCore<B> {
             control,
             builtin: builtin_protected(),
             derived: Vec::new(),
+            extra: Vec::new(),
             protected: ProtectedSet::new(),
             local: BTreeMap::new(),
             rate: VecDeque::new(),
@@ -350,6 +367,9 @@ impl<B: Enforcer> EnforcerCore<B> {
         for n in &self.derived {
             p.insert(*n);
         }
+        for n in &self.extra {
+            p.insert(*n);
+        }
         self.protected = p;
     }
 
@@ -364,11 +384,49 @@ impl<B: Enforcer> EnforcerCore<B> {
         self.reconcile(now).await;
     }
 
+    /// Ersetzt die vom Daemon gemeldeten Master-Adressen. Sie werden nur zur
+    /// geschützten Menge hinzugefügt (nie aus ihr entfernt, nie zu Sperren).
+    /// Ungültige oder zu große Mengen werden ganz abgelehnt.
+    async fn set_extra_protected(&mut self, e: ExtraProtected, now: Now) -> Response {
+        if e.addrs.len() > MAX_EXTRA_PROTECTED {
+            return Response::simple(
+                Outcome::RejectedLimit,
+                format!("more than {MAX_EXTRA_PROTECTED} extra protected addresses"),
+            );
+        }
+        let mut nets = Vec::with_capacity(e.addrs.len());
+        for a in &e.addrs {
+            match host_net(a) {
+                Some(n) => nets.push(n),
+                None => {
+                    return Response::simple(
+                        Outcome::RejectedInvalid,
+                        "extra protected entry is not a single IPv4 or IPv6 host",
+                    )
+                }
+            }
+        }
+        nets.sort();
+        nets.dedup();
+        if nets == self.extra {
+            return Response::simple(Outcome::Applied, "extra protected unchanged");
+        }
+        let count = nets.len();
+        self.extra = nets;
+        self.rebuild_protected();
+        self.reconcile(now).await;
+        Response::simple(
+            Outcome::Applied,
+            format!("{count} extra protected addresses"),
+        )
+    }
+
     /// Dispatcher für IPC-Anfragen.
     pub async fn handle(&mut self, req: Request, now: Now) -> Response {
         let mut resp = match req.body {
             Some(request::Body::Forward(f)) => self.forward(f, now).await,
             Some(request::Body::ImmediateBlock(b)) => self.immediate_block(&b, now).await,
+            Some(request::Body::ExtraProtected(e)) => self.set_extra_protected(e, now).await,
             Some(request::Body::Status(_)) => {
                 let mut r = Response::simple(Outcome::Applied, "status");
                 r.status = Some(self.status(now));

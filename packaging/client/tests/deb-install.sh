@@ -1,0 +1,120 @@
+#!/bin/sh
+# Install test for the swarmblock-client .deb inside a clean debian:12-slim container.
+# Run by test-packages.sh (container mounted read-only at /pkgs and this folder at /tests).
+#
+# Usage: deb-install.sh <path-to-deb> <with-docker-group|without-docker-group>
+set -eu
+
+DEB=$1
+MODE=$2
+LOG=/tmp/swb-install.log
+export DEBIAN_FRONTEND=noninteractive
+
+log() {
+    echo "deb-install: $*"
+}
+
+fail() {
+    echo "deb-install: FAIL: $*" >&2
+    [ -f "$LOG" ] && cat "$LOG" >&2
+    exit 1
+}
+
+check() {
+    # check DESCRIPTION COMMAND...
+    desc=$1
+    shift
+    if "$@" >/dev/null 2>&1; then
+        log "ok: $desc"
+    else
+        fail "$desc"
+    fi
+}
+
+apt-get update -qq >/dev/null
+# debian:12-slim excludes /usr/share/doc in dpkg (path-exclude). Remove that so the documentation files are
+# installed as on a normal system; otherwise the example and license checks cannot pass.
+grep -l "^path-exclude" /etc/dpkg/dpkg.cfg.d/* 2>/dev/null | xargs -r sed -i "/^path-exclude/d"
+if [ "$MODE" = with-docker-group ]; then
+    # The docker package creates this group; the user swarmblock-docker needs it (see sysusers.d).
+    groupadd --system docker
+fi
+
+log "installing $DEB ($MODE)"
+apt-get install -y -qq "$DEB" >"$LOG" 2>&1 || fail "apt-get install failed"
+grep 'swarmblock-client: warning' "$LOG" | sed 's/^/deb-install: /' || true
+if [ "$MODE" = without-docker-group ]; then
+    grep -q 'swarmblock-client: warning: group docker not found' "$LOG" \
+        || fail "expected a warning about the missing docker group"
+    log "ok: missing docker group is reported as a warning"
+else
+    grep -q 'swarmblock-client: warning' "$LOG" && fail "unexpected warning with the docker group present" || true
+fi
+
+check "binary is executable" test -x /usr/bin/swarmblock-client
+check "swarmblock-client --version" /usr/bin/swarmblock-client --version
+check "swarmblock-client --help" /usr/bin/swarmblock-client --help
+for f in swarmblockd.service swarmblock-enforcer.service swarmblock-docker-reader.service; do
+    check "unit $f installed" test -f "/usr/lib/systemd/system/$f"
+done
+check "sysusers.d file installed" test -f /usr/lib/sysusers.d/swarmblock.conf
+check "tmpfiles.d file installed" test -f /usr/lib/tmpfiles.d/swarmblock.conf
+check "example client.toml installed" test -f /usr/share/doc/swarmblock-client/examples/client.toml
+check "example enforcer.toml installed" test -f /usr/share/doc/swarmblock-client/examples/enforcer.toml
+check "no live client.toml shipped" test ! -e /etc/swarmblock/client.toml
+check "no live enforcer.toml shipped" test ! -e /etc/swarmblock/enforcer.toml
+
+check "user swarmblock exists" getent passwd swarmblock
+check "user swarmblock-enforcer exists" getent passwd swarmblock-enforcer
+check "user swarmblock-docker exists" getent passwd swarmblock-docker
+check "group swarmblock exists" getent group swarmblock
+check "group swarmblock-enforcer exists" getent group swarmblock-enforcer
+check "group swarmblock-docker exists" getent group swarmblock-docker
+if [ "$MODE" = with-docker-group ]; then
+    check "swarmblock-docker is in group docker" sh -c 'id -nG swarmblock-docker | tr " " "\n" | grep -qx docker'
+    check "swarmblock is in group swarmblock-docker" sh -c 'id -nG swarmblock | tr " " "\n" | grep -qx swarmblock-docker'
+fi
+
+stat_line() {
+    stat -c '%U:%G %a' "$1"
+}
+expect_dir() {
+    # expect_dir PATH OWNER:GROUP MODE
+    got=$(stat_line "$1" 2>/dev/null || echo missing)
+    if [ "$got" = "$2 $3" ]; then
+        log "ok: $1 is $2 $3"
+    else
+        fail "$1 has '$got', expected '$2 $3'"
+    fi
+}
+expect_dir /etc/swarmblock root:root 755
+expect_dir /var/lib/swarmblock swarmblock:swarmblock 700
+expect_dir /var/lib/swarmblock/keys swarmblock:swarmblock 700
+expect_dir /var/lib/swarmblock-enforcer swarmblock-enforcer:swarmblock-enforcer 700
+expect_dir /var/lib/swarmblock-bouncer swarmblock-bouncer:swarmblock-bouncer 700
+
+check "no service is enabled after install" sh -c '! ls /etc/systemd/system/multi-user.target.wants/swarmblock* >/dev/null 2>&1'
+
+# Data that must survive removal.
+echo "marker-config" > /etc/swarmblock/client.toml
+echo "marker-state" > /var/lib/swarmblock/state.db
+chown swarmblock:swarmblock /var/lib/swarmblock/state.db
+
+log "reinstalling"
+apt-get install -y -qq --reinstall "$DEB" >"$LOG" 2>&1 || fail "reinstall failed"
+check "binary still works after reinstall" /usr/bin/swarmblock-client --version
+check "config marker survives reinstall" test -f /etc/swarmblock/client.toml
+
+log "removing"
+apt-get remove -y -qq swarmblock-client >"$LOG" 2>&1 || fail "apt-get remove failed"
+grep -q 'were KEPT' "$LOG" || fail "removal hint about kept files is missing"
+check "binary removed" test ! -e /usr/bin/swarmblock-client
+check "unit removed" test ! -e /usr/lib/systemd/system/swarmblockd.service
+check "config marker survives removal" test -f /etc/swarmblock/client.toml
+check "state marker survives removal" test -f /var/lib/swarmblock/state.db
+check "user swarmblock kept" getent passwd swarmblock
+# After `remove` dpkg keeps a residual record (config-files); only "install ok installed" counts as installed.
+# shellcheck disable=SC2016 # \${Status} must reach the inner sh unexpanded (dpkg-query format string)
+check "package not installed" sh -c '! dpkg-query -W -f="\${Status}" swarmblock-client 2>/dev/null | grep -q "install ok installed"'
+
+log "all checks passed ($MODE)"

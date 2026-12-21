@@ -1,0 +1,23 @@
+#!/bin/sh
+# swarmblock-client pre-removal script.
+#
+# Used as Debian prerm (arguments: "remove", "upgrade <new-version>", ...) and as RPM %preun
+# (argument: 0 = last instance is removed, 1 = upgrade). Only a real removal stops and disables
+# the services; an upgrade is handled by the post-installation script (try-restart).
+set -eu
+
+case "${1:-}" in
+    remove|0) ;;
+    *) exit 0 ;;
+esac
+
+warn() {
+    echo "swarmblock-client: warning: $*" >&2
+}
+
+if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+    # Stop and disable the services. Disabling an already disabled unit is not an error.
+    if ! systemctl disable --now swarmblockd.service swarmblock-docker-reader.service swarmblock-enforcer.service; then
+        warn "could not stop/disable all swarmblock services; check: systemctl status swarmblockd swarmblock-enforcer"
+    fi
+fi
