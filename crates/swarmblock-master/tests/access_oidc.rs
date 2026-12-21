@@ -1522,3 +1522,41 @@ async fn a_self_delete_racing_an_oidc_bind_never_leaves_the_subject_unbanned() {
         );
     }
 }
+
+#[tokio::test]
+async fn new_oidc_accounts_from_one_ip_are_limited_but_logins_of_known_accounts_are_not() {
+    let idp = Idp::start().await;
+    let p = start_portal(&[(PROVIDER, idp.issuer.clone())], idp.ca.clone(), |c| {
+        c.link_ip_per_hour = 2;
+    })
+    .await;
+
+    // Zwei neue Konten (je eigenes Subject und eigene Adresse) aus derselben Quelle.
+    idp.set(who("ana@example.com", true, "sub-ana"));
+    assert_eq!(
+        oidc_login(&p, &idp, PROVIDER).await.status,
+        StatusCode::SEE_OTHER
+    );
+    idp.set(who("bo@example.com", true, "sub-bo"));
+    assert_eq!(
+        oidc_login(&p, &idp, PROVIDER).await.status,
+        StatusCode::SEE_OTHER
+    );
+    assert_eq!(accounts(&p).await.len(), 2);
+
+    // Das dritte neue Konto aus derselben Quelle ist abgelehnt; es entsteht nichts.
+    idp.set(who("cy@example.com", true, "sub-cy"));
+    let r = oidc_login(&p, &idp, PROVIDER).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert!(r.body.contains("Zu viele Versuche"), "{}", r.body);
+    assert!(r.session_cookie().is_none());
+    assert_eq!(audit_rejections(&p, "rate_limited").await, 1);
+    assert_eq!(accounts(&p).await.len(), 2);
+
+    // Ein bestehendes OIDC-Konto meldet sich aus derselben Quelle weiterhin an.
+    idp.set(who("ana@example.com", true, "sub-ana"));
+    let login = oidc_login(&p, &idp, PROVIDER).await;
+    assert_eq!(login.status, StatusCode::SEE_OTHER, "{}", login.body);
+    assert!(login.session_cookie().is_some());
+    assert_eq!(accounts(&p).await.len(), 2);
+}

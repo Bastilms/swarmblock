@@ -348,6 +348,7 @@ struct OidcCallbackQuery {
 /// ein und meldet das bestaetigte Konto an.
 async fn oidc_callback(
     State(st): St,
+    Extension(RealIp(ip)): Extension<RealIp>,
     Path(name): Path<String>,
     headers: HeaderMap,
     Query(q): Query<OidcCallbackQuery>,
@@ -365,7 +366,7 @@ async fn oidc_callback(
     }
     let binding = cookie_named(&headers, OIDC_COOKIE);
     match st
-        .oidc_finish(&name, binding.as_deref(), &q.state, &q.code)
+        .oidc_finish(&name, ip, binding.as_deref(), &q.state, &q.code)
         .await
     {
         Ok(login) => {

@@ -34,7 +34,7 @@ use crate::access::{mask_identity, parse_email};
 use crate::config::OidcProviderConfig;
 use crate::error::MasterError;
 use crate::store::Millis;
-use crate::util::{hex, read_regular_file_to_string};
+use crate::util::{hex, read_secret_file};
 
 /// Name des Cookies, das Login-Versuch (`state`) und Browser verbindet. `__Host-`: nur
 /// `Secure`, `Path=/`, ohne `Domain`.
@@ -299,25 +299,18 @@ impl OidcRuntime {
         let mut providers = Vec::with_capacity(cfg.len());
         for p in cfg {
             let path = &p.client_secret_file;
-            let secret = read_regular_file_to_string(path, MAX_SECRET_FILE_BYTES).map_err(|e| {
+            let secret = read_secret_file(path, MAX_SECRET_FILE_BYTES).map_err(|e| {
                 MasterError::Invalid(format!(
                     "access.portal.oidc '{}': client_secret_file {}: {e}",
                     p.name,
                     path.display()
                 ))
             })?;
-            let secret = secret.trim_end_matches(['\n', '\r']).to_owned();
-            if secret.is_empty() {
-                return Err(MasterError::Invalid(format!(
-                    "access.portal.oidc '{}': client_secret_file is empty",
-                    p.name
-                )));
-            }
             providers.push(Provider {
                 name: p.name.clone(),
                 issuer: p.issuer_url.clone(),
                 client_id: p.client_id.clone(),
-                secret: Zeroizing::new(secret),
+                secret,
                 scopes: p.scopes.clone(),
                 redirect_uri: format!("{public_url}/oidc/{}/callback", p.name),
                 known: Mutex::new(Known::default()),
@@ -511,6 +504,7 @@ impl PortalState {
     pub(crate) async fn oidc_finish(
         &self,
         name: &str,
+        client_ip: IpAddr,
         cookie: Option<&str>,
         state: &str,
         code: &str,
@@ -600,7 +594,7 @@ impl PortalState {
             method: "oidc",
             provider: Some(name),
         };
-        match self.log_in(&id).await {
+        match self.log_in(&id, Some(client_ip)).await {
             Ok(Some(login)) => Ok(login),
             // Gesperrt (E-Mail oder Konto): neutral; die Sperrung ist im Audit vermerkt.
             Ok(None) => Err(OidcError::Failed),

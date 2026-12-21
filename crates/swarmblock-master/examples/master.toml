@@ -284,7 +284,7 @@ enroll_burst = 3
 # kein OIDC, nur OAuth2. Der Anbieter muss als Redirect-URI genau
 # "<public_url>/oidc/<name>/callback" eingetragen haben. Nur verifizierte E-Mail-Adressen werden
 # akzeptiert; Anmeldung per OIDC und per Anmelde-Link fuehren zum selben Konto.
-# Das Client-Secret steht in einer eigenen Datei (eine Zeile, Rechte ohne Zugriff fuer andere).
+# Das Client-Secret steht in einer eigenen Datei (eine Zeile, Rechte 0600: nur der Eigentuemer).
 # [[access.portal.oidc]]
 # name = "google"                       # Slug [a-z0-9-], eindeutig; Knopfbeschriftung und URL-Teil
 # issuer_url = "https://accounts.google.com"   # nur https; Discovery unter <issuer>/.well-known/openid-configuration

@@ -895,9 +895,9 @@ client_secret_file = "/etc/swarmblock/oidc-keycloak-secret"
 - `name` erscheint als Beschriftung des Anmeldeknopfs und im Pfad
   (`/oidc/<name>/start`). Namen müssen eindeutig sein.
 - Das Client-Secret steht **nie** in der Konfiguration, sondern in der Datei `client_secret_file`:
-  eine Zeile, reguläre Datei (keine Verweise auf Sonderdateien), höchstens 4 KiB. Setzen Sie die
-  Rechte so, dass nur der Dienst die Datei lesen kann (z. B. `0600`). Das Secret landet nicht in
-  Logs oder im Audit.
+  eine Zeile, reguläre Datei (keine Symlinks, keine Sonderdateien), höchstens 4 KiB. Die Datei muss
+  Modus `0600` haben (nur der Eigentümer hat Zugriff); andere Rechte weist der Dienst beim Start ab.
+  Das Secret landet nicht in Logs oder im Audit.
 - Der Dienst liest die Discovery-Daten beim Start und danach stündlich neu. Schlägt eine Auffrischung
   fehl, bleibt der zuletzt gültige Stand in Gebrauch. Solange ein Anbieter nie erfolgreich geladen
   wurde, ist sein Knopf nicht nutzbar (Meldung „nicht verfügbar“); das Portal selbst läuft weiter.

@@ -23,9 +23,10 @@ use zeroize::Zeroizing;
 use super::{raise_alarm, AlarmThrottle};
 use crate::config::{SmtpConfig, SmtpTls};
 use crate::error::MasterError;
+use crate::util::read_secret_file;
 
 /// Laengstes Passwort der SMTP-Anmeldung.
-const MAX_SECRET_LEN: usize = 1024;
+const MAX_SECRET_LEN: u64 = 1024;
 
 /// Eine zu versendende E-Mail (reiner Text).
 #[derive(Clone, PartialEq, Eq)]
@@ -108,29 +109,11 @@ impl Mailer for MemoryMailer {
     }
 }
 
-/// Liest eine Geheimnisdatei (Rechte ohne Zugriff fuer Gruppe/Andere, kein Symlink).
+/// Liest das SMTP-Passwort (Rechte nur fuer den Eigentümer, kein Symlink; siehe
+/// [`read_secret_file`]).
 fn read_secret(path: &Path, what: &str) -> Result<Zeroizing<String>, MasterError> {
-    let bad = |m: &str| MasterError::Invalid(format!("{what} {}: {m}", path.display()));
-    let meta = std::fs::symlink_metadata(path).map_err(|e| bad(&e.to_string()))?;
-    if !meta.is_file() {
-        return Err(bad("must be a regular file (no symlink)"));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if meta.permissions().mode() & 0o077 != 0 {
-            return Err(bad("must not be accessible by group or others"));
-        }
-    }
-    if meta.len() > MAX_SECRET_LEN as u64 {
-        return Err(bad("is too large"));
-    }
-    let text = Zeroizing::new(std::fs::read_to_string(path).map_err(|e| bad(&e.to_string()))?);
-    let trimmed = text.trim_end_matches(['\n', '\r']);
-    if trimmed.is_empty() {
-        return Err(bad("is empty"));
-    }
-    Ok(Zeroizing::new(trimmed.to_owned()))
+    read_secret_file(path, MAX_SECRET_LEN)
+        .map_err(|e| MasterError::Invalid(format!("{what} {}: {e}", path.display())))
 }
 
 /// SMTP-Relay des Betreibers (siehe [`SmtpConfig`]).
