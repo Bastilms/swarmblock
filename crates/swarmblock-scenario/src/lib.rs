@@ -1,47 +1,47 @@
-//! Szenario-Definitionen (TOML), Validierung und signierte Szenario-Pakete.
+//! Scenario definitions (TOML), validation and signed scenario packages.
 //!
 //! # Format
 //!
 //! ```toml
-//! version = 3            # monoton steigend, Rollback-Schutz
-//! issued_at = 1760000000 # Unix-Sekunden
+//! version = 3            # monotonically increasing, rollback protection
+//! issued_at = 1760000000 # Unix seconds
 //!
 //! [[scenario]]
 //! name = "ssh-bruteforce"            # [a-z0-9-]{1,64}
-//! description = "Fehlgeschlagene SSH-Logins"
-//! sources = ["journald:sshd"]        # journald:<unit> | file:<abs-pfad> | syslog:<programm> | docker:<name> | k8s:<name>
+//! description = "Failed SSH logins"
+//! sources = ["journald:sshd"]        # journald:<unit> | file:<absolute-path> | syslog:<program> | docker:<name> | k8s:<name>
 //! patterns = ['^Failed password for (?:invalid user )?(?P<user>.+) from (?P<ip>[0-9a-fA-F:.]+) port \d+ ssh2$']
 //! ip_field_trust = "free_text"       # structured | free_text
-//! transport = "tcp"                  # udp wird abgelehnt (5.1)
-//! requires_tcp_handshake = true      # Dienst loggt erst nach abgeschlossenem Handshake
+//! transport = "tcp"                  # udp is rejected (5.1)
+//! requires_tcp_handshake = true      # service only logs after a completed handshake
 //! protocol = "ssh"
-//! xff = false                        # true: Gruppe `xff` wird ausgewertet (Trusted Proxies)
-//! threshold = 5                      # Ereignisse ...
-//! window_secs = 600                  # ... in diesem Fenster
+//! xff = false                        # true: group `xff` is evaluated (trusted proxies)
+//! threshold = 5                      # events ...
+//! window_secs = 600                  # ... within this window
 //! distinct_users = 2                 # optional
 //! distinct_paths = 10                # optional
-//! severity = 5                       # 0..=10 (Skala des Masters)
-//! unambiguous = false                # Voraussetzung fuer lokale Sofortsperre (5.5)
-//! ipv6_scope = "slash64"             # slash64 (Standard) | single
+//! severity = 5                       # 0..=10 (the master's scale)
+//! unambiguous = false                # prerequisite for a local immediate block (5.5)
+//! ipv6_scope = "slash64"             # slash64 (default) | single
 //! ```
 //!
-//! Pflicht sind `name`, `description`, `sources`, `patterns`, `ip_field_trust`,
+//! Required are `name`, `description`, `sources`, `patterns`, `ip_field_trust`,
 //! `requires_tcp_handshake`, `protocol`, `threshold`, `window_secs`, `severity`.
-//! Unbekannte Felder werden abgelehnt.
+//! Unknown fields are rejected.
 //!
 //! # Regex
 //!
-//! Jedes Pattern muss mit `^` beginnen und mit `$` enden; es wird als
-//! `\A(?:...)\z` kompiliert (kein Umgehen der Verankerung per Alternation).
-//! Pflichtgruppe `ip`, erlaubt sind zusätzlich `user`, `path` und `xff`.
-//! Kompiliert wird mit `size_limit`/`dfa_size_limit`.
+//! Every pattern must begin with `^` and end with `$`; it is compiled as
+//! `\A(?:...)\z` (no circumventing the anchoring via alternation).
+//! Mandatory group `ip`; `user`, `path` and `xff` are additionally permitted.
+//! Compiled with `size_limit`/`dfa_size_limit`.
 //!
-//! # Unsignierte lokale Szenarien
+//! # Unsigned local scenarios
 //!
-//! Szenarien gelten nur, wenn ihr Paket gegen den gepinnten hybriden Schlüssel
-//! geprüft wurde ([`load_signed_scenarios`]). Lokale, unsignierte Dateien lädt
-//! [`load_local_scenarios`] nur, wenn `allow_unsigned_local_scenarios = true`
-//! konfiguriert ist (Standard: aus).
+//! Scenarios apply only if their package has been checked against the pinned hybrid
+//! key ([`load_signed_scenarios`]). Local, unsigned files are loaded by
+//! [`load_local_scenarios`] only if `allow_unsigned_local_scenarios = true`
+//! is configured (default: off).
 
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used)]
@@ -61,10 +61,10 @@ use serde::Deserialize;
 use swarmblock_core::crypto::{HybridPublicKey, HybridSignature, CTX_SCENARIO_SET};
 use swarmblock_proto::v1::Signed;
 
-/// Ergebnis-Alias.
+/// Result alias.
 pub type Result<T> = std::result::Result<T, ScenarioError>;
 
-/// Höchstgröße eines Szenario-Pakets (und lokaler Szenario-Dateien).
+/// Maximum size of a scenario package (and of local scenario files).
 pub const MAX_PACKAGE_BYTES: usize = 1 << 20;
 const MAX_SCENARIOS: usize = 256;
 const MAX_PATTERNS: usize = 32;
@@ -72,59 +72,59 @@ const MAX_SOURCES: usize = 16;
 const MAX_PATTERN_LEN: usize = 2048;
 const MAX_THRESHOLD: u32 = 10_000;
 const MAX_WINDOW_SECS: u64 = 86_400;
-/// Höchste zulässige Severity (einheitliche Skala 0..=10; der Master verwirft mehr).
+/// Highest permitted severity (uniform scale 0..=10; the master rejects more).
 const MAX_SEVERITY: u8 = 10;
 const REGEX_SIZE_LIMIT: usize = 256 * 1024;
 const REGEX_DFA_SIZE_LIMIT: usize = 1024 * 1024;
 const ALLOWED_GROUPS: [&str; 4] = ["ip", "user", "path", "xff"];
 
-/// Herkunft der IP im Pattern.
+/// Origin of the IP in the pattern.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IpFieldTrust {
-    /// Verankertes, strukturiertes Feld (journald-Feld, Access-Log-Spalte).
+    /// Anchored, structured field (journald field, access log column).
     Structured,
-    /// Freitext-Zeile; die IP stammt aus der verankerten Gruppe.
+    /// Free-text line; the IP comes from the anchored group.
     FreeText,
 }
 
-/// IPv6-Aggregation.
+/// IPv6 aggregation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Ipv6Scope {
-    /// Zählung pro Einzeladresse.
+    /// Counting per individual address.
     Single,
-    /// Zählung pro /64.
+    /// Counting per /64.
     Slash64,
 }
 
-/// Transport des Dienstes.
+/// Transport of the service.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Transport {
     /// TCP.
     Tcp,
-    /// UDP (nicht signalfähig, wird abgelehnt).
+    /// UDP (not signal-capable, rejected).
     Udp,
 }
 
-/// Quelle, auf die ein Szenario angewendet wird.
+/// Source to which a scenario is applied.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceSpec {
-    /// journald-Unit (ohne `.service`).
+    /// journald unit (without `.service`).
     Journald(String),
-    /// Absoluter Dateipfad.
+    /// Absolute file path.
     File(PathBuf),
-    /// Syslog-Programmname.
+    /// Syslog program name.
     Syslog(String),
-    /// Docker-Quellname (`sources.docker.source_name` des Clients).
+    /// Docker source name (`sources.docker.source_name` of the client).
     Docker(String),
-    /// Kubernetes-Quellname (`sources.kubernetes.source_name` des Clients).
+    /// Kubernetes source name (`sources.kubernetes.source_name` of the client).
     Kubernetes(String),
 }
 
 impl SourceSpec {
-    /// Kennung, wie sie `LogLine::source_id` trägt.
+    /// Identifier as carried by `LogLine::source_id`.
     #[must_use]
     pub fn source_id(&self) -> String {
         match self {
@@ -171,13 +171,13 @@ impl SourceSpec {
     }
 }
 
-/// Entfernt das Suffix `.service` eines Unit-Namens.
+/// Removes the `.service` suffix of a unit name.
 #[must_use]
 pub fn normalize_unit(unit: &str) -> &str {
     unit.strip_suffix(".service").unwrap_or(unit)
 }
 
-/// Prüft einen journald-Unit-Namen (`[A-Za-z0-9:_.@-]{1,256}`, nicht mit `-` beginnend).
+/// Checks a journald unit name (`[A-Za-z0-9:_.@-]{1,256}`, not starting with `-`).
 pub fn validate_unit(unit: &str) -> Result<()> {
     let ok = !unit.is_empty()
         && unit.len() <= 256
@@ -192,7 +192,7 @@ pub fn validate_unit(unit: &str) -> Result<()> {
     }
 }
 
-/// Prüft einen Syslog-Programmnamen (`[A-Za-z0-9._-]{1,48}`).
+/// Checks a syslog program name (`[A-Za-z0-9._-]{1,48}`).
 #[must_use]
 pub fn valid_app_name(app: &str) -> bool {
     !app.is_empty()
@@ -206,7 +206,7 @@ fn bad(msg: impl Into<String>) -> ScenarioError {
     ScenarioError::Invalid(msg.into())
 }
 
-/// Roh-Definition (TOML); unbekannte Felder werden abgelehnt.
+/// Raw definition (TOML); unknown fields are rejected.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ScenarioDef {
@@ -240,50 +240,50 @@ fn default_scope() -> Ipv6Scope {
     Ipv6Scope::Slash64
 }
 
-/// Validiertes, kompiliertes Szenario.
+/// Validated, compiled scenario.
 #[derive(Debug, Clone)]
 pub struct Scenario {
     /// Name (`[a-z0-9-]{1,64}`).
     pub name: String,
-    /// Beschreibung.
+    /// Description.
     pub description: String,
-    /// Quellen.
+    /// Sources.
     pub sources: Vec<SourceSpec>,
-    /// Kompilierte, verankerte Patterns.
+    /// Compiled, anchored patterns.
     pub patterns: Vec<Regex>,
-    /// Herkunft der IP.
+    /// Origin of the IP.
     pub ip_field_trust: IpFieldTrust,
-    /// Dienst loggt erst nach abgeschlossenem TCP-Handshake.
+    /// Service only logs after a completed TCP handshake.
     pub requires_tcp_handshake: bool,
-    /// Protokoll für die Evidence (z. B. `ssh`).
+    /// Protocol for the evidence (e.g. `ssh`).
     pub protocol: String,
-    /// Gruppe `xff` auswerten.
+    /// Evaluate the `xff` group.
     pub xff: bool,
-    /// Schwelle (Ereignisse im Fenster).
+    /// Threshold (events within the window).
     pub threshold: u32,
-    /// Fenster in Sekunden.
+    /// Window in seconds.
     pub window_secs: u64,
-    /// Mindestzahl distinct Konten.
+    /// Minimum number of distinct accounts.
     pub distinct_users: Option<u32>,
-    /// Mindestzahl distinct Pfade.
+    /// Minimum number of distinct paths.
     pub distinct_paths: Option<u32>,
-    /// Basisschwere.
+    /// Base severity.
     pub severity: u8,
-    /// Eindeutig im Sinne der lokalen Sofortsperre (5.5).
+    /// Unambiguous in the sense of the local immediate block (5.5).
     pub unambiguous: bool,
-    /// IPv6-Aggregation.
+    /// IPv6 aggregation.
     pub ipv6_scope: Ipv6Scope,
 }
 
 impl Scenario {
-    /// Ob `source_id` einer der Quellen des Szenarios entspricht.
+    /// Whether `source_id` corresponds to one of the sources of the scenario.
     #[must_use]
     pub fn matches_source(&self, source_id: &str) -> bool {
         self.sources.iter().any(|s| s.source_id() == source_id)
     }
 
-    /// `tcp_established` der Evidence: aus dem Szenario abgeleitet (UDP-Szenarien
-    /// werden beim Laden abgelehnt, UDP-Quellen gibt es nicht).
+    /// `tcp_established` of the evidence: derived from the scenario (UDP scenarios
+    /// are rejected on load; UDP sources do not exist).
     #[must_use]
     pub fn tcp_established(&self) -> bool {
         self.requires_tcp_handshake
@@ -413,8 +413,8 @@ fn compile_pattern(p: &str) -> Result<Regex> {
             .dfa_size_limit(REGEX_DFA_SIZE_LIMIT)
             .build()
     };
-    // Der Kern muss allein gültig sein (verhindert `^a)|(b$`-Tricks); danach
-    // wird hart mit \A..\z verankert (kein Aushebeln per Alternation).
+    // The core must be valid on its own (prevents `^a)|(b$` tricks); afterwards
+    // it is hard-anchored with \A..\z (no circumventing via alternation).
     build(inner).map_err(|e| bad(format!("regex rejected: {e}")))?;
     let re =
         build(&format!(r"\A(?:{inner})\z")).map_err(|e| bad(format!("regex rejected: {e}")))?;
@@ -440,19 +440,19 @@ struct SetDef {
     scenario: Vec<ScenarioDef>,
 }
 
-/// Menge von Szenarien mit Version und Ausstellungszeit.
+/// Set of scenarios with version and issue time.
 #[derive(Debug, Clone)]
 pub struct ScenarioSet {
-    /// Monoton steigende Version.
+    /// Monotonically increasing version.
     pub version: u64,
-    /// Ausstellungszeit (Unix-Sekunden).
+    /// Issue time (Unix seconds).
     pub issued_at: i64,
-    /// Validierte Szenarien.
+    /// Validated scenarios.
     pub scenarios: Vec<Scenario>,
 }
 
 impl ScenarioSet {
-    /// Parst und validiert TOML (Größe ≤ 1 MiB, eindeutige Namen).
+    /// Parses and validates TOML (size ≤ 1 MiB, unique names).
     pub fn parse_toml(text: &str) -> Result<Self> {
         if text.len() > MAX_PACKAGE_BYTES {
             return Err(ScenarioError::TooLarge {
@@ -483,9 +483,9 @@ impl ScenarioSet {
     }
 }
 
-/// Lädt ein signiertes Szenario-Paket (prost-kodiertes `Signed`, Payload =
-/// UTF-8-TOML). Geprüft werden Größe, `key_id`, hybride Signatur
-/// (`CTX_SCENARIO_SET`) und erst danach Inhalt und Versionsmonotonie
+/// Loads a signed scenario package (prost-encoded `Signed`, payload =
+/// UTF-8 TOML). Checked are size, `key_id`, the hybrid signature
+/// (`CTX_SCENARIO_SET`), and only then content and version monotonicity
 /// (`version >= min_version`).
 pub fn load_signed_scenarios(
     bytes: &[u8],
@@ -519,14 +519,14 @@ pub fn load_signed_scenarios(
     Ok(set)
 }
 
-/// Konfiguration für lokale (unsignierte) Szenarien.
+/// Configuration for local (unsigned) scenarios.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ScenarioConfig {
-    /// Erlaubt unsignierte lokale Szenario-Dateien (Standard: `false`).
+    /// Permits unsigned local scenario files (default: `false`).
     pub allow_unsigned_local_scenarios: bool,
 }
 
-/// Lädt eine unsignierte lokale Szenario-Datei; nur mit
+/// Loads an unsigned local scenario file; only with
 /// `allow_unsigned_local_scenarios = true`.
 pub fn load_local_scenarios(text: &str, config: &ScenarioConfig) -> Result<ScenarioSet> {
     if !config.allow_unsigned_local_scenarios {
@@ -597,7 +597,7 @@ mod tests {
     #[test]
     fn rejects_alternation_that_defeats_anchors() {
         assert!(ScenarioSet::parse_toml(&one(r"^a(?P<ip>x)|b$")).is_ok());
-        // Unausgewogene Klammern: Kern allein nicht kompilierbar.
+        // Unbalanced brackets: the core alone is not compilable.
         assert!(ScenarioSet::parse_toml(&one(r"^a)|(b(?P<ip>x)$")).is_err());
     }
 
@@ -684,13 +684,13 @@ mod tests {
     fn signed_package_wrong_signature_or_key() {
         let key = HybridKeyPair::generate().unwrap();
         let other = HybridKeyPair::generate().unwrap();
-        // Fremder Signierer: key_id passt nicht.
+        // Foreign signer: key_id does not match.
         let bytes = sign_package(&other, SSHD_TOML);
         assert!(matches!(
             load_signed_scenarios(&bytes, key.public_key(), 0),
             Err(ScenarioError::UnknownKey)
         ));
-        // Passende key_id, aber Payload nach dem Signieren verändert.
+        // Matching key_id, but payload changed after signing.
         let mut signed = Signed::decode(sign_package(&key, SSHD_TOML).as_slice()).unwrap();
         signed.payload.extend_from_slice(b"\n# x\n");
         let bytes = signed.encode_to_vec();
@@ -698,7 +698,7 @@ mod tests {
             load_signed_scenarios(&bytes, key.public_key(), 0),
             Err(ScenarioError::BadSignature)
         ));
-        // Passende key_id, Signatur eines anderen Schlüssels.
+        // Matching key_id, signature of another key.
         let mut signed = Signed::decode(sign_package(&other, SSHD_TOML).as_slice()).unwrap();
         signed.key_id = key.key_id().as_bytes().to_vec();
         assert!(matches!(

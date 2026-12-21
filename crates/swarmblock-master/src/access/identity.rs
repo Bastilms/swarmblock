@@ -1,23 +1,23 @@
-//! Login-Identitaet (E-Mail-Adresse) des Access-Masters (TECH_STACK 2.12, 5.10, 6.7):
-//! Kanonisierung und geheimer Hash (Sicherheitsbefund F4).
+//! Login identity (email address) of the access master (TECH_STACK 2.12, 5.10, 6.7):
+//! canonicalization and secret hash (security finding F4).
 //!
-//! Die Kanonisierung macht aus allen Schreibweisen einer Mailbox dieselbe Zeichenkette,
-//! damit eine Person nicht mit Varianten ihrer Adresse mehrere Accounts anlegen kann:
-//! Unicode NFKC, Domain per IDNA nach ASCII, abschliessender Punkt der Domain entfernt,
-//! Kleinschreibung, Plus-Suffix entfernt (konfigurierbar, Standard an) und -- nur fuer
-//! konfigurierte Anbieter -- die Punkte im lokalen Teil entfernt (`gmail.com`;
-//! `googlemail.com` ist dort ein Alias).
+//! The canonicalization turns all spellings of one mailbox into the same string,
+//! so that one person cannot create several accounts with variants of their address:
+//! Unicode NFKC, domain to ASCII via IDNA, trailing dot of the domain removed,
+//! lowercase, plus suffix removed (configurable, default on) and -- only for
+//! configured providers -- the dots in the local part removed (`gmail.com`;
+//! `googlemail.com` is an alias there).
 //!
 //! # Grenzen
 //!
-//! Eine E-Mail-Identitaet verhindert Sybil-Angriffe grundsaetzlich nicht: wer eine eigene
-//! Domain mit Catch-All betreibt, hat beliebig viele gueltige Adressen. Die Kanonisierung
-//! schliesst nur die billigen Varianten einer Mailbox. Der eigentliche Schutz kommt aus
-//! Quorum, Trust und Karenzzeit (TECH_STACK 5.8), nicht aus der Identitaet.
+//! An email identity does not prevent Sybil attacks in principle: whoever runs their own
+//! domain with catch-all has any number of valid addresses. The canonicalization
+//! only closes the cheap variants of a mailbox. The real protection comes from the
+//! quorum, trust and grace period (TECH_STACK 5.8), not from the identity.
 //!
-//! Der Hash ist ein BLAKE3-Keyed-Hash (HMAC-artig) mit einem geheimen Schluessel, der aus
-//! dem Schluesselspeicher abgeleitet wird: ohne den Schluessel laesst sich aus einer
-//! gestohlenen Datenbank keine Adresse per Woerterbuch zurueckrechnen.
+//! The hash is a BLAKE3 keyed hash (HMAC-like) with a secret key derived from
+//! the key store: without the key, an address cannot be back-computed from a
+//! stolen database by dictionary attack.
 
 use std::collections::HashSet;
 use std::net::IpAddr;
@@ -28,17 +28,17 @@ use zeroize::Zeroizing;
 use crate::error::MasterError;
 use crate::store::StateStore;
 
-/// Laengste akzeptierte Adresse (RFC 5321).
+/// Longest accepted address (RFC 5321).
 const MAX_ADDRESS_LEN: usize = 254;
-/// Laengster lokaler Teil.
+/// Longest local part.
 const MAX_LOCAL_LEN: usize = 64;
-/// Vorab-Grenze der Rohlaenge (begrenzt die Arbeit der Normalisierung).
+/// Upfront limit on the raw length (bounds the work of the normalization).
 const MAX_RAW_LEN: usize = 1024;
-/// Anbieter-Aliase: Domain -> kanonische Domain (nur fuer die Kanonisierung; zugestellt
-/// wird an die eingegebene Domain).
+/// Provider aliases: domain -> canonical domain (only for canonicalization; delivery
+/// goes to the domain entered).
 const DOMAIN_ALIASES: [(&str, &str); 1] = [("googlemail.com", "gmail.com")];
 
-/// Geheimer Schluessel des Identitaets-Hashes.
+/// Secret key of the identity hash.
 pub struct IdentityKey(Zeroizing<[u8; 32]>);
 
 impl std::fmt::Debug for IdentityKey {
@@ -48,13 +48,13 @@ impl std::fmt::Debug for IdentityKey {
 }
 
 impl IdentityKey {
-    /// Schluessel aus 32 Byte Schluesselmaterial.
+    /// Key from 32 bytes of key material.
     #[must_use]
     pub fn from_bytes(key: [u8; 32]) -> Self {
         Self(Zeroizing::new(key))
     }
 
-    /// Geheimer Hash der kanonisierten Identitaet (es wird kein Klartext gespeichert).
+    /// Secret hash of the canonicalized identity (no plaintext is stored).
     #[must_use]
     pub fn hash(&self, canonical: &str) -> [u8; 32] {
         *blake3::keyed_hash(&self.0, canonical.as_bytes()).as_bytes()
@@ -65,13 +65,13 @@ impl IdentityKey {
 #[derive(Debug, Clone, Default)]
 pub struct CanonRules {
     dot_insensitive: HashSet<String>,
-    /// `+tag` wird bei allen Domains entfernt.
+    /// `+tag` is removed for all domains.
     plus_insensitive: bool,
 }
 
 impl CanonRules {
-    /// Regeln aus der Liste der Domains, bei denen Punkte im lokalen Teil bedeutungslos sind,
-    /// und der Einstellung, ob `+tag` bei allen Domains ein Alias ist.
+    /// Rules from the list of domains for which dots in the local part are meaningless,
+    /// and the setting whether `+tag` is an alias for all domains.
     #[must_use]
     pub fn new(dot_insensitive_domains: &[String], plus_insensitive: bool) -> Self {
         Self {
@@ -82,18 +82,33 @@ impl CanonRules {
                 .collect(),
         }
     }
+
+    /// Normalized dot-insensitive domains, sorted (order and letter case of the
+    /// configuration do not matter).
+    #[must_use]
+    pub fn dot_insensitive_domains(&self) -> Vec<String> {
+        let mut domains: Vec<String> = self.dot_insensitive.iter().cloned().collect();
+        domains.sort();
+        domains
+    }
+
+    /// Whether `+tag` is an alias for all domains.
+    #[must_use]
+    pub fn plus_insensitive(&self) -> bool {
+        self.plus_insensitive
+    }
 }
 
-/// Zerlegte und kanonisierte Adresse.
+/// Parsed and canonicalized address.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedEmail {
-    /// Kanonische Identitaet (`lokal@domain`), Grundlage von Hash und Maske.
+    /// Canonical identity (`local@domain`), basis of hash and mask.
     pub canonical: String,
-    /// Zustelladresse: wie eingegeben (NFKC, Domain als ASCII), ohne die Kanonisierung.
+    /// Delivery address: as entered (NFKC, domain as ASCII), without the canonicalization.
     pub delivery: String,
-    /// Domain der Zustelladresse (ASCII, kleingeschrieben).
+    /// Domain of the delivery address (ASCII, lowercase).
     pub domain: String,
-    /// Kanonische Domain (nach Alias-Regel).
+    /// Canonical domain (after alias rule).
     pub canonical_domain: String,
 }
 
@@ -107,7 +122,7 @@ fn normalize_domain(raw: &str) -> Option<String> {
     let valid = crate::config::valid_dns_name(&ascii)
         && ascii.contains('.')
         && ascii.parse::<IpAddr>().is_err()
-        // Eine rein numerische letzte Marke gibt es bei keiner echten TLD.
+        // A purely numeric last label does not occur with any real TLD.
         && ascii
             .rsplit('.')
             .next()
@@ -115,16 +130,16 @@ fn normalize_domain(raw: &str) -> Option<String> {
     valid.then_some(ascii)
 }
 
-/// Erlaubt sind nur `[A-Za-z0-9._+-]`. Die weiteren Zeichen des `dot-atom` (`%`, `!`, `/`,
-/// `|`, ...) sind formal gueltig, loesen bei manchen Relays aber Quell-Routing an fremde
-/// Ziele aus (`user%fremd.example@relay`) und umgingen so Adress- und Domain-Limits.
+/// Only `[A-Za-z0-9._+-]` are allowed. The other characters of the `dot-atom` (`%`, `!`, `/`,
+/// `|`, ...) are formally valid, but with some relays trigger source routing to foreign
+/// targets (`user%foreign.example@relay`) and so bypass address and domain limits.
 fn local_char_ok(c: char) -> bool {
     c.is_ascii_alphanumeric() || "._+-".contains(c)
 }
 
-/// Lokaler Teil, nur `[A-Za-z0-9._+-]` ohne Punkt am Anfang oder Ende und ohne `..`;
-/// Anfuehrungszeichen, Kommentare und Unicode-Lokalteile werden abgelehnt (Zustellung per
-/// SMTP ohne SMTPUTF8, keine Header-Einschleusung).
+/// Local part, only `[A-Za-z0-9._+-]`, without a dot at the start or end and without `..`;
+/// quotation marks, comments and Unicode local parts are rejected (delivery via
+/// SMTP without SMTPUTF8, no header injection).
 fn local_ok(local: &str) -> bool {
     !local.is_empty()
         && local.len() <= MAX_LOCAL_LEN
@@ -134,7 +149,7 @@ fn local_ok(local: &str) -> bool {
         && !local.contains("..")
 }
 
-/// Zerlegt und kanonisiert eine Adresse; `None`, wenn sie kein gueltiges `lokal@domain` ist.
+/// Parses and canonicalizes an address; `None` if it is not a valid `local@domain`.
 #[must_use]
 pub fn parse_email(raw: &str, rules: &CanonRules) -> Option<ParsedEmail> {
     let raw = raw.trim();
@@ -181,22 +196,22 @@ pub fn parse_email(raw: &str, rules: &CanonRules) -> Option<ParsedEmail> {
     )
 }
 
-/// Kanonisierte Identitaet (siehe Moduldoku); `None`, wenn sie kein `lokal@domain` ist.
+/// Canonical identity (see module docs); `None` if it is not a `local@domain`.
 #[must_use]
 pub fn canonical_identity(raw: &str, rules: &CanonRules) -> Option<String> {
     parse_email(raw, rules).map(|p| p.canonical)
 }
 
-/// Version der Kanonisierung ([`canonical_identity`]). Aendern sich die Ergebnisse (Regeln,
-/// Aliase, Normalisierung), finden bestehende Konten und Sperren nicht mehr zueinander; dann
-/// ist eine Migration noetig. Der Portal-Start prueft das ueber [`check_canonical_email_state`].
+/// Version of the canonicalization ([`canonical_identity`]). If the results change (rules,
+/// aliases, normalization), existing accounts and blocks no longer match each other; then
+/// a migration is needed. The portal start checks this via [`check_canonical_email_state`].
 pub const CANONICAL_EMAIL_VERSION: u32 = 1;
 
-/// Schluessel des gespeicherten Kanonisierungs-Stands in `master_state`.
+/// Key of the stored canonicalization state in `master_state`.
 const CANONICAL_STATE_KEY: &str = "access.canonical_email";
 
-/// Feste Beispieladressen fuer den Fingerabdruck: Aliase, Plus-Suffix, Punkte, Unicode,
-/// IDNA, gueltige und abgelehnte Eingaben.
+/// Fixed sample addresses for the fingerprint: aliases, plus suffix, dots, Unicode,
+/// IDNA, valid and rejected inputs.
 const CANONICAL_SAMPLES: [&str; 8] = [
     "Alice+spam@Example.COM",
     "alice@example.com.",
@@ -208,17 +223,13 @@ const CANONICAL_SAMPLES: [&str; 8] = [
     "not an address",
 ];
 
-/// Fingerabdruck der Kanonisierung: BLAKE3 ueber die kanonischen Formen der festen Beispiele
-/// mit festen Regeln (unabhaengig von der Konfiguration). Faengt eine Regelaenderung auch
-/// dann, wenn [`CANONICAL_EMAIL_VERSION`] nicht erhoeht wurde.
-#[must_use]
-pub fn canonical_fingerprint() -> String {
-    let rules = CanonRules::new(&["gmail.com".to_owned()], true);
+/// Hash of the canonical forms of the fixed samples under the given rules.
+fn sample_hash(rules: &CanonRules) -> String {
     let mut hasher = blake3::Hasher::new();
     for sample in CANONICAL_SAMPLES {
         hasher.update(sample.as_bytes());
         hasher.update(b"\n");
-        match canonical_identity(sample, &rules) {
+        match canonical_identity(sample, rules) {
             Some(canonical) => {
                 hasher.update(b"ok:");
                 hasher.update(canonical.as_bytes());
@@ -232,34 +243,149 @@ pub fn canonical_fingerprint() -> String {
     hasher.finalize().to_hex().to_string()
 }
 
-/// Gespeicherter Wert: Version und Fingerabdruck.
-fn canonical_state_value() -> String {
-    format!("v{CANONICAL_EMAIL_VERSION}:{}", canonical_fingerprint())
+/// Canonicalization state stored at the portal start (as JSON, so that the rules stay
+/// readable in the database). Two parts are compared separately, so that the error can say
+/// whether the implementation or the configuration differs:
+///
+/// * `version` and `implementation` (fixed samples under fixed rules) change only when the
+///   code changes. `samples` (fixed samples under the configured rules) also catches a
+///   changed implementation.
+/// * `dot_insensitive_domains` and `plus_insensitive` are the effective configured rules.
+///   The domains are normalized and sorted, so their order and letter case do not count.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct CanonicalState {
+    version: u32,
+    implementation: String,
+    dot_insensitive_domains: Vec<String>,
+    plus_insensitive: bool,
+    samples: String,
 }
 
-/// Prueft beim Portal-Start den Stand der Kanonisierung: ohne Eintrag wird der aktuelle
-/// gespeichert; stimmt der gespeicherte Wert nicht, ist das ein Fehler (das Portal startet
-/// nicht, bis eine Migration die Konten und Sperren umstellt).
-pub async fn check_canonical_email_state<S: StateStore + ?Sized>(
-    store: &S,
-) -> Result<(), MasterError> {
-    let current = canonical_state_value();
-    match store.get_state(CANONICAL_STATE_KEY).await? {
-        None => {
-            store.set_state(CANONICAL_STATE_KEY, &current).await?;
-            Ok(())
+impl CanonicalState {
+    fn current(rules: &CanonRules) -> Self {
+        let fixed = CanonRules::new(&["gmail.com".to_owned()], true);
+        Self {
+            version: CANONICAL_EMAIL_VERSION,
+            implementation: sample_hash(&fixed),
+            dot_insensitive_domains: rules.dot_insensitive_domains(),
+            plus_insensitive: rules.plus_insensitive(),
+            samples: sample_hash(rules),
         }
-        Some(stored) if stored == current => Ok(()),
-        Some(_) => Err(MasterError::Invalid(
-            "access portal: the email canonicalization changed (version or fingerprint differ \
-             from the stored value); existing accounts and bans would no longer match. A \
-             migration is required before the portal can start"
-                .into(),
-        )),
     }
 }
 
-/// Maskierte Anzeige (`a***@e***.com`), fuer `viewer`/`operator` und Listen.
+/// Fingerprint of the canonicalization implementation (fixed samples under fixed rules,
+/// independent of the configuration). Catches a code change even when
+/// [`CANONICAL_EMAIL_VERSION`] was not raised.
+#[must_use]
+pub fn canonical_fingerprint() -> String {
+    CanonicalState::current(&CanonRules::new(&["gmail.com".to_owned()], true)).implementation
+}
+
+/// Stored value for the rules: `CanonicalState` as JSON.
+fn canonical_state_value(rules: &CanonRules) -> Result<String, MasterError> {
+    serde_json::to_string(&CanonicalState::current(rules)).map_err(|e| {
+        MasterError::Invalid(format!(
+            "access portal: cannot encode the canonicalization state: {e}"
+        ))
+    })
+}
+
+/// Stored value of the format before the JSON state: `v<version>:<64 hex digits>`.
+fn is_legacy_format(stored: &str) -> bool {
+    stored.strip_prefix('v').is_some_and(|rest| {
+        rest.split_once(':').is_some_and(|(version, hex)| {
+            !version.is_empty()
+                && version.bytes().all(|b| b.is_ascii_digit())
+                && hex.len() == 64
+                && hex.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+    })
+}
+
+/// Legacy value that matches the current implementation (same version and fingerprint). The
+/// software is unreleased, so only this value counts as "no value" once and is replaced.
+fn is_current_legacy_value(stored: &str) -> bool {
+    stored == format!("v{CANONICAL_EMAIL_VERSION}:{}", canonical_fingerprint())
+}
+
+/// Reason for refusing a canonicalization state of another implementation.
+const IMPLEMENTATION_CHANGED: &str = "the canonicalization implementation changed (version or \
+    fingerprint differ from the stored value); existing accounts and bans would no longer \
+    match. A migration is required before the portal can start";
+
+/// Checks the canonicalization state at the portal start, against the configured `rules`:
+/// without an entry the current is stored. If the stored state differs, that is an error and
+/// the portal does not start: a changed implementation needs a migration of the accounts and
+/// bans; a changed configuration is reverted by setting the named keys back.
+pub async fn check_canonical_email_state<S: StateStore + ?Sized>(
+    store: &S,
+    rules: &CanonRules,
+) -> Result<(), MasterError> {
+    let current_value = canonical_state_value(rules)?;
+    let Some(stored_value) = store.get_state(CANONICAL_STATE_KEY).await? else {
+        store.set_state(CANONICAL_STATE_KEY, &current_value).await?;
+        return Ok(());
+    };
+    let stored: CanonicalState = match serde_json::from_str(&stored_value) {
+        Ok(state) => state,
+        Err(_) if is_current_legacy_value(&stored_value) => {
+            store.set_state(CANONICAL_STATE_KEY, &current_value).await?;
+            return Ok(());
+        }
+        Err(_) if is_legacy_format(&stored_value) => {
+            return Err(MasterError::Invalid(format!(
+                "access portal: the email canonicalization differs from the stored state. {IMPLEMENTATION_CHANGED}"
+            )))
+        }
+        Err(_) => {
+            return Err(MasterError::Invalid(
+                "access portal: the stored email canonicalization state is unreadable; the \
+                 portal does not start"
+                    .into(),
+            ))
+        }
+    };
+    let current = CanonicalState::current(rules);
+    let config_changed = stored.dot_insensitive_domains != current.dot_insensitive_domains
+        || stored.plus_insensitive != current.plus_insensitive;
+    let implementation_changed = stored.version != current.version
+        || stored.implementation != current.implementation
+        || (!config_changed && stored.samples != current.samples);
+    if !implementation_changed && !config_changed {
+        return Ok(());
+    }
+    let mut problems = Vec::new();
+    if implementation_changed {
+        problems.push(IMPLEMENTATION_CHANGED.to_owned());
+    }
+    if config_changed {
+        let mut keys = Vec::new();
+        if stored.dot_insensitive_domains != current.dot_insensitive_domains {
+            keys.push(format!(
+                "`access.portal.dot_insensitive_domains` back to {:?} (currently {:?})",
+                stored.dot_insensitive_domains, current.dot_insensitive_domains
+            ));
+        }
+        if stored.plus_insensitive != current.plus_insensitive {
+            keys.push(format!(
+                "`access.portal.plus_insensitive` back to {} (currently {})",
+                stored.plus_insensitive, current.plus_insensitive
+            ));
+        }
+        problems.push(format!(
+            "the email canonicalization configuration changed; set {} to restore the stored \
+             rules, then the portal starts again",
+            keys.join(" and ")
+        ));
+    }
+    Err(MasterError::Invalid(format!(
+        "access portal: the email canonicalization differs from the stored state. {}",
+        problems.join(". ")
+    )))
+}
+
+/// Masked display (`a***@e***.com`), for `viewer`/`operator` and lists.
 #[must_use]
 pub fn mask_identity(canonical: &str) -> String {
     let (local, domain) = canonical.split_once('@').unwrap_or((canonical, ""));
@@ -352,7 +478,7 @@ mod tests {
             "a@.example.com",
             "\u{e4}lice@example.com",
             "a\r\nBcc: x@y.z@example.com",
-            // Quell-Routing-Zeichen und weitere Sonderzeichen des dot-atom.
+            // Source-routing characters and other special characters of the dot-atom.
             "user%other.example@example.com",
             "a!b@example.com",
             "a/b@example.com",
@@ -385,54 +511,192 @@ mod tests {
             canonical_identity("alice+shop@example.com", &on),
             canonical_identity("alice@example.com", &on)
         );
-        // Ohne Alias ist auch ein Lokalteil mit fuehrendem Plus eine eigene Mailbox.
+        // Without an alias, a local part with a leading plus is also its own mailbox.
         assert!(canonical_identity("+tag@example.com", &off).is_some());
         assert!(canonical_identity("+tag@example.com", &on).is_none());
     }
 
+    async fn memory_store() -> crate::store::SqliteStore {
+        crate::store::SqliteStore::open_in_memory(crate::store::SqliteOptions::default())
+            .await
+            .unwrap()
+    }
+
+    fn rules_of(domains: &[&str], plus: bool) -> CanonRules {
+        let domains: Vec<String> = domains.iter().map(|d| (*d).to_owned()).collect();
+        CanonRules::new(&domains, plus)
+    }
+
+    /// Stored value with one field replaced (to simulate a state from another configuration).
+    fn stored_with(rules: &CanonRules, field: &str, value: serde_json::Value) -> String {
+        let mut v: serde_json::Value =
+            serde_json::from_str(&canonical_state_value(rules).unwrap()).unwrap();
+        v[field] = value;
+        v.to_string()
+    }
+
     #[tokio::test]
-    async fn first_start_stores_the_canonical_state() {
-        let store =
-            crate::store::SqliteStore::open_in_memory(crate::store::SqliteOptions::default())
-                .await
-                .unwrap();
+    async fn first_start_stores_the_canonical_state_with_readable_rules() {
+        let store = memory_store().await;
+        let rules = rules_of(&["gmail.com", "example.org"], false);
         assert!(store
             .get_state(CANONICAL_STATE_KEY)
             .await
             .unwrap()
             .is_none());
-        check_canonical_email_state(&store).await.unwrap();
+        check_canonical_email_state(&store, &rules).await.unwrap();
+        let stored = store.get_state(CANONICAL_STATE_KEY).await.unwrap().unwrap();
+        assert_eq!(stored, canonical_state_value(&rules).unwrap());
+        assert!(stored.contains(r#""dot_insensitive_domains":["example.org","gmail.com"]"#));
+        assert!(stored.contains(r#""plus_insensitive":false"#));
+    }
+
+    #[tokio::test]
+    async fn unchanged_rules_start() {
+        let store = memory_store().await;
+        let rules = rules_of(&["gmail.com"], true);
+        check_canonical_email_state(&store, &rules).await.unwrap();
+        check_canonical_email_state(&store, &rules).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn reordered_domains_and_letter_case_start() {
+        let store = memory_store().await;
+        check_canonical_email_state(&store, &rules_of(&["gmail.com", "Example.ORG"], true))
+            .await
+            .unwrap();
+        check_canonical_email_state(&store, &rules_of(&["EXAMPLE.org", "Gmail.com"], true))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_changed_domain_list_refuses_and_names_the_key() {
+        let store = memory_store().await;
+        check_canonical_email_state(&store, &rules_of(&["gmail.com"], true))
+            .await
+            .unwrap();
+        let err = check_canonical_email_state(&store, &rules_of(&[], true))
+            .await
+            .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("configuration changed"), "{msg}");
+        assert!(
+            msg.contains("access.portal.dot_insensitive_domains` back to [\"gmail.com\"]"),
+            "{msg}"
+        );
+        assert!(!msg.contains("plus_insensitive"), "{msg}");
+        assert!(!msg.contains("implementation changed"), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn a_changed_plus_setting_refuses_and_names_the_key() {
+        let store = memory_store().await;
+        check_canonical_email_state(&store, &rules_of(&["gmail.com"], true))
+            .await
+            .unwrap();
+        let err = check_canonical_email_state(&store, &rules_of(&["gmail.com"], false))
+            .await
+            .unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("access.portal.plus_insensitive` back to true (currently false)"),
+            "{msg}"
+        );
+        assert!(!msg.contains("dot_insensitive_domains"), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn a_changed_implementation_version_refuses() {
+        let store = memory_store().await;
+        let rules = rules_of(&["gmail.com"], true);
+        store
+            .set_state(
+                CANONICAL_STATE_KEY,
+                &stored_with(&rules, "version", 0.into()),
+            )
+            .await
+            .unwrap();
+        let err = check_canonical_email_state(&store, &rules)
+            .await
+            .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("implementation changed"), "{msg}");
+        assert!(msg.contains("migration is required"), "{msg}");
+        assert!(!msg.contains("configuration changed"), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn a_changed_implementation_fingerprint_refuses() {
+        let store = memory_store().await;
+        let rules = rules_of(&["gmail.com"], true);
+        store
+            .set_state(
+                CANONICAL_STATE_KEY,
+                &stored_with(&rules, "implementation", "0".repeat(64).into()),
+            )
+            .await
+            .unwrap();
+        let err = check_canonical_email_state(&store, &rules)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("implementation changed"));
+    }
+
+    #[tokio::test]
+    async fn a_legacy_value_of_the_same_implementation_counts_as_no_value_once() {
+        let store = memory_store().await;
+        let rules = rules_of(&["gmail.com"], true);
+        // Format before the JSON state: `v1:` and the fingerprint of the same implementation.
+        let legacy = format!("v1:{}", canonical_fingerprint());
+        store.set_state(CANONICAL_STATE_KEY, &legacy).await.unwrap();
+        check_canonical_email_state(&store, &rules).await.unwrap();
         assert_eq!(
             store.get_state(CANONICAL_STATE_KEY).await.unwrap(),
-            Some(canonical_state_value())
+            Some(canonical_state_value(&rules).unwrap())
         );
     }
 
     #[tokio::test]
-    async fn the_same_value_starts_fine() {
-        let store =
-            crate::store::SqliteStore::open_in_memory(crate::store::SqliteOptions::default())
-                .await
-                .unwrap();
-        check_canonical_email_state(&store).await.unwrap();
-        check_canonical_email_state(&store).await.unwrap();
+    async fn a_legacy_value_with_another_fingerprint_refuses() {
+        let store = memory_store().await;
+        let rules = rules_of(&["gmail.com"], true);
+        let legacy = format!("v1:{}", "a".repeat(64));
+        store.set_state(CANONICAL_STATE_KEY, &legacy).await.unwrap();
+        let err = check_canonical_email_state(&store, &rules)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("implementation changed"), "{err}");
+        // The stored value is left untouched.
+        assert_eq!(
+            store.get_state(CANONICAL_STATE_KEY).await.unwrap(),
+            Some(legacy)
+        );
     }
 
     #[tokio::test]
-    async fn a_changed_canonicalization_refuses_to_start() {
-        let store =
-            crate::store::SqliteStore::open_in_memory(crate::store::SqliteOptions::default())
-                .await
-                .unwrap();
-        check_canonical_email_state(&store).await.unwrap();
+    async fn a_legacy_value_with_another_version_refuses() {
+        let store = memory_store().await;
+        let rules = rules_of(&["gmail.com"], true);
+        let legacy = format!("v0:{}", canonical_fingerprint());
+        store.set_state(CANONICAL_STATE_KEY, &legacy).await.unwrap();
+        let err = check_canonical_email_state(&store, &rules)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("implementation changed"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_stored_value_refuses_to_start() {
+        let store = memory_store().await;
         store
-            .set_state(CANONICAL_STATE_KEY, "v0:0000000000000000")
+            .set_state(CANONICAL_STATE_KEY, "v0:manipulated")
             .await
             .unwrap();
-        let err = check_canonical_email_state(&store).await.unwrap_err();
-        let msg = err.to_string();
-        assert!(msg.contains("email canonicalization changed"), "{msg}");
-        assert!(msg.contains("migration is required"), "{msg}");
+        let err = check_canonical_email_state(&store, &rules_of(&["gmail.com"], true))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("unreadable"), "{err}");
     }
 
     #[test]

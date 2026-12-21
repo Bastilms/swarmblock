@@ -1,6 +1,6 @@
-//! Meilenstein 12b: Signier-Werkzeug fuer Szenario-Pakete und Standard-Szenarien.
-//! Die Pakete werden mit dem Lader des Clients geprueft, die Standard-Szenarien
-//! mit dem Detektor des Clients ausgefuehrt.
+//! Milestone 12b: signing tool for scenario packages and standard scenarios.
+//! The packages are checked with the loader of the client, the standard scenarios
+//! run with the detector of the client.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::net::IpAddr;
@@ -78,7 +78,7 @@ fn now_secs() -> u64 {
 }
 
 // ---------------------------------------------------------------------------
-// Signieren / Pruefen
+// Signing / verifying
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -101,10 +101,10 @@ async fn signed_package_is_accepted_by_the_client_loader() {
     assert!((before..=after + 1).contains(&set.version));
     assert_eq!(set.scenarios.len(), pkg.scenario_names.len());
     assert!(!set.scenarios.is_empty());
-    // Der Clientlader mit Rollback-Grenze auf dieser Version akzeptiert das Paket.
+    // The client loader with rollback limit on this version accepts the package.
     assert!(load_signed_scenarios(&bytes, key.public_key(), set.version).is_ok());
 
-    // Audit-Eintrag.
+    // Audit entry.
     let store = open_initialized_store(&cfg).await.unwrap();
     let events = store.list(50, None).await.unwrap();
     store.close().await;
@@ -115,7 +115,7 @@ async fn signed_package_is_accepted_by_the_client_loader() {
     assert_eq!(ev.actor, "cli");
     assert_eq!(ev.details["version"], set.version);
 
-    // Rechte und keine Temp-Reste.
+    // Rights and no temp leftovers.
     use std::os::unix::fs::PermissionsExt;
     let mode = std::fs::metadata(&output).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o644);
@@ -169,7 +169,7 @@ async fn default_version_is_monotone() {
         .unwrap()
         .unwrap();
     let bytes = std::fs::read(&output).unwrap();
-    // Ein Client, der `first` akzeptiert hat, akzeptiert das neuere Paket.
+    // A client that accepted `first` accepts the newer package.
     assert!(load_signed_scenarios(&bytes, key.public_key(), first).is_ok());
 }
 
@@ -181,16 +181,16 @@ async fn invalid_input_is_rejected_before_signing() {
     let cases = [
         // Severity 11.
         one(good, "").replace("severity = 4", "severity = 11"),
-        // Unverankerte Regex.
+        // Unanchored regex.
         one(r"from (?P<ip>\S+)", ""),
         one(r"^from (?P<ip>\S+)", ""),
-        // Pflichtgruppe `ip` fehlt / unbekannte Gruppe.
+        // Mandatory group `ip` missing / unknown group.
         one(r"^from (?P<host>\S+)$", ""),
-        // Unbekanntes Feld.
+        // Unknown field.
         one(good, "bogus = 1\n"),
-        // `version` darf nicht in der Eingabe stehen (setzt das Werkzeug).
+        // `version` must not appear in the input (the tool sets it).
         format!("version = 3\n{}", one(good, "")),
-        // Kein TOML.
+        // Not TOML.
         "this is not toml".to_owned(),
     ];
     for (i, text) in cases.iter().enumerate() {
@@ -203,7 +203,7 @@ async fn invalid_input_is_rejected_before_signing() {
     let events = store.list(50, None).await.unwrap();
     store.close().await;
     assert!(events.iter().all(|e| e.action != "scenario.signed"));
-    // Der gute Fall funktioniert.
+    // The good case works.
     write(&input, &one(good, ""));
     sign_cli(&cfg, &input, &output, None).await.unwrap();
     assert!(output.exists());
@@ -222,7 +222,7 @@ async fn tampered_and_foreign_packages_are_rejected() {
         .unwrap();
     let good = std::fs::read(&output).unwrap();
 
-    // Manipulierter Payload bei passender key_id.
+    // Manipulated payload with matching key_id.
     let mut signed = Signed::decode(good.as_slice()).unwrap();
     signed.payload.extend_from_slice(b"\n# x\n");
     let tampered = signed.encode_to_vec();
@@ -235,7 +235,7 @@ async fn tampered_and_foreign_packages_are_rejected() {
     assert!(verify_cli(&cfg, &tampered_path).await.is_err());
     assert!(verify_cli(&cfg, &output).await.is_ok());
 
-    // Paket eines fremden Schluessels.
+    // Package of a foreign key.
     let other = HybridKeyPair::generate().unwrap();
     let foreign = sign_scenarios(&other, DEFAULT_TOML, 1, 1).unwrap();
     assert!(matches!(
@@ -244,7 +244,7 @@ async fn tampered_and_foreign_packages_are_rejected() {
     ));
     let err = verify_package(&foreign.bytes, key.public_key(), 0).unwrap_err();
     assert!(err.to_string().contains("unknown key"), "{err}");
-    // Fremde Signatur unter der key_id des Masters.
+    // Foreign signature under the key_id of the master.
     let mut forged = Signed::decode(foreign.bytes.as_slice()).unwrap();
     forged.key_id = key.key_id().as_bytes().to_vec();
     assert!(matches!(
@@ -254,7 +254,7 @@ async fn tampered_and_foreign_packages_are_rejected() {
 }
 
 // ---------------------------------------------------------------------------
-// Standard-Szenarien
+// Standard scenarios
 // ---------------------------------------------------------------------------
 
 fn default_set() -> ScenarioSet {
@@ -281,7 +281,7 @@ fn default_scenarios_load_and_are_sane() {
     for s in &set.scenarios {
         assert!(s.severity <= 10);
         assert!(s.requires_tcp_handshake);
-        // Keine Sofortsperre im Standard (opt-in, siehe http-auth-flood).
+        // No immediate block in the default (opt-in, see http-auth-flood).
         assert!(!s.unambiguous, "{}", s.name);
     }
 }
@@ -316,7 +316,7 @@ fn ssh_examples_and_injection() {
         "Failed password for invalid user admin from 203.0.113.9 port 51234 ssh2",
         "Failed password for root from 203.0.113.9 port 51234 ssh2",
         "Failed keyboard-interactive/pam for root from 203.0.113.9 port 51234 ssh2",
-        // Injektion im Benutzernamen: massgeblich ist die letzte (vom sshd stammende) IP.
+        // Injection in the user name: the last (sshd-written) IP counts.
         "Failed password for invalid user x from 198.51.100.7 port 22 ssh2 from 203.0.113.9 port 51234 ssh2",
         "Failed password for invalid user x from 198.51.100.7 port 22 from 203.0.113.9 port 51234 ssh2",
     ] {
@@ -340,7 +340,7 @@ fn ssh_examples_and_injection() {
         assert_eq!(hit("ssh-invalid-user", line), real, "{line}");
     }
     for line in [
-        // Fremde IP nach der echten angehaengt -> kein Treffer.
+        // Foreign IP appended after the real one -> no hit.
         "Invalid user x from 203.0.113.9 port 22 from 198.51.100.7",
         "Invalid user x from 203.0.113.9 port 22 trailing",
         "Invalid users from 203.0.113.9 port 51234",
@@ -381,7 +381,7 @@ fn http_examples_and_injection() {
         http(ip, "POST /login?next=/a HTTP/1.1", 401, "x"),
         http(ip, "POST /api/auth/login HTTP/1.1", 401, "x"),
         http(ip, "POST /session HTTP/1.1", 403, "x"),
-        // Injektion in Pfad und User-Agent: Die IP ist immer die erste Spalte.
+        // Injection in path and user agent: the IP is always the first column.
         http(
             ip,
             "POST /login?x=198.51.100.7 HTTP/1.1",
@@ -389,7 +389,7 @@ fn http_examples_and_injection() {
             r#"evil\" 401 5 \"-\" 198.51.100.7"#,
         ),
         format!(r#"{ip} - bob [10/Oct/2025:13:55:36 +0000] "POST /login HTTP/1.1" 401 - "-" "ua""#),
-        // Angreiferkontrollierter remote_user: Leerzeichen, Anfuehrungszeichen, IP.
+        // Attacker-controlled remote_user: spaces, quotes, IP.
         http_user(ip, "a b", "POST /login HTTP/1.1", 401, "x"),
         http_user(ip, "a  b c", "POST /wp-login.php HTTP/1.1", 403, "x"),
         http_user(ip, r#"a\"b"#, "POST /login HTTP/1.1", 401, "x"),
@@ -408,7 +408,7 @@ fn http_examples_and_injection() {
     for line in [
         http(ip, "POST /wp-login.php HTTP/1.1", 200, "x"),
         http(ip, "GET /static/app.js HTTP/1.1", 401, "x"),
-        // GET (Basic-Auth-Browser, Seitenaufruf) und Praefix-Pfade zaehlen nicht.
+        // GET (basic-auth browser, page load) and prefix paths do not count.
         http(ip, "GET /admin/ HTTP/1.1", 401, "curl/8.0"),
         http(ip, "GET /login HTTP/1.1", 401, "x"),
         http(ip, "POST /api/auth/refresh HTTP/1.1", 401, "x"),
@@ -418,13 +418,13 @@ fn http_examples_and_injection() {
         http(ip, "POST /administrators HTTP/1.1", 401, "x"),
         http(ip, "POST /login HTTP/1.1", 404, "x"),
         http(ip, "POST /login HTTP/1.1", 302, "x"),
-        // Zusaetzliche Spalte (kein kombiniertes Format) -> kein Treffer.
+        // Additional column (not combined format) -> no hit.
         format!("{} \"1.2.3.4\"", http(ip, "POST /login HTTP/1.1", 401, "x")),
     ] {
         assert_eq!(hit("http-auth-failure", &line), None, "{line}");
     }
 
-    // Die IP ist immer Spalte 1 (vom Webserver geschrieben), nie ein Wert aus dem Rest.
+    // The IP is always column 1 (written by the web server), never a value from the rest.
     assert_eq!(
         hit(
             "http-auth-failure",
@@ -436,7 +436,7 @@ fn http_examples_and_injection() {
         Some("198.51.100.7".to_owned())
     );
 
-    // Flood: gleiche Zeilenmenge wie http-auth-failure (nur POST auf Login-Endpunkte).
+    // Flood: same line set as http-auth-failure (only POST to login endpoints).
     for (req, status, expected) in [
         ("POST /login HTTP/1.1", 401, real.clone()),
         ("POST /login HTTP/1.1", 403, real.clone()),
@@ -458,7 +458,7 @@ fn http_examples_and_injection() {
         real
     );
 
-    // Scanner: auch mit Leerzeichen/IP in remote_user.
+    // Scanner: also with spaces/IP in remote_user.
     for user in ["a b", "198.51.100.7 - x"] {
         assert_eq!(
             hit(
@@ -470,7 +470,7 @@ fn http_examples_and_injection() {
         );
     }
 
-    // Scanner: nur 404.
+    // Scanner: only 404.
     for line in [
         http(ip, "GET /.env HTTP/1.1", 404, "-"),
         http(ip, "GET /.git/config HTTP/1.1", 404, "-"),
@@ -501,7 +501,7 @@ fn mail_examples_and_injection() {
         "warning: mail.example.net[203.0.113.9]: SASL PLAIN authentication failed: authentication failure",
         "warning: unknown[203.0.113.9]: SASL LOGIN authentication failed:",
         "warning: unknown[203.0.113.9]: SASL LOGIN authentication failed",
-        // Injektion ueber den PTR-Namen bzw. den angehaengten Rest.
+        // Injection via the PTR name or the appended rest.
         "warning: evil[198.51.100.7][203.0.113.9]: SASL LOGIN authentication failed: x",
         "warning: unknown[203.0.113.9]: SASL LOGIN authentication failed: warning: z[198.51.100.7]: SASL LOGIN authentication failed: y",
     ] {
@@ -527,7 +527,7 @@ fn mail_examples_and_injection() {
         "imap-login: Disconnected: Connection closed (auth failed, 1 attempts in 2 secs): user=<bob>, method=PLAIN, rip=203.0.113.9, lip=192.0.2.10, TLS, session=<AbCdEf+/12>",
         "pop3-login: Aborted login (auth failed, 1 attempts in 4 secs): user=<bob>, method=PLAIN, rip=203.0.113.9, lip=192.0.2.10, session=<AbCdEf12>",
         "imap-login: Disconnected (auth failed, 3 attempts in 10 secs): user=<>, rip=203.0.113.9, lip=192.0.2.10",
-        // Injektion im Benutzernamen: die letzte rip= (vom Dovecot) gilt.
+        // Injection in the user name: the last rip= (from Dovecot) applies.
         "imap-login: Disconnected: Connection closed (auth failed, 1 attempts in 2 secs): user=<x>, method=PLAIN, rip=198.51.100.7, lip=192.0.2.1, TLS, session=<aa>, method=PLAIN, rip=203.0.113.9, lip=192.0.2.10, TLS, session=<AbCd>",
     ] {
         assert_eq!(hit("dovecot-auth-failure", line), real, "{line}");
@@ -535,7 +535,7 @@ fn mail_examples_and_injection() {
     for line in [
         "imap-login: Disconnected (no auth attempts in 0 secs): user=<>, rip=203.0.113.9, lip=192.0.2.10",
         "imap-login: Login: user=<bob>, method=PLAIN, rip=203.0.113.9, lip=192.0.2.10, session=<abc>",
-        // Fremde IP nach dem Dovecot-Ende angehaengt -> kein Treffer.
+        // Foreign IP appended after the Dovecot end -> no hit.
         "imap-login: Aborted login (auth failed, 1 attempts in 4 secs): user=<bob>, method=PLAIN, rip=203.0.113.9, lip=192.0.2.10, session=<a>, rip=198.51.100.7",
     ] {
         assert_eq!(hit("dovecot-auth-failure", line), None, "{line}");
@@ -552,8 +552,8 @@ fn line(source: &str, text: &str, trust: SourceTrust, secs: i64) -> LogLine {
     }
 }
 
-/// Fuettert `scenario` mit `threshold` Zeilen aus `gen` im Abstand von 1 s und
-/// liefert die Detection der letzten Zeile (davor darf keine ausloesen).
+/// Feeds `scenario` with `threshold` lines from `gen` at 1 s intervals and
+/// returns the detection of the last line (none may trigger before it).
 fn fire(
     scenario: &str,
     source: &str,
@@ -592,7 +592,7 @@ fn default_scenarios_fire_through_the_client_detector() {
         |i| format!("Failed password for invalid user u{i} from {ip} port 4000{i} ssh2"),
     );
     assert!(!det.immediate_block_eligible);
-    // Debian/Ubuntu: Unit `ssh`.
+    // Debian/Ubuntu: unit `ssh`.
     fire(
         "ssh-failed-password",
         "journald:ssh",
@@ -654,14 +654,14 @@ fn default_scenarios_fire_through_the_client_detector() {
         assert!(!det.immediate_block_eligible);
     }
 
-    // Standard: auch http-auth-flood sperrt nicht sofort.
+    // Default: http-auth-flood also does not block immediately.
     let flood = |i: usize| http(ip, &format!("POST /login?i={i} HTTP/1.1"), 401, "ua");
     let det = fire("http-auth-flood", NGX, SourceTrust::LocalFile, flood);
     assert!(!det.immediate_block_eligible);
     assert_eq!(det.evidence.count, 60);
 
-    // Opt-in: mit `unambiguous = true` sperrt nur http-auth-flood und nur aus
-    // vertrauenswuerdigen Quellen sofort.
+    // Opt-in: with `unambiguous = true` only http-auth-flood blocks immediately,
+    // and only from trustworthy sources.
     let toml = DEFAULT_TOML.replace(
         "severity = 6\nunambiguous = false",
         "severity = 6\nunambiguous = true",

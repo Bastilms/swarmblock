@@ -1,14 +1,14 @@
-//! Ziel-Backends (BSD pf, Windows-Firewall, Mock) und der gemeinsame,
-//! diff-basierte Abgleich.
+//! Target backends (BSD pf, Windows firewall, mock) and the shared, diff-based
+//! reconciliation.
 //!
-//! Ein Backend verwaltet ausschließlich *eigene* Einträge: die eigene
-//! pf-Tabelle bzw. die eigenen, am Namen erkennbaren Windows-Firewall-Regeln
-//! (`swarmblock-…`). Vor jedem Abgleich wird der Ist-Zustand gelesen, nur die
-//! Differenz (bzw. die atomare Ersetzung der eigenen Tabelle) wird geschrieben.
-//! An Systemwerkzeuge gelangen ausschließlich formatierte [`IpNet`]-Werte.
+//! A backend manages exclusively *its own* entries: the own pf table or the own
+//! Windows firewall rules recognizable by their name (`swarmblock-…`). Before every
+//! reconciliation the actual state is read; only the difference (or the atomic
+//! replacement of the own table) is written.
+//! Only formatted [`IpNet`] values reach the system tools.
 //!
-//! Im Dry-Run ([`Backend::sync_dry`]) wird nichts Neues geschrieben: fehlende
-//! Einträge werden als „würde sperren“ gemeldet, Entfernungen laufen weiter.
+//! In dry run ([`Backend::sync_dry`]) nothing new is written: missing entries are
+//! reported as "would block", removals continue.
 
 use std::collections::BTreeSet;
 
@@ -22,42 +22,42 @@ pub mod mock;
 pub mod pf;
 pub mod windows;
 
-/// Ergebnis eines Abgleichs.
+/// Result of a reconciliation.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Report {
-    /// Neu geschriebene Einträge.
+    /// Newly written entries.
     pub added: usize,
-    /// Entfernte Einträge.
+    /// Removed entries.
     pub removed: usize,
-    /// Unveränderte Einträge.
+    /// Unchanged entries.
     pub unchanged: usize,
-    /// Einträge im Ziel nach dem Abgleich.
+    /// Entries in the target after the reconciliation.
     pub total: usize,
-    /// Im Dry-Run: Einträge, die gesperrt würden.
+    /// In dry run: entries that would be blocked.
     pub would_block: BTreeSet<IpNet>,
 }
 
-/// Tatsächlich ausgeführte Änderungen eines [`Backend::apply`].
+/// Changes actually executed by a [`Backend::apply`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Applied {
-    /// Geschriebene Einträge.
+    /// Written entries.
     pub added: usize,
-    /// Entfernte Einträge.
+    /// Removed entries.
     pub removed: usize,
 }
 
-/// Zu schreibende und zu entfernende Einträge.
+/// Entries to write and to remove.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Diff {
-    /// Fehlt im Ziel.
+    /// Missing in the target.
     pub add: Vec<IpNet>,
-    /// Im Ziel, aber nicht mehr gewünscht.
+    /// In the target, but no longer desired.
     pub remove: Vec<IpNet>,
-    /// In beiden.
+    /// In both.
     pub unchanged: usize,
 }
 
-/// Berechnet die Differenz zwischen Ist- und Sollzustand.
+/// Computes the difference between actual and desired state.
 #[must_use]
 pub fn diff(current: &BTreeSet<IpNet>, desired: &BTreeSet<IpNet>) -> Diff {
     Diff {
@@ -67,19 +67,19 @@ pub fn diff(current: &BTreeSet<IpNet>, desired: &BTreeSet<IpNet>) -> Diff {
     }
 }
 
-/// Ein Ziel-Backend.
+/// A target backend.
 #[async_trait]
 pub trait Backend: Send + Sync {
-    /// Art des Backends (Label in Logs).
+    /// Kind of the backend (label in logs).
     fn kind(&self) -> &'static str;
-    /// Höchstzahl Einträge, die das Ziel aufnimmt.
+    /// Maximum number of entries the target accepts.
     fn max_entries(&self) -> usize;
-    /// Liest die eigenen Einträge des Ziels.
+    /// Reads the own entries of the target.
     async fn list(&self) -> Result<BTreeSet<IpNet>, BackendError>;
-    /// Wendet eine Differenz an (nach einem vorherigen [`Backend::list`]).
+    /// Applies a difference (after a previous [`Backend::list`]).
     async fn apply(&self, add: &[IpNet], remove: &[IpNet]) -> Result<Applied, BackendError>;
 
-    /// Gleicht das Ziel mit `desired` ab.
+    /// Reconciles the target with `desired`.
     async fn sync(&self, desired: &BTreeSet<IpNet>) -> Result<Report, BackendError> {
         if desired.len() > self.max_entries() {
             return Err(BackendError::Limit(format!(
@@ -104,8 +104,8 @@ pub trait Backend: Send + Sync {
         })
     }
 
-    /// Dry-Run-Abgleich: schreibt nichts Neues, entfernt aber nicht mehr
-    /// gewünschte Einträge und meldet, was gesperrt würde.
+    /// Dry-run reconciliation: writes nothing new, but removes entries that are no
+    /// longer desired and reports what would be blocked.
     async fn sync_dry(&self, desired: &BTreeSet<IpNet>) -> Result<Report, BackendError> {
         let current = self.list().await?;
         let d = diff(&current, desired);
@@ -124,7 +124,7 @@ pub trait Backend: Send + Sync {
     }
 }
 
-/// Parst einen Eintrag eines Ziels (`1.2.3.4`, `1.2.3.0/24`, `2001:db8::/32`).
+/// Parses an entry of a target (`1.2.3.4`, `1.2.3.0/24`, `2001:db8::/32`).
 #[must_use]
 pub fn parse_entry(text: &str) -> Option<IpNet> {
     let text = text.trim();
@@ -134,7 +134,7 @@ pub fn parse_entry(text: &str) -> Option<IpNet> {
         .map(swarmblock_core::net::normalize_net)
 }
 
-/// Schreibweise für Ziele: Einzeladressen ohne `/32` bzw. `/128`.
+/// Notation for targets: single addresses without `/32` or `/128`.
 #[must_use]
 pub fn entry_text(net: &IpNet) -> String {
     if net.prefix_len() == net.max_prefix_len() {

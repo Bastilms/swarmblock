@@ -1,29 +1,29 @@
-//! Pull-Listener für Bouncer-Agents (TECH_STACK 2.10 "Sicherheit
-//! Pull-Endpunkt", 3, 5.11).
+//! Pull listener for bouncer agents (TECH_STACK 2.10 "Security of the pull endpoint",
+//! 3, 5.11).
 //!
-//! * TLS 1.3, ausschließlich `X25519MLKEM768` (wie der Token-Endpunkt).
-//! * Authentifizierung: mTLS mit einem Zertifikat der eigenen CA des
-//!   Remote-Bouncers (`crate::agents::AgentPki`) **und** hybride Kanalbindung
-//!   (`swarmblock_core::pull_transport`, eigenes Kontext-/Exporter-Label) gegen
-//!   den beim Enrollment registrierten hybriden Schlüssel. Die Bindung läuft
-//!   vor dem HTTP-Start auf dem rohen TLS-Stream.
-//! * Pro Anfrage wird erneut geprüft, dass der Agent noch registriert und nicht
-//!   widerrufen ist (`Registry::active`, `stat` der Registerdatei): Widerruf
-//!   wirkt sofort, auch auf offene Verbindungen.
-//! * Routen: `GET /v1/snapshot`, `GET /v1/deltas?from=N` (wie der
-//!   Token-Endpunkt, unverändert signiert), `POST /v1/agent/enroll` (nur ohne
-//!   Client-Zertifikat, Einmal-Token plus Proof of Possession) und
-//!   `POST /v1/agent/renew` (nur mit Zertifikat, Proof über CSR-Hash und
-//!   Exporter).
-//! * Vor dem TLS-Handshake (direkt nach `accept()`): Netzfilter
-//!   (`allowed_networks`) und Accept-Limit je Quell-IP bzw. /64
-//!   (Token-Bucket); abgewiesene Verbindungen werden ohne Handshake und ohne
-//!   Kanalbindung (ML-DSA-Prüfung) geschlossen.
-//! * Rate-Limit je Quell-IP, je Agent und für Enrollments (je Quell-IP und
-//!   global); Höchstzahl gleichzeitiger Verbindungen je Quell-IP;
-//!   Zeitlimits für Handshake, Header und Verbindung.
-//! * Metrik je Agent: `agent_last_pull_timestamp_seconds` (letzter
-//!   erfolgreicher Pull), für den Alarm „Bouncer nicht synchron“ (2.7).
+//! * TLS 1.3, exclusively `X25519MLKEM768` (like the token endpoint).
+//! * Authentication: mTLS with a certificate of the own CA of the remote bouncer
+//!   (`crate::agents::AgentPki`) **and** hybrid channel binding
+//!   (`swarmblock_core::pull_transport`, own context/exporter label) against the
+//!   hybrid key registered at enrollment. The binding takes place before the HTTP
+//!   start on the raw TLS stream.
+//! * For every request it is checked again that the agent is still registered and
+//!   not revoked (`Registry::active`, `stat` of the register file): revocation
+//!   takes effect immediately, also on open connections.
+//! * Routes: `GET /v1/snapshot`, `GET /v1/deltas?from=N` (like the token endpoint,
+//!   unchanged, signed), `POST /v1/agent/enroll` (only without client certificate,
+//!   one-time token plus proof of possession) and
+//!   `POST /v1/agent/renew` (only with certificate, proof over CSR hash and
+//!   exporter).
+//! * Before the TLS handshake (directly after `accept()`): network filter
+//!   (`allowed_networks`) and accept limit per source IP or /64
+//!   (token bucket); rejected connections are closed without a handshake and without
+//!   channel binding (ML-DSA check).
+//! * Rate limit per source IP, per agent and for enrollments (per source IP and
+//!   globally); maximum number of simultaneous connections per source IP;
+//!   time limits for handshake, headers and connection.
+//! * Metric per agent: `agent_last_pull_timestamp_seconds` (last successful pull),
+//!   for the alert "bouncer out of sync" (2.7).
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -67,15 +67,15 @@ use crate::pull::{
     CONNECTION_TIMEOUT, H2_KEEP_ALIVE, HANDSHAKE_TIMEOUT, HEADER_READ_TIMEOUT, MAX_CONNECTIONS,
 };
 
-/// Größtes akzeptiertes Anfrage-Volumen (Enrollment, Erneuerung).
+/// Largest accepted request volume (enrollment, renewal).
 const MAX_BODY: usize = 64 * 1024;
-/// Enrollment-Versuche je Minute und Quell-IP.
+/// Enrollment attempts per minute and source IP.
 const ENROLL_PER_MIN: u32 = 10;
-/// Enrollment-Versuche je Minute insgesamt (alle Quellen).
+/// Enrollment attempts per minute in total (all sources).
 const ENROLL_GLOBAL_PER_MIN: u32 = 30;
 const LAST_PULL_METRIC: &str = "agent_last_pull_timestamp_seconds";
 
-/// Löst Client-Zertifikate zu aktiven, registrierten Agents auf.
+/// Maps client certificates to active, registered agents.
 struct RegistryResolver {
     registry: Arc<Registry>,
     zone_id: String,
@@ -119,18 +119,18 @@ struct AgentApp {
     ip_limiter: DefaultKeyedRateLimiter<IpNet>,
     agent_limiter: DefaultKeyedRateLimiter<String>,
     enroll_limiter: DefaultKeyedRateLimiter<IpNet>,
-    /// Enrollment-Versuche insgesamt (alle Quellen), gegen verteilte Versuche.
+    /// Enrollment attempts in total (all sources), against distributed attempts.
     enroll_global: governor::DefaultDirectRateLimiter,
     metrics: Arc<Metrics>,
     last_pull: Mutex<HashMap<String, i64>>,
-    /// Registerstempel des letzten vollen Gauge-Aufbaus.
+    /// Register stamp of the last full gauge rebuild.
     gauge_sig: Mutex<Option<Option<FileSig>>>,
 }
 
-/// Geprüfte Verbindungsdaten (aus der Kanalbindung).
+/// Checked connection data (from the channel binding).
 #[derive(Clone)]
 struct Conn {
-    /// Agent-ID aus dem Zertifikat; `None` im Enrollment-Zustand.
+    /// Agent ID from the certificate; `None` in the enrollment state.
     agent_id: Option<String>,
     key: HybridPublicKey,
     exporter: [u8; 32],
@@ -148,16 +148,16 @@ impl AgentApp {
         Ok(peer)
     }
 
-    /// Prüft Netz, Rate-Limit und die (weiterhin gültige) Registrierung des
-    /// Agents. Liefert die Agent-ID.
+    /// Checks network, rate limit and the (still valid) registration of the
+    /// agent. Returns the agent ID.
     fn guard(&self, peer: IpAddr, conn: &Conn) -> std::result::Result<String, StatusCode> {
         self.pre_auth(peer)?;
         let id = conn.agent_id.clone().ok_or(StatusCode::UNAUTHORIZED)?;
         match self.registry.active(&id) {
             Some(a) if a.key == conn.key => {}
             _ => {
-                // Widerrufen: aus der Metrik nehmen (sonst erst beim nächsten
-                // Aufräumlauf); nur wenn sich das Register geändert hat.
+                // Revoked: remove from the metric (otherwise only at the next
+                // cleanup run); only if the register has changed.
                 self.publish_gauges_if_changed();
                 return Err(StatusCode::UNAUTHORIZED);
             }
@@ -177,8 +177,8 @@ impl AgentApp {
         r
     }
 
-    /// Merkt den Pull und aktualisiert nur das Gauge dieses Agents (O(1));
-    /// der volle Neuaufbau erfolgt bei Registeränderungen und im Aufräumlauf.
+    /// Records the pull and updates only the gauge of this agent (O(1));
+    /// the full rebuild takes place on register changes and in the cleanup run.
     fn note_pull(&self, agent_id: &str) {
         let ts = now_ms() / 1000;
         if let Ok(mut m) = self.last_pull.lock() {
@@ -193,8 +193,8 @@ impl AgentApp {
         }
     }
 
-    /// Voller Neuaufbau, aber nur, wenn sich die Registerdatei seit dem
-    /// letzten Aufbau geändert hat.
+    /// Full rebuild, but only if the register file has changed since the last
+    /// rebuild.
     fn publish_gauges_if_changed(&self) {
         let sig = self.registry.signature();
         if let Ok(mut last) = self.gauge_sig.lock() {
@@ -206,8 +206,8 @@ impl AgentApp {
         self.publish_gauges();
     }
 
-    /// Setzt je aktivem Agent den Zeitstempel des letzten erfolgreichen Pulls
-    /// (0 = noch nie); widerrufene Agents verschwinden.
+    /// Sets for each active agent the timestamp of the last successful pull
+    /// (0 = never); revoked agents disappear.
     fn publish_gauges(&self) {
         let active = self.registry.active_all();
         let last = self.last_pull.lock().map(|m| m.clone()).unwrap_or_default();
@@ -250,7 +250,7 @@ async fn deltas(
 ) -> Response {
     let r = match app.guard(peer, &conn) {
         Err(s) => denied(s),
-        // Die Query wird erst nach Auth und Rate-Limit ausgewertet.
+        // The query is evaluated only after authentication and the rate limit.
         Ok(id) => match Query::<DeltaQuery>::try_from_uri(&uri) {
             Err(_) => StatusCode::BAD_REQUEST.into_response(),
             Ok(Query(q)) => {
@@ -291,7 +291,7 @@ async fn enroll_inner(
     body: &[u8],
 ) -> std::result::Result<AgentEnrollResponse, StatusCode> {
     let peer = app.pre_auth(peer)?;
-    // Enrollment gibt es nur ohne Client-Zertifikat.
+    // Enrollment exists only without client certificate.
     if conn.agent_id.is_some() {
         return Err(StatusCode::FORBIDDEN);
     }
@@ -300,8 +300,7 @@ async fn enroll_inner(
         return Err(StatusCode::TOO_MANY_REQUESTS);
     }
     let req = AgentEnrollRequest::decode(body).map_err(|_| StatusCode::BAD_REQUEST)?;
-    // Der Schlüssel im Körper muss der Schlüssel sein, der die Kanalbindung
-    // geleistet hat.
+    // The key in the body must be the key that performed the channel binding.
     if req.hybrid_public_key != conn.key.to_bytes() {
         return Err(StatusCode::UNAUTHORIZED);
     }
@@ -395,19 +394,19 @@ async fn renew_inner(
     })
 }
 
-/// Laufender Agent-Pull-Server.
+/// Running agent pull server.
 pub struct AgentPullServer {
     listener: TcpListener,
     acceptor: PullAcceptor,
     app: Arc<AgentApp>,
     conns: Arc<ConnTracker>,
-    /// Accept-Limit je IP bzw. /64 vor dem Handshake.
+    /// Accept limit per IP or /64 before the handshake.
     accept_limiter: DefaultKeyedRateLimiter<IpNet>,
     pki: Arc<AgentPki>,
 }
 
 impl AgentPullServer {
-    /// Bindet den Listener (PKI und Register müssen bereits geladen sein).
+    /// Binds the listener (PKI and register must already be loaded).
     pub async fn bind(
         cfg: &AgentPullSection,
         zone_id: String,
@@ -465,12 +464,12 @@ impl AgentPullServer {
         })
     }
 
-    /// Lokale Adresse.
+    /// Local address.
     pub fn local_addr(&self) -> std::io::Result<SocketAddr> {
         self.listener.local_addr()
     }
 
-    /// Bedient Verbindungen bis `shutdown` fertig ist.
+    /// Serves connections until `shutdown` is complete.
     pub async fn run(self, shutdown: impl Future<Output = ()> + Send) {
         let router = axum::Router::new()
             .route("/v1/snapshot", get(snapshot))
@@ -501,8 +500,8 @@ impl AgentPullServer {
                 }
                 accepted = self.listener.accept() => {
                     let Ok((tcp, peer)) = accepted else { continue };
-                    // Vor Handshake und Kanalbindung: Netzfilter und Accept-Limit
-                    // (die Prüfung von Anonymen im Hybrid-Handshake ist teuer).
+                    // Before handshake and channel binding: network filter and accept limit
+                    // (checking anonymous peers in the hybrid handshake is expensive).
                     let nets = (!self.app.nets.is_empty()).then_some(self.app.nets.as_slice());
                     if let Err(reason) = pre_handshake(nets, &self.accept_limiter, peer.ip()) {
                         self.app.metrics.inc("pull_connections_refused_total", &[("reason", reason)], 1);

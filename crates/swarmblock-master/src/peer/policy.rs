@@ -1,43 +1,43 @@
-//! Typisierte Peer-Policies (`accept_policy_json`, `forward_policy_json`,
-//! TECH_STACK 5.7, 6.4), streng geparst und beim Import/Update validiert.
+//! Typed peer policies (`accept_policy_json`, `forward_policy_json`,
+//! TECH_STACK 5.7, 6.4), parsed strictly and validated on import/update.
 
 use serde::{Deserialize, Serialize};
 
 use crate::store::{validate_id, TrustLevel};
 
-/// Hoechstzahl Eintraege in den Listen einer Policy.
+/// Maximum number of entries in the lists of a policy.
 const MAX_LIST: usize = 64;
-/// Laengste Szenario-Bezeichnung (wie bei Signalen).
+/// Longest scenario name (as for signals).
 const MAX_SCENARIO_LEN: usize = 64;
-/// Pseudo-Szenario fuer Decisions ohne Szenarien (manuelle Blocks, `single_source`).
+/// Pseudo-scenario for decisions without scenarios (manual blocks, `single_source`).
 pub const MANUAL_SCENARIO: &str = "manual";
-/// Groesste TTL in Sekunden, die eine Policy setzen darf (10 Jahre).
+/// Largest TTL in seconds that a policy may set (10 years).
 const MAX_SECS: u64 = 315_360_000;
 
-/// Annahme-Policy eines Peers (`receive_mode = apply|observe`). Alles, was nicht
-/// ausdruecklich erlaubt ist, wird abgelehnt: ohne `scenarios` wird kein Szenario
-/// angenommen, ohne `target_zones` fliesst nichts in eine Zone.
+/// Acceptance policy of a peer (`receive_mode = apply|observe`). Everything that is not
+/// explicitly allowed is rejected: without `scenarios` no scenario is
+/// accepted; without `target_zones` nothing flows into a zone.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AcceptPolicy {
-    /// Erlaubte Szenarien; jede Szenario-Angabe der fremden Decision muss darin stehen.
+    /// Permitted scenarios; every scenario entry of the foreign decision must be in it.
     pub scenarios: Vec<String>,
-    /// Hoechste uebernommene TTL in Sekunden (zusaetzlich zum Zonen-Maximum).
+    /// Highest adopted TTL in seconds (in addition to the zone maximum).
     pub max_ttl_secs: Option<u64>,
-    /// Mindest-Score der fremden Decision.
+    /// Minimum score of the foreign decision.
     pub min_score: f32,
-    /// Mindest-Trust-Stufe des Absenders (`untrusted`, `observer`, `trusted`, `core`).
+    /// Minimum trust level of the sender (`untrusted`, `observer`, `trusted`, `core`).
     pub min_trust_level: Option<String>,
-    /// Lokale Zonen, in die Decisions dieses Peers einfliessen duerfen (leer = keine).
+    /// Local zones into which decisions of this peer may flow (empty = none).
     pub target_zones: Vec<String>,
-    /// Aggregate dieses Peers als Fremdsignal in den lokalen Score der Zielzonen
-    /// einrechnen (nur bei `receive_mode = apply`; Standard: nein). Aggregate
-    /// loesen nie allein eine Decision aus (siehe `ScoreBoard::evaluate_with_external`).
+    /// Count this peer's aggregates as foreign signal in the local score of the target
+    /// zones (only with `receive_mode = apply`; default: no). Aggregates
+    /// never trigger a decision alone (see `ScoreBoard::evaluate_with_external`).
     pub accept_aggregates: bool,
 }
 
 impl AcceptPolicy {
-    /// Parst und validiert den JSON-Text.
+    /// Parses and validates the JSON text.
     pub fn parse(json: &str) -> Result<Self, String> {
         require_object("accept_policy", json)?;
         let p: Self =
@@ -67,20 +67,20 @@ impl AcceptPolicy {
         Ok(())
     }
 
-    /// Mindest-Trust-Stufe (`None`: keine Anforderung).
+    /// Minimum trust level (`None`: no requirement).
     #[must_use]
     pub fn min_trust(&self) -> Option<TrustLevel> {
         self.min_trust_level.as_deref().and_then(|l| l.parse().ok())
     }
 
-    /// Ist das Szenario erlaubt?
+    /// Is the scenario permitted?
     #[must_use]
     pub fn allows_scenario(&self, scenario: &str) -> bool {
         self.scenarios.iter().any(|s| s == scenario)
     }
 
-    /// Sind die Szenarien einer eingehenden Decision erlaubt? Ohne Szenarien (manueller
-    /// Block) gilt das Pseudo-Szenario `manual`; sonst muessen alle Szenarien erlaubt sein.
+    /// Are the scenarios of an incoming decision permitted? Without scenarios (manual
+    /// block) the pseudo-scenario `manual` applies; otherwise all scenarios must be permitted.
     #[must_use]
     pub fn allows_decision(&self, scenarios: &[String]) -> bool {
         if scenarios.is_empty() {
@@ -90,23 +90,23 @@ impl AcceptPolicy {
     }
 }
 
-/// Weiterleitungs-/Sende-Policy eines Peers (`send_enabled`).
+/// Forwarding/send policy of a peer (`send_enabled`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ForwardPolicy {
-    /// Nur eigene lokale Decisions senden (Standard). `false`: zusaetzlich
-    /// uebernommene fremde Decisions mit angehaengtem Hop weiterleiten.
+    /// Send only own local decisions (default). `false`: additionally
+    /// forward adopted foreign decisions with an appended hop.
     pub only_local: bool,
-    /// Mindest-Score der zu sendenden Decision.
+    /// Minimum score of the decision to send.
     pub min_score: f32,
-    /// Erlaubte Szenarien (leer = keine Einschraenkung).
+    /// Permitted scenarios (empty = no restriction).
     pub scenarios: Vec<String>,
-    /// Hoechste Gesamt-TTL (`expires - created`) einer weitergeleiteten fremden
-    /// Decision; laengere werden nicht weitergeleitet (die signierte TTL laesst
-    /// sich nicht kuerzen). Ohne Wert keine Grenze.
+    /// Highest total TTL (`expires - created`) of a forwarded foreign
+    /// decision; longer ones are not forwarded (the signed TTL cannot be
+    /// shortened). Without a value no limit.
     pub max_ttl_secs: Option<u64>,
-    /// Periodisch eigene Aggregate (aus dem ScoreBoard, ohne Client-Informationen)
-    /// an diesen Peer senden; `min_score` und `scenarios` filtern. Standard: nein.
+    /// Periodically send own aggregates (from the score board, without client information)
+    /// to this peer; `min_score` and `scenarios` filter. Default: no.
     pub send_aggregates: bool,
 }
 
@@ -123,7 +123,7 @@ impl Default for ForwardPolicy {
 }
 
 impl ForwardPolicy {
-    /// Parst und validiert den JSON-Text.
+    /// Parses and validates the JSON text.
     pub fn parse(json: &str) -> Result<Self, String> {
         require_object("forward_policy", json)?;
         let p: Self =
@@ -143,10 +143,10 @@ impl ForwardPolicy {
         Ok(())
     }
 
-    /// Erfuellt eine Decision mit diesen Szenarien/Score die Filter?
+    /// Does a decision with these scenarios/score satisfy the filters?
     #[must_use]
     pub fn permits(&self, score: f32, scenarios: &[String]) -> bool {
-        // Ohne Szenarien gilt das Pseudo-Szenario `manual` (wie bei `AcceptPolicy`).
+        // Without scenarios the pseudo-scenario `manual` applies (as for `AcceptPolicy`).
         let manual = [MANUAL_SCENARIO.to_owned()];
         let scenarios = if scenarios.is_empty() {
             &manual[..]
@@ -218,7 +218,7 @@ mod tests {
         assert!(p.permits(2.0, &["a".into()]));
         assert!(!p.permits(2.0, &["b".into()]));
         assert!(ForwardPolicy::parse(r#"{"x":1}"#).is_err());
-        // Manuelle Blocks (ohne Szenario) brauchen `manual` in einer nicht leeren Liste.
+        // Manual blocks (without scenario) need `manual` in a non-empty list.
         assert!(!p.permits(2.0, &[]));
         let p = ForwardPolicy::parse(r#"{"scenarios":["a","manual"]}"#).unwrap();
         assert!(p.permits(0.0, &[]));

@@ -1,4 +1,4 @@
-//! swarmblockctl: Kommandozeile fuer die REST-Admin-API des Masters.
+//! swarmblockctl: command line for the REST admin API of the master.
 
 use clap::Parser;
 

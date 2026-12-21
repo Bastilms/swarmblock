@@ -1,21 +1,21 @@
-//! Laden und Neuladen des signierten Szenario-Pakets.
+//! Loading and reloading the signed scenario package.
 //!
-//! Der Daemon lädt das Paket beim Start ([`read_package`] +
-//! [`accept_package`]) und danach bei jedem `SIGHUP` sowie bei jeder Änderung
-//! der Paketdatei ([`ScenarioReloader`]). Ein neues Paket wird genau wie beim
-//! Start geprüft (Größe, Key-ID, hybride Signatur, Inhalt, Rollback-Schutz
-//! gegen die persistierte Version). Schlägt etwas fehl, bleibt das bisherige
-//! Szenario-Set aktiv (`error`-Log, [`DaemonStatus::scenario_reload_failures`]).
-//! Bei Erfolg wird zuerst die persistierte Version angehoben und dann das Set
-//! an die Erkennung übergeben, die den Detektor atomar austauscht
-//! ([`crate::detect::Detector::replace_scenarios`]): laufende Zähler-Buckets
-//! bleiben für Szenarien mit gleichem Namen erhalten, die entfernter Szenarien
-//! werden verworfen.
+//! The daemon loads the package at startup ([`read_package`] +
+//! [`accept_package`]) and afterwards on every `SIGHUP` as well as on every change
+//! of the package file ([`ScenarioReloader`]). A new package is checked exactly as at
+//! startup (size, key ID, hybrid signature, content, rollback protection
+//! against the persisted version). If something fails, the previous
+//! scenario set stays active (`error` log, [`DaemonStatus::scenario_reload_failures`]).
+//! On success, the persisted version is first raised and then the set
+//! is handed to the detection, which atomically replaces the detector
+//! ([`crate::detect::Detector::replace_scenarios`]): running counter buckets
+//! remain for scenarios with the same name; those of removed scenarios
+//! are discarded.
 //!
-//! Dateiänderungen werden über das Verzeichnis der Paketdatei überwacht (damit
-//! auch ein atomares `rename` erkannt wird) und gedrosselt: Ereignisse eines
-//! Schreibvorgangs werden [`DEBOUNCE`] lang gebündelt. Ein Paket mit
-//! unverändertem Inhalt wird übersprungen.
+//! File changes are monitored via the directory of the package file (so that
+//! an atomic `rename` is detected too) and throttled: events of a
+//! single write are bundled for [`DEBOUNCE`]. A package with unchanged
+//! content is skipped.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -33,10 +33,10 @@ use crate::daemon::DaemonStatus;
 use crate::error::{ClientError, Result};
 use crate::state::{PinnedItem, Store};
 
-/// Bündelungszeit für Dateiereignisse und aufeinanderfolgende Auslöser.
+/// Bundling time for file events and consecutive triggers.
 pub const DEBOUNCE: Duration = Duration::from_secs(1);
 
-/// Liest die Paketdatei (höchstens [`MAX_PACKAGE_BYTES`]).
+/// Reads the package file (at most [`MAX_PACKAGE_BYTES`]).
 pub async fn read_package(path: &Path) -> Result<Vec<u8>> {
     let cannot = |e: &dyn std::fmt::Display| {
         ClientError::Config(format!(
@@ -63,8 +63,8 @@ pub async fn read_package(path: &Path) -> Result<Vec<u8>> {
     Ok(buf)
 }
 
-/// Prüft das Paket gegen den gepinnten Master-Schlüssel und die persistierte
-/// Version (Rollback-Schutz) und hebt bei Erfolg die persistierte Version an.
+/// Checks the package against the pinned master key and the persisted
+/// version (rollback protection) and on success raises the persisted version.
 pub async fn accept_package(
     bytes: &[u8],
     master_key: &HybridPublicKey,
@@ -82,20 +82,20 @@ pub async fn accept_package(
     Ok(set)
 }
 
-/// Lädt das Paket bei `SIGHUP` und Dateiänderungen neu und übergibt neue Sets
-/// an die Erkennung.
+/// Reloads the package on `SIGHUP` and file changes and passes new sets
+/// to the detection.
 pub struct ScenarioReloader {
-    /// Pfad der Paketdatei.
+    /// Path of the package file.
     pub path: PathBuf,
-    /// Gepinnter Master-Schlüssel.
+    /// Pinned master key.
     pub master_key: HybridPublicKey,
-    /// Zustand (persistierte Version).
+    /// State (persisted version).
     pub store: Arc<Store>,
-    /// Zähler.
+    /// Counter.
     pub status: Arc<DaemonStatus>,
-    /// Kanal zur Erkennung.
+    /// Channel to the detection.
     pub tx: mpsc::Sender<ScenarioSet>,
-    /// Bündelungszeit (Standard [`DEBOUNCE`]).
+    /// Bundling time (default [`DEBOUNCE`]).
     pub debounce: Duration,
 }
 
@@ -113,7 +113,7 @@ async fn wait_stop(rx: &mut watch::Receiver<bool>) {
 }
 
 impl ScenarioReloader {
-    /// Läuft bis `stop`. `loaded` ist der Hash des beim Start geladenen Pakets.
+    /// Runs until `stop`. `loaded` is the hash of the package loaded at startup.
     pub async fn run(self, loaded: blake3::Hash, mut stop: watch::Receiver<bool>) {
         let mut last = loaded;
         let (file_tx, mut file_rx) = mpsc::channel::<()>(1);
@@ -136,7 +136,7 @@ impl ScenarioReloader {
         }
     }
 
-    /// Ein Reload-Versuch; liefert den Hash des aktiven Pakets.
+    /// One reload attempt; returns the hash of the active package.
     pub async fn reload_once(&self, last: blake3::Hash) -> blake3::Hash {
         let bytes = match read_package(&self.path).await {
             Ok(b) => b,
@@ -286,16 +286,16 @@ mod tests {
     async fn broken_signature_keeps_old_set() {
         let (mut f, h0) = fx(5).await;
         let other = HybridKeyPair::generate().unwrap();
-        // Fremder Schlüssel.
+        // Foreign key.
         std::fs::write(&f.reloader.path, sign_package(&other, &versioned(9))).unwrap();
         assert_eq!(f.reloader.reload_once(h0).await, h0);
-        // Veränderter Payload.
+        // Altered payload.
         let mut bytes = sign_package(&f.key, &versioned(9));
         let n = bytes.len();
         bytes[n / 2] ^= 0xff;
         std::fs::write(&f.reloader.path, &bytes).unwrap();
         assert_eq!(f.reloader.reload_once(h0).await, h0);
-        // Datei fehlt.
+        // File missing.
         std::fs::remove_file(&f.reloader.path).unwrap();
         assert_eq!(f.reloader.reload_once(h0).await, h0);
         assert!(f.rx.try_recv().is_err());
@@ -320,7 +320,7 @@ mod tests {
         let key_bytes = sign_package(&f.key, &versioned(7));
         let task = tokio::spawn(f.reloader.run(h0, stop_rx));
         tokio::time::sleep(Duration::from_millis(300)).await;
-        // Atomar ersetzen (Temp-Datei + rename), wie empfohlen.
+        // Replace atomically (temporary file + rename), as recommended.
         let tmp = dir_path.join("scenarios.pkg.new");
         std::fs::write(&tmp, key_bytes).unwrap();
         std::fs::rename(&tmp, dir_path.join("scenarios.pkg")).unwrap();

@@ -1,6 +1,6 @@
-//! Allowlists (TECH_STACK 5.5): eingebaute Schutzliste (private/reservierte
-//! Netze, IANA-Spezialnetze) plus konfigurierbare globale und zonale
-//! Allowlist. Adressen daraus werden nie signalisiert oder gesperrt.
+//! Allowlists (TECH_STACK 5.5 "Rate limits, dedup, allowlists"): built-in protection
+//! list (private/reserved networks, IANA special-purpose networks) plus a configurable
+//! global and zonal allowlist. Addresses from it are never signaled or blocked.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -12,14 +12,14 @@ use swarmblock_core::net::{
 
 use crate::config::AllowlistConfig;
 
-/// Eingebaute Netze (IPv4 und IPv6): ausschliesslich reservierte, private und
-/// Spezialnetze (RFC 1918, CGNAT, Loopback, Link-Local, Dokumentation, Multicast, ULA
-/// usw.). Oeffentliche Dienste (Suchmaschinen, CDNs, Rootserver, grosse Resolver)
-/// sind NICHT eingebaut; sie muessen die Betreiber ueber die globale Allowlist bzw.
-/// (Community) `[community] allowlist`/`allowlist_file` pflegen.
+/// Built-in networks (IPv4 and IPv6): exclusively reserved, private and
+/// special-purpose networks (RFC 1918, CGNAT, loopback, link-local, documentation, multicast, ULA
+/// etc.). Public services (search engines, CDNs, root servers, large resolvers)
+/// are NOT built in; operators must maintain them in the global allowlist or
+/// in the (community) `[community] allowlist`/`allowlist_file`.
 const BUILTIN: &[&str] = &[
     // IPv4
-    "0.0.0.0/8",       // "dieses" Netz
+    "0.0.0.0/8",       // "this" network
     "10.0.0.0/8",      // RFC 1918
     "100.64.0.0/10",   // CGNAT
     "127.0.0.0/8",     // Loopback
@@ -47,7 +47,7 @@ const BUILTIN: &[&str] = &[
     "ff00::/8",      // Multicast
 ];
 
-/// Menge geschuetzter Netze samt Liste (fuer die Anzeige ausgeschnittener Bereiche).
+/// Set of protected networks including the list (for displaying carved-out ranges).
 #[derive(Debug, Clone, Default)]
 pub struct AllowSet {
     set: ProtectedSet,
@@ -55,14 +55,14 @@ pub struct AllowSet {
 }
 
 impl AllowSet {
-    /// Fuegt ein Netz hinzu.
+    /// Adds a network.
     pub fn insert(&mut self, net: IpNet) {
         let net = normalize_net(net);
         self.set.insert(net);
         self.nets.push(net);
     }
 
-    /// Menge aus den Netzen `nets`.
+    /// Set from the networks `nets`.
     #[must_use]
     pub fn from_nets(nets: impl IntoIterator<Item = IpNet>) -> Self {
         let mut s = Self::default();
@@ -78,28 +78,28 @@ impl AllowSet {
         &self.nets
     }
 
-    /// Ueberlappt `net` mit der Menge?
+    /// Does `net` overlap the set?
     #[must_use]
     pub fn overlaps(&self, net: &IpNet) -> bool {
         self.set.overlaps(net)
     }
 
-    /// Eingetragene Netze, die sich mit `net` ueberschneiden (auf `net` begrenzt:
-    /// ein breiteres geschuetztes Netz wird als `net` selbst gemeldet).
+    /// Registered networks that overlap `net` (limited to `net`:
+    /// a broader protected network is reported as `net` itself.
     #[must_use]
     pub fn overlapping(&self, net: &IpNet) -> Vec<IpNet> {
         overlapping_nets(&self.nets, net)
     }
 
-    /// Die Menge als `ProtectedSet`.
+    /// The set as a `ProtectedSet`.
     #[must_use]
     pub fn protected(&self) -> &ProtectedSet {
         &self.set
     }
 }
 
-/// Eintraege aus `nets`, die sich mit `net` ueberschneiden (auf `net` begrenzt: ein
-/// breiteres geschuetztes Netz wird als `net` selbst gemeldet; enthaltene Treffer
+/// Entries from `nets` that overlap `net` (limited to `net`: a
+/// broader protected network is reported as `net` itself; contained matches
 /// fallen weg).
 #[must_use]
 pub fn overlapping_nets(nets: &[IpNet], net: &IpNet) -> Vec<IpNet> {
@@ -122,8 +122,8 @@ pub fn overlapping_nets(nets: &[IpNet], net: &IpNet) -> Vec<IpNet> {
 pub fn builtin() -> AllowSet {
     let mut s = AllowSet::default();
     for n in BUILTIN {
-        // Konstante Liste; ein Parsefehler waere ein Programmierfehler und wird
-        // durch den Test `builtin_parses` abgefangen.
+        // Constant list; a parse error would be a programming error and is
+        // caught by the test `builtin_parses`.
         if let Ok(net) = n.parse::<IpNet>() {
             s.insert(net);
         }
@@ -131,7 +131,7 @@ pub fn builtin() -> AllowSet {
     s
 }
 
-/// Parst eine Adresse oder ein CIDR-Netz.
+/// Parses an address or a CIDR network.
 pub fn parse_entry(text: &str) -> Result<IpNet, String> {
     let text = text.trim();
     let net = match text.parse::<IpNet>() {
@@ -147,10 +147,10 @@ pub fn parse_entry(text: &str) -> Result<IpNet, String> {
     Ok(normalize_net(net))
 }
 
-/// Hoechstzahl Eintraege je API-gepflegter Liste.
+/// Maximum number of entries per API-maintained list.
 pub const MAX_ALLOWLIST_ENTRIES: usize = 1_000;
 
-/// Parst und bereinigt eine Eintragsliste (sortiert, ohne Duplikate, Hoechstzahl).
+/// Parses and cleans an entry list (sorted, without duplicates, with a cap).
 pub fn parse_entries(entries: &[String]) -> Result<Vec<IpNet>, String> {
     if entries.len() > MAX_ALLOWLIST_ENTRIES {
         return Err(format!(
@@ -160,7 +160,7 @@ pub fn parse_entries(entries: &[String]) -> Result<Vec<IpNet>, String> {
     parse_entries_uncapped(entries)
 }
 
-/// Wie [`parse_entries`], aber ohne Hoechstzahl (nur fuer bereits gespeicherte Daten).
+/// Like [`parse_entries`], but without the cap (only for already stored data).
 pub fn parse_entries_uncapped(entries: &[String]) -> Result<Vec<IpNet>, String> {
     let mut nets = entries
         .iter()
@@ -171,19 +171,19 @@ pub fn parse_entries_uncapped(entries: &[String]) -> Result<Vec<IpNet>, String> 
     Ok(nets)
 }
 
-/// Ein Eintrag verletzt die Breitenregel (5.6).
+/// An entry violates the width rule (5.6).
 #[derive(Debug)]
 pub struct WidthError {
-    /// Der betroffene Eintrag.
+    /// The affected entry.
     pub net: IpNet,
-    /// Grund aus den Netz-Primitiven.
+    /// Reason from the network primitives.
     pub source: NetError,
-    /// `true`: nur fuer Admins mit Begruendung zulaessig.
+    /// `true`: only permitted for admins with a reason.
     pub forbidden: bool,
 }
 
-/// Prueft die Breite der Eintraege (5.6) fuer eine Rolle. Liefert, ob ein Eintrag breiter
-/// als der Standard ist (nur `admin`; die Begruendung prueft der Aufrufer).
+/// Checks the width of the entries (5.6) for a role. Returns whether an entry is broader
+/// than the default (only `admin`; the caller checks the reason).
 pub fn check_widths(
     limits: &PrefixLimits,
     nets: &[IpNet],
@@ -207,13 +207,13 @@ pub fn check_widths(
     Ok(wide)
 }
 
-/// Prueft eine konfigurierte Liste (`scope` fuer die Meldung) wie `PUT /allowlist`:
-/// Hoechstzahl, kein /0, Breite.
+/// Checks a configured list (`scope` for the message) like `PUT /allowlist`:
+/// Cap, no /0, width.
 ///
-/// Die Datei `master.toml` ist die privilegierteste Quelle (nur wer Root- bzw. Dateizugriff
-/// hat, kann sie aendern). Deshalb gelten hier die Admin-Breiten bis zur Admin-Untergrenze
-/// (IPv4 /16, IPv6 /32); eine Begruendung ist nicht noetig, weil die Datei kein
-/// Begruendungsfeld hat. Breiter als die Untergrenze und /0 bleiben verboten.
+/// The file `master.toml` is the most privileged source (only those with root or file
+/// access can change it). Therefore the admin widths up to the admin floor apply here
+/// (IPv4 /16, IPv6 /32); a reason is not needed because the file has no
+/// reason field. Broader than the floor and /0 remain forbidden.
 pub fn check_config_list(
     scope: &str,
     entries: &[String],
@@ -233,7 +233,7 @@ pub fn check_config_list(
     Ok(())
 }
 
-/// Prueft die globale und alle zonalen Listen der Konfiguration (siehe [`check_config_list`]).
+/// Checks the global and all zonal lists of the configuration (see [`check_config_list`]).
 pub fn check_config_lists(cfg: &AllowlistConfig, limits: &PrefixLimits) -> Result<(), String> {
     check_config_list("allowlist.global", &cfg.global, limits)?;
     for (zone, entries) in &cfg.zones {
@@ -242,7 +242,7 @@ pub fn check_config_lists(cfg: &AllowlistConfig, limits: &PrefixLimits) -> Resul
     Ok(())
 }
 
-/// Eingebaute, globale und zonale Allowlist.
+/// Built-in, global and zonal allowlist.
 #[derive(Debug, Clone)]
 pub struct Allowlists {
     builtin: AllowSet,
@@ -261,7 +261,7 @@ impl Default for Allowlists {
 }
 
 impl Allowlists {
-    /// Baut die Listen aus der Konfiguration.
+    /// Builds the lists from the configuration.
     pub fn from_config(cfg: &AllowlistConfig) -> Result<Self, String> {
         let mut out = Self::default();
         for e in &cfg.global {
@@ -276,12 +276,12 @@ impl Allowlists {
         Ok(out)
     }
 
-    /// Ersetzt die globale Liste.
+    /// Replaces the global list.
     pub fn set_global(&mut self, nets: Vec<IpNet>) {
         self.global = AllowSet::from_nets(nets);
     }
 
-    /// Ersetzt die Liste einer Zone.
+    /// Replaces the list of a zone.
     pub fn set_zone(&mut self, zone_id: &str, nets: Vec<IpNet>) {
         self.zones
             .insert(zone_id.to_owned(), AllowSet::from_nets(nets));
@@ -293,7 +293,7 @@ impl Allowlists {
         self.global.nets().to_vec()
     }
 
-    /// Die konfigurierten Netze der Zone.
+    /// The configured networks of the zone.
     #[must_use]
     pub fn zone_nets(&self, zone_id: &str) -> Vec<IpNet> {
         self.zones
@@ -301,19 +301,19 @@ impl Allowlists {
             .map_or_else(Vec::new, |z| z.nets().to_vec())
     }
 
-    /// Ist die Adresse in der eingebauten, globalen oder zonalen Liste?
+    /// Is the address in the built-in, global or zonal list?
     #[must_use]
     pub fn is_protected_ip(&self, zone_id: &str, ip: IpAddr) -> bool {
         self.overlaps(zone_id, &IpNet::from(normalize_ip(ip)))
     }
 
-    /// Ueberlappt das Netz mit der (konfigurierten bzw. API-gepflegten) globalen Liste?
+    /// Does the network overlap the (configured or API-maintained) global list?
     #[must_use]
     pub fn global_overlaps(&self, net: &IpNet) -> bool {
         self.global.overlaps(net)
     }
 
-    /// Ueberlappt das Netz mit einer der Listen?
+    /// Does the network overlap any of the lists?
     #[must_use]
     pub fn overlaps(&self, zone_id: &str, net: &IpNet) -> bool {
         self.builtin.overlaps(net)
@@ -321,7 +321,7 @@ impl Allowlists {
             || self.zones.get(zone_id).is_some_and(|z| z.overlaps(net))
     }
 
-    /// Alle geschuetzten Netze der Zone, die sich mit `net` ueberschneiden.
+    /// All protected networks of the zone that overlap `net`.
     #[must_use]
     pub fn overlapping(&self, zone_id: &str, net: &IpNet) -> Vec<IpNet> {
         let mut out = self.builtin.overlapping(net);
@@ -336,7 +336,7 @@ impl Allowlists {
         out
     }
 
-    /// Alle eingetragenen Netze (eingebaut, global, zonal) der Zone als Liste.
+    /// All registered networks (built-in, global, zonal) of the zone as a list.
     #[must_use]
     pub fn protected_nets(&self, zone_id: &str) -> Vec<IpNet> {
         let mut out = self.builtin.nets().to_vec();
@@ -347,7 +347,7 @@ impl Allowlists {
         out
     }
 
-    /// Vereinigte Menge fuer eine Zone (zum Ausschneiden).
+    /// Combined set for a zone (for carving out).
     #[must_use]
     pub fn protected_set(&self, zone_id: &str) -> ProtectedSet {
         let mut set = self.builtin.protected().clone();
@@ -500,7 +500,7 @@ mod tests {
             let err = check_config_list("allowlist.zones.a", &[bad.into()], &limits()).unwrap_err();
             assert!(err.contains("allowlist.zones.a"), "{err}");
         }
-        // Unterhalb der Admin-Untergrenze (IPv4 /16, IPv6 /32): auch mit Admin-Regeln verboten.
+        // Below the admin floor (IPv4 /16, IPv6 /32): forbidden even with admin rules.
         let err =
             check_config_list("allowlist.global", &["45.0.0.0/8".into()], &limits()).unwrap_err();
         assert!(err.contains("45.0.0.0/8"), "{err}");
@@ -511,7 +511,7 @@ mod tests {
 
     #[test]
     fn config_list_accepts_admin_wide_entries_down_to_floor() {
-        // Breiter als der Standard, aber an der Admin-Untergrenze: ohne Begruendung erlaubt.
+        // Broader than the default, but at the admin floor: allowed without a reason.
         let ok: Vec<String> = vec!["45.0.0.0/16".into(), "2606:4700::/32".into()];
         assert!(check_config_list("allowlist.global", &ok, &limits()).is_ok());
     }

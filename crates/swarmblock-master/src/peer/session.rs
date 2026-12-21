@@ -1,6 +1,6 @@
-//! Gemeinsame Session-Schleife von Listener und Dialer: liest eingehende
-//! `Signed`-Nachrichten und verarbeitet sie ueber [`receive::handle_message`].
-//! Ausgehende Nachrichten fliessen ueber den Kanal der [`PeerSession`] (siehe
+//! Shared session loop of listener and dialer: reads incoming
+//! `Signed` messages and processes them via [`receive::handle_message`].
+//! Outgoing messages flow via the channel of the [`PeerSession`] (see
 //! `PeerHub::send`).
 
 use std::sync::Arc;
@@ -13,7 +13,7 @@ use super::receive::{handle_message, PeerInbox, ReceiveState};
 use crate::state::{MasterState, MasterStore};
 use crate::store::PeerRecord;
 
-/// Liest bis zum Ende des Streams, Abbruch der Session oder Herunterfahren.
+/// Reads until the end of the stream, abort of the session or shutdown.
 pub(crate) async fn run_session<S: MasterStore>(
     state: Arc<MasterState<S>>,
     inbox: Arc<dyn PeerInbox>,
@@ -38,7 +38,7 @@ pub(crate) async fn run_session<S: MasterStore>(
             msg = inbound.message() => match msg {
                 Ok(Some(signed)) => {
                     handle_message(&hub, state.store.as_ref(), inbox.as_ref(), &mut st, signed).await;
-                    // Zu viele ungueltige Nachrichten: trennen (Abzug, Alarm, Sperrzeit).
+                    // Too many invalid messages: disconnect (deduction, alarm, block time).
                     if state.enforce_abuse(&peer.peer_id).await {
                         break;
                     }
@@ -51,5 +51,8 @@ pub(crate) async fn run_session<S: MasterStore>(
             },
         }
     }
+    // Guard: a pending consequence is executed at session end as well, so it cannot wait for a
+    // message of a later session. `enforce_abuse` consumes it, so it runs exactly once.
+    state.enforce_abuse(&peer.peer_id).await;
     tracing::info!(peer = %peer.peer_id, "peer session ended");
 }

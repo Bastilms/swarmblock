@@ -1,38 +1,38 @@
-//! Aggregation am Access-Master (TECH_STACK 2.12 "Aggregation", 5.3 bis 5.5, 5.8).
+//! Aggregation at the access master (TECH_STACK 2.12 "Aggregation", 5.3 to 5.5, 5.8).
 //!
-//! Die Meldungen (origin-signierte Decisions) der kleinen Master zaehlen je
-//! `account_id` wie ein Client einer Zone (`[access] zone_id`): mehrere Master eines
-//! Accounts sind eine Stimme, die Zonengroesse ist die Zahl aktiver Accounts.
+//! The messages (origin-signed decisions) of the small masters count per
+//! `account_id` like a client of a zone (`[access] zone_id`): several masters of an
+//! account are one vote; the zone size is the number of active accounts.
 //!
-//! # Bewertung eines Zaehl-Schluessels
+//! # Scoring of a counting key
 //!
-//! Gewicht einer Stimme = Trust des Accounts (hoechstens `access.max_trust`); steht der
-//! Schluessel noch in der Karenzzeit (`grace_until`), hoechstens `access.grace_weight`
-//! (Minimalgewicht). Eine Decision entsteht, wenn die Summe der Gewichte der Stimmen im
-//! Zonenfenster `t_local` erreicht und mindestens ein Account ein vertrauenswuerdiger
-//! Beitragender ist (`trust >= new_client_trust_threshold`, nie ein neuer Account allein).
+//! Weight of a vote = trust of the account (at most `access.max_trust`); if the
+//! key is still in the grace period (`grace_until`), at most `access.grace_weight`
+//! (minimum weight). A decision arises when the sum of the weights of the votes in the
+//! zone window `t_local` is reached and at least one account is a trustworthy
+//! contributor (`trust >= new_client_trust_threshold`, never a new account alone).
 //!
-//! * **Quorum:** mindestens `access.min_accounts` (>= 2) *unabhaengige* Accounts: nicht
-//!   in der Karenzzeit, Gewicht mindestens `new_client_trust_threshold`. Ergebnis: Decision
-//!   ohne `single_source`, mit signierter Evidenz (Accounts, Subnetze der
-//!   Verbindungs-IPs, ASNs = 0 ohne ASN-Datenbank, `asn_bonus` ist nur ein Haken).
-//! * **Unter dem Quorum** (auch ein einzelner Account): `single_source = true`. Das
-//!   `single_source`-Flag der kleinen Master schliesst nie aus; abweichend von `k = 1`
-//!   bleibt `shareable = true`, der Access-Master ist der Aggregator (5.3).
-//! * **Score und Konfidenz** der Decision stammen aus der eigenen Bewertung des
-//!   Access-Masters (Summe der Gewichte der zaehlenden Stimmen, Konfidenz 0.5 an der
-//!   Schwelle `t_local`, 1.0 ab dem Doppelten), nie aus Werten der kleinen Master.
-//! * **Rueckzug:** die Stimmen hinter einer Decision (Account, Gewicht, Rang) werden
-//!   gehalten, solange sie lebt. Wird ein Account gesperrt oder entfernt oder verliert
-//!   er seinen letzten gueltigen Schluessel, werden die Decisions zurueckgezogen
-//!   (signierte Revocation), die ohne ihn das Quorum nicht mehr erfuellen.
-//! * **Trust:** niedriger Start, Zuwachs nur durch unabhaengige Bestaetigungen
-//!   (`TrustLedger::confirm`: anderes Subnetz der Verbindungs-IP), gedeckelt.
-//! * **Limits je Account:** Rate (`account_decisions_per_minute`), neue Ziele je Stunde,
-//!   `decision_id`-Deduplikation.
+//! * **Quorum:** at least `access.min_accounts` (>= 2) *independent* accounts: not
+//!   in the grace period, weight at least `new_client_trust_threshold`. Result: decision
+//!   without `single_source`, with signed evidence (accounts, subnets of the
+//!   connection IPs, ASNs = 0 without an ASN database, `asn_bonus` is only a flag).
+//! * **Below the quorum** (also a single account): `single_source = true`. The
+//!   `single_source` flag of the small masters never excludes; deviating from `k = 1`
+//!   `shareable = true` remains, the access master is the aggregator (5.3).
+//! * **Score and confidence** of the decision come from the access master's own
+//!   evaluation (sum of the weights of the counting votes, confidence 0.5 at the
+//!   threshold `t_local`, 1.0 from double of it), never from values of the small masters.
+//! * **Withdrawal:** the votes behind a decision (account, weight, rank) are held
+//!   as long as it lives. If an account is blocked or removed or loses
+//!   its last valid key, the decisions are withdrawn
+//!   (signed revocation) that no longer meet the quorum without it.
+//! * **Trust:** low start, growth only through independent confirmations
+//!   (`TrustLedger::confirm`: different subnet of the connection IP), capped.
+//! * **Limits per account:** rate (`account_decisions_per_minute`), new targets per hour,
+//!   `decision_id` deduplication.
 //!
-//! Die Decision wird als `source = local` in der Access-Zone abgelegt und geht ueber den
-//! normalen Peer-Abgleich (`send_enabled`, `forward_policy`) an die Community.
+//! The decision is stored as `source = local` in the access zone and goes via the
+//! normal peer sync (`send_enabled`, `forward_policy`) to the community.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -59,18 +59,18 @@ use crate::util::{hex, uuid_v7};
 
 const MAX_SCENARIOS: usize = 16;
 const MAX_SCENARIO_LEN: usize = 64;
-/// Hoechstzahl Beitraege je Zaehl-Schluessel (Speicherbegrenzung).
+/// Maximum number of contributions per counting key (memory limit).
 const MAX_REPORTS_PER_KEY: usize = 256;
-/// Hoechstzahl Zaehl-Schluessel.
+/// Maximum number of counting keys.
 const MAX_KEYS: usize = 100_000;
 
-/// Zonen-Policy der Access-Zone (Standard; per Zonen-API aenderbar).
+/// Zone policy of the access zone (default; changeable via the zone API).
 #[must_use]
 pub fn default_zone_policy(cfg: &crate::config::AccessConfig) -> ZonePolicy {
     let mut p = ZonePolicy {
         t_local: 0.3,
-        // Die Policy-Invariante `aggregate_max_score + max_trust * per_client_cap < t_local`
-        // gilt unveraendert.
+        // The policy invariant `aggregate_max_score + max_trust * per_client_cap < t_local`
+        // still holds unchanged.
         per_client_cap: 0.3,
         new_client_trust_threshold: 0.3,
         max_trust: cfg.max_trust,
@@ -80,8 +80,8 @@ pub fn default_zone_policy(cfg: &crate::config::AccessConfig) -> ZonePolicy {
     };
     p.trust.initial_trust = cfg.initial_trust;
     p.peer.aggregate_max_score = 0.0;
-    // Der Access-Master ist ein Relay fuer Community-Vorschlaege: eine Stimme der
-    // Community genuegt (die Community hat ihr Quorum bereits gebildet).
+    // The access master is a relay for community proposals: one vote of the
+    // community suffices (the community has already formed its quorum).
     p.peer.k_peer = 1;
     p.peer.t_peer = 0.2;
     p
@@ -91,8 +91,8 @@ fn ms(secs: u64) -> Millis {
     i64::try_from(secs).unwrap_or(i64::MAX).saturating_mul(1000)
 }
 
-/// Prueft die signierte Aussage eines kleinen Masters und liefert das normalisierte Ziel
-/// (IPv4 /32, IPv6 /64 oder /128).
+/// Checks the signed statement of a small master and returns the normalized target
+/// (IPv4 /32, IPv6 /64 or /128).
 fn check_body(b: &DecisionBody, now: Millis, tolerance: Millis) -> Result<IpNet, &'static str> {
     if b.decision_id.len() != 16
         || DecisionSource::try_from(b.source) != Ok(DecisionSource::Local)
@@ -133,36 +133,36 @@ fn check_body(b: &DecisionBody, now: Millis, tolerance: Millis) -> Result<IpNet,
     }
 }
 
-/// Absender einer Meldung (aus Peer-Tabelle und Store).
+/// Sender of a message (from peer table and store).
 struct SmallSender {
     record: Arc<PeerRecord>,
     account: AccessAccount,
     key: AccessKey,
 }
 
-/// Eine Stimme eines Accounts zu einem Ziel (aus einer Decision oder einem Aggregat).
+/// One vote of an account for a target (from a decision or an aggregate).
 struct Vote {
     net: IpNet,
     scenarios: BTreeSet<String>,
-    /// Faktor 0..=1 auf das Gewicht (Decision: 1, Aggregat: aus der Meldungszahl).
+    /// Factor 0..=1 on the weight (decision: 1, aggregate: from the message count).
     factor: f64,
 }
 
-/// Ergebnis der Bewertung eines Zaehl-Schluessels.
+/// Result of the evaluation of a counting key.
 struct Verdict {
     scenarios: Vec<String>,
-    /// Eigene Bewertung des Access-Masters (Summe der Gewichte).
+    /// Own evaluation of the access master (sum of the weights).
     score: f32,
-    /// Eigene Konfidenz (0.5 an der Schwelle, 1.0 ab dem Doppelten).
+    /// Own confidence (0.5 at the threshold, 1.0 from the double).
     confidence: f32,
     evidence: AccessEvidence,
     single_source: bool,
-    /// Zaehlende Stimmen (zur Neubewertung beim Wegfall eines Accounts).
+    /// Counting votes (for re-evaluation when an account drops out).
     votes: Vec<AccessVote>,
 }
 
 impl<S: MasterStore> MasterState<S> {
-    /// Legt die Access-Zone an, falls sie fehlt.
+    /// Creates the access zone if it is missing.
     pub async fn ensure_access_zone(&self) -> Result<(), MasterError> {
         let zone = &self.access.cfg.zone_id;
         if self.store.get_zone(zone).await?.is_none() {
@@ -176,8 +176,8 @@ impl<S: MasterStore> MasterState<S> {
         Ok(())
     }
 
-    /// Bewertet eine Meldung (Decision) eines kleinen Masters. Liefert das
-    /// Ergebnis-Label (`applied`, `pending`, `duplicate` oder Ablehnungsgrund).
+    /// Evaluates a message (decision) of a small master. Returns the
+    /// result label (`applied`, `pending`, `duplicate` or rejection reason).
     pub async fn handle_small_decision(&self, peer_id: &str, decision: Decision) -> &'static str {
         let label = match self.evaluate_small_decision(peer_id, decision).await {
             Ok(l) | Err(l) => l,
@@ -224,8 +224,8 @@ impl<S: MasterStore> MasterState<S> {
                 .await;
             return Err("rate_limited");
         }
-        // Herkunft: Origin-Signatur des Senders, keine Kette (kleine Master senden nur
-        // eigene Decisions).
+        // Origin: origin signature of the sender, no chain (small masters send only
+        // their own decisions).
         if !decision.provenance.is_empty() {
             return Err("bad_chain");
         }
@@ -266,8 +266,8 @@ impl<S: MasterStore> MasterState<S> {
         if !self.first_sight_of(&account_id, id, now) {
             return Ok("duplicate");
         }
-        // Score und Konfidenz der Meldung gelten nur als Pruefung auf Endlichkeit; die
-        // Decision bewertet der Access-Master selbst.
+        // Score and confidence of the message count only as a check for finiteness; the
+        // decision is evaluated by the access master itself.
         let vote = Vote {
             net,
             scenarios,
@@ -284,10 +284,10 @@ impl<S: MasterStore> MasterState<S> {
             .map_err(|e| internal(&e))
     }
 
-    /// Bewertet ein `AggregateBatch` eines kleinen Masters (TECH_STACK 2.12 "Aggregation",
-    /// Z. 78): jedes Aggregat ist eine Stimme seines Accounts (`single_source` schliesst
-    /// hier nicht aus), gewichtet mit Account-Trust x Faktor aus der Meldungszahl. Es gibt
-    /// keinen Weg in den normalen Peer-Aggregat-Speicher (keine Doppelzaehlung).
+    /// Evaluates an `AggregateBatch` of a small master (TECH_STACK 2.12 "Aggregation",
+    /// Z. 78): each aggregate is a vote of its account (`single_source` does not exclude
+    /// here), weighted with account trust x factor from the message count. There is
+    /// no path into the normal peer aggregate store (no double counting).
     pub async fn handle_small_aggregates(
         &self,
         peer_id: &str,
@@ -358,7 +358,7 @@ impl<S: MasterStore> MasterState<S> {
             else {
                 continue;
             };
-            // Nur der Zaehl-Schluessel selbst (IPv4 /32, IPv6 /64).
+            // Only the counting key itself (IPv4 /32, IPv6 /64).
             if net != ScoreBoard::key_for(net.network())
                 || a.scenario.is_empty()
                 || a.scenario.len() > MAX_SCENARIO_LEN
@@ -375,7 +375,7 @@ impl<S: MasterStore> MasterState<S> {
                 rank(Err("allowlisted"));
                 continue;
             }
-            // Dedup: ein unveraendert erneut gesendetes Aggregat kostet weder Rate noch Quote.
+            // Dedup: an aggregate sent again unchanged costs neither rate nor quota.
             let mut h = blake3::Hasher::new();
             h.update(b"swarmblock access aggregate v1");
             h.update(net.to_string().as_bytes());
@@ -423,8 +423,8 @@ impl<S: MasterStore> MasterState<S> {
         best
     }
 
-    /// Absender einer Meldung: aktive Peer-Zeile `small_setup`, aktiver Account, nicht
-    /// widerrufener Schluessel (nie aus der Nachricht).
+    /// Sender of a message: active peer row `small_setup`, active account, not
+    /// revoked key (never from the message).
     async fn small_sender(&self, peer_id: &str) -> Result<SmallSender, &'static str> {
         let internal = |e: &dyn std::fmt::Display| {
             tracing::error!(error = %e, "access sender lookup failed");
@@ -461,7 +461,7 @@ impl<S: MasterStore> MasterState<S> {
         })
     }
 
-    /// Dedup je Account (`false`: schon gesehen).
+    /// Dedup per account (`false`: already seen).
     fn first_sight_of(&self, account_id: &str, id: [u8; 16], now: Millis) -> bool {
         let dedup_ms = i64::try_from(self.cfg.signal_dedup_window.as_millis()).unwrap_or(i64::MAX);
         self.access.first_sight(
@@ -473,8 +473,8 @@ impl<S: MasterStore> MasterState<S> {
         )
     }
 
-    /// Erfasst die Stimme eines Accounts zu einem Ziel (Quellen-Limit, Trust-Ledger,
-    /// Gewicht, Beitragstabelle) und bewertet den Zaehl-Schluessel.
+    /// Records the vote of an account for a target (source limit, trust ledger,
+    /// weight, contribution table) and evaluates the counting key.
     async fn cast_vote(
         &self,
         peer_id: &str,
@@ -491,8 +491,8 @@ impl<S: MasterStore> MasterState<S> {
         let acfg = &self.access.cfg;
         let account_id = sender.account.account_id.clone();
         let net = vote.net;
-        // Ohne bekannte Adresse (Session schon beendet) gibt es kein Subnetz: weder ein
-        // gemeinsames noch ein eigenes. Die Meldung zaehlt dann nicht.
+        // Without a known address (session already ended) there is no subnet: neither a
+        // shared nor an own one. The message then does not count.
         let remote = self.access.addr_of(peer_id).ok_or("no_address")?;
         let new_key = {
             let c = self.access.contrib();
@@ -517,7 +517,7 @@ impl<S: MasterStore> MasterState<S> {
         let window_ms = ms(policy.window_secs);
         let account_trust = sender.account.trust;
 
-        // Trust und Bestaetigungen im Zonen-Ledger (gleiche Regeln wie bei Clients).
+        // Trust and confirmations in the zone ledger (same rules as for clients).
         let (trust, gains) = self
             .with_zone(zone, |z| {
                 if z.seeded.insert(account_id.clone()) {
@@ -577,7 +577,7 @@ impl<S: MasterStore> MasterState<S> {
         .clamp(0.0, acfg.max_trust)
             * vote.factor;
 
-        // Beitrag erfassen (eine Stimme je Account und Ziel) und Schluessel bewerten.
+        // Records a contribution (one vote per account and target) and evaluates the key.
         let mut c = self.access.contrib();
         let entry = contrib_entry(
             &self.access,
@@ -596,8 +596,8 @@ impl<S: MasterStore> MasterState<S> {
             subnet,
             scenarios: BTreeSet::new(),
         });
-        // Mehrere Meldungen eines Accounts (Decision, Aggregat, mehrere Master) bleiben
-        // eine Stimme: das staerkste Gewicht gilt.
+        // Several messages of an account (decision, aggregate, several masters) remain
+        // one vote: the strongest weight applies.
         r.at = now;
         r.weight = r.weight.max(weight);
         r.graced = r.graced && graced;
@@ -606,17 +606,17 @@ impl<S: MasterStore> MasterState<S> {
         Ok(evaluate(entry, policy, acfg.min_accounts, now, window_ms))
     }
 
-    /// Zieht die Access-Decisions zurueck, die ohne die Stimme des Accounts `account_id`
-    /// nicht mehr gelten wuerden (Quorum nicht mehr erfuellt, bei `single_source` keine
-    /// unabhaengige Stimme oder zu wenig Gewicht): signierte Revocation (fail-closed, vor
-    /// dem Entfernen), Delta an die Clients, Stimmen geloescht. Decisions, die auch ohne
-    /// ihn gelten, behalten nur die uebrigen Stimmen. Aufrufer haben den Account vorher
-    /// gesperrt ([`super::AccessRuntime::bar_account`]); der Rueckzug laeuft unter
-    /// `decide_lock`, wie die Ausstellung. Liefert die Zahl zurueckgezogener Decisions.
+    /// Withdraws the access decisions that would no longer apply without the vote of the account
+    /// `account_id` (quorum no longer met, with `single_source` no
+    /// independent vote or too little weight): signed revocation (fail-closed, before
+    /// removal), delta to the clients, votes deleted. Decisions that also apply without
+    /// him keep only the remaining votes. Callers have blocked the account beforehand
+    /// ([`super::AccessRuntime::bar_account`]); the withdrawal runs under
+    /// `decide_lock`, as the issuance does. Returns the number of withdrawn decisions.
     ///
     /// # Errors
-    /// Datenbank- oder Signaturfehler; dann bleibt die Decision bestehen und der Aufruf
-    /// wird wiederholt (der Account bleibt gesperrt).
+    /// Database or signature error; then the decision remains and the call
+    /// is repeated (the account stays blocked).
     pub async fn withdraw_account_decisions(
         &self,
         account_id: &str,
@@ -666,7 +666,7 @@ impl<S: MasterStore> MasterState<S> {
                 .into_iter()
                 .find(|d| d.decision_id == rec.decision_id);
             if let Some(body) = body {
-                // Revocation zuerst persistieren (fail-closed), dann entfernen.
+                // Persist the revocation first (fail-closed), then remove.
                 let revoked = self.revoke_own_decision(&body, reason).await?;
                 if let Some(version) = self
                     .store
@@ -699,9 +699,9 @@ impl<S: MasterStore> MasterState<S> {
         Ok(withdrawn)
     }
 
-    /// Legt die Decision an (serialisiert mit den uebrigen Zonen-Entscheidungen); eine
-    /// bestehende `single_source`-Decision wird bei erreichtem Quorum durch eine volle
-    /// ersetzt (neue ID), sonst gilt ein vorhandener Eintrag als abdeckend.
+    /// Creates the decision (serialized with the other zone decisions); an
+    /// existing `single_source` decision is replaced by a full one when the quorum is reached
+    /// (new ID), otherwise an existing entry counts as covering.
     async fn issue_access_decision(
         &self,
         zone: &str,
@@ -711,8 +711,9 @@ impl<S: MasterStore> MasterState<S> {
         now: Millis,
     ) -> Result<&'static str, MasterError> {
         let _guard = self.decide_lock.lock().await;
-        // Eine Stimme eines inzwischen gesperrten Accounts darf keine Decision mehr
-        // tragen (der Rueckzug laeuft unter demselben Lock und sieht nur fertige Decisions).
+        // A vote of a meanwhile blocked account may no longer
+        // carry a decision (the withdrawal runs under the same lock and sees only finished
+        // decisions).
         if v.votes.iter().any(|x| self.access.is_barred(&x.account)) {
             return Ok("account_inactive");
         }
@@ -767,8 +768,8 @@ impl<S: MasterStore> MasterState<S> {
             tracing::warn!(zone, %net, error = %e, "generated access decision invalid; skipped");
             return Ok("invalid");
         }
-        // Die Stimmen zuerst: eine Decision ohne gespeicherte Stimmen koennte spaeter nicht
-        // zurueckgezogen werden. Ohne Decision raeumt der naechste Wartungslauf sie ab.
+        // The votes first: a decision without stored votes could later not be
+        // withdrawn. Without a decision the next maintenance run clears them.
         self.store
             .put_access_decision_votes(&AccessDecisionVotes {
                 decision_id: id.to_vec(),
@@ -820,9 +821,9 @@ impl DecodeOrigin for DecisionBody {
     }
 }
 
-/// Beitragstabelle eines Ziels fuer einen Account unter dem Lock der Tabelle: zuerst die
-/// Pruefung, dass die Stimmen des Accounts noch zaehlen duerfen, an der Grenze der Ziele ein
-/// (gedrosselter) Aufraeumlauf, dann [`entry_for`]. Es wird nie eine noch gueltige Stimme
+/// Contribution table of a target for an account under the table lock: first the
+/// check that the account's votes may still count; at the limit of targets a
+/// (throttled) cleanup run, then [`entry_for`]. A still-valid vote is never
 /// verdraengt.
 #[allow(clippy::too_many_arguments)]
 fn contrib_entry<'a>(
@@ -852,8 +853,8 @@ fn contrib_entry<'a>(
     )
 }
 
-/// Beitragstabelle eines Ziels fuer einen Account (angelegt, abgelaufene Beitraege
-/// verworfen); `key_limit`, wenn die Hoechstzahl an Zielen bzw. Beitraegen je Ziel erreicht ist.
+/// Contribution table of a target for an account (created, expired contributions
+/// discarded); `key_limit` if the maximum number of targets or contributions per target is reached.
 fn entry_for<'a>(
     contrib: &'a mut std::collections::HashMap<IpNet, std::collections::HashMap<String, Report>>,
     net: IpNet,
@@ -874,7 +875,7 @@ fn entry_for<'a>(
     Ok(entry)
 }
 
-/// Bewertet die Beitraege eines Zaehl-Schluessels (siehe Moduldoku).
+/// Evaluates the contributions of a counting key (see module docs).
 fn evaluate(
     reports: &std::collections::HashMap<String, Report>,
     policy: &ZonePolicy,
@@ -913,8 +914,8 @@ fn evaluate(
         })
         .collect();
     votes.sort_by(|a, b| a.account.cmp(&b.account));
-    // Eigene Bewertung: Summe der Gewichte (mindestens die Schwelle) und Konfidenz 0.5 an der
-    // Schwelle, 1.0 ab dem Doppelten. Die Werte der kleinen Master gehen nicht ein.
+    // Own evaluation: sum of the weights (at least the threshold) and confidence 0.5 at the
+    // threshold, 1.0 from the double. The values of the small masters do not enter.
     #[allow(clippy::cast_possible_truncation)]
     let (score, confidence) = (
         sum.max(policy.t_local) as f32,
@@ -989,7 +990,7 @@ mod tests {
             "grace key and untrusted account do not count"
         );
         assert_eq!(v.evidence.accounts, 1);
-        // Nur neue Accounts: keine Decision.
+        // Only new accounts: no decision.
         let mut only_new = HashMap::new();
         only_new.insert("x".to_owned(), report(0.1, false, "192.0.2.0/24"));
         only_new.insert("y".to_owned(), report(0.1, false, "198.51.100.0/24"));
@@ -1006,13 +1007,13 @@ mod tests {
         entry_for(&mut c, net("192.0.2.2/32"), "a", 1_000, 10_000, 2, 2)
             .unwrap()
             .insert("a".into(), report(0.5, false, "192.0.2.0/24"));
-        // Drittes Ziel: Schluessel-Grenze; bekannte Ziele bleiben nutzbar.
+        // Third target: key limit; known targets remain usable.
         assert_eq!(
             entry_for(&mut c, net("192.0.2.3/32"), "a", 1_000, 10_000, 2, 2).err(),
             Some("key_limit")
         );
         assert!(entry_for(&mut c, net("192.0.2.1/32"), "a", 1_000, 10_000, 2, 2).is_ok());
-        // Beitrags-Grenze je Ziel: ein dritter Account passt nicht, ein bekannter schon.
+        // Contribution limit per target: a third account does not fit, a known one does.
         entry_for(&mut c, net("192.0.2.1/32"), "b", 1_000, 10_000, 2, 2)
             .unwrap()
             .insert("b".into(), report(0.5, false, "198.51.100.0/24"));
@@ -1021,7 +1022,7 @@ mod tests {
             Some("key_limit")
         );
         assert!(entry_for(&mut c, net("192.0.2.1/32"), "b", 1_000, 10_000, 2, 2).is_ok());
-        // Abgelaufene Beitraege machen Platz.
+        // Expired contributions make room.
         assert!(entry_for(&mut c, net("192.0.2.1/32"), "c", 50_000, 10_000, 2, 2).is_ok());
     }
 
@@ -1031,7 +1032,7 @@ mod tests {
         let mut m = HashMap::new();
         m.insert("a".to_owned(), report(0.5, false, "192.0.2.0/24"));
         let v = evaluate(&m, &p, 2, 2_000, 10_000).unwrap();
-        // Summe der Gewichte; Konfidenz 0.5 an der Schwelle t_local, 1.0 ab dem Doppelten.
+        // Sum of the weights; confidence 0.5 at the threshold t_local, 1.0 from the double.
         assert!((f64::from(v.score) - 0.5).abs() < 1e-6, "{}", v.score);
         assert!(
             (f64::from(v.confidence) - 0.5 / (2.0 * p.t_local)).abs() < 1e-6,
@@ -1071,20 +1072,20 @@ mod tests {
         let net = |s: &str| -> IpNet { s.parse().unwrap() };
         let rt = runtime();
         let mut c = Contrib::default();
-        // Zwei Ziele mit abgelaufenen Beitraegen fuellen die Tabelle (Grenze 2).
+        // Two targets with expired contributions fill the table (limit 2).
         for (i, ip) in ["192.0.2.1/32", "192.0.2.2/32"].into_iter().enumerate() {
             contrib_entry(&rt, &mut c, net(ip), "a", 1_000, 10_000, 2, 4)
                 .unwrap()
                 .insert("a".into(), report(0.5, false, "192.0.2.0/24"));
             assert_eq!(c.targets.len(), i + 1);
         }
-        // Noch gueltig (1_000 + 10_000 > 5_000): nichts wird verdraengt, das neue Ziel scheitert.
+        // Still valid (1_000 + 10_000 > 5_000): nothing is displaced, the new target fails.
         assert_eq!(
             contrib_entry(&rt, &mut c, net("192.0.2.3/32"), "a", 5_000, 10_000, 2, 4).err(),
             Some("key_limit")
         );
         assert_eq!(c.targets.len(), 2, "no valid vote is evicted");
-        // Abgelaufen: der Aufraeumlauf an der Grenze schafft Platz, das neue Ziel passt.
+        // Expired: the cleanup run at the limit creates room, the new target fits.
         assert!(contrib_entry(&rt, &mut c, net("192.0.2.3/32"), "a", 50_000, 10_000, 2, 4).is_ok());
         assert_eq!(
             c.targets.len(),
@@ -1103,13 +1104,13 @@ mod tests {
                 .unwrap()
                 .insert("a".into(), report(0.5, false, "192.0.2.0/24"));
         }
-        // Erster Lauf (abgelaufen): macht Platz. Danach laeuft in der Drosselzeit keiner mehr.
+        // First run (expired): makes room. Afterwards no run takes place within the throttle time.
         assert!(contrib_entry(&rt, &mut c, net("192.0.2.3/32"), "a", 50_000, 10_000, 2, 4).is_ok());
         contrib_entry(&rt, &mut c, net("192.0.2.4/32"), "a", 50_000, 10_000, 2, 4)
             .unwrap()
             .insert("a".into(), report(0.5, false, "192.0.2.0/24"));
         assert_eq!(c.targets.len(), 2);
-        // Abgelaufen (nach 70_000), aber innerhalb der Drosselzeit nach dem Lauf bei 50_000.
+        // Expired (after 70_000), but within the throttle time after the run at 50_000.
         assert_eq!(
             contrib_entry(&rt, &mut c, net("192.0.2.5/32"), "a", 50_500, 100, 2, 4).err(),
             Some("key_limit"),

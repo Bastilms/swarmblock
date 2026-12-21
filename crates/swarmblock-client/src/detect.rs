@@ -1,19 +1,19 @@
-//! Erkennung: Logzeile -> Szenario -> IP -> Leaky-Bucket -> `Detection`.
+//! Detection: log line -> scenario -> IP -> leaky bucket -> `Detection`.
 //!
 //! Schutzmechanismen:
-//! * IPs stammen ausschließlich aus der benannten Gruppe `ip` eines
-//!   verankerten Patterns; Zeilen mit `\n`, `\r` oder NUL und Felder mit
-//!   Steuerzeichen werden verworfen (Log-Injection).
-//! * Eingebaute Never-Block-Menge (Loopback, RFC 1918, Link-Local, CGNAT,
-//!   ULA, Multicast, reserviert) plus lokale Allowlist: betroffene IPs werden
-//!   vor der Zählung verworfen. Die Ableitung eigener Interface-/Gateway-/DNS-
-//!   Adressen ist Aufgabe des späteren Enforcer-Meilensteins.
-//! * `X-Forwarded-For` wird nur ausgewertet, wenn der direkte Peer ein Trusted
-//!   Proxy ist, von rechts nach links; maßgeblich ist der erste nicht
-//!   vertraute Eintrag. Ist die ganze Kette vertraut oder ein Eintrag nicht
-//!   parsebar, wird das Ereignis verworfen.
-//! * Nutzernamen/Pfade werden nur als gesalzene BLAKE3-Hashes zum Zählen
-//!   gehalten, nicht gespeichert.
+//! * IPs come exclusively from the named group `ip` of an
+//!   anchored pattern; lines with `\n`, `\r` or NUL and fields with
+//!   control characters are discarded (log injection).
+//! * Built-in never-block set (loopback, RFC 1918, link-local, CGNAT,
+//!   ULA, multicast, reserved) plus the local allowlist: affected IPs are
+//!   discarded before counting. Deriving one's own interface, gateway and DNS-
+//!   addresses is the task of the later enforcer milestone.
+//! * `X-Forwarded-For` is only evaluated if the direct peer is a trusted
+//!   proxy, read from right to left; the first untrusted entry is decisive.
+//!   If the whole chain is trusted or an entry cannot be parsed,
+//!   the event is discarded.
+//! * Usernames/paths are only kept as salted BLAKE3 hashes for counting,
+//!   not stored.
 
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
@@ -32,20 +32,20 @@ const MAX_LINE_LEN: usize = 16 * 1024;
 const MAX_IP_LEN: usize = 45;
 const MAX_XFF_ENTRIES: usize = 32;
 
-/// Konfiguration des Detektors.
+/// Configuration of the detector.
 #[derive(Debug, Clone)]
 pub struct DetectorConfig {
-    /// Vertraute Reverse-Proxys (für `X-Forwarded-For`).
+    /// Trusted reverse proxies (for `X-Forwarded-For`).
     pub trusted_proxies: Vec<IpNet>,
-    /// Lokale Allowlist (zusätzlich zur eingebauten Never-Block-Menge).
+    /// Local allowlist (in addition to the built-in never-block set).
     pub allowlist: Vec<IpNet>,
-    /// Höchstzahl gleichzeitiger Buckets (Speicherobergrenze).
+    /// Maximum number of concurrent buckets (memory cap).
     pub max_buckets: usize,
-    /// Globales Ereignisbudget über alle Buckets (Speicherobergrenze).
+    /// Global event budget across all buckets (memory cap).
     pub max_events: usize,
-    /// Lokale Sofortsperren pro IP/Aggregat und Zeitraum.
+    /// Local immediate blocks per IP/aggregate and period.
     pub immediate_block_limit: u32,
-    /// Länge dieses Zeitraums.
+    /// Length of this period.
     pub immediate_block_period: Duration,
 }
 
@@ -62,7 +62,7 @@ impl Default for DetectorConfig {
     }
 }
 
-/// Eingebaute Never-Block-Menge.
+/// Built-in never-block set.
 #[must_use]
 pub fn builtin_protected() -> ProtectedSet {
     let mut set = ProtectedSet::new();
@@ -89,27 +89,27 @@ pub fn builtin_protected() -> ProtectedSet {
     set
 }
 
-/// Ein ausgelöstes Signal des Clients.
+/// A triggered signal of the client.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Detection {
     /// Szenarioname.
     pub scenario: String,
-    /// Normalisierte Quell-IP.
+    /// Normalized source IP.
     pub ip: IpAddr,
-    /// Aggregationsnetz (IPv4 /32, IPv6 /64 oder /128 je Szenario).
+    /// Aggregation network (IPv4 /32, IPv6 /64 or /128 per scenario).
     pub aggregate: IpNet,
     /// Basisschwere.
     pub severity: u8,
-    /// Evidence (Zähler, Zeitspanne, Protokoll, ...).
+    /// Evidence (counter, time span, protocol, ...).
     pub evidence: Evidence,
-    /// Beobachtungszeit (Unix-ms).
+    /// Observation time (Unix ms).
     pub observed_at_ms: i64,
-    /// Lokale Sofortsperre zulässig (5.5).
+    /// Local immediate block permitted (5.5).
     pub immediate_block_eligible: bool,
 }
 
 impl Detection {
-    /// Wandelt die Detection in ein Signal mit neuer UUIDv7 als `signal_id`.
+    /// Converts the detection into a signal with a new UUIDv7 as `signal_id`.
     #[must_use]
     pub fn to_signal(&self) -> Signal {
         let source_ip = match self.ip {
@@ -138,7 +138,7 @@ struct Bucket {
     events: VecDeque<Event>,
 }
 
-/// Erkennungs-Engine (nicht thread-sicher; wird von einer Task betrieben).
+/// Detection engine (not thread-safe; operated by one task).
 pub struct Detector {
     scenarios: Vec<Scenario>,
     protected: ProtectedSet,
@@ -172,7 +172,7 @@ fn ms(t: time::OffsetDateTime) -> i64 {
 }
 
 impl Detector {
-    /// Erzeugt den Detektor.
+    /// Creates the detector.
     #[must_use]
     pub fn new(scenarios: Vec<Scenario>, config: DetectorConfig) -> Self {
         let mut protected = builtin_protected();
@@ -204,19 +204,19 @@ impl Detector {
         }
     }
 
-    /// Übernimmt bereits protokollierte lokale Sofortsperren (aus dem
-    /// `local_blocks`-Zustand) für die Mengenbegrenzung.
+    /// Takes over already recorded local immediate blocks (from the
+    /// `local_blocks` state) for the rate limit.
     pub fn preload_local_blocks(&mut self, blocks: impl IntoIterator<Item = (IpNet, i64)>) {
         for (net, at) in blocks {
             self.blocks.entry(net).or_default().push_back(at);
         }
     }
 
-    /// Tauscht die Szenarien aus (Reload). Laufende Buckets bleiben für jeden
-    /// Szenario-Namen erhalten, der auch im neuen Satz vorkommt (auch wenn sich
-    /// Schwelle, Fenster oder Patterns geändert haben; die neuen Werte gelten ab
-    /// dem nächsten Ereignis); Buckets entfernter Szenarien werden verworfen.
-    /// Lokale Sofortsperren-Zähler und Salt bleiben unverändert.
+    /// Swaps the scenarios (reload). Running buckets are kept for each
+    /// scenario name that also occurs in the new set (even if the
+    /// threshold, window or patterns changed; the new values apply from
+    /// the next event); buckets of removed scenarios are discarded.
+    /// Local immediate-block counters and salt remain unchanged.
     pub fn replace_scenarios(&mut self, scenarios: Vec<Scenario>) {
         let remap: HashMap<usize, usize> = self
             .scenarios
@@ -237,7 +237,7 @@ impl Detector {
         self.scenarios = scenarios;
     }
 
-    /// Wegen voller Bucket-Tabelle verworfene Ereignisse.
+    /// Events discarded because the bucket table was full.
     #[must_use]
     pub fn dropped_events(&self) -> u64 {
         self.dropped_events
@@ -261,7 +261,7 @@ impl Detector {
         self.protected.overlaps(&IpNet::from(ip)) || self.protected.overlaps(aggregate)
     }
 
-    /// Löst die Client-IP auf. `Some((ip, aus_xff))`, `None`: verwerfen.
+    /// Resolves the client IP. `Some((ip, from_xff))`, `None`: discard.
     fn resolve_ip(&self, peer: IpAddr, xff: Option<&str>) -> Option<(IpAddr, bool)> {
         let header = xff.map(str::trim).filter(|h| !h.is_empty() && *h != "-");
         let Some(header) = header else {
@@ -283,7 +283,7 @@ impl Detector {
         None
     }
 
-    /// Verarbeitet eine Zeile und liefert ausgelöste Detections.
+    /// Processes a line and returns triggered detections.
     pub fn process(&mut self, line: &LogLine) -> Vec<Detection> {
         let mut out = Vec::new();
         if line.text.len() > MAX_LINE_LEN
@@ -411,7 +411,7 @@ impl Detector {
         })
     }
 
-    /// Reserviert einen Platz im Sofortsperren-Limit pro Aggregat und Zeitraum.
+    /// Reserves a slot in the immediate-block limit per aggregate and period.
     fn take_block_slot(&mut self, net: IpNet, now: i64) -> bool {
         if self.blocks.len() > self.max_buckets {
             let cutoff = now.saturating_sub(self.block_period_ms);
@@ -430,7 +430,7 @@ impl Detector {
         true
     }
 
-    /// Entfernt abgelaufene Buckets (höchstens einmal pro Sekunde).
+    /// Removes expired buckets (at most once per second).
     fn prune(&mut self, now: i64) {
         if now.saturating_sub(self.last_prune_ms) < 1000 {
             return;
@@ -447,8 +447,8 @@ impl Detector {
         self.total_events = self.buckets.values().map(|b| b.events.len()).sum();
     }
 
-    /// Verdrängt die Buckets mit dem ältesten letzten Ereignis (außer `keep`),
-    /// bis das Ereignisbudget zu 90 % belegt ist (Hysterese gegen
+    /// Evicts the buckets with the oldest last event (except `keep`),
+    /// until the event budget is 90 % used (hysteresis against
     /// wiederholtes Sortieren).
     fn evict_oldest(&mut self, keep: &(usize, IpNet)) {
         let target = (self.max_events - self.max_events / 10).saturating_sub(1);
@@ -547,7 +547,7 @@ mod tests {
         assert_eq!(sig.signal_id.len(), 16);
         assert_eq!(sig.source_ip, vec![45, 33, 32, 156]);
         assert_eq!(sig.severity, 5);
-        // Bucket wurde zurückgesetzt: erneut volle Schwelle nötig.
+        // Bucket was reset: full threshold required again.
         assert!(ssh(&mut d, "u", "45.33.32.156", 5000).is_empty());
     }
 
@@ -557,7 +557,7 @@ mod tests {
         for i in 0..4 {
             ssh(&mut d, "u", "45.33.32.156", i * 1000);
         }
-        // Fünftes Ereignis erst nach Ablauf des 600-s-Fensters.
+        // Fifth event only after the 600-s window has expired.
         assert!(ssh(&mut d, "u", "45.33.32.156", 700_000).is_empty());
     }
 
@@ -598,7 +598,7 @@ mod tests {
         }
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].ip, "45.33.32.156".parse::<IpAddr>().unwrap());
-        // Namens-IP allein darf nichts auslösen, auch nicht ohne Tail.
+        // The name IP alone must not trigger anything, not even without a tail.
         let text = "Failed password for invalid user user 1.2.3.4 from 5.6.7.8";
         for i in 0..10 {
             assert!(d
@@ -640,7 +640,7 @@ mod tests {
             trusted_proxies: vec!["10.0.0.0/24".parse().unwrap()],
             ..DetectorConfig::default()
         };
-        // Peer ist Trusted Proxy: Rechts-nach-links, linker Eintrag gefälscht.
+        // Peer is a trusted proxy: right to left, left entry forged.
         let mut d = detector(trusted.clone());
         let r = run_nginx(
             &mut d,
@@ -654,7 +654,7 @@ mod tests {
             !r[0].immediate_block_eligible,
             "XFF-abgeleitet: keine Sofortsperre"
         );
-        // Peer nicht vertraut: Header wird ignoriert, Peer zählt.
+        // Peer not trusted: header is ignored, the peer is counted.
         let mut d = detector(trusted.clone());
         let r = run_nginx(
             &mut d,
@@ -663,7 +663,7 @@ mod tests {
             SourceTrust::LocalFile,
         );
         assert_eq!(r[0].ip, "203.0.113.9".parse::<IpAddr>().unwrap());
-        // Keine Trusted Proxies konfiguriert: Header wird ignoriert.
+        // No trusted proxies configured: header is ignored.
         let mut d = detector(DetectorConfig::default());
         let r = run_nginx(
             &mut d,
@@ -672,7 +672,7 @@ mod tests {
             SourceTrust::LocalFile,
         );
         assert_eq!(r[0].ip, "203.0.113.9".parse::<IpAddr>().unwrap());
-        // Ganze Kette vertraut / unparsebarer Eintrag: verworfen.
+        // Whole chain trusted / unparseable entry: discarded.
         let mut d = detector(trusted.clone());
         assert!(run_nginx(
             &mut d,
@@ -689,7 +689,7 @@ mod tests {
             SourceTrust::LocalFile
         )
         .is_empty());
-        // Trusted Proxy ohne Header: Peer (geschützt) wird verworfen.
+        // Trusted proxy without header: peer (protected) is discarded.
         let mut d = detector(trusted);
         assert!(run_nginx(&mut d, "10.0.0.5", "-", SourceTrust::LocalFile).is_empty());
     }
@@ -701,7 +701,7 @@ mod tests {
             let l = nginx("/same", "203.0.113.9", "-", SourceTrust::LocalFile, i);
             assert!(d.process(&l).is_empty());
         }
-        // Query-String zählt nicht als anderer Pfad.
+        // Query string does not count as a different path.
         let mut d = detector(DetectorConfig::default());
         for (i, q) in ["/x?a=1", "/x?a=2", "/x?a=3", "/x?a=4"].iter().enumerate() {
             let l = nginx(q, "203.0.113.9", "-", SourceTrust::LocalFile, i as i64);
@@ -729,7 +729,7 @@ mod tests {
             assert!(r[0].evidence.tcp_established);
             assert_eq!(r[0].evidence.distinct_paths, 4);
         }
-        // Nicht eindeutiges Szenario (sshd) nie.
+        // Non-unique scenario (sshd): never.
         let mut d = detector(DetectorConfig::default());
         let mut last = Vec::new();
         for i in 0..5 {
@@ -782,9 +782,9 @@ mod tests {
         };
         assert!(go(&mut d, 0)[0].immediate_block_eligible);
         assert!(!go(&mut d, 10_000)[0].immediate_block_eligible);
-        // Nach Ablauf des Zeitraums wieder erlaubt.
+        // Allowed again after the period has expired.
         assert!(go(&mut d, 200_000)[0].immediate_block_eligible);
-        // Vorgeladene Sperren zählen mit.
+        // Preloaded blocks count too.
         let mut d2 = detector(DetectorConfig {
             immediate_block_limit: 1,
             ..DetectorConfig::default()
@@ -805,7 +805,7 @@ mod tests {
             assert!(d.total_events <= 10, "budget exceeded: {}", d.total_events);
         }
         assert!(d.dropped_events() > 0);
-        // Älteste Buckets sind weg, der neueste lebt weiter und löst aus.
+        // The oldest buckets are gone, the newest one lives on and triggers.
         assert!(!d
             .buckets
             .keys()
@@ -838,7 +838,7 @@ mod tests {
             out[0].aggregate,
             "2a01:4f8:1:2::/64".parse::<IpNet>().unwrap()
         );
-        // Mit ipv6_scope = single zählt jede Adresse für sich.
+        // With ipv6_scope = single every address counts on its own.
         let t = SSHD_TOML.replace("severity = 5", "severity = 5\nipv6_scope = \"single\"");
         let sc = ScenarioSet::parse_toml(&t).unwrap().scenarios;
         let mut d = Detector::new(sc, DetectorConfig::default());
@@ -864,7 +864,7 @@ mod tests {
         }
         assert!(d.buckets.len() <= 3);
         assert_eq!(d.dropped_events(), 7);
-        // Nach Ablauf der Fenster wird Platz frei.
+        // After the windows have expired, room is freed.
         ssh(&mut d, "u", "45.33.32.200", 2_000_000);
         assert!(d.buckets.len() <= 3);
         assert_eq!(d.dropped_events(), 7);
@@ -876,14 +876,14 @@ mod tests {
         for i in 0..3 {
             assert!(ssh(&mut d, "u", "45.33.32.200", 1000 + i).is_empty());
         }
-        // Gleiche Szenarien in anderer Reihenfolge: Zähler bleiben.
+        // Same scenarios in a different order: counters remain.
         let mut reordered = ScenarioSet::parse_toml(SSHD_TOML).unwrap().scenarios;
         reordered.reverse();
         d.replace_scenarios(reordered);
         assert!(ssh(&mut d, "u", "45.33.32.200", 1003).is_empty());
         assert!(!ssh(&mut d, "u", "45.33.32.200", 1004).is_empty());
 
-        // ssh-bruteforce entfernt: Bucket verworfen, neues Szenario zählt neu.
+        // ssh-bruteforce removed: bucket discarded, new scenario counts afresh.
         let mut d = detector(DetectorConfig::default());
         for i in 0..4 {
             ssh(&mut d, "u", "45.33.32.200", 1000 + i);

@@ -1,6 +1,6 @@
-//! Abfolgen des Portals: Anmelde-Link, Bestaetigung, Sessions, Self-Service und
-//! Benachrichtigung des Inhabers. Die Funktionen auf `MasterState` gelten auch fuer die
-//! Admin-API und den Join (Benachrichtigung), die auf [`PortalState`] nur fuer das Portal.
+//! Sequences of the portal: sign-in link, confirmation, sessions, self-service and
+//! notification of the owner. The functions on `MasterState` also apply to the
+//! admin API and the join (notification); those on [`PortalState`] only to the portal.
 
 use std::net::IpAddr;
 
@@ -35,7 +35,7 @@ fn contact_name(account_id: &str) -> String {
     format!("portal-contact:{account_id}")
 }
 
-/// Akteur der Portal-Aktionen im Audit (`portal:<account>`; ohne IP-Adresse).
+/// Actor of the portal actions in the audit (`portal:<account>`; without IP address).
 #[must_use]
 pub(crate) fn portal_actor(account_id: &str) -> Actor {
     Actor {
@@ -46,12 +46,12 @@ pub(crate) fn portal_actor(account_id: &str) -> Actor {
 }
 
 impl<S: MasterStore> MasterState<S> {
-    /// Schluessel des Access-Masters (Identitaets-Hash, versiegelte Adressen).
+    /// Key of the access master (identity hash, sealed addresses).
     pub async fn access_keys(&self) -> Result<&AccessKeys, MasterError> {
         self.access.keys(&*self.server_cert_issuer.keystore).await
     }
 
-    /// Geheimer Hash einer kanonisierten Identitaet (siehe `access::identity`).
+    /// Secret hash of a canonicalized identity (see `access::identity`).
     pub async fn access_identity_hash(&self, canonical: &str) -> Result<[u8; 32], MasterError> {
         Ok(self.access_keys().await?.identity.hash(canonical))
     }
@@ -73,10 +73,10 @@ impl<S: MasterStore> MasterState<S> {
         String::from_utf8(plain.to_vec()).ok()
     }
 
-    /// Haelt ein Ereignis fuer den Inhaber fest (Hinweis im Portal) und benachrichtigt ihn
-    /// auf Wunsch per E-Mail, sofern das Portal laeuft, Mail konfiguriert und eine Adresse
-    /// bekannt ist. Beste Bemuehung: ein Fehler wird geloggt, nie weitergegeben (die
-    /// ausloesende Aktion ist bereits geschehen); es gelangt kein Token in Mail oder Log.
+    /// Records an event for the owner (notice in the portal) and notifies them
+    /// by email on request, if the portal runs, mail is configured and an address is
+    /// known. Best effort: an error is logged, never passed on (the
+    /// triggering action has already happened); no token gets into mail or log.
     pub async fn access_notify(
         &self,
         account_id: &str,
@@ -126,9 +126,9 @@ impl<S: MasterStore> MasterState<S> {
         self.mail_contact(account_id, subject, body).await;
     }
 
-    /// Schickt eine Benachrichtigung an die Kontaktadresse des Kontos, mit Vorrang vor den
-    /// Anmelde-Links. Ohne Kontaktadresse oder ohne Mailqueue geschieht nichts; Fehler werden
-    /// geloggt, nie weitergegeben.
+    /// Sends a notification to the contact address of the account, with priority over the
+    /// sign-in links. Without a contact address or without a mail queue nothing happens; errors are
+    /// logged, never passed on.
     async fn mail_contact(&self, account_id: &str, subject: &str, body: String) {
         let Some(queue) = self.access.mail() else {
             return;
@@ -145,7 +145,7 @@ impl<S: MasterStore> MasterState<S> {
             tracing::warn!("portal: contact address cannot be decrypted");
             return;
         };
-        // Benachrichtigungen haben Vorrang vor Anmelde-Links (siehe `MailQueue`).
+        // Notifications have priority over sign-in links (see `MailQueue`).
         queue.enqueue_priority(Mail {
             to,
             subject: format!("[swarmblock] {subject}"),
@@ -153,8 +153,8 @@ impl<S: MasterStore> MasterState<S> {
         });
     }
 
-    /// Erste OIDC-Bindung an ein bestehendes Konto: Hinweis an die Kontaktadresse. Ohne
-    /// Subject, Hash oder Token; beste Bemühung wie bei den übrigen Benachrichtigungen.
+    /// First OIDC binding to an existing account: notice to the contact address. Without
+    /// subject, hash or token; best effort as with the other notifications.
     async fn notify_oidc_bound(&self, account_id: &str, provider: &str) {
         let body = format!(
             "Hallo,\n\nIhr Account kann jetzt auch über den OIDC-Anbieter \"{provider}\" angemeldet \
@@ -166,38 +166,38 @@ impl<S: MasterStore> MasterState<S> {
     }
 }
 
-/// Meldung bei Wartezeit nach einer Selbstloeschung (Anmelde-Link und OIDC).
+/// Notice when there is a waiting time after a self-deletion (sign-in link and OIDC).
 const COOLDOWN_MSG: &str = "Dieser Account wurde vor Kurzem gelöscht. Eine neue Registrierung mit derselben Adresse ist erst nach Ablauf einer Wartezeit möglich.";
-/// Meldung, wenn die Registrierungs-Limits der Quelle (je IP und je Netz) erschöpft sind.
+/// Notice when the registration limits of the source (per IP and per network) are exhausted.
 const RATE_LIMITED_MSG: &str =
     "Zu viele Versuche in kurzer Zeit. Bitte versuchen Sie es später erneut.";
 
-/// Die geprueften Angaben einer Anmeldung, unabhaengig vom Anmeldeweg.
+/// The checked details of a sign-in, independent of the sign-in path.
 pub(crate) struct LoginIdentity<'a> {
-    /// Geheimer Hash der kanonischen Adresse (Konto und Sperrliste).
+    /// Secret hash of the canonical address (account and block list).
     pub hash: [u8; 32],
-    /// Maskierte Anzeige fuer Konto und Audit.
+    /// Masked display for account and audit.
     pub masked: String,
-    /// Zustelladresse (verschluesselt fuer Benachrichtigungen gespeichert).
+    /// Delivery address (stored encrypted for notifications).
     pub delivery: &'a str,
-    /// Hash von Aussteller + Subject (nur OIDC).
+    /// Hash of issuer + subject (OIDC only).
     pub oidc: Option<[u8; 32]>,
-    /// Anmeldeweg fuer Audit: `link` oder `oidc`.
+    /// Sign-in path for the audit: `link` or `oidc`.
     pub method: &'static str,
-    /// Anbieter (nur OIDC).
+    /// Provider (OIDC only).
     pub provider: Option<&'a str>,
-    /// Ohne `email_verified` akzeptierte Adresse: Grund fuer Audit (`provider_policy`).
+    /// Address accepted without `email_verified`: reason for the audit (`provider_policy`).
     pub email_trust: Option<&'static str>,
 }
 
-/// Ergebnis einer Anfrage nach einem Anmelde-Link.
+/// Result of a request for a sign-in link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LinkOutcome {
-    /// Keine gueltige Adresse (die Eingabe wird erneut angezeigt).
+    /// No valid address (the input is shown again).
     InvalidAddress,
-    /// Wegwerf-Domain (nicht zugelassen).
+    /// Throwaway domain (not permitted).
     Disposable,
-    /// Neutrale Antwort: ob ein Link gesendet wurde, bleibt verborgen.
+    /// Neutral response: whether a link was sent remains hidden.
     Neutral,
 }
 
@@ -207,14 +207,14 @@ pub(crate) struct Login {
     pub cookie: String,
 }
 
-/// Fehler einer Portal-Aktion.
+/// Error of a portal action.
 #[derive(Debug)]
 pub(crate) enum PortalError {
-    /// Die Aktion ist nicht erlaubt oder nicht moeglich (Text fuer den Nutzer).
+    /// The action is not allowed or not possible (text for the user).
     Rejected(&'static str),
-    /// Der Account existiert nicht mehr (ein Admin hat ihn entfernt): die Sitzung endet.
+    /// The account no longer exists (an admin removed it): the session ends.
     Gone,
-    /// Interner Fehler (Datenbank, Audit, Schluessel): nur eine allgemeine Meldung.
+    /// Internal error (database, audit, key): only a general message.
     Internal,
 }
 
@@ -246,7 +246,7 @@ impl From<AdminError> for PortalError {
     }
 }
 
-/// Daten der Konto-Seite.
+/// Data of the account page.
 #[derive(Debug)]
 pub(crate) struct AccountView {
     pub account: AccessAccount,
@@ -261,8 +261,8 @@ impl PortalState {
         self.master.now()
     }
 
-    /// Anfrage eines Anmelde-Links fuer `raw` (Registrierung und Login sind dieselbe
-    /// Anfrage). Es wird nie verraten, ob die Adresse bekannt, gesperrt oder limitiert ist.
+    /// Request of a sign-in link for `raw` (registration and login are the same
+    /// request). It is never revealed whether the address is known, blocked or limited.
     pub(crate) async fn request_link(&self, ip: IpAddr, raw: &str) -> LinkOutcome {
         let Some(p) = parse_email(raw, &self.master.access.rules) else {
             return LinkOutcome::InvalidAddress;
@@ -273,12 +273,13 @@ impl PortalState {
         let Ok(hash) = self.master.access_identity_hash(&p.canonical).await else {
             return LinkOutcome::Neutral;
         };
-        // Vor den Limits und fuer jede Anfrage gleich: die Art der Mail bestimmt den Anteil am
-        // Stundenlimit, die Abfrage fuehrt also nie zu einem anderen Zeitverlauf.
+        // Before the limits and for every request the same: the kind of mail determines the share
+        // of the
+        // hourly limit, so the query never leads to a different timing.
         let kind = self.sign_in_kind(&hash).await;
-        // Die Limits werden in dieser Reihenfolge geprueft und bei der ersten Ablehnung
-        // abgebrochen: Ein schon limitierter Client verbraucht das Adress-Limit fremder
-        // Adressen nicht. Die Antwort bleibt in jedem Fall neutral.
+        // The limits are checked in this order and aborted at the first rejection:
+        // a client that is already limited does not consume the address limit of foreign
+        // addresses. The response remains neutral in any case.
         let allowed = self
             .limits
             .allow(LimitKind::LinkIp, &ip_key(ip).to_string())
@@ -287,7 +288,7 @@ impl PortalState {
         if !allowed {
             return LinkOutcome::Neutral;
         }
-        // Die Domain wird nur beobachtet (Metrik + gedrosselter Alarm), nie gesperrt.
+        // The domain is only observed (metric + throttled alarm), never blocked.
         self.limits.observe_domain(&p.canonical_domain);
         if self.issue_link(&p.delivery, &hash, kind).await.is_none() {
             tracing::warn!("portal: sign-in link could not be issued");
@@ -295,9 +296,9 @@ impl PortalState {
         LinkOutcome::Neutral
     }
 
-    /// [`SignInKind::Known`] nur fuer eine Identitaet mit nicht entferntem, nicht gesperrtem
-    /// Account; sonst (auch bei einem Store-Fehler) [`SignInKind::New`]. Beide Abfragen laufen
-    /// immer, unabhaengig vom Ergebnis.
+    /// [`SignInKind::Known`] only for an identity with a not removed, not blocked
+    /// account; otherwise (also on a store error) [`SignInKind::New`]. Both queries run
+    /// always, independent of the result.
     async fn sign_in_kind(&self, hash: &[u8; 32]) -> SignInKind {
         let account = self
             .master
@@ -311,12 +312,12 @@ impl PortalState {
         }
     }
 
-    /// Reiht die Mail ein und legt danach den Link an. Bekannte, neue und gesperrte
-    /// Identitaeten durchlaufen denselben Weg (gleicher Aufwand, keine Zeitunterschiede): die
-    /// Sperrliste wird erst beim Bestaetigen geprueft, wo der Link ohnehin wirkungslos ist.
-    /// Wird die Mail verworfen (Limit oder volle Warteschlange), entsteht kein Link: er
-    /// wuerde ohne Mail nur Platz in der Tabelle belegen und gueltige Links verdraengen.
-    /// `None` bei einem Fehler oder einer verworfenen Mail.
+    /// Queues the mail and then creates the link. Known, new and blocked
+    /// identities go through the same path (same effort, no timing differences): the
+    /// block list is only checked on confirmation, where the link is anyway ineffective.
+    /// If the mail is discarded (limit or full queue), no link arises: it would
+    /// only occupy space in the table without a mail and displace valid links.
+    /// `None` on an error or a discarded mail.
     async fn issue_link(&self, delivery: &str, hash: &[u8; 32], kind: SignInKind) -> Option<()> {
         let now = self.now();
         let mut raw = zeroize::Zeroizing::new([0u8; 32]);
@@ -379,15 +380,15 @@ impl PortalState {
         Some(())
     }
 
-    /// Prueft einen Link, ohne ihn zu verbrauchen (die Bestaetigungsseite zeigt dann den
-    /// Knopf); `false` bei unbekanntem oder abgelaufenem Link.
+    /// Checks a link without consuming it (the confirmation page then shows the
+    /// button); `false` for an unknown or expired link.
     pub(crate) fn link_shape_ok(token: &str) -> bool {
         token.len() <= 64 && URL_SAFE_NO_PAD.decode(token).is_ok_and(|r| r.len() == 32)
     }
 
-    /// Loest einen Anmelde-Link ein: Account anlegen bzw. finden und eine neue Session
-    /// beginnen. `Ok(None)`: der Link ist unbekannt, abgelaufen, verbraucht oder die Identitaet
-    /// ist gesperrt (alles dieselbe neutrale Antwort).
+    /// Redeems a sign-in link: create or find the account and begin a new session.
+    /// `Ok(None)`: the link is unknown, expired, used, or the identity
+    /// is blocked (all the same neutral response).
     pub(crate) async fn confirm_link(&self, token: &str) -> Result<Option<Login>, PortalError> {
         if !Self::link_shape_ok(token) {
             return Ok(None);
@@ -424,10 +425,10 @@ impl PortalState {
         self.log_in(&id, None).await
     }
 
-    /// Gemeinsamer Weg der Anmeldung (Anmelde-Link und OIDC): Sperre pruefen, Konto finden
-    /// oder anlegen, Session beginnen. `Ok(None)`: gesperrt oder unbekannt (neutral).
-    /// `client_ip` ist die Quelle der Anfrage; sie wird nur fuer die Registrierungs-Limits
-    /// eines neuen OIDC-Kontos gebraucht.
+    /// Common path of sign-in (sign-in link and OIDC): check the block, find the account
+    /// or create it, begin the session. `Ok(None)`: blocked or unknown (neutral).
+    /// `client_ip` is the source of the request; it is only needed for the registration limits of a
+    /// new OIDC account.
     pub(crate) async fn log_in(
         &self,
         id: &LoginIdentity<'_>,
@@ -440,8 +441,8 @@ impl PortalState {
             None => false,
         };
         if oidc_banned || self.master.store.is_access_banned(&hash, now).await? {
-            // Je Identitaet hoechstens ein Audit-Eintrag je Stunde: wer wiederholt Links einloest,
-            // fuellt das Audit-Log nicht.
+            // At most one audit entry per identity per hour: whoever redeems links repeatedly
+            // does not fill the audit log.
             if self.banned_audit_due(&hash, now) {
                 self.master
                     .audit_checked(
@@ -465,8 +466,8 @@ impl PortalState {
         let (account, new_account) = match (id.oidc, by_identity) {
             (None, Some(a)) => (a, false),
             (None, None) => {
-                // Wartezeit nach einer Selbstloeschung (kein Sperreintrag): der Inhaber der
-                // Adresse darf es erfahren.
+                // Waiting time after a self-deletion (no block entry): the owner of the
+                // address may be told.
                 if self
                     .master
                     .store
@@ -504,7 +505,7 @@ impl PortalState {
             )
             .await
             .map_err(PortalError::from)?;
-        // Die zuletzt bestaetigte Zustelladresse gilt fuer Benachrichtigungen.
+        // The last confirmed delivery address applies for notifications.
         let sealed = self
             .master
             .access_seal_contact(&account.account_id, id.delivery)
@@ -513,7 +514,7 @@ impl PortalState {
             .store
             .set_access_contact(&account.account_id, Some(&sealed))
             .await?;
-        // Immer eine NEUE Session-ID (keine vorhandene wird uebernommen: Session-Fixation).
+        // Always a NEW session ID (no existing one is adopted: session fixation).
         let (cookie, _csrf) = self.sessions.create(&account.account_id, now)?;
         if new_account {
             crate::metrics::portal_registration();
@@ -527,14 +528,14 @@ impl PortalState {
         Ok(Some(Login { cookie }))
     }
 
-    /// Konto fuer eine OIDC-Anmeldung. Ein Anbieter-Konto (Aussteller + Subject) gehoert genau
-    /// zu einer Adresse: ist es an eine andere gebunden, wird nichts angelegt (Audit,
-    /// Meldung). Ist die Adresse schon bekannt, ohne dass ein Anbieter-Konto gebunden ist,
-    /// wird das Anbieter-Konto an dieses Konto gebunden (Anmeldung am selben Konto). Gibt es
-    /// weder Konto noch Bindung, gilt die Wartezeit fuer Adresse und Anbieter-Konto.
-    /// `Ok(None)`: Konto ist unterwegs entfernt worden (neutral). Ein NEUES Konto (weder Konto
-    /// noch Bindung) zaehlt gegen die Registrierungs-Limits der Quelle (`LinkIp`, `LinkNet`),
-    /// wie die Anmelde-Links; Anmeldungen und Bindungen an bestehende Konten nicht.
+    /// Account for an OIDC sign-in. A provider account (issuer + subject) belongs exactly
+    /// to one address: if it is bound to another, nothing is created (audit,
+    /// notice). If the address is already known without a provider account being bound,
+    /// the provider account is bound to this account (sign-in to the same account). If there is
+    /// neither account nor binding, the waiting time applies to address and provider account.
+    /// `Ok(None)`: account was removed in the meantime (neutral). A NEW account (neither account
+    /// nor binding) counts against the registration limits of the source (`LinkIp`, `LinkNet`),
+    /// like the sign-in links; sign-ins and bindings to existing accounts do not.
     async fn resolve_oidc(
         &self,
         id: &LoginIdentity<'_>,
@@ -553,10 +554,10 @@ impl PortalState {
         }
         match by_identity {
             Some(stale) => {
-                // Bindung unter `status_lock` (wie alle Statuswechsel in `accounts.rs`): ein
-                // gleichzeitiges Entfernen liest seinen Snapshot entweder vor dem Bind (dann
-                // landet das Subject nicht im Ban/Cooldown) oder danach (dann sieht es das
-                // Subject). Deshalb wird der Account erst unter dem Lock neu gelesen.
+                // Binding under `status_lock` (like all status changes in `accounts.rs`): a
+                // concurrent removal reads its snapshot either before the bind (then
+                // the subject does not end up in the ban/cooldown) or after it (then it sees the
+                // subject). Therefore the account is re-read only under the lock.
                 let status = self.master.access.lock_status().await;
                 let Some(mut a) = self
                     .master
@@ -579,9 +580,9 @@ impl PortalState {
                         )
                         .await);
                 }
-                // Ein Subject in Wartezeit (Konto selbst geloescht) darf nicht an ein anderes
-                // Konto gebunden werden. Die Adressen-Wartezeit entfaellt hier: das Konto
-                // existiert und ist aktiv.
+                // A subject in waiting time (account itself deleted) may not be bound to another
+                // account. The address waiting time is omitted here: the account
+                // exists and is active.
                 if self
                     .master
                     .store
@@ -641,13 +642,13 @@ impl PortalState {
                 if cooled {
                     return Err(self.oidc_rejected(id, "cooldown", None, COOLDOWN_MSG).await);
                 }
-                // Ohne Quelle kann kein Limit geprueft werden: lieber abbrechen als ungeprueft
-                // anlegen (fail-closed). Der OIDC-Weg uebergibt die Quelle immer.
+                // Without a source no limit can be checked: better abort than create unchecked
+                // (fail-closed). The OIDC path always passes the source.
                 let Some(ip) = client_ip else {
                     return Err(PortalError::Internal);
                 };
-                // Dieselben Limits wie beim Anmelde-Link, in derselben Reihenfolge und mit
-                // Abbruch bei der ersten Ablehnung.
+                // The same limits as for the sign-in link, in the same order and with
+                // abort at the first rejection.
                 let allowed = self
                     .limits
                     .allow(LimitKind::LinkIp, &ip_key(ip).to_string())
@@ -662,8 +663,8 @@ impl PortalState {
         }
     }
 
-    /// Haelt eine abgelehnte OIDC-Anmeldung im Audit fest (nie die Adresse) und liefert die
-    /// Meldung fuer den Nutzer.
+    /// Records a rejected OIDC sign-in in the audit (never the address) and returns the
+    /// message for the user.
     async fn oidc_rejected(
         &self,
         id: &LoginIdentity<'_>,
@@ -690,9 +691,9 @@ impl PortalState {
         }
     }
 
-    /// Ist fuer die gesperrte Identitaet jetzt ein Audit-Eintrag faellig (hoechstens einer je
-    /// Stunde)? Die Tabelle ist begrenzt; ist sie voll, wird nicht gedrosselt (lieber ein
-    /// Eintrag zu viel als einer zu wenig).
+    /// Is an audit entry due now for the blocked identity (at most one per
+    /// hour)? The table is bounded; if it is full, no throttling happens (rather one
+    /// entry too many than one too few).
     fn banned_audit_due(&self, hash: &[u8; 32], now: Millis) -> bool {
         const INTERVAL_MS: Millis = 3_600_000;
         const MAX_TRACKED: usize = 10_000;
@@ -714,9 +715,9 @@ impl PortalState {
         true
     }
 
-    /// Existiert der Account der Session noch (nicht entfernt)? Wird bei jeder Nutzung einer
-    /// Session geprueft, damit auch eine verpasste Abmeldung (Admin-Entfernung) wirkungslos
-    /// bleibt. Bei einem Datenbankfehler gilt die Session als ungueltig (fail-closed).
+    /// Does the account of the session still exist (not removed)? It is checked on every use of a
+    /// session so that even a missed sign-out (admin removal) stays ineffective.
+    /// On a database error the session counts as invalid (fail-closed).
     pub(crate) async fn session_account_ok(&self, account_id: &str) -> bool {
         matches!(
             self.master.store.get_access_account(account_id).await,
@@ -724,8 +725,8 @@ impl PortalState {
         )
     }
 
-    /// Legt den Account zur Identitaet an (Audit zuerst, fail-closed). `Ok(None)`, wenn die
-    /// Sperrliste im selben Augenblick zugeschlagen hat.
+    /// Creates the account for the identity (audit first, fail-closed). `Ok(None)` if the
+    /// block list struck at the same moment.
     async fn register(
         &self,
         identity: &LoginIdentity<'_>,
@@ -761,7 +762,7 @@ impl PortalState {
         match created {
             Ok(()) => {}
             Err(StoreError::Banned) => return Ok(None),
-            // Ein paralleler Login hat den Account schon angelegt.
+            // A parallel login has already created the account.
             Err(StoreError::AlreadyExists) => {
                 return Ok(self
                     .master
@@ -779,7 +780,7 @@ impl PortalState {
         Ok(self.master.store.get_access_account(&account_id).await?)
     }
 
-    /// Daten der Konto-Seite.
+    /// Data of the account page.
     pub(crate) async fn account_view(&self, account_id: &str) -> Result<AccountView, PortalError> {
         let detail = self.master.access_account_detail(account_id).await?;
         if detail.account.status == AccessStatus::Removed {
@@ -800,7 +801,7 @@ impl PortalState {
         })
     }
 
-    /// Stellt ein Enrollment-Token fuer den eigenen Account aus.
+    /// Issues an enrollment token for one's own account.
     pub(crate) async fn issue_token(
         &self,
         account_id: &str,
@@ -842,7 +843,7 @@ impl PortalState {
             .await?)
     }
 
-    /// Macht die offenen Tokens des eigenen Accounts ungueltig.
+    /// Invalidates the open tokens of one's own account.
     pub(crate) async fn invalidate_tokens(&self, account_id: &str) -> Result<u64, PortalError> {
         Ok(self
             .master
@@ -850,7 +851,7 @@ impl PortalState {
             .await?)
     }
 
-    /// Widerruft einen Schluessel des eigenen Accounts.
+    /// Revokes a key of one's own account.
     pub(crate) async fn revoke_key(
         &self,
         account_id: &str,
@@ -881,7 +882,7 @@ impl PortalState {
         }
     }
 
-    /// Loescht den eigenen Account (siehe `MasterState::access_self_delete`).
+    /// Deletes one's own account (see `MasterState::access_self_delete`).
     pub(crate) async fn delete_account(&self, account_id: &str) -> Result<(), PortalError> {
         let account = self
             .master

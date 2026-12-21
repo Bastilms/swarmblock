@@ -1,4 +1,4 @@
-//! Benutzerverwaltung der Admin-API (nur `admin@master`).
+//! User management of the admin API (only `admin@master`).
 
 use std::sync::Arc;
 
@@ -20,7 +20,7 @@ fn checked_name(name: &str) -> Result<(), ApiError> {
     validate_user_name(name).map_err(|_| ApiError::not_found())
 }
 
-/// Eine Session darf ihren eigenen Benutzer weder loeschen noch sperren.
+/// A session may neither delete nor block its own user.
 fn reject_own_account(p: &Principal, name: &str, verb: &str) -> Result<(), ApiError> {
     if p.kind == AuthKind::Session && p.name == name {
         return Err(ApiError::conflict(format!(
@@ -30,7 +30,7 @@ fn reject_own_account(p: &Principal, name: &str, verb: &str) -> Result<(), ApiEr
     Ok(())
 }
 
-/// Alle Panel-Benutzer (nur `admin@master`).
+/// All panel users (only `admin@master`).
 #[utoipa::path(get, path = "/api/v1/users", tag = "users",
     responses((status = 200, body = Vec<UserView>), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 429, body = ErrorBody)),
     security(("bearer" = []), ("session" = [])))]
@@ -47,7 +47,7 @@ pub async fn list_users(State(st): St, Auth(p): Auth) -> Result<Json<Vec<UserVie
     ))
 }
 
-/// Legt einen Benutzer an (nur `admin@master`); die TOTP-Daten stehen nur in der Antwort.
+/// Creates a user (only `admin@master`); the TOTP data is only in the response.
 #[utoipa::path(post, path = "/api/v1/users", tag = "users", request_body = CreateUser,
     responses((status = 201, body = CreatedUser), (status = 400, body = ErrorBody), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 429, body = ErrorBody)),
     security(("bearer" = []), ("session" = [])))]
@@ -101,10 +101,10 @@ pub async fn create_user_handler(
     ))
 }
 
-/// Loescht einen Benutzer samt Sessions (nur `admin@master`).
+/// Deletes a user including sessions (only `admin@master`).
 #[utoipa::path(delete, path = "/api/v1/users/{name}", tag = "users",
     params(("name" = String, Path, description = "Benutzername")),
-    responses((status = 204, description = "geloescht"), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody), (status = 409, body = ErrorBody, description = "own account or last active master admin"), (status = 429, body = ErrorBody)),
+    responses((status = 204, description = "deleted"), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody), (status = 409, body = ErrorBody, description = "own account or last active master admin"), (status = 429, body = ErrorBody)),
     security(("bearer" = []), ("session" = [])))]
 pub async fn delete_user(
     State(st): St,
@@ -133,11 +133,11 @@ pub async fn delete_user(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Sperrt oder entsperrt einen Benutzer (nur `admin@master`); Sperren beendet seine Sessions.
+/// Blocks or unblocks a user (only `admin@master`); blocking ends their sessions.
 #[utoipa::path(put, path = "/api/v1/users/{name}/disabled", tag = "users",
     params(("name" = String, Path, description = "Benutzername")),
     request_body = DisabledRequest,
-    responses((status = 204, description = "gesetzt"), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody), (status = 409, body = ErrorBody, description = "own account or last active master admin"), (status = 429, body = ErrorBody)),
+    responses((status = 204, description = "set"), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody), (status = 409, body = ErrorBody, description = "own account or last active master admin"), (status = 429, body = ErrorBody)),
     security(("bearer" = []), ("session" = [])))]
 pub async fn put_user_disabled(
     State(st): St,

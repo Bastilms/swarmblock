@@ -1,7 +1,7 @@
-//! Integrationstests des Access-Masters (Meilenstein 7c3a, TECH_STACK 2.12): Token,
-//! Join, `small_setup`-Zertifikat, Verbindung, Aggregation je Account, Karenzzeit,
-//! Sperren/Entfernen, Durchreichen des Community-Verzeichnisses und -Vorschlaege.
-//! Echte Master ueber PQ-TLS (`com-c` Community, `acc-a` Access-Master, kleine Master
+//! Integration tests of the access master (milestone 7c3a, TECH_STACK 2.12): token,
+//! join, `small_setup` certificate, connection, aggregation per account, grace period,
+//! block/removal, pass-through of the community directory and proposals.
+//! Real masters over PQ-TLS (`com-c` community, `acc-a` access master, small masters
 //! `sm-*`).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -67,7 +67,7 @@ fn admin() -> Actor {
     Actor::admin("tester")
 }
 
-/// Speichert alle eingehenden Nachrichten und reicht sie an die Bewertung weiter.
+/// Stores all incoming messages and passes them on to the evaluation.
 struct Capture {
     inner: FederationInbox<SqliteStore>,
     seen: Mutex<Vec<InboundMessage>>,
@@ -93,7 +93,7 @@ struct Opts {
     community: bool,
     access: bool,
     tune: Box<dyn FnOnce(&mut MasterConfig)>,
-    /// Nach `init` (an der Validierung vorbei), z. B. sehr kurze Zertifikatslaufzeiten.
+    /// After `init` (bypassing the validation), e.g. very short certificate lifetimes.
     post: Box<dyn FnOnce(&mut MasterConfig)>,
 }
 
@@ -217,10 +217,10 @@ impl Node {
             .unwrap_or(0)
     }
 
-    /// Eigene Beobachtung (lokale Decision in Zone `y`), die der kleine Master sendet.
-    /// Sendet eine selbst gebaute, mit dem eigenen Schluessel signierte Meldung mit frei
-    /// gewaehltem Score und Konfidenz direkt an den Access-Master (ein boesartiger kleiner
-    /// Master umgeht die eigenen Filter).
+    /// Own observation (local decision in zone `y`) that the small master sends.
+    /// Sends a self-built message signed with its own key, with freely
+    /// chosen score and confidence, directly to the access master (a malicious small
+    /// master bypasses its own filters).
     async fn send_crafted(&self, ip: [u8; 4], score: f32, confidence: f32) {
         let mut id = [0u8; 16];
         aws_lc_rs::rand::fill(&mut id).unwrap();
@@ -304,7 +304,7 @@ fn join_params() -> JoinParams {
     }
 }
 
-/// Community `com-c` und Access-Master `acc-a` (Sub-Master der Community).
+/// Community `com-c` and access master `acc-a` (sub-master of the community).
 struct Base {
     c: Node,
     a: Node,
@@ -368,7 +368,8 @@ async fn base_with(
         },
     )
     .await;
-    // Die Access-Zone ist beim ersten Beitrag da; der Community-Vorschlag braucht sie sofort.
+    // The access zone exists with the first contribution; the community proposal needs it
+    // immediately.
     a.state.ensure_access_zone().await.unwrap();
     wait_until("community link", || async {
         c.state.peers.is_connected("acc-a") && a.state.peers.is_connected("com-c")
@@ -395,7 +396,7 @@ where
     }
 }
 
-/// Neuer Account am Access-Master mit hohem Trust.
+/// New account at the access master with high trust.
 async fn account(a: &Node, trust: f64) -> String {
     let acc = a
         .state
@@ -423,12 +424,12 @@ async fn join(small: &Node, a: &Node, account: &str) {
     .await;
 }
 
-/// Neuer kleiner Master `sm-<n>`.
+/// New small master `sm-<n>`.
 async fn small(n: &str) -> Node {
     Node::start(&format!("sm-{n}"), plain()).await
 }
 
-/// Pumpt den Abgleich der Knoten, bis `f` gilt.
+/// Pumps the reconciliation of the nodes until `f` holds.
 async fn pump_until<F, Fut>(nodes: &[&Node], what: &str, f: F)
 where
     F: Fn() -> Fut,
@@ -470,7 +471,8 @@ fn target_is(d: &DecisionBody, ip: [u8; 4]) -> bool {
 }
 
 async fn decision_for(a: &Node, ip: [u8; 4]) -> Option<DecisionBody> {
-    // Bei erreichtem Quorum steht neben der frueheren `single_source`-Decision die volle.
+    // When the quorum is reached, the full decision stands next to the earlier `single_source`
+    // decision.
     let mut all: Vec<_> = access_decisions(a)
         .await
         .into_iter()
@@ -480,7 +482,7 @@ async fn decision_for(a: &Node, ip: [u8; 4]) -> Option<DecisionBody> {
     all.into_iter().next()
 }
 
-/// Decisions, die der Community-Master vom Access-Master empfangen hat (Origin-Body).
+/// Decisions that the community master has received from the access master (origin body).
 fn received_at(c: &Node, ip: [u8; 4]) -> Vec<DecisionBody> {
     c.capture
         .seen
@@ -498,7 +500,7 @@ fn received_at(c: &Node, ip: [u8; 4]) -> Vec<DecisionBody> {
         .collect()
 }
 
-// ------------------------------------------------------------ Token und Join
+// ------------------------------------------------------------ Token and join
 
 #[tokio::test]
 async fn token_is_single_use_limited_expiring_and_pinned_and_join_issues_a_small_setup_cert() {
@@ -511,7 +513,7 @@ async fn token_is_single_use_limited_expiring_and_pinned_and_join_issues_a_small
     let acc = account(&w.a, 0.5).await;
     let t1 = w.a.state.access_issue_token(&admin(), &acc).await.unwrap();
     let t2 = w.a.state.access_issue_token(&admin(), &acc).await.unwrap();
-    // Offene Tokens sind begrenzt; Invalidieren macht wieder Platz.
+    // Open tokens are limited; invalidating makes room again.
     assert!(w.a.state.access_issue_token(&admin(), &acc).await.is_err());
     assert_eq!(
         w.a.state
@@ -528,9 +530,9 @@ async fn token_is_single_use_limited_expiring_and_pinned_and_join_issues_a_small
         .unwrap_err();
     assert!(err.to_string().contains("rejected"), "{err}");
     let _ = t2;
-    // Neues Token: Join gelingt, das Zertifikat traegt `small_setup` + account_id.
+    // New token: join succeeds, the certificate carries `small_setup` + account_id.
     let t3 = w.a.state.access_issue_token(&admin(), &acc).await.unwrap();
-    // Falsche Pins: Access-Schluessel im Token falsch -> kein Join, Token bleibt gueltig.
+    // Wrong pins: access key in the token wrong -> no join, token remains valid.
     let mut bad = AccessToken::parse(&t3.token).unwrap();
     bad.access_key_id = swarmblock_core::crypto::KeyId::from_bytes([9u8; 32]);
     assert!(s1
@@ -538,7 +540,7 @@ async fn token_is_single_use_limited_expiring_and_pinned_and_join_issues_a_small
         .join_community(&admin(), &bad.encode().unwrap(), join_params())
         .await
         .is_err());
-    // Falsche CA im Token: TLS-Pinning schlaegt fehl.
+    // Wrong CA in the token: TLS pinning fails.
     let mut bad_ca = AccessToken::parse(&t3.token).unwrap();
     bad_ca.access_ca_fingerprint = [7u8; 32];
     assert!(s1
@@ -566,7 +568,7 @@ async fn token_is_single_use_limited_expiring_and_pinned_and_join_issues_a_small
         w.a.state.peers.is_connected(&s1.small_peer()) && s1.state.peers.is_connected("acc-a")
     })
     .await;
-    // Einmalig: dasselbe Token ein zweites Mal (anderer Master) -> abgelehnt.
+    // One-time: the same token a second time (other master) -> rejected.
     let s2 = small("2").await;
     assert!(s2
         .state
@@ -581,7 +583,7 @@ async fn token_is_single_use_limited_expiring_and_pinned_and_join_issues_a_small
         .join_community(&admin(), &t4.token, join_params())
         .await
         .is_err());
-    // Audit: Ausstellung, Einloesung, Schluesselregistrierung.
+    // Audit: issuance, redemption, key registration.
     for action in [
         "access.token_issued",
         "access.token_redeemed",
@@ -612,7 +614,7 @@ async fn key_limit_per_account_is_enforced_and_keeps_the_token() {
         .join_community(&admin(), &t.token, join_params())
         .await
         .is_err());
-    // Das Token wurde nicht verbraucht: nach dem Widerruf des ersten Schluessels geht es.
+    // The token was not consumed: after revoking the first key it works.
     w.a.state
         .access_revoke_key(&admin(), &acc, &s1.key_id())
         .await
@@ -656,7 +658,7 @@ async fn two_masters_of_one_account_count_once_and_one_account_is_single_source(
     assert!(d.single_source, "two masters of one account are one vote");
     assert!(d.shareable);
     assert!(d.access_evidence.is_none());
-    // An die Community nur als single_source.
+    // To the community only as single_source.
     pump_until(&[&w.a, &s1, &s1b], "community received", || async {
         !received_at(&w.c, ip).is_empty()
     })
@@ -697,7 +699,7 @@ async fn two_accounts_form_a_quorum_that_reaches_the_community_with_evidence() {
         .unwrap();
     assert_eq!(got.origin_master_id, "acc-a");
     assert_eq!(got.access_evidence.unwrap().accounts, 2);
-    // Die Origin-Signatur des Access-Masters ist gueltig (gegen dessen gepinnten Schluessel).
+    // The origin signature of the access master is valid (against its pinned key).
     let signed =
         w.c.capture
             .seen
@@ -751,7 +753,7 @@ async fn keys_in_the_grace_period_only_carry_minimal_weight() {
     .await;
 }
 
-// ------------------------------------------------- Sperren, Entfernen, Widerruf
+// ------------------------------------------------- Block, removal, revocation
 
 #[tokio::test]
 async fn suspend_disconnects_and_rejects_and_remove_revokes_everything() {
@@ -767,7 +769,7 @@ async fn suspend_disconnects_and_rejects_and_remove_revokes_everything() {
     let (s1, s2) = (small("1").await, small("2").await);
     join(&s1, &w.a, &acc1).await;
     join(&s2, &w.a, &acc2).await;
-    // Sperren trennt die Verbindung und lehnt Neuverbindungen ab.
+    // Blocking disconnects the connection and rejects reconnections.
     w.a.state.access_suspend(&admin(), &acc1).await.unwrap();
     wait_until("suspended account disconnected", || async {
         !w.a.state.peers.is_connected(&s1.small_peer())
@@ -776,14 +778,14 @@ async fn suspend_disconnects_and_rejects_and_remove_revokes_everything() {
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert!(!w.a.state.peers.is_connected(&s1.small_peer()));
     assert!(w.a.state.peers.is_connected(&s2.small_peer()));
-    // Nicht-Admins duerfen weder sperren noch entfernen.
+    // Non-admins may neither block nor remove.
     assert!(w
         .a
         .state
         .access_remove(&Actor::operator("op"), &acc2, false)
         .await
         .is_err());
-    // Entfernen mit Sperreintrag: Schluessel und Zertifikat auf der Sperrliste.
+    // Removal with block entry: key and certificate on the revocation list.
     let key = w.a.store.list_access_keys(&acc1).await.unwrap().remove(0);
     w.a.state
         .access_remove(&admin(), &acc1, true)
@@ -807,7 +809,7 @@ async fn suspend_disconnects_and_rejects_and_remove_revokes_everything() {
     let acc = w.a.store.get_access_account(&acc1).await.unwrap().unwrap();
     assert_eq!(acc.status, AccessStatus::Removed);
     assert!(acc.identity_hash.is_none() && acc.identity_masked.is_none());
-    // Der Sperreintrag verhindert die Neuregistrierung ohne ausdrueckliche Freigabe.
+    // The block entry prevents re-registration without explicit release.
     assert!(w
         .a
         .state
@@ -820,7 +822,7 @@ async fn suspend_disconnects_and_rejects_and_remove_revokes_everything() {
         .access_create_account(&admin(), Some("mallory@example.com"), true)
         .await
         .is_ok());
-    // Schluessel-Widerruf trennt die uebrige Verbindung.
+    // Key revocation disconnects the remaining connection.
     w.a.state
         .access_revoke_key(&admin(), &acc2, &s2.key_id())
         .await
@@ -832,12 +834,12 @@ async fn suspend_disconnects_and_rejects_and_remove_revokes_everything() {
     assert!(w.a.state.access_issue_token(&admin(), &acc1).await.is_err());
 }
 
-// ------------------------------------------- Durchreichen und Pruefung am Rand
+// ------------------------------------------- Pass-through and checks at the edge
 
 #[tokio::test]
 async fn directory_and_community_proposals_are_passed_through_and_checked_by_the_small_master() {
     let w = base(|_| {}).await;
-    // Ein weiterer Sub-Master im Verzeichnis der Community (nur Eintrag, keine Verbindung).
+    // A further sub-master in the community directory (entry only, no connection).
     let other = Node::start("com-s1", plain()).await;
     w.c.import(
         &other,
@@ -855,7 +857,7 @@ async fn directory_and_community_proposals_are_passed_through_and_checked_by_the
     let acc = account(&w.a, 0.5).await;
     let s1 = small("1").await;
     join(&s1, &w.a, &acc).await;
-    // Verzeichnis: Community -> Access-Master -> kleiner Master, verifiziert am Join-Pin.
+    // Directory: community -> access master -> small master, verified at the join pin.
     pump_until(&[&w.c, &w.a], "directory at the small master", || async {
         s1.state
             .peers
@@ -864,7 +866,7 @@ async fn directory_and_community_proposals_are_passed_through_and_checked_by_the
             .is_some_and(|e| e.master_id == "com-s1")
     })
     .await;
-    // Community-Vorschlag: vom Community-Master signiert, ueber den Access-Master weiter.
+    // Community proposal: signed by the community master, passed on via the access master.
     let ip = [45, 67, 90, 50];
     let body = |id: u8, ip: [u8; 4]| DecisionBody {
         decision_id: vec![id; 16],
@@ -902,8 +904,8 @@ async fn directory_and_community_proposals_are_passed_through_and_checked_by_the
     .await;
     let applied = s1.store.active_decisions("z", now_ms()).await.unwrap();
     assert!(applied.iter().any(|d| target_is(d, ip)));
-    // Der Access-Master manipuliert einen Vorschlag (andere Laufzeit, Signatur bleibt):
-    // der kleine Master verwirft ihn, ohne dem Access-Master zu vertrauen.
+    // The access master tampers with a proposal (different lifetime, signature stays):
+    // the small master discards it without trusting the access master.
     let ip2 = [45, 67, 90, 51];
     let signed = sign_origin(&w.c.state.identity.signing_key, &body(8, ip2)).unwrap();
     let mut tampered_body = body(8, ip2);
@@ -940,7 +942,7 @@ async fn the_small_master_renews_its_certificate_before_it_expires_and_reconnect
     )
     .await;
     let acc = account(&w.a, 0.5).await;
-    // Der kleine Master erneuert schon bei einem sehr kleinen Restanteil (Test-Schalter).
+    // The small master already renews with a very small remaining share (test switch).
     let s1 = Node::start(
         "sm-1",
         Opts {
@@ -952,9 +954,9 @@ async fn the_small_master_renews_its_certificate_before_it_expires_and_reconnect
     join(&s1, &w.a, &acc).await;
     let before = w.a.store.list_access_keys(&acc).await.unwrap().remove(0);
     let link = s1.store.list_access_links().await.unwrap().remove(0);
-    // `prev_cert_serial` steht nur, bis das neue Zertifikat zum ersten Mal verwendet wird
-    // (der Neuaufbau folgt sofort): dieser Zustand ist zu kurz fuer eine Abfrage. Nachweis
-    // der Erneuerung: neue Seriennummer im Store und der auditierte Wechsel der alten.
+    // `prev_cert_serial` is only present until the new certificate is used for the first time
+    // (the reconnect follows immediately): this state is too short for a query. Proof
+    // of the renewal: new serial number in the store and the audited change of the old one.
     wait_until("certificate renewed", || async {
         w.a.store
             .list_access_keys(&acc)
@@ -965,8 +967,8 @@ async fn the_small_master_renews_its_certificate_before_it_expires_and_reconnect
     })
     .await;
     let old_serial = swarmblock_master::util::hex(before.cert_serial.as_ref().unwrap());
-    // Der Audit-Eintrag folgt erst nach dem Store-Update, die Link-Speicherung erst nach der
-    // Antwort: beides asynchron abwarten.
+    // The audit entry follows only after the store update, the link storage only after the
+    // response: wait for both asynchronously.
     wait_until("the renewal of the original serial is audited", || async {
         w.a.store.list(500, None).await.unwrap().iter().any(|e| {
             e.action == "access.cert_renewed"
@@ -988,7 +990,7 @@ async fn the_small_master_renews_its_certificate_before_it_expires_and_reconnect
         w.a.state.peers.is_connected(&s1.small_peer()) && s1.state.peers.is_connected("acc-a")
     })
     .await;
-    // Erneuerte Verbindung funktioniert: eine Meldung kommt an.
+    // Renewed connection works: a message arrives.
     s1.contribute([45, 67, 89, 77]).await;
     wait_until("decision evaluated after renewal", || async {
         w.a.results(&s1.small_peer(), "applied") + w.a.results(&s1.small_peer(), "pending") >= 1
@@ -996,9 +998,9 @@ async fn the_small_master_renews_its_certificate_before_it_expires_and_reconnect
     .await;
 }
 
-// ------------------------------------------- Aggregate kleiner Master (k = 1)
+// ------------------------------------------- Aggregates of small masters (k = 1)
 
-/// Kleiner Master `sm-<n>`, der Aggregate in kurzem Abstand sendet.
+/// Small master `sm-<n>` that sends aggregates at short intervals.
 async fn small_agg(n: &str) -> Node {
     Node::start(
         &format!("sm-{n}"),
@@ -1010,7 +1012,7 @@ async fn small_agg(n: &str) -> Node {
     .await
 }
 
-/// Mehr Meldungen je Zeit-Bucket zaehlen (Standard: 3), damit `count` den vollen Faktor
+/// More messages per time bucket count (default: 3), so that `count` gives the full factor.
 /// erreicht.
 async fn count_more(s: &Node) {
     let policy = ZonePolicy {
@@ -1020,7 +1022,7 @@ async fn count_more(s: &Node) {
     s.state.set_zone_policy("z", policy).await.unwrap();
 }
 
-/// Genau EIN Client (`cl-1`) meldet `n`-mal dasselbe Ziel in Zone `z` (`k = 1`).
+/// Exactly ONE client (`cl-1`) reports the same target `n` times in zone `z` (`k = 1`).
 async fn feed(s: &Node, ip: &str, n: i64) {
     let ctx = ClientCtx {
         zone_id: "z".into(),
@@ -1054,7 +1056,7 @@ async fn aggregates_of_small_masters_with_one_client_form_the_account_quorum() {
     let (s1, s2) = (small_agg("1").await, small_agg("2").await);
     join(&s1, &w.a, &acc1).await;
     join(&s2, &w.a, &acc2).await;
-    // Beim Beitritt mit `send_enabled` ist `send_aggregates` an der Peer-Zeile an.
+    // On join with `send_enabled`, `send_aggregates` is set on the peer row.
     let row = s1.store.get_peer("acc-a").await.unwrap().unwrap();
     assert!(row.forward_policy_json.contains("send_aggregates"));
     count_more(&s1).await;
@@ -1063,10 +1065,10 @@ async fn aggregates_of_small_masters_with_one_client_form_the_account_quorum() {
     feed(&s1, both, 10).await;
     feed(&s2, both, 10).await;
     feed(&s1, only_one, 10).await;
-    // k = 1: die lokalen Decisions der kleinen Master sind nicht teilbar.
+    // k = 1: the local decisions of the small masters are not shareable.
     let local = s1.store.active_decisions("z", now_ms()).await.unwrap();
     assert!(local.iter().all(|d| !d.shareable));
-    // Zwei Accounts mit je einem Client: Quorum am Access-Master, Evidenz bei der Community.
+    // Two accounts with one client each: quorum at the access master, evidence at the community.
     pump_until(
         &[&w.a, &s1, &s2, &w.c],
         "quorum from aggregates",
@@ -1085,7 +1087,7 @@ async fn aggregates_of_small_masters_with_one_client_form_the_account_quorum() {
         .find(|b| !b.single_source)
         .unwrap();
     assert_eq!(got.access_evidence.unwrap().accounts, 2);
-    // Gegenprobe: ein einzelner Account ist kein Quorum (nur `single_source`).
+    // Counter-check: a single account is no quorum (only `single_source`).
     pump_until(&[&w.a, &s1, &s2, &w.c], "single account", || async {
         !received_at(&w.c, [45, 67, 89, 32]).is_empty()
     })
@@ -1095,9 +1097,9 @@ async fn aggregates_of_small_masters_with_one_client_form_the_account_quorum() {
     assert!(received_at(&w.c, [45, 67, 89, 32])
         .iter()
         .all(|b| b.single_source));
-    // Der kleine Master hat nur Aggregate gesendet (seine Decisions sind nicht teilbar);
-    // sie wirken ausschliesslich ueber das Account-Quorum.
-    // Zaehler steigen erst nach der Bewertung bzw. dem Versand: darauf warten.
+    // The small master has sent only aggregates (its decisions are not shareable);
+    // they act exclusively via the account quorum.
+    // Counters only rise after the evaluation or dispatch: wait for it.
     wait_until("counters of the aggregate flow", || async {
         w.a.results(&s1.small_peer(), "applied") >= 1
             && s1.state.peers.stats("acc-a").sent >= 1
@@ -1113,7 +1115,7 @@ async fn aggregates_of_small_masters_with_one_client_form_the_account_quorum() {
     .await;
 }
 
-// --------------------------------------------- Freigabe, Sperreintraege, Austritt
+// --------------------------------------------- Release, block entries, leaving
 
 #[tokio::test]
 async fn resume_reactivates_only_suspended_accounts_and_is_audited() {
@@ -1121,14 +1123,14 @@ async fn resume_reactivates_only_suspended_accounts_and_is_audited() {
     let acc = account(&w.a, 0.5).await;
     let s1 = small("1").await;
     join(&s1, &w.a, &acc).await;
-    // Nur aus `suspended`.
+    // Only from `suspended`.
     assert!(w.a.state.access_resume(&admin(), &acc).await.is_err());
     w.a.state.access_suspend(&admin(), &acc).await.unwrap();
     wait_until("disconnected", || async {
         !w.a.state.peers.is_connected(&s1.small_peer())
     })
     .await;
-    // Nicht-Admins duerfen nicht freigeben.
+    // Non-admins may not release.
     assert!(w
         .a
         .state
@@ -1154,12 +1156,12 @@ async fn resume_reactivates_only_suspended_accounts_and_is_audited() {
             .status,
         AccessStatus::Active
     );
-    // Der kleine Master verbindet sich selbst wieder.
+    // The small master connects itself again.
     wait_until("reconnected after resume", || async {
         w.a.state.peers.is_connected(&s1.small_peer()) && s1.state.peers.is_connected("acc-a")
     })
     .await;
-    // Entfernte Accounts bleiben entfernt; unbekannte gibt es nicht.
+    // Removed accounts remain removed; unknown ones do not exist.
     w.a.state
         .access_remove(&admin(), &acc, false)
         .await
@@ -1198,7 +1200,7 @@ async fn ban_entries_expire_after_the_configured_retention_and_are_pruned() {
         .access_create_account(&admin(), Some("mallory@example.com"), false)
         .await
         .is_err());
-    // Die Freigabe einer gesperrten Identitaet ist auditiert (`ban_override`).
+    // Releasing a blocked identity is audited (`ban_override`).
     let approved =
         w.a.state
             .access_create_account(&admin(), Some("mallory@example.com"), true)
@@ -1213,13 +1215,13 @@ async fn ban_entries_expire_after_the_configured_retention_and_are_pruned() {
     }));
     assert_eq!(w.a.store.prune_access_bans(now_ms()).await.unwrap(), 0);
     tokio::time::sleep(Duration::from_millis(1400)).await;
-    // Eine Identitaet hat hoechstens einen nicht entfernten Account: erst den freigegebenen
-    // (ohne neuen Sperreintrag) entfernen.
+    // An identity has at most one non-removed account: first remove the released one
+    // (without a new block entry).
     w.a.state
         .access_remove(&admin(), &approved, false)
         .await
         .unwrap();
-    // Abgelaufen: ohne Freigabe moeglich, der Wartungsjob loescht den Eintrag.
+    // Expired: possible without release, the maintenance job deletes the entry.
     w.a.state
         .access_create_account(&admin(), Some("mallory@example.com"), false)
         .await
@@ -1278,7 +1280,7 @@ async fn receive_mode_none_unsubscribes_the_downstream_until_the_mode_changes() 
             && s_apply.state.peers.is_connected("acc-a")
     })
     .await;
-    // Das Verzeichnis kommt beim abonnierenden kleinen Master an, beim anderen nichts.
+    // The directory reaches the small master that subscribes; the other gets nothing.
     let sent = |s: &Node| w.a.state.peers.stats(&s.small_peer()).sent;
     pump_until(&[&w.c, &w.a], "directory passed through", || async {
         sent(&s_apply) >= 1
@@ -1289,7 +1291,7 @@ async fn receive_mode_none_unsubscribes_the_downstream_until_the_mode_changes() 
         w.a.state.run_peer_forward().await.unwrap();
     }
     assert_eq!(sent(&s_none), 0, "no downstream for receive_mode none");
-    // Moduswechsel: Neuaufbau mit neuem Abonnement-Wunsch.
+    // Mode switch: rebuild with a new subscription request.
     s_none
         .state
         .update_peer(
@@ -1305,7 +1307,7 @@ async fn receive_mode_none_unsubscribes_the_downstream_until_the_mode_changes() 
         sent(&s_none) >= 1
     })
     .await;
-    // Und zurueck: nach dem Neuaufbau kommt nichts Neues mehr.
+    // And back: after the rebuild nothing new comes.
     s_none
         .state
         .update_peer(
@@ -1337,7 +1339,7 @@ async fn community_leave_removes_peer_and_link_and_disconnects() {
     let s1 = small("1").await;
     join(&s1, &w.a, &acc).await;
     assert_eq!(s1.store.list_access_links().await.unwrap().len(), 1);
-    // Nur `admin`.
+    // Only `admin`.
     assert!(s1
         .state
         .leave_community(&Actor::operator("op"))
@@ -1350,11 +1352,11 @@ async fn community_leave_removes_peer_and_link_and_disconnects() {
         !w.a.state.peers.is_connected(&s1.small_peer()) && !s1.state.peers.is_connected("acc-a")
     })
     .await;
-    // Es wird nicht neu verbunden.
+    // It is not reconnected.
     tokio::time::sleep(Duration::from_millis(1000)).await;
     assert!(!w.a.state.peers.is_connected(&s1.small_peer()));
     assert!(!s1.state.peers.is_connected("acc-a"));
-    // Zweiter Austritt: nichts mehr da.
+    // Second leave: nothing remains.
     assert!(s1.state.leave_community(&admin()).await.is_err());
     let n = s1
         .store
@@ -1386,13 +1388,13 @@ async fn source_limit_rejects_new_targets_and_account_stats_count_it() {
     assert_eq!(stats.accepted, 2);
     assert_eq!(stats.rejected.get("source_limit"), Some(&1));
     assert!(stats.last_accepted_at.is_some());
-    // Die Zaehler eines unbekannten Accounts sind leer.
+    // The counters of an unknown account are empty.
     assert_eq!(w.a.state.access.stats("a-none"), Default::default());
 }
 
 // ------------------------------------------------------------ Haertung (F1-F14)
 
-/// Neuer Account mit Login-Identitaet.
+/// New account with login identity.
 async fn account_with_identity(a: &Node, identity: &str) -> Result<String, String> {
     a.state
         .access_create_account(&admin(), Some(identity), false)
@@ -1428,29 +1430,29 @@ async fn a_login_identity_has_one_non_removed_account_and_the_ban_check_is_atomi
     let first = account_with_identity(&w.a, "dup+x@Example.com")
         .await
         .unwrap();
-    // Dieselbe kanonische Identitaet: Konflikt mit klarer Meldung (409 in der API).
+    // The same canonical identity: conflict with a clear message (409 in the API).
     let err = account_with_identity(&w.a, "dup@example.com")
         .await
         .unwrap_err();
     assert!(err.contains("already exists"), "{err}");
-    // Auch ein gesperrter (suspended) Account haelt die Identitaet.
+    // A blocked (suspended) account also holds the identity.
     w.a.state.access_suspend(&admin(), &first).await.unwrap();
     assert!(account_with_identity(&w.a, "dup@example.com")
         .await
         .is_err());
-    // Parallel angelegt: genau einer gewinnt.
+    // Created in parallel: exactly one wins.
     let (r1, r2) = tokio::join!(
         account_with_identity(&w.a, "race@example.com"),
         account_with_identity(&w.a, "race@example.com")
     );
     assert_eq!(usize::from(r1.is_ok()) + usize::from(r2.is_ok()), 1);
-    // Nach der Entfernung (ohne Sperreintrag) ist die Identitaet wieder frei.
+    // After removal (without block entry) the identity is free again.
     w.a.state
         .access_remove(&admin(), &first, false)
         .await
         .unwrap();
     assert!(account_with_identity(&w.a, "dup@example.com").await.is_ok());
-    // Die Sperrliste wird in derselben Transaktion wie das Anlegen geprueft.
+    // The block list is checked in the same transaction as the creation.
     let banned = account_with_identity(&w.a, "evil@example.com")
         .await
         .unwrap();
@@ -1508,7 +1510,7 @@ async fn leaving_withdraws_taken_over_decisions_clears_the_pin_and_the_same_key_
     })
     .await;
     assert!(s1.store.get_key_directory("com-c").await.unwrap().is_some());
-    // Ein durchgereichter Community-Vorschlag wird uebernommen ...
+    // A passed-on community proposal is adopted ...
     let ip = [45, 67, 90, 60];
     let origin = sign_origin(
         &w.c.state.identity.signing_key,
@@ -1540,7 +1542,7 @@ async fn leaving_withdraws_taken_over_decisions_clears_the_pin_and_the_same_key_
         .any(|d| target_is(d, ip)));
     let before = w.a.store.list_access_keys(&acc).await.unwrap().remove(0);
 
-    // ... und mit dem Austritt zurueckgezogen; Pin und Verzeichnis sind weg.
+    // ... and withdrawn with the leave; pin and directory are gone.
     s1.state.leave_community(&admin()).await.unwrap();
     assert!(!s1
         .store
@@ -1551,7 +1553,7 @@ async fn leaving_withdraws_taken_over_decisions_clears_the_pin_and_the_same_key_
         .any(|d| target_is(d, ip)));
     assert!(s1.state.peers.pins.all().is_empty());
     assert!(s1.store.get_key_directory("com-c").await.unwrap().is_none());
-    // Der Schluessel des Access-Masters kommt nicht auf die Sperrliste.
+    // The access master's key does not go onto the revocation list.
     let access_key = *w.a.state.identity.signing_key.key_id().as_bytes();
     assert!(!s1
         .store
@@ -1563,7 +1565,7 @@ async fn leaving_withdraws_taken_over_decisions_clears_the_pin_and_the_same_key_
     })
     .await;
 
-    // Neubeitritt desselben Schluessels mit einem neuen Token desselben Accounts.
+    // Re-join of the same key with a new token of the same account.
     let t = w.a.state.access_issue_token(&admin(), &acc).await.unwrap();
     s1.state
         .join_community(&admin(), &t.token, join_params())
@@ -1584,7 +1586,7 @@ async fn leaving_withdraws_taken_over_decisions_clears_the_pin_and_the_same_key_
     );
     assert_ne!(after.cert_serial, before.cert_serial);
     assert!(after.prev_cert_serial.is_none() && after.revoked_at.is_none());
-    // Die alte Seriennummer ist ungueltig.
+    // The old serial number is invalid.
     assert!(w
         .a
         .store
@@ -1592,7 +1594,7 @@ async fn leaving_withdraws_taken_over_decisions_clears_the_pin_and_the_same_key_
         .await
         .unwrap()
         .is_none());
-    // Der erneut verbundene kleine Master meldet wieder.
+    // The reconnected small master reports again.
     s1.contribute([45, 67, 89, 91]).await;
     wait_until("report evaluated after the rejoin", || async {
         w.a.results(&s1.small_peer(), "applied") + w.a.results(&s1.small_peer(), "pending") >= 1
@@ -1608,7 +1610,7 @@ async fn a_key_of_another_account_or_a_revoked_key_cannot_rejoin_and_a_failed_jo
     let s1 = small("1").await;
     join(&s1, &w.a, &acc1).await;
     s1.state.leave_community(&admin()).await.unwrap();
-    // Token eines anderen Accounts: abgelehnt, und es bleibt unverbraucht.
+    // Token of another account: rejected, and it remains unconsumed.
     let t2 = w.a.state.access_issue_token(&admin(), &acc2).await.unwrap();
     assert!(s1
         .state
@@ -1622,7 +1624,7 @@ async fn a_key_of_another_account_or_a_revoked_key_cannot_rejoin_and_a_failed_jo
             .unwrap(),
         1
     );
-    // Widerrufener Schluessel: auch mit einem Token des eigenen Accounts abgelehnt.
+    // Revoked key: rejected even with a token of its own account.
     w.a.state
         .access_revoke_key(&admin(), &acc1, &s1.key_id())
         .await
@@ -1634,7 +1636,7 @@ async fn a_key_of_another_account_or_a_revoked_key_cannot_rejoin_and_a_failed_jo
         .await
         .is_err());
 
-    // Fehler nach dem Einloesen: eine alte Peer-Zeile gleicher ID blockiert das Anlegen.
+    // Error after redemption: an old peer row with the same ID blocks the creation.
     let s2 = small("2").await;
     let sp = s2.small_peer();
     let other_key = swarmblock_core::crypto::HybridKeyPair::generate().unwrap();
@@ -1679,7 +1681,7 @@ async fn a_key_of_another_account_or_a_revoked_key_cannot_rejoin_and_a_failed_jo
         .is_revoked(RevocationKind::KeyId, &s2.key_id())
         .await
         .unwrap());
-    // Ist die Ursache behoben, tritt derselbe Schluessel mit einem neuen Token bei.
+    // Once the cause is fixed, the same key joins with a new token.
     w.a.store.remove_peer(&sp).await.unwrap();
     join(&s2, &w.a, &acc2).await;
 }
@@ -1700,7 +1702,7 @@ async fn parallel_joins_are_excluded_and_the_loser_keeps_its_token() {
     );
     assert_eq!(usize::from(r1.is_ok()) + usize::from(r2.is_ok()), 1);
     assert_eq!(s1.store.list_access_links().await.unwrap().len(), 1);
-    // Der abgewiesene Aufruf hat sein Token nicht verbraucht.
+    // The rejected call did not consume its token.
     assert_eq!(
         w.a.store
             .count_open_access_tokens(&acc, now_ms())
@@ -1744,7 +1746,7 @@ async fn the_access_master_scores_decisions_itself_and_ignores_reported_score_an
     let s1 = small("1").await;
     join(&s1, &w.a, &acc).await;
     let (high, low) = ([45, 67, 89, 71], [45, 67, 89, 72]);
-    // Riesiger Score (umgeht min_score-Schwellen) bzw. 0/negativ (unterdrueckt).
+    // Huge score (bypasses min_score thresholds) or 0/negative (suppressed).
     s1.send_crafted(high, 3.0e38, 3.0e38).await;
     s1.send_crafted(low, -5.0, -1.0).await;
     wait_until("both decisions", || async {
@@ -1754,7 +1756,7 @@ async fn the_access_master_scores_decisions_itself_and_ignores_reported_score_an
     let policy = w.a.state.zone_policy("access").await.unwrap();
     for ip in [high, low] {
         let d = decision_for(&w.a, ip).await.unwrap();
-        // Ein Account mit Gewicht 0.5: Score = Summe der Gewichte, Konfidenz 0.5/(2 t_local).
+        // An account with weight 0.5: score = sum of the weights, confidence 0.5/(2 t_local).
         assert!((f64::from(d.score) - 0.5).abs() < 1e-6, "{}", d.score);
         assert!(
             (f64::from(d.confidence) - 0.5 / (2.0 * policy.t_local)).abs() < 1e-6,
@@ -1790,7 +1792,7 @@ async fn suspending_or_removing_an_account_withdraws_decisions_that_lose_their_s
         .into_iter()
         .find(|d| target_is(d, ip) && !d.single_source)
         .unwrap();
-    // Die Stimmen hinter der Decision sind gespeichert (nur Account-ID und Gewicht).
+    // The votes behind the decision are stored (only account ID and weight).
     let votes =
         w.a.store
             .list_access_decision_votes(now_ms())
@@ -1813,8 +1815,8 @@ async fn suspending_or_removing_an_account_withdraws_decisions_that_lose_their_s
         }
     );
 
-    // Sperren von acc2: das Quorum haelt ohne ihn nicht; die single_source-Decision von
-    // acc1 bleibt.
+    // Blocking acc2: the quorum does not hold without it; the single_source decision of
+    // acc1 remains.
     w.a.state.access_suspend(&admin(), &acc2).await.unwrap();
     let after = access_decisions(&w.a).await;
     assert!(
@@ -1822,7 +1824,7 @@ async fn suspending_or_removing_an_account_withdraws_decisions_that_lose_their_s
         "the quorum decision is withdrawn"
     );
     assert!(after.iter().any(|d| target_is(d, ip) && d.single_source));
-    // Signierte Revocation fuer die zurueckgezogene Decision.
+    // Signed revocation for the withdrawn decision.
     assert!(w
         .a
         .store
@@ -1831,7 +1833,7 @@ async fn suspending_or_removing_an_account_withdraws_decisions_that_lose_their_s
         .unwrap()
         .iter()
         .any(|r| r.remote_decision_id == quorum.decision_id));
-    // Die Stimmen sind mit der Decision geloescht.
+    // The votes are deleted with the decision.
     assert!(w
         .a
         .store
@@ -1840,7 +1842,7 @@ async fn suspending_or_removing_an_account_withdraws_decisions_that_lose_their_s
         .unwrap()
         .iter()
         .all(|v| v.decision_id != quorum.decision_id));
-    // Entfernen von acc1: auch die single_source-Decision, die nur auf ihm beruht.
+    // Removal of acc1: also the single_source decision that rests only on it.
     w.a.state
         .access_remove(&admin(), &acc1, false)
         .await
@@ -1941,13 +1943,13 @@ async fn revoking_the_last_key_withdraws_but_one_remaining_key_does_not() {
         decision_for(&w.a, ip).await.is_some()
     })
     .await;
-    // Ein Schluessel bleibt: die Decision bleibt.
+    // One key remains: the decision remains.
     w.a.state
         .access_revoke_key(&admin(), &acc, &s1.key_id())
         .await
         .unwrap();
     assert!(decision_for(&w.a, ip).await.is_some());
-    // Der letzte Schluessel: die Decision, die nur auf diesem Account beruht, faellt.
+    // The last key: the decision that rests only on this account falls.
     w.a.state
         .access_revoke_key(&admin(), &acc, &s1b.key_id())
         .await
@@ -2008,8 +2010,8 @@ async fn pruning_keeps_votes_only_while_their_decision_lives() {
         .await
         .unwrap();
     w.a.state.run_prune().await.unwrap();
-    // Nur die der lebenden Decision sind noch da (und tatsaechlich geloescht, nicht nur
-    // ausgeblendet: ein zweiter Lauf findet nichts mehr).
+    // Only those of the living decision are still there (and actually deleted, not merely
+    // hidden: a second run finds nothing more).
     let left =
         w.a.store
             .list_access_decision_votes(now_ms())
@@ -2059,7 +2061,7 @@ async fn the_access_peer_is_only_trusted_for_community_proposals() {
                 .unwrap()
         }
     };
-    // 1. Eine eigene (local-)Decision des Access-Masters wird nicht uebernommen.
+    // 1. An own (local) decision of the access master is not adopted.
     let ip = [45, 67, 90, 70];
     let local = DecisionBody {
         source: DecisionSource::Local.into(),
@@ -2072,7 +2074,7 @@ async fn the_access_peer_is_only_trusted_for_community_proposals() {
         provenance: Vec::new(),
     }))
     .await;
-    // 2. Aggregate vom Access-Master werden abgelehnt.
+    // 2. Aggregates from the access master are rejected.
     to_s1(PeerBody::Aggregates(swarmblock_proto::v1::AggregateBatch {
         origin_master_id: String::new(),
         aggregates: vec![swarmblock_proto::v1::Aggregate {
@@ -2089,7 +2091,7 @@ async fn the_access_peer_is_only_trusted_for_community_proposals() {
         }],
     }))
     .await;
-    // 3. Eine Revocation, die nicht vom Community-Master stammt, wird abgelehnt.
+    // 3. A revocation that does not come from the community master is rejected.
     let rev = swarmblock_proto::v1::DecisionRevocation {
         origin_decision_id: vec![0x77; 16],
         version: 0,
@@ -2114,7 +2116,7 @@ async fn the_access_peer_is_only_trusted_for_community_proposals() {
         .unwrap()
         .iter()
         .all(|d| !target_is(d, ip)));
-    // Der Community-Vorschlag selbst geht weiterhin durch (siehe der Durchreich-Test).
+    // The community proposal itself still goes through (see the pass-through test).
 }
 
 #[tokio::test]
@@ -2123,7 +2125,7 @@ async fn expired_contributions_and_empty_targets_are_swept_by_the_maintenance_ru
     let acc = account(&w.a, 0.5).await;
     let s1 = small("1").await;
     join(&s1, &w.a, &acc).await;
-    // Kurzes Zonenfenster, damit die Beitraege schnell ablaufen.
+    // Short zone window so that the contributions expire quickly.
     let mut policy = w.a.state.zone_policy("access").await.unwrap();
     policy.window_secs = 1;
     w.a.state.set_zone_policy("access", policy).await.unwrap();
@@ -2157,7 +2159,7 @@ async fn an_unban_frees_the_address_and_every_oidc_account_and_is_audited_withou
         .await
         .unwrap();
     w.a.state.access_remove(&admin(), &acc, true).await.unwrap();
-    // Ein zweites OIDC-Konto derselben Adresse haengt am selben Sperreintrag.
+    // A second OIDC account of the same address hangs on the same block entry.
     let identity =
         w.a.state
             .access_identity_hash("mallory@example.com")
@@ -2180,14 +2182,14 @@ async fn an_unban_frees_the_address_and_every_oidc_account_and_is_audited_withou
         .await
         .unwrap());
 
-    // Aufheben darf nur admin@master.
+    // Lifting may only be done by admin@master.
     assert!(matches!(
         w.a.state
             .access_unban(&Actor::operator("op"), "mallory@example.com")
             .await,
         Err(swarmblock_master::admin::AdminError::Forbidden(_))
     ));
-    // Die Schreibweise zaehlt nicht: die Adresse wird kanonisiert.
+    // The spelling does not count: the address is canonicalized.
     w.a.state
         .access_unban(&admin(), "Mallory+spam@Example.com")
         .await
@@ -2200,14 +2202,14 @@ async fn an_unban_frees_the_address_and_every_oidc_account_and_is_audited_withou
         .access_create_account(&admin(), Some("mallory@example.com"), false)
         .await
         .unwrap();
-    // Kein Sperreintrag mehr: NotFound.
+    // No block entry any more: NotFound.
     assert!(matches!(
         w.a.state
             .access_unban(&admin(), "mallory@example.com")
             .await,
         Err(swarmblock_master::admin::AdminError::NotFound)
     ));
-    // Genau eine Aufhebung im Audit, ohne die Adresse.
+    // Exactly one lifting in the audit, without the address.
     let events = w.a.store.list(500, None).await.unwrap();
     let removed: Vec<_> = events
         .iter()

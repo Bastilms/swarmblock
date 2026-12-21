@@ -1,5 +1,5 @@
-# Dev-Image fuer lokale Builds/Tests ohne Host-Installation (siehe Makefile).
-# Bauen: docker build -f docker/dev.Dockerfile -t swarmblock-dev docker
+# Dev image for local builds and tests without a host installation (see Makefile).
+# Build: docker build -f docker/dev.Dockerfile -t swarmblock-dev docker
 FROM rust:1-bookworm
 # hadolint ignore=DL3008
 RUN rustup component add clippy rustfmt \

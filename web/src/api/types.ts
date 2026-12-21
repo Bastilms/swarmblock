@@ -1,4 +1,4 @@
-// Typen der Master-Admin-API (/api/v1), abgeleitet aus crates/swarmblock-master/src/api/types.rs.
+// Types of the master admin API (/api/v1), derived from crates/swarmblock-master/src/api/types.rs.
 
 export interface Health { status: string; master_id: string }
 
@@ -21,6 +21,9 @@ export interface ClientView {
   last_seen: number | null;
   last_addr: string | null;
 }
+
+/** Optional body of POST .../clients/{client}/approve. `trust` requires the admin role. */
+export interface ApproveClientRequest { trust?: number }
 
 export interface EnrollmentTokenResponse { token: string; expires_at_ms: number }
 
@@ -140,10 +143,10 @@ export interface UpdatePeerRequest {
   rate_limits?: unknown;
 }
 
-/** Body von POST /peers/{id}/dispute (Antwort 204). */
+/** Body of POST /peers/{id}/dispute (response 204). */
 export interface DisputeRequest {
   target: string;
-  /** decision_id der Community-Decision (32 Hex-Zeichen). */
+  /** decision_id of the community decision (32 hex characters). */
   community_decision_id: string;
   /** hoechstens 256 Zeichen */
   reason?: string;
@@ -158,7 +161,7 @@ export interface CommunityDisputeView {
   reason: string;
   weight: number;
   penalized: boolean;
-  /** Automatischer Hinweis (nur Anzeige; zaehlt nicht im Quorum). */
+  /** Automatic hint (display only; does not count toward the quorum). */
   automatic?: boolean;
 }
 
@@ -176,18 +179,18 @@ export interface CommunityDecisionView {
   scenarios: string[];
   contributors: string[];
   disputed_at: number | null;
-  /** Unix-ms; 0 = nicht pausiert */
+  /** Unix ms; 0 = not paused */
   paused_until: number;
   confirmed_at: number | null;
   withdrawn_at: number | null;
   withdrawn_reason: string | null;
   disputes: CommunityDisputeView[];
   confirmations: number;
-  /** Bestaetigt, aber durch manuelles Dispute-Quorum markiert: Admin-Pruefung noetig. */
+  /** Confirmed, but marked by the manual dispute quorum: admin review needed. */
   review_needed?: boolean;
 }
 
-/** Antwort von GET /community. */
+/** Response of GET /community. */
 export interface CommunityStatusView {
   enabled: boolean;
   candidates: CommunityCandidateView[];
@@ -203,12 +206,12 @@ export type ZonePolicy = Record<string, unknown>;
 
 export type Role = 'viewer' | 'operator' | 'admin';
 
-/** Antwort von GET /me (und Login). */
+/** Response of GET /me (and login). */
 export interface Me {
   kind: 'token' | 'session';
   name: string;
   role: Role;
-  /** `master` oder `zone:<id>` */
+  /** `master` or `zone:<id>` */
   scope: string;
   expires_at: number;
   idle_timeout_secs: number | null;
@@ -230,7 +233,7 @@ export interface UserView {
 export interface CreateUser { name: string; password: string; role: string; scope: string }
 export interface CreatedUser { user: UserView; totp_uri: string; totp_secret: string }
 
-/** Account in Listen (GET /access/accounts); die Identitaet ist nur maskiert. */
+/** Account in lists (GET /access/accounts); the identity is only masked. */
 export interface AccessAccountView {
   account_id: string;
   login_identity: string | null;
@@ -241,7 +244,7 @@ export interface AccessAccountView {
 }
 
 export interface AccessKeyView {
-  /** Fingerprint (hex, 64 Zeichen). */
+  /** Fingerprint (hex, 64 characters). */
   key_id: string;
   registered_at: number;
   grace_until: number;
@@ -256,7 +259,7 @@ export interface AccountStats {
   last_accepted_at: number | null;
 }
 
-/** GET /access/accounts/{id}: Account (flach) mit Schluesseln und Zaehlern. */
+/** GET /access/accounts/{id}: account (flat) with keys and counters. */
 export interface AccessAccountDetailView extends AccessAccountView {
   keys: AccessKeyView[];
   open_tokens: number;
@@ -265,7 +268,7 @@ export interface AccessAccountDetailView extends AccessAccountView {
 
 export interface CreateAccessAccount { login_identity?: string; approve_banned?: boolean }
 
-/** Antwort von POST /access/accounts/{id}/tokens (Klartext-Token nur hier). */
+/** Response of POST /access/accounts/{id}/tokens (plaintext token only here). */
 export interface AccessTokenResponse { token: string; expires_at: number }
 
 export interface JoinRequest {

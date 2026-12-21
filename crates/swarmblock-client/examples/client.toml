@@ -70,9 +70,9 @@ allowed_senders = ["198.51.100.10"]
 # (unit swarmblock-docker-reader.service, group `docker`), which reads only the containers listed
 # here and passes the lines to the daemon via `reader_socket`. The daemon accepts only a reader
 # owned by `reader_user`; the reader accepts only a daemon with `service_user`. The user `reader_user`
-# must be a member of group `docker`; this is not declared in sysusers.d, so run
-# `usermod -aG docker swarmblock-docker` once Docker is installed (the package does it automatically
-# when the group exists). Container logs have
+# gets the group `docker` at runtime from SupplementaryGroups=docker in its unit, only while the
+# reader runs; there is no permanent membership. Docker must be installed (group `docker` exists)
+# before the reader is started. Container logs have
 # the trust level `Container` (no local immediate block). Scenarios address the containers via
 # `docker:<source_name>`.
 [sources.docker]

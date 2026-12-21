@@ -43,13 +43,11 @@ fi
 log "installing $DEB ($MODE)"
 apt-get install -y -qq "$DEB" >"$LOG" 2>&1 || fail "apt-get install failed"
 grep 'swarmblock-client: warning' "$LOG" | sed 's/^/deb-install: /' || true
-if [ "$MODE" = without-docker-group ]; then
-    grep -q 'swarmblock-client: warning: group docker not found' "$LOG" \
-        || fail "expected a warning about the missing docker group"
-    log "ok: missing docker group is reported as a warning"
-else
-    grep -q 'swarmblock-client: warning' "$LOG" && fail "unexpected warning with the docker group present" || true
+# The post-install script neither warns about a missing group docker nor adds a membership, in either mode.
+if grep -q 'swarmblock-client: warning' "$LOG"; then
+    fail "unexpected warning from the post-install script ($MODE)"
 fi
+log "ok: no warning from the post-install script ($MODE)"
 
 check "binary is executable" test -x /usr/bin/swarmblock-client
 check "swarmblock-client --version" /usr/bin/swarmblock-client --version
@@ -70,10 +68,10 @@ check "user swarmblock-docker exists" getent passwd swarmblock-docker
 check "group swarmblock exists" getent group swarmblock
 check "group swarmblock-enforcer exists" getent group swarmblock-enforcer
 check "group swarmblock-docker exists" getent group swarmblock-docker
-if [ "$MODE" = with-docker-group ]; then
-    check "swarmblock-docker is in group docker" sh -c 'id -nG swarmblock-docker | tr " " "\n" | grep -qx docker'
-    check "swarmblock is in group swarmblock-docker" sh -c 'id -nG swarmblock | tr " " "\n" | grep -qx swarmblock-docker'
-fi
+check "swarmblock is in group swarmblock-docker" sh -c 'id -nG swarmblock | tr " " "\n" | grep -qx swarmblock-docker'
+# No permanent membership in group docker, whether or not the group exists; the reader gets it from its unit.
+check "swarmblock-docker is not a permanent member of group docker" sh -c '! id -nG swarmblock-docker | tr " " "\n" | grep -qx docker'
+check "docker reader unit grants group docker at runtime" grep -qx 'SupplementaryGroups=docker' /usr/lib/systemd/system/swarmblock-docker-reader.service
 
 stat_line() {
     stat -c '%U:%G %a' "$1"

@@ -1,30 +1,30 @@
-//! Windows-Firewall-Backend.
+//! Windows firewall backend.
 //!
-//! Die Logik (Regelaufteilung, Skript-Erzeugung, Auswertung der Ausgabe) ist
-//! plattformunabhängig und wird unter Linux getestet; ausgeführt wird sie nur
-//! auf Windows (`cfg(windows)` bei der Auswahl des Backends, siehe
-//! [`crate::agent::build_backend`]). Getestet auf echtem Windows ist nichts.
+//! The logic (rule partitioning, script generation, evaluation of the output) is
+//! platform-independent and is tested under Linux; it is only executed
+//! on Windows (`cfg(windows)` when selecting the backend, see
+//! [`crate::agent::build_backend`]). Nothing has been tested on real Windows.
 //!
-//! # Regeln
+//! # Rules
 //!
-//! Je Richtung gibt es Sammelregeln `swarmblock-in-0000`, `swarmblock-in-0001`,
-//! … bzw. `swarmblock-out-NNNN` (Aktion `Block`, Gruppe `swarmblock`), jeweils
-//! mit höchstens [`MAX_ADDRS_PER_RULE`] `RemoteAddress`-Einträgen. Nur Regeln
-//! mit genau diesem Namensschema UND der Gruppe `swarmblock` gelten als eigen;
-//! andere (auch solche mit Schema-Namen ohne die Gruppe) werden nie angefasst
-//! und nur als Warnung gemeldet. Unbekannte `RemoteAddress`-Werte in eigenen
-//! Regeln (`Any`, Bereiche, …) werden protokolliert und beim nächsten
-//! Schreiben ersetzt.
-//! Bestehende Einträge bleiben in ihrer Regel, neue füllen freie Plätze oder
-//! eine neue Regel; leere Regeln werden gelöscht.
+//! Per direction there are collective rules `swarmblock-in-0000`, `swarmblock-in-0001`,
+//! … or `swarmblock-out-NNNN` (action `Block`, group `swarmblock`), each
+//! with at most [`MAX_ADDRS_PER_RULE`] `RemoteAddress` entries. Only rules
+//! with exactly this naming scheme AND the group `swarmblock` count as own;
+//! others (also those with scheme names but without the group) are never touched
+//! and only reported as a warning. Unknown `RemoteAddress` values in own
+//! rules (`Any`, ranges, …) are logged and replaced at the next
+//! write.
+//! Existing entries remain in their rule; new ones fill free slots or
+//! a new rule; empty rules are deleted.
 //!
-//! # Aufruf
+//! # Invocation
 //!
 //! `powershell.exe -NoProfile -NonInteractive -EncodedCommand <Base64 UTF-16LE>`
-//! mit absolutem Pfad und geleerter Umgebung (keine Shell). Das Skript besteht
-//! aus festen Bausteinen; einzige variable Teile sind Regelnamen aus
-//! [`rule_name`] (Richtung + Zahl) und Adressen aus formatierten [`IpNet`]-Werten
-//! (Zeichen `0-9 a-f : . /`), zusätzlich vor dem Einbau geprüft.
+//! with absolute path and cleared environment (no shell). The script consists
+//! of fixed building blocks; the only variable parts are rule names from
+//! [`rule_name`] (direction + number) and addresses from formatted [`IpNet`] values
+//! (characters `0-9 a-f : . /`), additionally checked before insertion.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -37,19 +37,19 @@ use super::{diff, entry_text, parse_entry, Applied, Backend, Report};
 use crate::config::{is_windows_absolute, Direction, WindowsFirewallConfig};
 use crate::error::{AgentError, BackendError, Result};
 
-/// Namenspräfix und Gruppe der eigenen Regeln.
+/// Name prefix and group of the own rules.
 pub const RULE_PREFIX: &str = "swarmblock";
-/// Höchstzahl Adressen je Regel. Windows erlaubt mehr; die Grenze hält die
-/// Kommandozeile (`-EncodedCommand`, Limit ~32 000 Zeichen) auch bei IPv6-
-/// Adressen sicher darunter.
+/// Maximum number of addresses per rule. Windows permits more; the limit keeps the
+/// command line (`-EncodedCommand`, limit ~32,000 characters) safely below that
+/// even with IPv6 addresses.
 pub const MAX_ADDRS_PER_RULE: usize = 200;
-/// Größe eines Skript-Stapels in Zeichen (vor UTF-16/Base64, Faktor ~2,7).
+/// Size of a script batch in characters (before UTF-16/Base64, factor ~2.7).
 pub const SCRIPT_BUDGET: usize = 11_000;
 
 const PS_PREAMBLE: &str = "$ErrorActionPreference = 'Stop'\n";
 
-/// Festes Skript, das die Regeln `swarmblock-*` samt `RemoteAddress` ausgibt:
-/// `R<TAB>Name<TAB>Gruppe` je Regel und `A<TAB>Name<TAB>Adresse` je Adresse.
+/// Fixed script that outputs the rules `swarmblock-*` including `RemoteAddress`:
+/// `R<TAB>Name<TAB>Group` per rule and `A<TAB>Name<TAB>Address` per address.
 pub const LIST_SCRIPT: &str = "$ErrorActionPreference = 'Stop'\n\
 $rules = @(Get-NetFirewallRule -Name 'swarmblock-*' -ErrorAction SilentlyContinue)\n\
 foreach ($r in $rules) {\n\
@@ -59,7 +59,7 @@ foreach ($r in $rules) {\n\
   foreach ($a in @($f.RemoteAddress)) { Write-Output (\"A`t\" + $n + \"`t\" + $a) }\n\
 }\n";
 
-/// Regelname: `swarmblock-in-0001` / `swarmblock-out-0001`.
+/// Rule name: `swarmblock-in-0001` / `swarmblock-out-0001`.
 #[must_use]
 pub fn rule_name(dir: Direction, idx: usize) -> String {
     let d = match dir {
@@ -69,7 +69,7 @@ pub fn rule_name(dir: Direction, idx: usize) -> String {
     format!("{RULE_PREFIX}-{d}-{idx:04}")
 }
 
-/// Zerlegt einen eigenen Regelnamen strikt; alles andere ist fremd.
+/// Splits an own rule name strictly; anything else is foreign.
 #[must_use]
 pub fn parse_rule_name(name: &str) -> Option<(Direction, usize)> {
     let rest = name.strip_prefix(RULE_PREFIX)?.strip_prefix('-')?;
@@ -84,7 +84,7 @@ pub fn parse_rule_name(name: &str) -> Option<(Direction, usize)> {
     Some((dir, num.parse().ok()?))
 }
 
-/// Base64 (Standardalphabet, mit Padding).
+/// Base64 (standard alphabet, with padding).
 #[must_use]
 pub fn base64(data: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -104,14 +104,14 @@ pub fn base64(data: &[u8]) -> String {
     out
 }
 
-/// Wert für `-EncodedCommand`: Base64 des UTF-16LE-Skripts.
+/// Value for `-EncodedCommand`: Base64 of the UTF-16LE script.
 #[must_use]
 pub fn encode_command(script: &str) -> String {
     let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
     base64(&bytes)
 }
 
-/// Argumente von `powershell.exe` für ein Skript.
+/// Arguments of `powershell.exe` for a script.
 #[must_use]
 pub fn powershell_args(script: &str) -> Vec<String> {
     vec![
@@ -144,19 +144,19 @@ fn addr_list(nets: &BTreeSet<IpNet>) -> std::result::Result<String, BackendError
     Ok(format!("@({})", items?.join(",")))
 }
 
-/// Eine Änderung an einer Regel.
+/// A change to a rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuleOp {
-    /// Neue Regel.
+    /// New rule.
     New(Direction, usize, BTreeSet<IpNet>),
-    /// `RemoteAddress` einer Regel ersetzen.
+    /// Replace the `RemoteAddress` of a rule.
     Set(Direction, usize, BTreeSet<IpNet>),
-    /// Regel löschen.
+    /// Delete the rule.
     Remove(Direction, usize),
 }
 
 impl RuleOp {
-    /// PowerShell-Anweisung für diese Änderung.
+    /// PowerShell statement for this change.
     pub fn statement(&self) -> std::result::Result<String, BackendError> {
         Ok(match self {
             Self::New(d, i, nets) => {
@@ -183,8 +183,8 @@ impl RuleOp {
     }
 }
 
-/// Plant die Änderungen einer Richtung. `current`: eigene Regeln (Index →
-/// Adressen). Ohne `allow_add` kommen keine neuen Adressen hinzu (Dry-Run).
+/// Plans the changes of a direction. `current`: own rules (index →
+/// addresses). Without `allow_add` no new addresses are added (dry run).
 #[must_use]
 pub fn plan_direction(
     dir: Direction,
@@ -198,7 +198,7 @@ pub fn plan_direction(
         let present: BTreeSet<IpNet> = current.values().flatten().copied().collect();
         desired.intersection(&present).copied().collect()
     };
-    // Bestehende Adressen bleiben in ihrer Regel (bis zur Höchstzahl).
+    // Existing addresses remain in their rule (up to the maximum).
     let mut placed: BTreeSet<IpNet> = BTreeSet::new();
     let mut next: BTreeMap<usize, BTreeSet<IpNet>> = BTreeMap::new();
     for (idx, set) in current {
@@ -210,7 +210,7 @@ pub fn plan_direction(
         }
         next.insert(*idx, keep);
     }
-    // Rest auf freie Plätze, dann in neue Regeln.
+    // Rest to free slots, then into new rules.
     let mut pool: Vec<IpNet> = target.difference(&placed).copied().collect();
     pool.reverse();
     for set in next.values_mut() {
@@ -244,8 +244,8 @@ pub fn plan_direction(
     ops
 }
 
-/// Fasst Anweisungen zu Skripten zusammen, die jeweils unter
-/// [`SCRIPT_BUDGET`] Zeichen bleiben.
+/// Combines statements into scripts that each remain
+/// below [`SCRIPT_BUDGET`] characters.
 pub fn batch_scripts(stmts: &[String]) -> std::result::Result<Vec<String>, BackendError> {
     let mut out = Vec::new();
     let mut cur = String::from(PS_PREAMBLE);
@@ -267,7 +267,7 @@ pub fn batch_scripts(stmts: &[String]) -> std::result::Result<Vec<String>, Backe
     Ok(out)
 }
 
-/// Wandelt eine Subnetzmaske (`255.255.255.0`) in die Präfixlänge.
+/// Converts a subnet mask (`255.255.255.0`) into the prefix length.
 fn mask_to_prefix(mask: &str) -> Option<u8> {
     let m: std::net::Ipv4Addr = mask.parse().ok()?;
     let bits = u32::from(m);
@@ -278,9 +278,9 @@ fn mask_to_prefix(mask: &str) -> Option<u8> {
     u8::try_from(ones).ok()
 }
 
-/// Parst eine `RemoteAddress` aus `Get-NetFirewallAddressFilter`: Host,
-/// `a.b.c.d/Maske` (IPv4) oder `adresse/Präfix`. `Any`, Bereiche und
-/// Schlüsselwörter sind für eigene Regeln ein Fehler.
+/// Parses a `RemoteAddress` from `Get-NetFirewallAddressFilter`: host,
+/// `a.b.c.d/mask` (IPv4) or `address/prefix`. `Any`, ranges and
+/// keywords are an error for own rules.
 pub fn parse_remote_address(text: &str) -> Option<IpNet> {
     let t = text.trim();
     if let Some((addr, rest)) = t.split_once('/') {
@@ -295,28 +295,28 @@ pub fn parse_remote_address(text: &str) -> Option<IpNet> {
     parse_entry(t)
 }
 
-/// Eigene Regeln: (Richtung, Index) → Adressen.
+/// Own rules: (direction, index) → addresses.
 pub type OwnRules = BTreeMap<(Direction, usize), BTreeSet<IpNet>>;
 
-/// Ergebnis von [`parse_listing`].
+/// Result of [`parse_listing`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Listing {
-    /// Eigene Regeln (Richtung, Index) → erkannte Adressen.
+    /// Own rules (direction, index) → recognized addresses.
     pub rules: OwnRules,
-    /// Namen fremder Regeln (`swarmblock-*`, aber nicht nach Schema und
-    /// Gruppe `swarmblock`).
+    /// Names of foreign rules (`swarmblock-*`, but not matching the scheme and
+    /// group `swarmblock`).
     pub foreign: BTreeSet<String>,
-    /// Eigene Regeln mit unbekannten `RemoteAddress`-Werten; sie werden beim
-    /// nächsten Schreiben neu gesetzt.
+    /// Own rules with unknown `RemoteAddress` values; they are re-set at the
+    /// next write.
     pub dirty: BTreeSet<(Direction, usize)>,
-    /// Die unbekannten Werte (gekürzt, für das Log).
+    /// The unknown values (truncated, for the log).
     pub unknown_addresses: Vec<String>,
 }
 
-/// Wertet die Ausgabe von [`LIST_SCRIPT`] aus. Eigen ist nur, was dem
-/// Namensschema entspricht und die Gruppe [`RULE_PREFIX`] trägt. Unbekannte
-/// Adresswerte in eigenen Regeln sind kein Fehler (sonst bliebe der Abgleich
-/// dauerhaft blockiert), sondern werden gemerkt ([`Listing::dirty`]).
+/// Evaluates the output of [`LIST_SCRIPT`]. Own is only what matches the naming
+/// scheme and carries the group [`RULE_PREFIX`]. Unknown
+/// address values in own rules are not an error (otherwise reconciliation would
+/// remain permanently blocked), but are remembered ([`Listing::dirty`]).
 pub fn parse_listing(out: &str) -> std::result::Result<Listing, BackendError> {
     let bad = |d: String| BackendError::Output {
         program: "powershell".into(),
@@ -342,7 +342,7 @@ pub fn parse_listing(out: &str) -> std::result::Result<Listing, BackendError> {
                 }
             }
             ["A", name, addr] => {
-                // Adressen fremder Regeln und unbekannter Namen bleiben außen vor.
+                // Addresses of foreign rules and unknown names stay out.
                 let Some(k) = parse_rule_name(name).filter(|k| l.rules.contains_key(k)) else {
                     continue;
                 };
@@ -362,7 +362,7 @@ pub fn parse_listing(out: &str) -> std::result::Result<Listing, BackendError> {
     Ok(l)
 }
 
-/// Windows-Firewall-Backend.
+/// Windows firewall backend.
 pub struct WindowsFirewall {
     powershell: String,
     directions: Vec<Direction>,
@@ -371,7 +371,7 @@ pub struct WindowsFirewall {
 }
 
 impl WindowsFirewall {
-    /// Neues Backend; prüft den Pfad.
+    /// New backend; checks the path.
     pub fn new(
         cfg: &WindowsFirewallConfig,
         max_entries: usize,
@@ -429,7 +429,7 @@ impl WindowsFirewall {
         Ok(l)
     }
 
-    /// Schreibt die Änderungen auf Grundlage eines gelesenen Listings.
+    /// Writes the changes based on a read listing.
     async fn apply_to(
         &self,
         listing: &Listing,
@@ -443,7 +443,7 @@ impl WindowsFirewall {
         }
         desired.extend(add.iter().copied());
         let mut ops = Vec::new();
-        // Regeln nicht (mehr) konfigurierter Richtungen sind eigen und werden entfernt.
+        // Rules of (no longer) configured directions are own and are removed.
         for ((dir, idx), _) in rules
             .iter()
             .filter(|((d, _), _)| !self.directions.contains(d))
@@ -457,8 +457,8 @@ impl WindowsFirewall {
                 .map(|((_, i), s)| (*i, s.clone()))
                 .collect();
             let planned = plan_direction(*dir, &current, &desired, !add.is_empty());
-            // Eigene Regeln mit unbekannten Adressen werden auch ohne
-            // Differenz der erkannten Adressen neu gesetzt.
+            // Own rules with unknown addresses are re-set even without a
+            // difference of the recognized addresses.
             let covered: BTreeSet<usize> = planned
                 .iter()
                 .map(|op| match op {
@@ -519,8 +519,8 @@ impl Backend for WindowsFirewall {
         self.apply_to(&listing, add, remove).await
     }
 
-    /// Wie der Standardabgleich, liest die Regeln aber nur einmal und schreibt
-    /// auch ohne Differenz, wenn eigene Regeln unbekannte Adressen enthalten.
+    /// As the standard reconciliation, but reads the rules only once and writes
+    /// even without a difference if own rules contain unknown addresses.
     async fn sync(&self, desired: &BTreeSet<IpNet>) -> std::result::Result<Report, BackendError> {
         if desired.len() > self.max_entries {
             return Err(BackendError::Limit(format!(
@@ -655,7 +655,7 @@ mod tests {
         let mut cur = BTreeMap::new();
         cur.insert(0, set(&["1.1.1.1", "2.2.2.2"]));
         cur.insert(1, set(&["3.3.3.3"]));
-        // 2.2.2.2 entfällt, 4.4.4.4 kommt hinzu
+        // 2.2.2.2 drops out, 4.4.4.4 is added
         let ops = plan_direction(
             Direction::Inbound,
             &cur,
@@ -670,7 +670,7 @@ mod tests {
                 set(&["1.1.1.1", "4.4.4.4"])
             )]
         );
-        // Regel 1 wird leer → gelöscht
+        // Rule 1 becomes empty → deleted
         let ops = plan_direction(
             Direction::Inbound,
             &cur,
@@ -678,7 +678,7 @@ mod tests {
             true,
         );
         assert_eq!(ops, vec![RuleOp::Remove(Direction::Inbound, 1)]);
-        // nichts zu tun
+        // nothing to do
         assert!(plan_direction(
             Direction::Inbound,
             &cur,
@@ -735,7 +735,7 @@ mod tests {
 
     #[test]
     fn injection_attempts_never_reach_a_script() {
-        // Fremdtext lässt sich nicht als `IpNet` darstellen.
+        // Foreign text cannot be represented as an `IpNet`.
         for evil in [
             "1.2.3.4'; Remove-NetFirewallRule *; '",
             "1.2.3.4\"; calc; \"",
@@ -747,13 +747,13 @@ mod tests {
             assert!(parse_entry(evil).is_none(), "{evil}");
             assert!(parse_remote_address(evil).is_none(), "{evil}");
         }
-        // Und die Ausgabe des Listings mit Fremdtext wird abgewiesen.
+        // And the output of the listing with foreign text is rejected.
         let evil_listing =
             "R\tswarmblock-in-0000\tswarmblock\nA\tswarmblock-in-0000\t1.2.3.4'; calc; '\n";
         let l = parse_listing(evil_listing).unwrap();
         assert!(l.rules[&(Direction::Inbound, 0)].is_empty());
         assert!(l.dirty.contains(&(Direction::Inbound, 0)));
-        // Alle erzeugten Skripte enthalten nur Zeichen aus den festen Vorlagen.
+        // All generated scripts contain only characters from the fixed templates.
         let st = RuleOp::New(Direction::Inbound, 0, many(MAX_ADDRS_PER_RULE))
             .statement()
             .unwrap();
@@ -786,7 +786,7 @@ mod tests {
                 .sum::<usize>(),
             60
         );
-        // Worst case: volle IPv6-Adressen mit Präfix passen in eine Regel.
+        // Worst case: full IPv6 addresses with prefix fit into one rule.
         let v6: BTreeSet<IpNet> = (0..MAX_ADDRS_PER_RULE)
             .map(|i| {
                 format!("2001:db8:abcd:ef{i:02x}:1234:5678:9abc:def0/128")
@@ -798,7 +798,7 @@ mod tests {
             .statement()
             .unwrap();
         assert!(batch_scripts(&[st]).is_ok());
-        // Eine einzelne, zu große Anweisung wird abgewiesen.
+        // A single statement that is too large is rejected.
         assert!(batch_scripts(&["x".repeat(SCRIPT_BUDGET)]).is_err());
     }
 
@@ -820,7 +820,7 @@ A\tswarmblock-evil\tAny\r\n";
         );
         assert!(l.rules[&(Direction::Inbound, 1)].is_empty());
         assert_eq!(l.rules.len(), 2);
-        // `Any`/Bereiche in eigener Regel: kein Fehler, die Regel wird neu gesetzt
+        // `Any`/ranges in own rule: no error, the rule is re-set
         for bad in [
             "Any",
             "1.2.3.4-1.2.3.9",
@@ -862,8 +862,8 @@ R\tswarmblock-in-0001\tswarmblock\nA\tswarmblock-in-0001\tLocalSubnet\n\
 R\tswarmblock-in-0002\tOther\nA\tswarmblock-in-0002\tAny\n",
         );
         let fw = WindowsFirewall::new(&cfg(vec![Direction::Inbound]), 1000, exec.clone()).unwrap();
-        // Sollmenge = erkannte Menge: ohne Differenz würde nichts geschrieben,
-        // wegen der unbekannten Werte werden die Regeln trotzdem neu gesetzt.
+        // Desired set = recognized set: without a difference nothing would be written;
+        // because of the unknown values the rules are re-set anyway.
         let r = fw.sync(&set(&["1.1.1.1"])).await.unwrap();
         assert_eq!((r.added, r.removed, r.unchanged), (0, 0, 1));
         let scripts = scripts_of(&exec);
@@ -883,7 +883,7 @@ R\tswarmblock-in-0002\tOther\nA\tswarmblock-in-0002\tAny\n",
         }
     }
 
-    /// Attrappe: antwortet auf das Listing mit `listing`, nimmt Skripte an.
+    /// Dummy: answers the listing with `listing`, accepts scripts.
     fn fake(listing: &'static str) -> Arc<FakeExec> {
         Arc::new(FakeExec::new(move |c| {
             let script = decode_script(c.args.last().unwrap());
@@ -915,7 +915,7 @@ R\tswarmblock-in-0002\tOther\nA\tswarmblock-in-0002\tAny\n",
         .unwrap();
         let r = fw.sync(&set(&["1.2.3.4", "5.6.7.0/24"])).await.unwrap();
         assert_eq!((r.added, r.removed), (2, 0));
-        // Lesen, ein Schreib-Stapel
+        // Reading, one write batch
         let calls = exec.calls();
         assert_eq!(calls.len(), 2);
         for c in &calls {

@@ -1,5 +1,5 @@
-//! Ende-zu-Ende-Tests: echter Master (TCP auf 127.0.0.1, mTLS), Enrollment des
-//! Bouncers, Freigabe, Abgleich eines Mock-Ziels.
+//! End-to-end tests: real master (TCP on 127.0.0.1, mTLS), enrollment of the
+//! bouncer, release, reconciliation of a mock target.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::net::SocketAddr;
@@ -148,7 +148,7 @@ fn net(ip: &str) -> IpNet {
     format!("{ip}/32").parse().unwrap()
 }
 
-/// Enrollt und gibt einen Bouncer frei; startet ihn nicht.
+/// Enrolls and releases a bouncer; does not start it.
 async fn new_node(master: &Master, local_dry_run: bool) -> Node {
     let dir = TempDir::new();
     let toml = format!(
@@ -176,7 +176,7 @@ reconnect_max_secs = 1
     .unwrap();
     assert_eq!(enrolled.zone_id, ZONE);
     assert!(enrolled.bouncer_id.starts_with("b-"));
-    // Schlüssel und Verzeichnis sind privat.
+    // Keys and directory are private.
     {
         use std::os::unix::fs::PermissionsExt;
         let mode = |p: PathBuf| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
@@ -256,7 +256,7 @@ async fn manual_block_reaches_the_target_and_protected_addresses_do_not() {
     wait_for("master reachable", 20, || node.status.master_reachable()).await;
     assert!(node.mock.entries().is_empty());
 
-    // Lokale Allowlist hat Vorrang: .158 wird nie geschrieben.
+    // Local allowlist takes precedence: .158 is never written.
     master.block(IP_ALLOWED).await;
     master.block(IP_A).await;
     wait_for("block reaches the target", 20, || node.has(IP_A)).await;
@@ -290,7 +290,7 @@ async fn local_dry_run_writes_nothing_but_counts() {
     .await;
     assert!(node.mock.entries().is_empty(), "dry-run must not write");
     assert_eq!(m.gauge("dry_run", &[]), Some(1.0));
-    // Auch nach weiteren Abgleichen bleibt das Ziel leer.
+    // Even after further reconciliations the target remains empty.
     tokio::time::sleep(Duration::from_millis(2500)).await;
     assert!(node.mock.entries().is_empty());
     node.stop().await;
@@ -331,7 +331,7 @@ async fn signed_per_bouncer_dry_run_switch_is_honoured() {
     assert!(node.has(IP_A), "existing entries stay until their TTL");
     assert!(!node.has(IP_B), "no new entry in dry-run");
 
-    // Dry-Run aus: Initial-Abgleich schreibt B.
+    // Dry run off: the initial reconciliation writes B.
     master
         .admin
         .set_dry_run(
@@ -355,7 +355,7 @@ async fn tampered_master_messages_are_discarded() {
     let node = new_node(&master, false).await;
     master.block(IP_A).await;
 
-    // Echte, vom Master signierte Nachrichten über die authentifizierte Verbindung.
+    // Real, master-signed messages over the authenticated connection.
     let creds = Credentials::load(&node.cfg).unwrap();
     let tls_cfg = tls::client_config(
         &creds.ca_der,
@@ -404,7 +404,7 @@ async fn tampered_master_messages_are_discarded() {
     let now = swarmblock_master::util::now_millis();
     let mono = std::time::Instant::now();
 
-    // Manipuliert (ein Bit im Payload gekippt): verworfen.
+    // Manipulated (one bit flipped in the payload): discarded.
     let mut bad = snapshot.clone();
     if let Some(sync_message::Message::Snapshot(s)) = &mut bad.message {
         let i = s.payload.len() / 2;
@@ -420,7 +420,7 @@ async fn tampered_master_messages_are_discarded() {
     ));
     assert!(e.desired(now).entries.is_empty());
 
-    // Unverändert: angenommen und enthält die Sperre.
+    // Unchanged: accepted and contains the block.
     assert!(matches!(
         e.handle(snapshot, now, mono),
         Handled::Applied(MsgKind::Snapshot)
@@ -439,7 +439,7 @@ async fn certificate_is_renewed_and_the_bouncer_keeps_working() {
         std::fs::read(&key_path).unwrap(),
     );
 
-    // Fraktion 1.0: Die Erneuerung ist sofort faellig.
+    // Fraction 1.0: the renewal is due immediately.
     node.cfg.master.renew_remaining_fraction = 1.0;
     node.start();
     let m = node.status.metrics.clone();
@@ -460,7 +460,7 @@ async fn certificate_is_renewed_and_the_bouncer_keeps_working() {
         }
     }
 
-    // Nach der Erneuerung verbindet sich der Bouncer mit dem neuen Zertifikat.
+    // After the renewal the bouncer connects with the new certificate.
     wait_for("master reachable after renewal", 20, || {
         node.status.master_reachable()
     })
@@ -472,6 +472,6 @@ async fn certificate_is_renewed_and_the_bouncer_keeps_working() {
         .is_some_and(|s| s > 0.0));
     node.stop().await;
 
-    // Neustart laedt das neue Zertifikat.
+    // Restart loads the new certificate.
     assert_eq!(Credentials::load(&node.cfg).unwrap().cert_der, new_cert);
 }

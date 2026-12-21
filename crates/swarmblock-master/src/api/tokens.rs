@@ -1,5 +1,5 @@
-//! API-Tokens der Admin-API: Format `swbt1.<token_id>.<secret base64url>`,
-//! gespeichert wird nur der BLAKE3-`derive_key`-Hash des Geheimnisses.
+//! API tokens of the admin API: format `swbt1.<token_id>.<secret base64url>`,
+//! only the BLAKE3 `derive_key` hash of the secret is stored.
 
 use std::time::Duration;
 
@@ -16,22 +16,22 @@ use crate::store::{
 };
 use crate::util::now_millis;
 
-/// Versionspraefix des Token-Formats.
+/// Version prefix of the token format.
 pub const TOKEN_PREFIX: &str = "swbt1";
-/// Laenge des Geheimnisses in Bytes (256 Bit).
+/// Length of the secret in bytes (256 bits).
 pub const SECRET_LEN: usize = 32;
 const ID_BYTES: usize = 12;
 const KDF_CONTEXT: &str = "swarmblock api token v1";
-/// Hoechstlaenge eines Tokens im Header.
+/// Maximum length of a token in the header.
 pub const MAX_TOKEN_TEXT_LEN: usize = 128;
 
-/// Hash des Token-Geheimnisses.
+/// Hash of the token secret.
 #[must_use]
 pub fn hash_secret(secret: &[u8]) -> [u8; 32] {
     blake3::derive_key(KDF_CONTEXT, secret)
 }
 
-/// Zerlegt ein Token in `(token_id, geheimnis)`. `None` bei jeder Formabweichung.
+/// Splits a token into `(token_id, secret)`. `None` on any format deviation.
 #[must_use]
 pub fn parse_token(text: &str) -> Option<(String, Zeroizing<Vec<u8>>)> {
     if text.len() > MAX_TOKEN_TEXT_LEN {
@@ -53,7 +53,7 @@ pub fn parse_token(text: &str) -> Option<(String, Zeroizing<Vec<u8>>)> {
     (secret.len() == SECRET_LEN).then(|| (id.to_owned(), Zeroizing::new(secret)))
 }
 
-/// Prueft einen Token-Namen (`[a-z0-9][a-z0-9._-]{0,63}`; er ist der Audit-Akteur).
+/// Checks a token name (`[a-z0-9][a-z0-9._-]{0,63}`; it is the audit actor).
 pub fn validate_name(name: &str) -> Result<(), MasterError> {
     let mut bytes = name.bytes();
     let ok = (1..=64).contains(&name.len())
@@ -72,10 +72,10 @@ pub fn validate_name(name: &str) -> Result<(), MasterError> {
     }
 }
 
-/// Maximale Gueltigkeit eines API-Tokens.
+/// Maximum validity of an API token.
 pub const MAX_API_TOKEN_TTL: Duration = Duration::from_secs(365 * 86_400);
 
-/// Erzeugt und speichert ein API-Token; liefert dessen Textform (nur jetzt sichtbar).
+/// Creates and stores an API token; returns its text form (visible only now).
 pub async fn create_api_token<S: ApiTokenStore + ZoneStore>(
     store: &S,
     name: &str,
@@ -129,7 +129,7 @@ pub async fn create_api_token<S: ApiTokenStore + ZoneStore>(
     Ok(text)
 }
 
-/// `swarmblock-master api-token create`: erzeugt ein Token lokal (Audit-Akteur `cli`).
+/// `swarmblock-master api-token create`: creates a token locally (audit actor `cli`).
 pub async fn create_api_token_cli(
     cfg: &MasterConfig,
     name: &str,

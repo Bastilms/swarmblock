@@ -1,4 +1,4 @@
-//! Minimale Prometheus-Metriken (Text-Format 0.0.4) ohne globalen Recorder.
+//! Minimal Prometheus metrics (text format 0.0.4) without a global recorder.
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -17,7 +17,7 @@ struct Inner {
     gauges: BTreeMap<Key, f64>,
 }
 
-/// Metrik-Register.
+/// Metrics registry.
 #[derive(Default)]
 pub struct Metrics {
     inner: Mutex<Inner>,
@@ -39,27 +39,27 @@ fn escape(v: &str) -> String {
 }
 
 impl Metrics {
-    /// Neues Register.
+    /// New registry.
     #[must_use]
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
     }
 
-    /// Zähler erhöhen.
+    /// Increases a counter.
     pub fn inc(&self, name: &str, labels: &[(&str, &str)], by: u64) {
         if let Ok(mut g) = self.inner.lock() {
             *g.counters.entry(key(name, labels)).or_insert(0) += by;
         }
     }
 
-    /// Messwert setzen.
+    /// Sets a measured value.
     pub fn set(&self, name: &str, labels: &[(&str, &str)], v: f64) {
         if let Ok(mut g) = self.inner.lock() {
             g.gauges.insert(key(name, labels), v);
         }
     }
 
-    /// Entfernt alle Messwerte der Familie `name` (alle Label-Kombinationen).
+    /// Removes all values of the family `name` (all label combinations).
     pub fn clear_gauges(&self, name: &str) {
         let full = format!("swarmblock_bouncer_{name}");
         if let Ok(mut g) = self.inner.lock() {
@@ -67,7 +67,7 @@ impl Metrics {
         }
     }
 
-    /// Zählerstand.
+    /// Counter value.
     #[must_use]
     pub fn counter(&self, name: &str, labels: &[(&str, &str)]) -> u64 {
         self.inner
@@ -77,7 +77,7 @@ impl Metrics {
             .unwrap_or(0)
     }
 
-    /// Messwert.
+    /// Measured value.
     #[must_use]
     pub fn gauge(&self, name: &str, labels: &[(&str, &str)]) -> Option<f64> {
         self.inner
@@ -86,7 +86,7 @@ impl Metrics {
             .and_then(|g| g.gauges.get(&key(name, labels)).copied())
     }
 
-    /// Text-Darstellung.
+    /// Text representation.
     #[must_use]
     pub fn render(&self) -> String {
         let mut out = String::new();
@@ -120,7 +120,7 @@ impl Metrics {
     }
 }
 
-/// Betreibt den Metriken-Listener (Loopback) bis `shutdown` fertig ist.
+/// Runs the metrics listener (loopback) until `shutdown` is complete.
 pub async fn serve(
     listener: tokio::net::TcpListener,
     metrics: Arc<Metrics>,
@@ -147,7 +147,7 @@ pub async fn serve(
         .await
 }
 
-/// Bindet den Metriken-Listener.
+/// Binds the metrics listener.
 pub async fn bind(addr: SocketAddr) -> std::io::Result<tokio::net::TcpListener> {
     tokio::net::TcpListener::bind(addr).await
 }

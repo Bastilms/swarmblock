@@ -1,26 +1,25 @@
-//! Bouncer-Daemon: Subscribe beim Master, Prüfung, Abgleich der Ziele,
-//! Pull-Endpunkt und Metriken.
+//! Bouncer daemon: subscribe at the master, checking, reconciliation of the targets,
+//! pull endpoint and metrics.
 //!
-//! # Ablauf
+//! # Flow
 //!
-//! * Netzwerkschleife: Verbindung per `transport::connect` (mTLS, Kanalbindung
-//!   gegen den gepinnten Master-Schlüssel), Wiederverbindung mit exponentiellem
-//!   Backoff und Jitter. Pro Verbindung laufen Subscribe und Heartbeat. Jede
-//!   Nachricht prüft der [`Engine`] selbst (nichts wird ungeprüft übernommen).
-//! * Zertifikatserneuerung: wie beim Client (Restlaufzeit unter dem konfigurierten
-//!   Bruchteil der Gesamtlaufzeit, Standard 1/3, mit Jitter): neuer TLS-Schlüssel samt
-//!   CSR, `Renew` auf eigener Verbindung, atomares Ablegen (0600), Neuverbindung.
-//!   Fehler: Backoff, Warnung und Metriken `cert_renewal_failures_total`; ein
-//!   abgelaufenes Zertifikat beendet den Daemon mit dem Hinweis auf Re-Enrollment.
-//! * Abgleichschleife: bei jeder angenommenen Nachricht und alle
-//!   `sync_interval_secs` wird die Sollmenge berechnet und jedes Ziel einzeln
-//!   (Zeitlimit, Fehler isoliert) abgeglichen. Dabei fallen abgelaufene Einträge
-//!   weg. Solange noch nie ein gültiger Stand vorlag, wird kein Ziel angefasst.
-//! * Dry-Run: effektiv aus lokalem Schalter und signierten Schaltern; im
-//!   Dry-Run wird nichts Neues geschrieben, "würde sperren" wird geloggt und
-//!   gezählt, Entfernungen laufen weiter.
-//! * Läuft `valid_until` ab, ist die Sollmenge leer; die Ziele werden dann
-//!   geleert (Einträge tragen ohnehin nur ihre TTL).
+//! * Network loop: connection via `transport::connect` (mTLS, channel binding against
+//!   the pinned master key), reconnection with exponential backoff and jitter. Per
+//!   connection, subscribe and heartbeat run. Every message is checked by the
+//!   [`Engine`] itself (nothing is accepted unchecked).
+//! * Certificate renewal: as for the client (remaining lifetime below the configured
+//!   fraction of the total lifetime, default 1/3, with jitter): new TLS key including
+//!   CSR, `Renew` on its own connection, atomic storage (0600), reconnection.
+//!   Errors: backoff, warning and metrics `cert_renewal_failures_total`; an expired
+//!   certificate stops the daemon with a note about re-enrollment.
+//! * Reconciliation loop: on every accepted message and every `sync_interval_secs`,
+//!   the target set is computed and each target is reconciled individually (time
+//!   limit, errors isolated). Expired entries drop out in the process. As long as no
+//!   valid state has ever been present, no target is touched.
+//! * Dry run: effective from the local switch and the signed switches; in dry run
+//!   nothing new is written, "would block" is logged and counted, removals continue.
+//! * If `valid_until` expires, the target set is empty; the targets are then
+//!   emptied (entries carry only their TTL anyway).
 
 use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
@@ -56,30 +55,30 @@ use crate::target::http::{Http, Retry};
 use crate::target::opnsense::Opnsense;
 use crate::target::Target;
 
-/// Dekodierlimit für Nachrichten des Masters.
+/// Decode limit for messages from the master.
 const MAX_DECODING_MESSAGE_SIZE: usize = 32 * 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
-/// Zeitlimit für den Abgleich eines Ziels.
+/// Time limit for reconciling a target.
 const SYNC_TIMEOUT: Duration = Duration::from_secs(300);
-/// Intervall der erneuten Auflösung der Never-Block-Hostnamen.
+/// Interval for re-resolving the never-block host names.
 const DNS_REFRESH: Duration = Duration::from_secs(600);
-/// Wartezeit vor dem erneuten Abonnieren nach einem Schreibfehler des
-/// Zustandsverzeichnisses.
+/// Waiting time before re-subscribing after a write error of the
+/// state directory.
 const STATE_WRITE_RETRY: Duration = Duration::from_secs(5);
-/// Zeitlimit für den `Renew`-Aufruf.
+/// Time limit for the `Renew` call.
 const RENEW_CALL_TIMEOUT: Duration = Duration::from_secs(60);
-/// Längste Schlafzeit der Erneuerungsplanung am Stück.
+/// Longest sleep time of the renewal planning in one go.
 const RENEW_RECHECK: Duration = Duration::from_secs(3_600);
 
-/// Laufzeitstatus (von außen lesbar).
+/// Runtime status (readable from outside).
 pub struct Status {
     reachable: AtomicBool,
-    /// Metriken.
+    /// Metrics.
     pub metrics: Arc<Metrics>,
 }
 
 impl Status {
-    /// Neuer Status.
+    /// New status.
     #[must_use]
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
@@ -88,7 +87,7 @@ impl Status {
         })
     }
 
-    /// Ob die Verbindung zum Master steht.
+    /// Whether the connection to the master is up.
     #[must_use]
     pub fn master_reachable(&self) -> bool {
         self.reachable.load(Ordering::Relaxed)
@@ -126,7 +125,7 @@ fn jittered(d: Duration) -> Duration {
     d.mul_f64(0.5 + 0.5 * frac)
 }
 
-/// Baut die Ziele aus der Konfiguration.
+/// Builds the targets from the configuration.
 pub fn build_targets(cfg: &BouncerConfig) -> Result<Vec<Arc<dyn Target>>> {
     let mut out: Vec<Arc<dyn Target>> = Vec::new();
     for t in &cfg.targets {
@@ -170,7 +169,7 @@ pub fn build_targets(cfg: &BouncerConfig) -> Result<Vec<Arc<dyn Target>>> {
     Ok(out)
 }
 
-/// Läuft, bis `shutdown` fertig ist.
+/// Runs until `shutdown` is complete.
 pub async fn run(cfg: BouncerConfig, shutdown: impl Future<Output = ()>) -> Result<()> {
     cfg.validate_for_run()?;
     let targets = build_targets(&cfg)?;
@@ -188,7 +187,7 @@ struct Runtime {
     last_dry: AtomicBool,
 }
 
-/// Wie [`run`], mit vorgegebenen Zielen und von außen lesbarem Status.
+/// Like [`run`], with given targets and a status readable from outside.
 pub async fn run_with(
     cfg: BouncerConfig,
     targets: Vec<Arc<dyn Target>>,
@@ -325,9 +324,9 @@ async fn wait_stop(rx: &mut watch::Receiver<bool>) {
 impl Runtime {
     // ---------------------------------------------------------- Namen
 
-    /// Löst die Hostnamen der Ziel-APIs und des Masters periodisch auf; die
-    /// Adressen schützen zusätzlich vor Sperren. Bei einem Fehlschlag bleibt
-    /// der letzte Stand.
+    /// Periodically resolves the host names of the target APIs and of the master; the
+    /// addresses additionally protect against blocking. On failure the last state
+    /// remains.
     async fn dns_loop(
         &self,
         hosts: Vec<String>,
@@ -352,7 +351,7 @@ impl Runtime {
         }
     }
 
-    // ---------------------------------------------------------- Netzwerk
+    // ---------------------------------------------------------- Network
 
     fn tls_config(creds: &Credentials) -> Result<Arc<rustls::ClientConfig>> {
         tls::client_config(
@@ -373,7 +372,7 @@ impl Runtime {
             if *stop.borrow() {
                 return Ok(());
             }
-            // Abgelaufen: Erneuerung unmöglich, Re-Enrollment nötig.
+            // Expired: renewal impossible, re-enrollment required.
             creds.ensure_not_expired(now_ms())?;
             self.publish_cert_expiry(&creds);
             let outcome = tokio::select! {
@@ -382,7 +381,7 @@ impl Runtime {
             };
             self.status.set_reachable(false);
             match outcome {
-                // Zertifikat erneuert: sofort mit den neuen Zugangsdaten verbinden.
+                // Certificate renewed: connect immediately with the new credentials.
                 Ok(()) => {
                     creds = Credentials::load(&self.cfg)?;
                     tls_cfg = Self::tls_config(&creds)?;
@@ -460,11 +459,11 @@ impl Runtime {
         }
     }
 
-    // ------------------------------------------------------- Erneuerung
+    // ------------------------------------------------------- Renewal
 
-    /// Wartet bis zur Fälligkeit und erneuert das Zertifikat; kehrt erst nach einer
-    /// erfolgreichen Erneuerung zurück. Fehlgeschlagene Versuche werden mit
-    /// verdoppelter Wartezeit (und Jitter) wiederholt.
+    /// Waits until due and renews the certificate; returns only after a successful
+    /// renewal. Failed attempts are repeated with a doubled waiting time (and
+    /// jitter).
     async fn renew_loop(&self, creds: &Credentials, tls_cfg: &Arc<rustls::ClientConfig>) {
         let jitter = random_unit();
         let mut failures = 0u32;
@@ -484,7 +483,7 @@ impl Runtime {
                 jitter,
             );
             if !delay.is_zero() {
-                // In Stunden-Schritten schlafen: robust gegen Uhrsprünge.
+                // Sleep in hour steps: robust against clock jumps.
                 tokio::time::sleep(delay.min(RENEW_RECHECK)).await;
                 continue;
             }
@@ -510,7 +509,7 @@ impl Runtime {
         }
     }
 
-    /// Ein Erneuerungsversuch auf einer eigenen Verbindung.
+    /// One renewal attempt on its own connection.
     async fn renew_once(
         &self,
         creds: &Credentials,
@@ -602,7 +601,7 @@ impl Runtime {
         }
     }
 
-    /// Verarbeitet eine Nachricht; `true`, wenn ein Snapshot nötig ist.
+    /// Processes a message; `true` if a snapshot is needed.
     async fn on_message(&self, msg: SyncMessage) -> bool {
         let handled = self
             .engine
@@ -618,8 +617,8 @@ impl Runtime {
         {
             error!("ERROR: state write failed, the message is not applied: {detail}");
             m.inc("state_write_errors_total", &[], 1);
-            // Neu abonnieren (Snapshot), sobald das Zustandsverzeichnis wieder
-            // beschreibbar ist; bis dahin gilt die Liste nicht als angewendet.
+            // Re-subscribe (snapshot) as soon as the state directory is writable
+            // again; until then the list does not count as applied.
             tokio::time::sleep(STATE_WRITE_RETRY).await;
             return true;
         }
@@ -650,7 +649,7 @@ impl Runtime {
         }
     }
 
-    // --------------------------------------------------------- Abgleich
+    // --------------------------------------------------------- Reconciliation
 
     async fn reconcile_loop(&self, mut stop: watch::Receiver<bool>) -> Result<()> {
         let mut iv = tokio::time::interval(Duration::from_secs(self.cfg.sync_interval_secs));

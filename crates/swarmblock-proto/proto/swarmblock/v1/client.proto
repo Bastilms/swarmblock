@@ -5,46 +5,46 @@ package swarmblock.v1;
 import "swarmblock/v1/blocklist.proto";
 import "swarmblock/v1/common.proto";
 
-// Datenpfad Client/Bouncer <-> Master. Rolle, client_id/bouncer_id und
-// zone_id kommen ausschliesslich aus dem mTLS-Zertifikat, nie aus Feldern
-// dieser Requests. Die Rolle `bouncer` darf PushSignals nicht aufrufen.
+// Data path client/bouncer <-> master. Role, client_id/bouncer_id and
+// zone_id come exclusively from the mTLS certificate, never from fields of
+// this request. The role `bouncer` must not call PushSignals.
 service ClientService {
-  // Request: Signed mit payload = SignalBatch (nur Rolle `client`).
+  // Request: Signed with payload = SignalBatch (role `client` only).
   rpc PushSignals(Signed) returns (PushAck);
-  // Snapshot (falls Cursor zu alt), dann Deltas; ControlInfo bei Aenderung.
+  // Snapshot (if the cursor is too old), then deltas; ControlInfo on change.
   rpc Subscribe(SubscribeRequest) returns (stream SyncMessage);
   rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
-  // Erneuerung des Client-/Bouncer-Zertifikats (Rolle `client` und `bouncer`).
-  // Laeuft auf dem Strict-mTLS-Listener: Identitaet (Zone, ID, Art) und
-  // hybrider Schluessel stammen aus dem noch gueltigen Zertifikat und dem Store,
-  // nie aus dem CSR.
+  // Renewal of the client/bouncer certificate (roles `client` and `bouncer`).
+  // Runs on the strict mTLS listener: identity (zone, ID, kind) and the
+  // hybrid key come from the still-valid certificate and the store,
+  // never from the CSR.
   rpc Renew(RenewRequest) returns (RenewResponse);
 }
 
 message RenewRequest {
-  // PKCS#10-CSR (DER) mit neuem Ed25519-TLS-Schluessel. Namen und Extensions
-  // des CSR werden ignoriert; der hybride Identitaetsschluessel bleibt gleich.
+  // PKCS#10 CSR (DER) with a new Ed25519 TLS key. Names and extensions
+  // of the CSR are ignored; the hybrid identity key stays the same.
   bytes csr_der = 1;
-  // Hybride Signatur (Kontext `swarmblock-renew-v1`) des registrierten
-  // hybriden Schluessels ueber BLAKE3(csr_der) || tls_exporter.
+  // Hybrid signature (context `swarmblock-renew-v1`) by the registered
+  // hybrid key over BLAKE3(csr_der) || tls_exporter.
   bytes proof = 2;
 }
 
 message RenewResponse {
-  // Neues Zertifikat (DER, neue Seriennummer, gleiche Identitaet).
+  // New certificate (DER, new serial number, same identity).
   bytes cert_der = 1;
-  // CA-Kette (DER-Zertifikate); der Client uebernimmt nur die gepinnte CA.
+  // CA chain (DER certificates); the client only takes over the pinned CA.
   repeated bytes ca_chain_der = 2;
-  // Ende der Gueltigkeit (Unix-Millisekunden).
+  // End of validity (Unix milliseconds).
   int64 not_after_ms = 3;
 }
 
 message SubscribeRequest {
-  // Zuletzt akzeptierte Version (Cursor); 0 = noch kein Stand.
+  // Last accepted version (cursor); 0 = no state yet.
   uint64 from_version = 1;
 }
 
-// Jede Variante ist ein Signed der Master-Signatur:
+// Each variant is a Signed of the master signature:
 //   snapshot -> payload = BlocklistSnapshot
 //   delta    -> payload = BlocklistDelta
 //   control  -> payload = ControlInfo
@@ -59,7 +59,7 @@ message SyncMessage {
 message HeartbeatRequest {}
 
 message HeartbeatResponse {
-  // Unsignierte Master-Zeit (Unix-Millisekunden); nur informativ, nicht
-  // sicherheitsrelevant (signierte Zeit: master_time_ms in Snapshot/Delta/ControlInfo).
+  // Unsigned master time (Unix milliseconds); informational only, not
+  // security-relevant (signed time: master_time_ms in Snapshot/Delta/ControlInfo).
   int64 server_time_ms = 1;
 }

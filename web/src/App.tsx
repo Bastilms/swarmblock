@@ -21,9 +21,9 @@ import { MasterDryRun } from './pages/MasterDryRun';
 
 export function App() {
   const { adapter, authenticated } = useAuth();
-  // Fehler im App-Zustand, damit er das Aus-/Einblenden der Login-Seite uebersteht.
+  // Error in the app state, so that it survives showing and hiding the login page.
   const [loginError, setLoginError] = useState<string | null>(null);
-  // Eine bestehende Cookie-Session wird nach dem Neuladen fortgesetzt.
+  // An existing cookie session is continued after a reload.
   const [restored, setRestored] = useState(!adapter.restore);
   useEffect(() => {
     let alive = true;

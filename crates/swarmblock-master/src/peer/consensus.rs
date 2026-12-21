@@ -1,112 +1,112 @@
-//! Community-Master-Logik (TECH_STACK 2.4, 5.8, Meilenstein 7c2). Nur aktiv mit
-//! `[community] enabled`; die Disputes-Annahme und `auto_dispute` gelten sinngemaess
-//! auch auf Sub-Mastern.
+//! Community master logic (TECH_STACK 2.4 "Community master", 5.8, milestone 7c2).
+//! Only active with `[community] enabled`; the dispute acceptance and `auto_dispute` also
+//! apply to sub-masters in the same way.
 //!
-//! # Unabhaengigkeits-Quorum `k_c`
+//! # Independence quorum `k_c`
 //!
-//! Decisions von Peers mit Rolle `downstream_submaster` fliessen nicht in eine Zone,
-//! sondern in eine eigene Kandidatensammlung (dieselbe Quorum-Logik wie auf
-//! Peer-Ebene, `quorum.rs`, mit `k_peer = k_c`, `t_peer = t_c`). Eine Community-
-//! Decision entsteht nur, wenn
+//! Decisions from peers with role `downstream_submaster` do not flow into a zone,
+//! but into a separate candidate collection (same quorum logic as at peer level,
+//! `quorum.rs`, with `k_peer = k_c`, `t_peer = t_c`). A community-
+//! Decision arises only if
 //!
-//! * mindestens `k_c` verschiedene `operator_id` (Pflicht: Beitraege ohne bekannte
-//!   `operator_id` des verifizierten Ursprungs werden verworfen) beteiligt sind,
-//!   nur verifizierte Origin-Signaturen zaehlen und je `(operator_id, Ziel, Fenster)`
-//!   hoechstens eine Stimme zaehlt (Dedup unabhaengig vom Weg; Beitraege, die einen
-//!   Betreiber oder Absender teilen, bilden eine Stimme),
-//! * mindestens `k_c` Beitraege ohne `single_source` darunter sind (`single_source`
-//!   zaehlt nur mit `single_source_weight`, nie allein) und
-//! * die Summe der Gewichte `t_c` erreicht. Das Gewicht je Stimme ist der Trust des
-//!   Sub-Masters, gedeckelt auf `max_weight_per_vote` (< `t_c`, daher bildet nie ein
-//!   Einzelner allein ein Quorum; neue Sub-Master mit niedrigem Trust zaehlen wenig).
+//! * at least `k_c` different `operator_id` (required: contributions without a known
+//!   `operator_id` of the verified origin are discarded) are involved,
+//!   only verified origin signatures count, and per `(operator_id, target, window)`
+//!   at most one vote counts (dedup independent of the path; contributions that share an
+//!   operator or sender form one vote),
+//! * at least `k_c` contributions without `single_source` are among them (`single_source`
+//!   counts only with `single_source_weight`, never alone), and
+//! * the sum of the weights reaches `t_c`. The weight per vote is the trust of the
+//!   sub-master, capped at `max_weight_per_vote` (< `t_c`, so no single party ever forms
+//!   a quorum alone; new sub-masters with low trust count little).
 //!
-//! Nur Sub-Master mit `receive_mode = apply` zaehlen zum Quorum; der Absender wird
-//! nach Erwerb des Locks erneut gegen die Registry geprueft. Faellt ein Sub-Master weg
-//! (Not-Aus, Entfernen, Deaktivieren, Wechsel weg von `apply`), werden seine
-//! Beitraege verworfen und Community-Decisions, die ohne seine Stimme das Quorum
-//! nicht mehr erfuellen, zurueckgezogen (Revocation an alle, Grund `submaster_removed`).
+//! Only sub-masters with `receive_mode = apply` count toward the quorum; the sender is
+//! checked against the registry again after acquiring the lock. If a sub-master drops out
+//! (emergency stop, removal, deactivation, change away from `apply`), its
+//! contributions are discarded and community decisions that no longer meet the quorum
+//! without its vote are withdrawn (revocation to all, reason `submaster_removed`).
 //!
 //! # Quellen-Limits
-//!
-//! Community-weit gelten `max_new_per_hour` (neue Decisions je Stunde),
-//! `max_covered_addresses` (abgedeckte Adress-Einheiten aller aktiven Decisions) und je
-//! beteiligtem Betreiber `max_new_per_operator_per_hour`. Sie werden beim Eintritt
-//! eines Beitrags und beim Anlegen der Decision geprueft; eine Ueberschreitung lehnt
-//! ab (`community_limit`) und alarmiert (gedrosselt). Score und Szenarien der
-//! Decision sind konservativ: Score = Minimum, Szenarien = Schnittmenge der
-//! Beitraege ohne `single_source` (leer: `scenario_disagreement`).
+//! # Source limits
+//! Community-wide `max_new_per_hour` (new decisions per hour),
+//! `max_covered_addresses` (covered address units of all active decisions) and per
+//! participating operator `max_new_per_operator_per_hour` apply. They are checked when a
+//! contribution enters and when the decision is created; an overrun rejects
+//! (`community_limit`) and raises an alarm (throttled). Score and scenarios of the
+//! decision are conservative: score = minimum, scenarios = intersection of the
+//! contributions without `single_source` (empty: `scenario_disagreement`).
 //!
 //! # Allowlist
 //!
-//! Ziele, die sich mit der Community-Allowlist oder der API-gepflegten globalen
-//! Allowlist des Masters ueberlappen, werden nie gesammelt und nie verteilt (Pruefung
-//! beim Eintritt, bei der Hochstufung und beim Senden). Die Community-Allowlist besteht
-//! aus der eingebauten Liste und `[community] allowlist`/`allowlist_file`. Eingebaut
-//! sind NUR reservierte/private Netze (RFC 1918, CGNAT, Loopback, Link-Local,
-//! Dokumentation, Multicast, ULA usw.). Suchmaschinen, CDNs, Rootserver und grosse
-//! Resolver sind nicht eingebaut: sie muss der Betreiber ueber `allowlist`/
-//! `allowlist_file` pflegen (Vorlage: `examples/community-allowlist.txt`); ohne beides
-//! warnt der Master beim Start. Die Datei wird periodisch (5 Minuten) neu gelesen; bei
-//! einem Fehler bleibt der alte Stand und es wird alarmiert.
+//! Targets that overlap the community allowlist or the master's API-maintained global
+//! allowlist are never collected and never distributed (checked on entry, at promotion
+//! and when sending). The community allowlist consists of the built-in list and
+//! `[community] allowlist`/`allowlist_file`. Only reserved/private networks are built in
+//! (RFC 1918, CGNAT, loopback, link-local, documentation, multicast, ULA, etc.). Search
+//! engines, CDNs, root servers and large resolvers are not built in: the operator must
+//! maintain them via `allowlist`/`allowlist_file` (template:
+//! `examples/community-allowlist.txt`); without either, the master warns at startup.
+//! The file is re-read periodically (every 5 minutes); on an error the previous state
+//! remains and an alarm is raised.
 //!
-//! **ASN-Gewichtung** ist noch nicht umgesetzt (es gibt keine ASN-Datenbank): der
-//! Haken `asn_weight_bonus` liefert derzeit 0. Spaeter darf er das Gewicht einer Stimme
-//! nur anheben, wenn die ASN vom Empfaenger selbst aus der Verbindungs-IP abgeleitet
-//! wurde (nie aus Selbstauskunft); das Ergebnis bleibt auf `max_weight_per_vote`
-//! gedeckelt.
+//! **ASN weighting** is not yet implemented (there is no ASN database): the
+//! hook `asn_weight_bonus` currently returns 0. Later it may raise the weight of a vote
+//! only if the receiver itself derived the ASN from the connection IP
+//! (never from self-declaration); the result remains
+//! capped at `max_weight_per_vote`.
 //!
-//! # Canary-Stufe
+//! # Canary stage
 //!
-//! Eine neue Community-Decision wird zunaechst als `action = observe` (eigene
-//! `decision_id`) nur an Peers mit `canary = true` gesendet; jede Zustellung wird im
-//! Versandprotokoll (`community_deliveries`) vermerkt. Nach `canary_period` (mindestens
-//! 10 Minuten) ohne laufende Dispute-Pause wird sie mit `action = block` (zweite
-//! `decision_id`, gleiche Origin-Signatur des Community-Masters) an alle
-//! sendeberechtigten Sub-Master verteilt. Mit `canary_required` (Standard) beginnt die
-//! Beobachtungszeit mit der Zustellung an den ersten Canary-Peer; ist keiner
-//! verbunden/beliefert, wartet die Decision und es wird alarmiert (`community_no_
-//! canary_peers`). Eine Pause (siehe unten) schiebt die Hochstufung auf.
+//! A new community decision is first sent only to peers with `canary = true`, as
+//! `action = observe` (own `decision_id`); every delivery is recorded in the dispatch
+//! log (`community_deliveries`). After `canary_period` (at least 10 minutes) without a
+//! running dispute pause, it is distributed with `action = block` (second `decision_id`,
+//! same origin signature of the community master) to all sub-masters allowed to send.
+//! With `canary_required` (default), the observation period starts with the delivery to
+//! the first canary peer; if none is connected/supplied, the decision waits and an alarm is
+//! raised (`community_no_
+//! canary_peers`). A pause (see below) postpones the promotion.
 //!
-//! # Gegen-Evidenz (`dispute`)
+//! # Counter-evidence (`dispute`)
 //!
-//! Ein Sub-Master sendet einen origin-signierten [`swarmblock_proto::v1::Dispute`]
-//! (automatisch bei lokalem Allowlist-/Allow-Treffer einer empfangenen Community-
-//! Decision, `auto_dispute`; oder per API). Auf dem Community-Master gilt:
+//! A sub-master sends an origin-signed [`swarmblock_proto::v1::Dispute`]
+//! (automatically on a local allowlist/allow hit of a received community
+//! decision, `auto_dispute`; or via the API). On the community master the following applies:
 //!
-//! * Automatische Disputes (`Dispute.automatic`, nur von `auto_dispute` gesetzt) sind
-//!   reine Hinweise: sie werden gespeichert und sichtbar, pausieren nichts, zaehlen
-//!   weder in Betreibern noch in der Gewichtssumme des Quorums und kosten keinen Trust.
-//! * je `operator_id` hoechstens `dispute_max_per_hour` Disputes (jeder Versuch zaehlt,
-//!   ausser Duplikate desselben Betreibers fuer dieselbe Decision),
-//! * nur Sub-Master mit Trust >= `dispute_min_trust`, die die Decision (genau diese
-//!   Fassung) nachweislich erhalten haben (Versandprotokoll), duerfen disputen,
-//! * ein einzelner Dispute markiert die Decision und pausiert Hochstufung und weiteres
-//!   Senden fuer `dispute_pause`; die Pause endet spaetestens `dispute_pause_max` nach
-//!   dem ersten Dispute,
-//! * ein Dispute-Quorum aus manuellen Disputes (mindestens `k_dispute` verschiedene
-//!   `operator_id`, Summe der Gewichte >= `t_dispute`, Gewicht je Stimme wie oben
-//!   gedeckelt; `2 <= k_dispute <= k_c`) zieht eine unbestaetigte Decision zurueck:
-//!   signierte Revocations (Canary- und ggf. Block-Fassung) an alle Peers; fuer
-//!   `withdraw_cooldown` werden Kandidaten fuer das Ziel abgelehnt (`cooldown`), und die
-//!   Beitragenden erhalten (gedrosselt) einen Trust-Abzug
+//! * Automatic disputes (`Dispute.automatic`, set only by `auto_dispute`) are
+//!   pure hints: they are stored and visible, pause nothing, count neither toward
+//!   operators nor toward the weight sum of the quorum, and cost no trust.
+//! * per `operator_id` at most `dispute_max_per_hour` disputes (every attempt counts,
+//!   except duplicates of the same operator for the same decision),
+//! * only sub-masters with trust >= `dispute_min_trust` that demonstrably received the
+//!   decision (this exact version, per the dispatch log) may dispute,
+//! * a single dispute marks the decision and pauses promotion and further
+//!   sending for `dispute_pause`; the pause ends at the latest `dispute_pause_max` after
+//!   the first dispute,
+//! * a dispute quorum of manual disputes (at least `k_dispute` different
+//!   `operator_id`, sum of weights >= `t_dispute`, weight per vote capped as above;
+//!   `2 <= k_dispute <= k_c`) withdraws an unconfirmed decision: signed revocations
+//!   (canary and, if applicable, block version) to all peers; for
+//!   `withdraw_cooldown` candidates for the target are rejected (`cooldown`), and the
+//!   contributors receive (throttled) a trust deduction
 //!   (`penalize_contributors_on_withdraw`),
-//! * ist die Decision bereits bestaetigt (siehe unten), zieht das Quorum sie nicht
-//!   zurueck: sie wird als `review_needed` markiert, es gibt einen Alarm und den
-//!   Audit-Eintrag `community.dispute_review`; der Admin entscheidet ueber den Rueckzug
-//!   (`withdraw_community_by_admin`, ohne Trust-Abzug der Beitragenden),
-//! * gehen nach einem Dispute weitere unabhaengige Meldungen (andere `operator_id`,
-//!   nicht `single_source`, Gewicht > 0) fuer dasselbe Ziel ein und erreichen `k_dispute`
-//!   mit Gewichtssumme >= `t_dispute`, gilt die Decision als bestaetigt und die manuellen
-//!   Dispute-Sender erhalten einen Trust-Abzug (falscher Dispute). Automatische
-//!   Disputes sind davon nicht betroffen. Berechtigte Disputes erhoehen den Trust nicht.
+//! * if the decision is already confirmed (see below), the quorum does not withdraw it:
+//!   it is marked as `review_needed`, there is an alarm and the audit entry
+//!   `community.dispute_review`; the admin decides on the withdrawal
+//!   (`withdraw_community_by_admin`, without trust deduction for the contributors),
+//! * if after a dispute further independent reports (other `operator_id`,
+//!   not `single_source`, weight > 0) arrive for the same target and reach `k_dispute`
+//!   with weight sum >= `t_dispute`, the decision counts as confirmed and the manual
+//!   dispute senders receive a trust deduction (false dispute). Automatic
+//!   disputes are not affected by this. Legitimate disputes do not increase trust.
 //!
-//! # Verteilungsregel
+//! # Distribution rule
 //!
-//! Community-Decisions tragen Konfidenz und TTL und sind nur Vorschlaege: Der
-//! Empfaenger entscheidet ueber `accept_policy`, `receive_mode` und das Quorum seiner
-//! Zone (`federation.rs`). `action = observe` wird dort nie durchgesetzt oder
-//! verteilt. Auf Sub-Mastern leitet `forward.rs` uebernommene Community-Decisions nur
-//! mit `forward_policy.only_local = false` weiter.
+//! Community decisions carry confidence and TTL and are only proposals: the receiver
+//! decides via `accept_policy`, `receive_mode` and the zone quorum (`federation.rs`).
+//! `action = observe` is never enforced or distributed there. On sub-masters,
+//! `forward.rs` forwards adopted community decisions only with
+//! `forward_policy.only_local = false`.
 
 use std::collections::BTreeSet;
 
@@ -135,11 +135,11 @@ use crate::store::{
 };
 use crate::util::{hex, uuid_v7};
 
-/// Zonenname der Kandidatensammlung im Quorum-Speicher (keine echte Zone).
+/// Zone name of the candidate collection in the quorum store (not a real zone).
 const COMMUNITY_ZONE: &str = "community";
-/// Laengster Dispute-Grund (Zeichen).
+/// Longest dispute reason (characters).
 const MAX_REASON: usize = swarmblock_core::provenance::MAX_DISPUTE_REASON_CHARS;
-/// Abstand des Neuladens der Community-Allowlist.
+/// Interval for reloading the community allowlist.
 const ALLOWLIST_RELOAD_MS: Millis = 5 * 60 * 1000;
 const HOUR_MS: Millis = 3_600_000;
 
@@ -147,36 +147,36 @@ fn ms(d: std::time::Duration) -> Millis {
     i64::try_from(d.as_millis()).unwrap_or(i64::MAX)
 }
 
-/// Offener Kandidat (noch kein Quorum).
+/// Open candidate (no quorum yet).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CandidateInfo {
-    /// Ziel.
+    /// Target.
     pub target: String,
-    /// Zahl unabhaengiger Stimmen.
+    /// Number of independent votes.
     pub voters: usize,
-    /// Summe der gewichteten Stimmen.
+    /// Sum of the weighted votes.
     pub weight: f64,
 }
 
-/// Community-Decision samt Gegen-Evidenz (Anzeige).
+/// Community decision including counter-evidence (display).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CommunityDecisionInfo {
-    /// Gespeicherte Decision.
+    /// Stored decision.
     pub record: CommunityDecisionRecord,
     /// Disputes.
     pub disputes: Vec<CommunityEventRecord>,
-    /// Zahl spaeter Bestaetigungen.
+    /// Number of late confirmations.
     pub confirmations: usize,
 }
 
-/// Status der Community-Logik (Anzeige).
+/// Status of the community logic (display).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CommunityStatus {
-    /// Rolle `community` aktiv?
+    /// Is the role `community` active?
     pub enabled: bool,
-    /// Offene Kandidaten.
+    /// Open candidates.
     pub candidates: Vec<CandidateInfo>,
-    /// Community-Decisions (neueste zuerst).
+    /// Community decisions (newest first).
     pub decisions: Vec<CommunityDecisionInfo>,
 }
 
@@ -193,21 +193,21 @@ impl<S: MasterStore> MasterState<S> {
         }
     }
 
-    /// Haken fuer die ASN-Gewichtung (5.8): noch ohne ASN-Datenbank, daher 0. Das
-    /// Ergebnis wird auf `max_weight_per_vote` gedeckelt.
+    /// Hook for ASN weighting (5.8): still without an ASN database, hence 0. The
+    /// result is capped at `max_weight_per_vote`.
     #[allow(clippy::unused_self)]
     fn asn_weight_bonus(&self, _inc: &Incoming) -> f64 {
         0.0
     }
 
-    /// Ueberlappt `net` mit der Community-Allowlist (eingebaute Liste, `[community]
-    /// allowlist`/`allowlist_file`) oder der API-gepflegten globalen Allowlist?
+    /// Does `net` overlap the community allowlist (built-in list, `[community]
+    /// allowlist`/`allowlist_file`) or the API-maintained global allowlist?
     pub(super) fn community_protected(&self, net: &IpNet) -> bool {
         self.peers.community_allow_overlaps(net) || self.allow().global_overlaps(net)
     }
 
-    /// Grund, warum der Master ein Community-Ergebnis fuer `net` nie uebernimmt (Community-
-    /// und globale Allowlist, eigene aktive Clients, Admin-/Peer-Netze); sonst `None`.
+    /// Reason why the master never takes over a community result for `net` (community and
+    /// global allowlist, own active clients, admin/peer networks); otherwise `None`.
     pub(super) fn community_never_block_reason(&self, net: &IpNet) -> Option<&'static str> {
         if self.community_protected(net) {
             return Some("allowlisted");
@@ -221,15 +221,15 @@ impl<S: MasterStore> MasterState<S> {
         None
     }
 
-    /// Liest die Community-Allowlist neu (Konfiguration und Datei). Bei einem Fehler
-    /// bleibt der bisherige Stand; es wird gedrosselt alarmiert.
+    /// Rereads the community allowlist (configuration and file). On an error the
+    /// previous state remains; an alarm is raised (throttled).
     ///
     /// # Errors
-    /// Ungueltiger Eintrag oder nicht lesbare Datei.
+    /// Invalid entry or unreadable file.
     pub async fn reload_community_allowlist(&self) -> Result<usize, MasterError> {
-        // Das Lesen der Datei läuft im Blocking-Pool, damit ein haengendes Dateisystem
-        // (etwa NFS) keinen Runtime-Worker blockiert. Ein Panic des Tasks zaehlt wie ein
-        // Ladefehler: der bisherige Stand bleibt.
+        // Reading the file runs in the blocking pool, so that a hanging file system
+        // (e.g. NFS) does not block a runtime worker. A panic of the task counts like a
+        // load error: the previous state remains.
         let peers = self.peers.clone();
         let loaded = match tokio::task::spawn_blocking(move || peers.reload_community_allow()).await
         {
@@ -254,8 +254,8 @@ impl<S: MasterStore> MasterState<S> {
         }
     }
 
-    /// Community-weite Quellen-Limits (Neue je Stunde, abgedeckte Adressen, neue
-    /// Decisions je beteiligtem Betreiber). `peer` ist der Absender fuer den Alarm.
+    /// Community-wide source limits (new per hour, covered addresses, new
+    /// decisions per participating operator). `peer` is the sender for the alarm.
     async fn check_community_limits(
         &self,
         operators: &[String],
@@ -315,11 +315,11 @@ impl<S: MasterStore> MasterState<S> {
         Ok(())
     }
 
-    // -------------------------------------------------------- Eintritt
+    // -------------------------------------------------------- Entry
 
-    /// Beitrag eines Sub-Masters zur Kandidatensammlung. Ergebnis-Label: `applied`
-    /// (Quorum erreicht, Community-Decision angelegt), `pending`, `covered` oder
-    /// Ablehnungsgrund.
+    /// Contribution of a sub-master to the candidate collection. Result label: `applied`
+    /// (quorum reached, community decision created), `pending`, `covered` or
+    /// rejection reason.
     pub(super) async fn community_contribution(
         &self,
         inc: &Incoming,
@@ -330,7 +330,7 @@ impl<S: MasterStore> MasterState<S> {
             tracing::error!(error = %e, "community contribution failed");
             "internal"
         };
-        // Nur Sub-Master mit `receive_mode = apply` zaehlen zum Quorum.
+        // Only sub-masters with `receive_mode = apply` count toward the quorum.
         if inc.sender.receive_mode != ReceiveMode::Apply {
             return Err("receive_mode_observe");
         }
@@ -347,7 +347,7 @@ impl<S: MasterStore> MasterState<S> {
                 .await;
             return Err("allowlisted");
         }
-        // Eigene aktive Clients (jede Zone dieses Masters) und Admin-/Peer-Netze nie sperren.
+        // Never block own active clients (any zone of this master) and admin/peer networks.
         if self.active_client_overlaps_any_zone(&inc.net) {
             self.peers
                 .alarm(
@@ -380,8 +380,8 @@ impl<S: MasterStore> MasterState<S> {
             return Err("never_block");
         }
         let _guard = self.peers.community_lock.lock().await;
-        // Not-Aus/Entfernen/Deaktivieren koennen seit dem Lesen des Absenders gelaufen
-        // sein (sie halten ebenfalls `community_lock`): Absender erneut pruefen.
+        // Emergency stop/removal/deactivation may have run since the sender was read
+        // (they also hold `community_lock`): check the sender again.
         self.recheck_sources(inc)?;
         let active = self
             .store
@@ -504,7 +504,7 @@ impl<S: MasterStore> MasterState<S> {
         Ok("applied")
     }
 
-    /// Legt nach erreichtem Quorum die Community-Decision (Canary-Fassung) an.
+    /// Creates the community decision (canary version) once the quorum is reached.
     async fn create_community_decision(
         &self,
         v: &Verdict,
@@ -517,10 +517,10 @@ impl<S: MasterStore> MasterState<S> {
             tracing::error!(error = %e, "creating community decision failed");
             "internal"
         };
-        // Beteiligte Betreiber duerfen ihre Limits nicht ueberschreiten.
+        // Participating operators must not exceed their limits.
         self.check_community_limits(&v.voters, &net, peer, now)
             .await?;
-        // Schutz kann seit den Beitraegen entstanden sein: ohne Trust-Abzug verwerfen.
+        // Protection may have arisen since the contributions: discard without trust deduction.
         if let Some(reason) = self.community_never_block_reason(&net) {
             self.audit(
                 "system",
@@ -531,8 +531,8 @@ impl<S: MasterStore> MasterState<S> {
             .await;
             return Err(reason);
         }
-        // Score und Szenarien bestimmt nie ein einzelner Beitrag: Minimum bzw.
-        // Schnittmenge der starken Stimmen.
+        // Score and scenarios are never determined by a single contribution: minimum resp.
+        // intersection of the strong votes.
         if v.common_scenarios.is_empty() || !v.min_score.is_finite() {
             self.peers
                 .alarm(
@@ -549,7 +549,7 @@ impl<S: MasterStore> MasterState<S> {
         };
         let expires = v.expires_at.min(now.saturating_add(ms(cfg.max_ttl)));
         let canary_until = now.saturating_add(ms(cfg.canary_period));
-        // Konfidenz: 0.5 an der Schwelle `t_c`, 1.0 ab dem Doppelten.
+        // Confidence: 0.5 at the threshold `t_c`, 1.0 from twice that.
         #[allow(clippy::cast_possible_truncation)]
         let confidence = (v.weight_sum / (2.0 * cfg.t_c)).clamp(0.0, 1.0) as f32;
         let score = v.min_score;
@@ -563,8 +563,8 @@ impl<S: MasterStore> MasterState<S> {
             confidence,
             &scenarios,
             now,
-            // Die Canary-Fassung bleibt gueltig, bis die Decision ablaeuft: ein Canary-
-            // Peer, der erst spaeter verbindet, kann sie noch erhalten.
+            // The canary version remains valid until the decision expires: a canary
+            // peer that connects only later can still receive it.
             expires,
         );
         let origin = sign_origin(&self.identity.signing_key, &body).map_err(|e| internal(&e))?;
@@ -607,8 +607,8 @@ impl<S: MasterStore> MasterState<S> {
         Ok(())
     }
 
-    /// Bestaetigung einer bereits abgedeckten Community-Decision durch eine weitere
-    /// unabhaengige Meldung (relevant nur nach einem Dispute).
+    /// Confirmation of an already covered community decision by a further
+    /// independent report (relevant only after a dispute).
     async fn community_confirmation(
         &self,
         rec: &CommunityDecisionRecord,
@@ -620,7 +620,7 @@ impl<S: MasterStore> MasterState<S> {
         };
         let cfg = &self.peers.community;
         let weight = inc.base_weight.min(cfg.max_weight_per_vote);
-        // Bestaetiger mit Trust 0 (Gewicht 0) zaehlen nicht.
+        // Confirmers with trust 0 (weight 0) do not count.
         if rec.disputed_at.is_none()
             || rec.state == CommunityState::Withdrawn
             || inc.body.single_source
@@ -689,11 +689,11 @@ impl<S: MasterStore> MasterState<S> {
         Ok("covered")
     }
 
-    /// Trust-Abzug fuer Dispute-Sender einer spaeter bestaetigten Decision (einmal je
-    /// Dispute).
+    /// Trust deduction for dispute senders of a later confirmed decision (once per
+    /// dispute).
     async fn penalize_false_disputes(&self, events: &[CommunityEventRecord]) {
-        // Automatische Disputes (Hinweise) werden nie bestraft; bestraft werden nur
-        // manuelle Disputes.
+        // Automatic disputes (hints) are never penalized; only manual disputes are
+        // penalized.
         for e in events
             .iter()
             .filter(|e| e.kind == "dispute" && !e.automatic && !e.penalized)
@@ -712,8 +712,8 @@ impl<S: MasterStore> MasterState<S> {
 
     // ---------------------------------------------------------- Dispute
 
-    /// Bewertet einen eingehenden Dispute (Ergebnis-Label: `paused`, `withdrawn`,
-    /// `duplicate` oder Ablehnungsgrund).
+    /// Evaluates an incoming dispute (result label: `paused`, `withdrawn`,
+    /// `duplicate` or rejection reason).
     pub async fn handle_peer_dispute(
         &self,
         dir: &dyn KeyDirectory,
@@ -754,20 +754,24 @@ impl<S: MasterStore> MasterState<S> {
             return Err("receive_mode_observe");
         }
         let operator = sender.operator_id.clone().ok_or("no_operator")?;
-        // Zu wenig Trust: der Dispute darf nichts pausieren (und zaehlt nicht).
+        // Too little trust: the dispute may not pause anything (and does not count).
         if sender.trust_score < cfg.dispute_min_trust {
             return Err("dispute_low_trust");
         }
+        // The kind selects the budget before the signature is checked (the budget is charged
+        // first). Only the budget of the authenticated sender's operator is affected, so a
+        // forged kind cannot touch another operator's budget.
+        let automatic = Dispute::decode(signed.payload.as_slice()).is_ok_and(|d| d.automatic);
         if !self
             .peers
-            .dispute_allowed(&operator, cfg.dispute_max_per_hour)
+            .dispute_allowed(&operator, cfg.dispute_max_per_hour, automatic)
         {
             self.peers
                 .alarm(
                     self.store.as_ref(),
                     peer_id,
                     "dispute_rate_limited",
-                    serde_json::json!({ "operator": operator }),
+                    serde_json::json!({ "operator": operator, "automatic": automatic }),
                 )
                 .await;
             return Err("dispute_rate_limited");
@@ -785,8 +789,9 @@ impl<S: MasterStore> MasterState<S> {
         let now = self.now();
         let tolerance =
             i64::try_from(self.peers.cfg.clock_skew_tolerance.as_millis()).unwrap_or(i64::MAX);
+        // Time tolerance: not counted as invalid (as `not_yet_valid` of the envelope).
         if d.observed_at_ms > now.saturating_add(tolerance) {
-            return Err("invalid");
+            return Err("not_yet_valid");
         }
         let net = d
             .target
@@ -808,7 +813,7 @@ impl<S: MasterStore> MasterState<S> {
         if !rn.contains(&net) {
             return Err("target_mismatch");
         }
-        // Duplikate desselben Betreibers verbrauchen das Rate-Limit nicht erneut.
+        // Duplicates from the same operator do not consume the rate limit again.
         let events = self
             .store
             .community_events(rec.id)
@@ -818,10 +823,10 @@ impl<S: MasterStore> MasterState<S> {
             .iter()
             .any(|e| e.kind == "dispute" && e.operator_id == operator && e.automatic == d.automatic)
         {
-            self.peers.dispute_refund(&operator);
+            self.peers.dispute_refund(&operator, automatic);
             return Ok("duplicate");
         }
-        // Nur wer genau diese Fassung nachweislich erhalten hat, darf disputen.
+        // Only those who have demonstrably received exactly this version may dispute.
         let kind = if d.community_decision_id == rec.block_id {
             "block"
         } else {
@@ -854,11 +859,11 @@ impl<S: MasterStore> MasterState<S> {
             .await
             .map_err(|e| internal(&e))?;
         if !added {
-            self.peers.dispute_refund(&operator);
+            self.peers.dispute_refund(&operator, automatic);
             return Ok("duplicate");
         }
         if d.automatic {
-            // Hinweis: kein Pausieren, kein Quorum, kein Trust-Abzug.
+            // Note: no pausing, no quorum, no trust deduction.
             self.audit(
                 "system",
                 "community.dispute",
@@ -902,10 +907,10 @@ impl<S: MasterStore> MasterState<S> {
             .await
             .map_err(|e| internal(&e))?;
         if rec.confirmed_at.is_some() {
-            // Bereits durch unabhaengige Meldungen bestaetigt: falscher Dispute.
+            // Already confirmed by independent reports: false dispute.
             self.penalize_false_disputes(&events).await;
         }
-        // Zaehlend sind nur manuelle Disputes.
+        // Only manual disputes count.
         let ops: BTreeSet<&str> = events
             .iter()
             .filter(|e| e.kind == "dispute" && !e.automatic)
@@ -919,7 +924,7 @@ impl<S: MasterStore> MasterState<S> {
         if ops.len() >= usize::try_from(cfg.k_dispute).unwrap_or(usize::MAX) && sum >= cfg.t_dispute
         {
             if rec.confirmed_at.is_some() {
-                // Bestaetigt: kein automatischer Rueckzug, sondern Admin-Pruefung.
+                // Confirmed: no automatic withdrawal, but admin review.
                 let marked = self
                     .store
                     .mark_community_review_needed(rec.id)
@@ -961,12 +966,12 @@ impl<S: MasterStore> MasterState<S> {
         Ok("paused")
     }
 
-    /// Admin-Rueckzug einer aktiven Community-Decision (z. B. nach `review_needed`).
-    /// Ohne Trust-Abzug der Beitragenden. Liefert `false`, wenn keine aktive Decision
-    /// mit dieser ID existiert.
+    /// Admin withdrawal of an active community decision (e.g. after `review_needed`).
+    /// Without trust deduction for the contributors. Returns `false` if no active decision
+    /// with this ID exists.
     ///
     /// # Errors
-    /// Speicherfehler.
+    /// Storage error.
     pub async fn withdraw_community_by_admin(&self, decision_id: i64) -> Result<bool, MasterError> {
         let _guard = self.peers.community_lock.lock().await;
         let now = self.now();
@@ -990,12 +995,12 @@ impl<S: MasterStore> MasterState<S> {
         self.peers.community.enabled
     }
 
-    /// Gedrosselter Trust-Abzug fuer die Sub-Master, die zu einer per Dispute-Quorum
-    /// zurueckgezogenen Decision beigetragen haben.
+    /// Throttled trust deduction for the sub-masters that contributed to a decision
+    /// withdrawn by dispute quorum.
     async fn penalize_contributors(&self, rec: &CommunityDecisionRecord) {
         let mut peers: BTreeSet<String> = rec.votes.iter().map(|v| v.sender.clone()).collect();
         if peers.is_empty() {
-            // Altbestand ohne gespeicherte Stimmen: Sub-Master der beteiligten Betreiber.
+            // Legacy data without stored votes: sub-masters of the participating operators.
             peers = self
                 .peers
                 .registry
@@ -1016,10 +1021,10 @@ impl<S: MasterStore> MasterState<S> {
         }
     }
 
-    /// Prueft die gespeicherten Stimmen aller aktiven Community-Decisions gegen die
-    /// Registry (Absender/Ursprung noch aktiviert, `apply`); erfuellen die verbleibenden
-    /// das Quorum (`k_c`, `t_c`) nicht mehr, wird die Decision zurueckgezogen
-    /// (`submaster_removed`). Aufrufer halten `community_lock`.
+    /// Checks the stored votes of all active community decisions against the
+    /// registry (sender/origin still enabled, `apply`); if the remaining ones no longer
+    /// meet the quorum (`k_c`, `t_c`), the decision is withdrawn
+    /// (`submaster_removed`). Callers hold `community_lock`.
     pub(super) async fn reevaluate_community_votes_locked(&self) -> Result<(), MasterError> {
         let cfg = &self.peers.community;
         let reg = &self.peers.registry;
@@ -1049,8 +1054,8 @@ impl<S: MasterStore> MasterState<S> {
         Ok(())
     }
 
-    /// Zieht eine Community-Decision zurueck und widerruft alle verteilten Fassungen
-    /// (signierte Revocations an alle Peers). Aufrufer halten `community_lock`.
+    /// Withdraws a community decision and revokes all distributed versions
+    /// (signed revocations to all peers). Callers hold `community_lock`.
     async fn withdraw_community_locked(
         &self,
         rec: &CommunityDecisionRecord,
@@ -1074,7 +1079,7 @@ impl<S: MasterStore> MasterState<S> {
                 .and_then(|d| d.origin)
                 .and_then(|o| DecisionBody::decode(o.payload.as_slice()).ok());
             let Some(body) = body else { continue };
-            // Revocation bis zum Ablauf der Decision (Empfaenger ignorieren Unbekanntes).
+            // Revocation until the decision expires (receivers ignore unknown ones).
             let mut body = body;
             body.expires_at_ms = body.expires_at_ms.max(rec.expires_at);
             self.store_own_revocation(&body, reason).await?;
@@ -1090,12 +1095,12 @@ impl<S: MasterStore> MasterState<S> {
         Ok(())
     }
 
-    // ------------------------------------------------ Dispute senden
+    // --------------------------------------------------- Send dispute
 
-    /// Sendet einen origin-signierten Dispute an einen `upstream_community`-Peer.
+    /// Sends an origin-signed dispute to an `upstream_community` peer.
     ///
     /// # Errors
-    /// Unbekannter Peer, falsche Rolle, ungueltige Eingabe, kein Senden/keine Session.
+    /// Unknown peer, wrong role, invalid input, no sending/no session.
     pub async fn send_dispute(
         &self,
         peer_id: &str,
@@ -1107,7 +1112,7 @@ impl<S: MasterStore> MasterState<S> {
             .await
     }
 
-    /// Gemeinsamer Versand; `automatic` wird nur von `auto_dispute` gesetzt.
+    /// Common dispatch; `automatic` is set only by `auto_dispute`.
     async fn send_dispute_inner(
         &self,
         peer_id: &str,
@@ -1172,8 +1177,8 @@ impl<S: MasterStore> MasterState<S> {
         Ok(())
     }
 
-    /// Automatischer Dispute bei lokalem Allowlist-/Allow-Treffer einer direkt vom
-    /// Community-Master empfangenen Community-Decision (`auto_dispute`).
+    /// Automatic dispute on a local allowlist/allow hit of a community decision
+    /// received directly from the community master (`auto_dispute`).
     pub(super) async fn auto_dispute(&self, inc: &Incoming, reason: &str) {
         if !self.peers.community.auto_dispute
             || inc.sender.role != PeerRole::UpstreamCommunity
@@ -1182,7 +1187,8 @@ impl<S: MasterStore> MasterState<S> {
         {
             return;
         }
-        // Je Decision hoechstens ein automatischer Dispute (nicht je Zone).
+        // Per decision at most one successfully sent automatic dispute (not per zone); a failed
+        // send releases the mark (see below).
         if !self.peers.auto_dispute_once(&inc.body.decision_id) {
             return;
         }
@@ -1196,14 +1202,16 @@ impl<S: MasterStore> MasterState<S> {
             )
             .await
         {
-            tracing::warn!(peer = %inc.sender.peer_id, error = %e, "auto dispute not sent");
+            // Not sent: release the mark so that a later hit for this decision retries.
+            self.peers.auto_dispute_release(&inc.body.decision_id);
+            tracing::warn!(peer = %inc.sender.peer_id, error = %e, "auto dispute not sent; will retry");
         }
     }
 
-    // ------------------------------------------- Hochstufung / Pflege
+    // -------------------------------------------- Promotion / maintenance
 
-    /// Stuft Canary-Decisions nach der Beobachtungszeit hoch (sofern nicht pausiert),
-    /// zieht Decisions auf der Allowlist zurueck und raeumt auf (nur `[community] enabled`).
+    /// Promotes canary decisions after the observation period (unless paused),
+    /// withdraws decisions on the allowlist and cleans up (only `[community] enabled`).
     pub async fn community_maintenance(&self) -> Result<(), MasterError> {
         let cfg = &self.peers.community;
         if !cfg.enabled {
@@ -1269,7 +1277,7 @@ impl<S: MasterStore> MasterState<S> {
                 self.peers.request_forward();
             }
         }
-        // Zurueckgezogene Decisions bleiben mindestens bis zum Ende der Sperrzeit.
+        // Withdrawn decisions remain at least until the end of the block period.
         let retention = ms(self.peers.cfg.decision_retention).max(ms(cfg.withdraw_cooldown));
         self.store
             .prune_community(now.saturating_sub(retention))
@@ -1279,9 +1287,9 @@ impl<S: MasterStore> MasterState<S> {
         Ok(())
     }
 
-    /// Ist die Beobachtungszeit abgelaufen, gerechnet ab der nachweislichen Zustellung
-    /// der Canary-Fassung an den ersten (noch aktivierten) Canary-Peer? Ohne Zustellung
-    /// wartet die Decision und es wird alarmiert.
+    /// Has the observation period elapsed, counted from the verified delivery of the
+    /// canary version to the first (still enabled) canary peer? Without a delivery the
+    /// decision waits and an alarm is raised.
     async fn canary_observed(
         &self,
         rec: &CommunityDecisionRecord,
@@ -1318,11 +1326,11 @@ impl<S: MasterStore> MasterState<S> {
         Ok(now >= first.saturating_add(ms(cfg.canary_period)))
     }
 
-    // ---------------------------------------------------------- Senden
+    // ---------------------------------------------------------- Sending
 
-    /// Sendet Community-Decisions an die verbundenen Sub-Master: Canary-Fassung nur an
-    /// Canary-Peers, hochgestufte Fassung an alle; pausierte Decisions nicht.
-    /// Liefert die Zahl gesendeter Nachrichten und die Marken der aktuellen Decisions.
+    /// Sends community decisions to the connected sub-masters: canary version only to
+    /// canary peers, promoted version to all; paused decisions are not sent.
+    /// Returns the number of messages sent and the marks of the current decisions.
     pub(super) async fn forward_community(
         &self,
         peers: &[std::sync::Arc<PeerRecord>],
@@ -1374,7 +1382,7 @@ impl<S: MasterStore> MasterState<S> {
                 let n = self.send_decision(&peer.peer_id, &key, decision).await;
                 sent += n;
                 if n > 0 {
-                    // Versandprotokoll: Zustellung dieser Fassung an diesen Sub-Master.
+                    // Dispatch log: delivery of this version to this sub-master.
                     if let Err(e) = self
                         .store
                         .record_community_delivery(r.id, &peer.peer_id, kind, now)
@@ -1390,7 +1398,7 @@ impl<S: MasterStore> MasterState<S> {
 
     // ---------------------------------------------------------- Status
 
-    /// Offene Kandidaten, Community-Decisions und Disputes (Anzeige).
+    /// Open candidates, community decisions and disputes (display).
     pub async fn community_status(&self, limit: u32) -> Result<CommunityStatus, MasterError> {
         let cfg = &self.peers.community;
         let now = self.now();
@@ -1427,8 +1435,8 @@ impl<S: MasterStore> MasterState<S> {
     }
 }
 
-/// Origin-Body einer Community-Decision (Datenumfang wie bei lokalen Decisions: nur
-/// Ziel, Szenarien, Score/Konfidenz, Zeiten, Flags; keine Zone, Version, Strikes).
+/// Origin body of a community decision (data scope as for local decisions: only
+/// target, scenarios, score/confidence, times, flags; no zone, version, strikes).
 #[allow(clippy::too_many_arguments)]
 fn community_body(
     master_id: &str,

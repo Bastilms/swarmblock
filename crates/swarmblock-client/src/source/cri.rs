@@ -1,18 +1,18 @@
-//! CRI-Logformat (`/var/log/pods/.../<container>/<n>.log`).
+//! CRI log format (`/var/log/pods/.../<container>/<n>.log`).
 //!
-//! Eine Zeile hat die Form `<RFC3339-Zeitstempel> <stdout|stderr> <F|P> <Text>`.
-//! `P` markiert den Teil einer langen Zeile (partial), `F` das Ende (full).
-//! Teile werden je Strom (`stdout`/`stderr`) zusammengesetzt; die beiden
-//! Ströme vermischen sich nie. Zeilen, die dem Format nicht entsprechen
-//! (auch eingeschleuste Zeilen nach einem `\n` im Container-Text), werden
-//! verworfen und nie als Logzeile weitergegeben. Das Längenlimit gilt für die
-//! zusammengesetzte Zeile; ist sie länger, wird sie bis zum nächsten `F`
-//! verworfen.
+//! A line has the form `<RFC3339 timestamp> <stdout|stderr> <F|P> <text>`.
+//! `P` marks a part of a long line (partial), `F` the end (full).
+//! Parts are assembled per stream (`stdout`/`stderr`); the two
+//! streams never mix. Lines that do not match the format
+//! (including injected lines after a `\n` in the container text)
+//! are discarded and never passed on as log lines. The length limit applies to the
+//! assembled line; if it is longer, it is discarded up to the next
+//! `F`.
 
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
-/// Ausgabestrom eines Containers.
+/// Output stream of a container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CriStream {
     /// Standardausgabe.
@@ -22,7 +22,7 @@ pub enum CriStream {
 }
 
 impl CriStream {
-    /// Name für Felder (`stdout`/`stderr`).
+    /// Name for fields (`stdout`/`stderr`).
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -39,20 +39,20 @@ impl CriStream {
     }
 }
 
-/// Eine geparste CRI-Zeile.
+/// A parsed CRI line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CriRecord<'a> {
-    /// Zeitstempel der Zeile.
+    /// Timestamp of the line.
     pub timestamp: OffsetDateTime,
     /// Strom.
     pub stream: CriStream,
-    /// `true` bei `P` (Zeile geht weiter).
+    /// `true` for `P` (the line continues).
     pub partial: bool,
-    /// Text ohne Kopf.
+    /// Text without header.
     pub message: &'a [u8],
 }
 
-/// Parst eine CRI-Zeile (ohne `\n`); `None` bei jeder Abweichung vom Format.
+/// Parses a CRI line (without `\n`); `None` on any deviation from the format.
 #[must_use]
 pub fn parse_line(line: &[u8]) -> Option<CriRecord<'_>> {
     let mut parts = line.splitn(4, |b| *b == b' ');
@@ -82,31 +82,31 @@ pub fn parse_line(line: &[u8]) -> Option<CriRecord<'_>> {
     })
 }
 
-/// Setzt `P`-Teile zu vollständigen Zeilen zusammen.
+/// Assembles `P` parts into complete lines.
 #[derive(Debug)]
 pub struct CriAssembler {
     max_len: usize,
     buf: [Vec<u8>; 2],
     discarding: [bool; 2],
-    /// Wegen Überlänge verworfene Zeilen.
+    /// Lines discarded because they are too long.
     pub dropped_too_long: u64,
-    /// Verworfene, nicht dem CRI-Format entsprechende Zeilen.
+    /// Discarded lines that do not match the CRI format.
     pub dropped_malformed: u64,
 }
 
-/// Eine vollständige Zeile.
+/// A complete line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CriLine {
     /// Strom.
     pub stream: CriStream,
-    /// Zeitstempel des abschließenden (`F`-)Teils.
+    /// Timestamp of the closing (`F`) part.
     pub timestamp: OffsetDateTime,
     /// Text.
     pub text: Vec<u8>,
 }
 
 impl CriAssembler {
-    /// Neuer Assembler mit Längenlimit in Bytes.
+    /// New assembler with a length limit in bytes.
     #[must_use]
     pub fn new(max_len: usize) -> Self {
         Self {
@@ -118,7 +118,7 @@ impl CriAssembler {
         }
     }
 
-    /// Verwirft angefangene Zeilen (Rotation, Truncate).
+    /// Discards partially started lines (rotation, truncate).
     pub fn reset(&mut self) {
         for b in &mut self.buf {
             b.clear();
@@ -126,8 +126,8 @@ impl CriAssembler {
         self.discarding = [false; 2];
     }
 
-    /// Verarbeitet eine rohe Zeile; liefert eine fertige Zeile, sobald ein
-    /// `F`-Teil sie abschließt.
+    /// Processes a raw line; returns a finished line as soon as an
+    /// `F` part completes it.
     pub fn push(&mut self, raw: &[u8]) -> Option<CriLine> {
         let Some(rec) = parse_line(raw) else {
             self.dropped_malformed += 1;
@@ -161,15 +161,15 @@ impl CriAssembler {
         })
     }
 
-    /// Verwirft eine rohe Zeile, die das Längenlimit des Aufrufers überschritt
-    /// und deshalb nie als Ganzes an [`CriAssembler::push`] gelangt. `prefix`
-    /// ist der Anfang der Rohzeile (mindestens der CRI-Kopf). Ein `P`-Teil
-    /// versetzt seinen Strom in den Verwerfen-Zustand (bis einschließlich des
-    /// nächsten `F`), ein `F`-Teil verwirft die angefangene Zeile und beendet
-    /// sie. Der Kopf wird aus dem Anfang geparst, damit nur der betroffene
-    /// Strom (`stdout`/`stderr`) verworfen wird; ein Rest dieser Zeile kann so
-    /// nie als eigenständige Zeile erscheinen. Ist der Kopf nicht parsebar, ist
-    /// die Rohzeile kein gültiger CRI-Teil und wird als fehlerhaft gezählt.
+    /// Discards a raw line that exceeded the caller's length limit and therefore never
+    /// reaches [`CriAssembler::push`] as a whole. `prefix`
+    /// is the start of the raw line (at least the CRI header). A `P` part
+    /// puts its stream into the discard state (up to and including the
+    /// next `F`); an `F` part discards the partial line and ends it.
+    /// The header is parsed from the start, so that only the affected stream
+    /// (`stdout`/`stderr`) is discarded; a remainder of this line can thus
+    /// never appear as an independent line. If the header cannot be parsed,
+    /// the raw line is not a valid CRI part and is counted as faulty.
     pub fn discard_raw(&mut self, prefix: &[u8]) {
         let Some(rec) = parse_line(prefix) else {
             self.dropped_malformed += 1;
@@ -207,7 +207,7 @@ mod tests {
         assert!(r.partial);
         assert_eq!(r.stream, CriStream::Stderr);
         assert_eq!(r.message, b"a b  c");
-        // Leere Nachricht (mit und ohne abschließendes Leerzeichen).
+        // Empty message (with and without a trailing space).
         assert_eq!(parse_line(&l("stdout", "F", "")).unwrap().message, b"");
         assert_eq!(
             parse_line(format!("{TS} stdout F").as_bytes())
@@ -239,7 +239,7 @@ mod tests {
     fn assembles_partial_lines_per_stream() {
         let mut a = CriAssembler::new(100);
         assert!(a.push(&l("stdout", "P", "Failed pass")).is_none());
-        // Der andere Strom vermischt sich nicht.
+        // The other stream does not mix in.
         let e = a.push(&l("stderr", "F", "err line")).unwrap();
         assert_eq!(
             (e.stream, e.text.as_slice()),
@@ -248,7 +248,7 @@ mod tests {
         assert!(a.push(&l("stdout", "P", "word for ")).is_none());
         let o = a.push(&l("stdout", "F", "root")).unwrap();
         assert_eq!(o.text, b"Failed password for root");
-        // Danach beginnt wieder eine neue Zeile.
+        // Afterwards a new line begins again.
         assert_eq!(a.push(&l("stdout", "F", "next")).unwrap().text, b"next");
     }
 
@@ -261,16 +261,16 @@ mod tests {
         assert!(a.push(&l("stdout", "F", "y")).is_none());
         assert_eq!(a.dropped_too_long, 1);
         assert_eq!(a.push(&l("stdout", "F", "ok")).unwrap().text, b"ok");
-        // Genau am Limit ist erlaubt.
+        // Exactly at the limit is allowed.
         assert!(a.push(&l("stdout", "F", "0123456789")).is_some());
         assert!(a.push(&l("stdout", "F", "01234567890")).is_none());
     }
 
     #[test]
     fn injected_lines_are_not_cri_records() {
-        // Ein Container gibt "x\nFailed password ..." aus: der Runtime-Schreiber
-        // erzeugt daraus zwei CRI-Zeilen mit eigenem Kopf. Gelangt der Text roh
-        // (ohne Kopf) in die Datei, ist die zweite Zeile kein CRI-Eintrag.
+        // A container outputs "x\nFailed password ...": the runtime writer
+        // produces two CRI lines with their own header from it. If the text reaches the file raw
+        // (without a header), the second line is not a CRI entry.
         let mut a = CriAssembler::new(100);
         let raw = format!("{TS} stdout F x\nFailed password for root from 203.0.113.9");
         let mut out = Vec::new();
@@ -280,7 +280,7 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].text, b"x");
         assert_eq!(a.dropped_malformed, 1);
-        // Ein gefälschter Kopf im Text bleibt Text.
+        // A forged header in the text remains text.
         let forged = format!("{TS} stdout F {TS} stderr F pwned");
         let r = a.push(forged.as_bytes()).unwrap();
         assert_eq!(r.stream, CriStream::Stdout);
@@ -290,10 +290,10 @@ mod tests {
     #[test]
     fn discard_raw_drops_the_rest_of_the_line() {
         let mut a = CriAssembler::new(10);
-        // Überlanger P-Teil (hier nur der Anfang bekannt): bis zum F verwerfen.
+        // Overlong P part (only the beginning known here): discard up to the F.
         a.discard_raw(&l("stdout", "P", &"x".repeat(50)));
         assert_eq!(a.dropped_too_long, 1);
-        // Der andere Strom ist unberührt.
+        // The other stream is untouched.
         assert_eq!(a.push(&l("stderr", "F", "err")).unwrap().text, b"err");
         assert!(a.push(&l("stdout", "P", "mid")).is_none());
         assert!(a
@@ -301,11 +301,11 @@ mod tests {
             .is_none());
         assert_eq!(a.dropped_too_long, 1);
         assert_eq!(a.push(&l("stdout", "F", "next")).unwrap().text, b"next");
-        // Überlanger F-Teil nach angefangener Zeile: alles verwerfen, Ende.
+        // Overlong F part after a partial line: discard everything, end.
         assert!(a.push(&l("stdout", "P", "abc")).is_none());
         a.discard_raw(&l("stdout", "F", &"y".repeat(50)));
         assert_eq!(a.push(&l("stdout", "F", "ok")).unwrap().text, b"ok");
-        // Kein gültiger Kopf: fehlerhaft, Zustand bleibt.
+        // No valid header: faulty, state remains.
         let m = a.dropped_malformed;
         a.discard_raw(b"garbage");
         assert_eq!(a.dropped_malformed, m + 1);

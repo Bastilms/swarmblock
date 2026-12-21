@@ -1,5 +1,5 @@
-//! Lokale Panel-Benutzer (TECH_STACK 5.9): Passwort (Argon2id) + TOTP, TOTP-Geheimnis
-//! mit einem Keystore-Schluessel verschluesselt in der Datenbank.
+//! Local panel users (TECH_STACK 5.9): password (Argon2id) + TOTP, TOTP secret
+//! encrypted with a key store key in the database.
 
 use std::sync::OnceLock;
 
@@ -18,22 +18,22 @@ use crate::store::{
 use crate::totp;
 use crate::util::now_millis;
 
-/// Mindestlaenge eines Passworts in Zeichen.
+/// Minimum length of a password in characters.
 pub const MIN_PASSWORD_CHARS: usize = 12;
-/// Hoechstlaenge eines Passworts in Bytes (begrenzt den Argon2-Aufwand).
+/// Maximum length of a password in bytes (limits the Argon2 effort).
 pub const MAX_PASSWORD_BYTES: usize = 1024;
 
 const M_COST_KIB: u32 = 64 * 1024;
 const T_COST: u32 = 3;
 const P_COST: u32 = 1;
-/// Obergrenzen beim Lesen gespeicherter Hashes.
+/// Upper limits when reading stored hashes.
 const MAX_M_COST_KIB: u32 = 256 * 1024;
 const MAX_T_COST: u32 = 16;
 const MAX_P_COST: u32 = 16;
 const SALT_LEN: usize = 16;
 const HASH_LEN: usize = 32;
 
-/// Prueft einen Benutzernamen (`[a-z0-9._-]{1,64}`).
+/// Checks a user name (`[a-z0-9._-]{1,64}`).
 pub fn validate_user_name(name: &str) -> Result<(), MasterError> {
     let ok = (1..=64).contains(&name.len())
         && name != "."
@@ -50,7 +50,7 @@ pub fn validate_user_name(name: &str) -> Result<(), MasterError> {
     }
 }
 
-/// Prueft ein neues Passwort (mindestens 12 Zeichen, hoechstens 1024 Bytes).
+/// Checks a new password (at least 12 characters, at most 1024 bytes).
 pub fn validate_password(password: &str) -> Result<(), MasterError> {
     if password.chars().count() < MIN_PASSWORD_CHARS {
         return Err(MasterError::Invalid(format!(
@@ -74,8 +74,8 @@ fn argon2(m: u32, t: u32, p: u32) -> Option<argon2::Argon2<'static>> {
     ))
 }
 
-/// Argon2id-Hash (`$argon2id$v=19$m=..,t=..,p=..$<salt>$<hash>`, Base64 ohne Padding).
-/// Rechenintensiv: nicht auf einem Async-Worker aufrufen.
+/// Argon2id hash (`$argon2id$v=19$m=..,t=..,p=..$<salt>$<hash>`, Base64 without padding).
+/// Computationally intensive: do not call on an async worker.
 pub fn hash_password_blocking(password: &str) -> Result<String, MasterError> {
     let mut salt = [0u8; SALT_LEN];
     aws_lc_rs::rand::fill(&mut salt)
@@ -123,7 +123,7 @@ fn parse_hash(stored: &str) -> Option<ParsedHash> {
     ok.then_some((m, t, p, salt, hash))
 }
 
-/// Hash, gegen den bei unbekanntem Benutzer verglichen wird (gleicher Zeitaufwand).
+/// Hash against which a comparison is made for an unknown user (same computation time).
 fn dummy_hash() -> &'static str {
     static DUMMY: OnceLock<String> = OnceLock::new();
     DUMMY.get_or_init(|| {
@@ -132,8 +132,8 @@ fn dummy_hash() -> &'static str {
     })
 }
 
-/// Prueft `password` gegen `stored`; ohne `stored` (unbekannter Benutzer) wird gegen
-/// einen Dummy-Hash gerechnet und `false` geliefert. Rechenintensiv.
+/// Checks `password` against `stored`; without `stored` (unknown user) a dummy hash is
+/// computed and `false` is returned. Computationally intensive.
 #[must_use]
 pub fn verify_password_blocking(password: &str, stored: Option<&str>) -> bool {
     let real = stored.is_some();
@@ -153,7 +153,7 @@ pub fn verify_password_blocking(password: &str, stored: Option<&str>) -> bool {
     real && eq
 }
 
-/// Asynchrone Huelle um [`hash_password_blocking`].
+/// Async wrapper around [`hash_password_blocking`].
 pub async fn hash_password(password: &str) -> Result<String, MasterError> {
     let pw = Zeroizing::new(password.to_owned());
     tokio::task::spawn_blocking(move || hash_password_blocking(&pw))
@@ -161,15 +161,15 @@ pub async fn hash_password(password: &str) -> Result<String, MasterError> {
         .map_err(|_| MasterError::Invalid("hashing task failed".into()))?
 }
 
-/// Schluessel zum Verschluesseln der TOTP-Geheimnisse (AES-256-GCM).
+/// Key for encrypting the TOTP secrets (AES-256-GCM).
 pub struct UserKey {
     key: Zeroizing<[u8; 32]>,
-    /// Praefix der zusaetzlich authentifizierten Daten: trennt die Verwendungen auch dann,
-    /// wenn ein Name zufaellig gleich waere.
+    /// Prefix of the additionally authenticated data: separates the uses even if
+    /// a name happened to be the same.
     aad_prefix: &'static str,
 }
 
-/// AAD-Praefix der TOTP-Geheimnisse (unveraendert).
+/// AAD prefix of the TOTP secrets (unchanged).
 const TOTP_AAD_PREFIX: &str = "swarmblock user totp v1:";
 
 impl std::fmt::Debug for UserKey {
@@ -179,9 +179,9 @@ impl std::fmt::Debug for UserKey {
 }
 
 impl UserKey {
-    /// Laedt den Schluessel aus dem Keystore; fehlt er, wird er erzeugt und exklusiv
-    /// gespeichert. Hat ein paralleler Erzeuger den Schluessel zuerst angelegt, wird
-    /// dieser geladen (alle Erzeuger nutzen denselben Schluessel).
+    /// Loads the key from the key store; if it is missing, it is created and stored
+    /// exclusively. If a parallel creator created the key first, that one is
+    /// loaded (all creators use the same key).
     pub async fn load_or_create(ks: &(impl KeyStore + ?Sized)) -> Result<Self, MasterError> {
         if let Some(k) = ks.load_user_key().await? {
             return Ok(Self::from_bytes(&k));
@@ -212,9 +212,9 @@ impl UserKey {
         Self::new(key)
     }
 
-    /// Eigener Teilschluessel mit eigenem AAD-Praefix fuer einen anderen Zweck (z. B.
-    /// Portal-Daten): ein Fund in diesen Daten oeffnet weder TOTP-Geheimnisse, und das
-    /// Wurzelmaterial des Schluesselspeichers wird nicht direkt verwendet.
+    /// Own sub-key with its own AAD prefix for another purpose (e.g.
+    /// portal data): a leak of this data opens neither TOTP secrets, and the
+    /// root material of the key store is not used directly.
     #[must_use]
     pub(crate) fn derived(&self, context: &str, aad_prefix: &'static str) -> Self {
         Self {
@@ -223,8 +223,8 @@ impl UserKey {
         }
     }
 
-    /// Leitet aus dem Schluessel einen Teilschluessel fuer einen anderen Zweck ab
-    /// (BLAKE3 `derive_key`; der Kontext trennt die Verwendungen kryptografisch).
+    /// Derives a sub-key for another purpose from the key
+    /// (BLAKE3 `derive_key`; the context separates the uses cryptographically).
     #[must_use]
     pub(crate) fn derive(&self, context: &str) -> [u8; 32] {
         blake3::derive_key(context, self.key.as_ref())
@@ -242,7 +242,7 @@ impl UserKey {
         aad
     }
 
-    /// `nonce || ciphertext || tag`; an den Benutzernamen gebunden.
+    /// `nonce || ciphertext || tag`; bound to the user name.
     pub fn seal(&self, name: &str, secret: &[u8]) -> Result<Vec<u8>, MasterError> {
         let mut nonce = [0u8; NONCE_LEN];
         aws_lc_rs::rand::fill(&mut nonce)
@@ -260,7 +260,7 @@ impl UserKey {
         Ok(out)
     }
 
-    /// Entschluesselt ein Geheimnis; `None` bei Manipulation oder falschem Benutzer.
+    /// Decrypts a secret; `None` on tampering or wrong user.
     #[must_use]
     pub fn open(&self, name: &str, blob: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
         if blob.len() < NONCE_LEN + 16 {
@@ -285,16 +285,16 @@ impl UserKey {
     }
 }
 
-/// TOTP-Einrichtungsdaten (nur einmal bei Anlage/Reset sichtbar).
+/// TOTP setup data (visible only once at creation/reset).
 #[derive(Debug, Clone)]
 pub struct TotpEnrollment {
-    /// `otpauth://`-URI.
+    /// `otpauth://` URI.
     pub uri: String,
-    /// Geheimnis in Base32 (zur manuellen Eingabe).
+    /// Secret in Base32 (for manual entry).
     pub secret_base32: String,
 }
 
-/// Aussteller im `otpauth://`-URI.
+/// Issuer in the `otpauth://` URI.
 #[must_use]
 pub fn totp_issuer(master_id: &str) -> String {
     format!("swarmblock-{master_id}")
@@ -317,7 +317,7 @@ fn new_totp(
     Ok((sealed, enrollment))
 }
 
-/// Legt einen Benutzer an und liefert die TOTP-Einrichtungsdaten.
+/// Creates a user and returns the TOTP setup data.
 #[allow(clippy::too_many_arguments)]
 pub async fn create_user<S: UserStore + ZoneStore>(
     store: &S,
@@ -355,7 +355,7 @@ pub async fn create_user<S: UserStore + ZoneStore>(
     Ok(enrollment)
 }
 
-/// Erzeugt ein neues TOTP-Geheimnis fuer einen Benutzer (beendet dessen Sessions).
+/// Creates a new TOTP secret for a user (ends their sessions).
 pub async fn reset_totp<S: UserStore>(
     store: &S,
     key: &UserKey,
@@ -438,8 +438,8 @@ pub async fn reset_totp_cli(cfg: &MasterConfig, name: &str) -> Result<TotpEnroll
     result
 }
 
-/// `swarmblock-master user disable`. Ohne `force` wird abgelehnt, wenn der Benutzer der
-/// letzte aktive `admin@master` ist (Notfall/Break-Glass: `force`).
+/// `swarmblock-master user disable`. Without `force` it is refused if the user is the
+/// last active `admin@master` (emergency/break-glass: `force`).
 pub async fn disable_user_cli(
     cfg: &MasterConfig,
     name: &str,
@@ -520,7 +520,7 @@ mod tests {
         k[0] = 7;
         let root = UserKey::new(Zeroizing::new(k));
         let sub = root.derived("swarmblock test seal v1", "swarmblock test seal v1:");
-        // Beide Richtungen scheitern: anderer Schluessel UND anderer AAD-Praefix.
+        // Both directions fail: other key AND other AAD prefix.
         let from_root = root.seal("n", b"payload-payload-payload").unwrap();
         let from_sub = sub.seal("n", b"payload-payload-payload").unwrap();
         assert!(sub.open("n", &from_root).is_none());
@@ -529,7 +529,7 @@ mod tests {
             &*sub.open("n", &from_sub).unwrap(),
             b"payload-payload-payload"
         );
-        // Gleicher Schluessel, nur anderer Praefix: ebenfalls getrennt.
+        // Same key, only other prefix: also separated.
         let same_key_other_aad = UserKey {
             key: Zeroizing::new(root.derive("swarmblock test seal v1")),
             aad_prefix: "another prefix:",

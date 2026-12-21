@@ -1,4 +1,4 @@
-//! Mock-Ziel für Tests.
+//! Mock target for tests.
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -10,7 +10,7 @@ use ipnet::IpNet;
 use super::{parse_entry, Applied, Target};
 use crate::error::TargetError;
 
-/// Ziel, das seine Einträge im Speicher hält.
+/// Target that keeps its entries in memory.
 #[derive(Debug, Clone)]
 pub struct MockTarget {
     name: String,
@@ -21,7 +21,7 @@ pub struct MockTarget {
 }
 
 impl MockTarget {
-    /// Neues, leeres Ziel.
+    /// New, empty target.
     #[must_use]
     pub fn new(name: &str, max_entries: usize) -> Self {
         Self {
@@ -33,10 +33,10 @@ impl MockTarget {
         }
     }
 
-    /// Setzt vorhandene Einträge (Text).
+    /// Sets existing entries (text).
     ///
     /// # Panics
-    /// Bei ungültigem Text oder vergiftetem Mutex (nur Tests).
+    /// On invalid text or a poisoned mutex (tests only).
     #[allow(clippy::unwrap_used, clippy::expect_used)]
     pub fn preload(&self, items: &[&str]) {
         let mut g = self.entries.lock().unwrap();
@@ -45,18 +45,18 @@ impl MockTarget {
         }
     }
 
-    /// Aktuelle Einträge.
+    /// Current entries.
     #[must_use]
     pub fn entries(&self) -> BTreeSet<IpNet> {
         self.entries.lock().map(|g| g.clone()).unwrap_or_default()
     }
 
-    /// Lässt alle Aufrufe fehlschlagen.
+    /// Makes all calls fail.
     pub fn set_failing(&self, fail: bool) {
         self.fail.store(fail, Ordering::SeqCst);
     }
 
-    /// Zahl der `apply`-Aufrufe.
+    /// Number of `apply` calls.
     #[must_use]
     pub fn apply_calls(&self) -> usize {
         self.applies.load(Ordering::SeqCst)

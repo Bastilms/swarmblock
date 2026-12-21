@@ -1,6 +1,6 @@
-//! Container-Quellen: Docker-Reader gegen einen Mock-Docker-API-Server auf einem
-//! Unix-Socket (Multiplex-Rahmen wie beim echten Daemon), Daemon-Quelle,
-//! Kubernetes-Pod-Logs und Ende-zu-Ende bis zum Signal.
+//! Container sources: Docker reader against a mock Docker API server on a
+//! Unix socket (multiplex frames as in the real daemon), daemon source,
+//! Kubernetes pod logs and end-to-end up to the signal.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::collections::{HashMap, VecDeque};
@@ -36,7 +36,7 @@ impl TempDir {
         std::fs::create_dir_all(&p).unwrap();
         Self(p)
     }
-    /// Unterverzeichnis mit Modus 0750 (Anforderung an Socket-Verzeichnisse).
+    /// Subdirectory with mode 0750 (requirement for socket directories).
     fn private_dir(&self, name: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let p = self.0.join(name);
@@ -51,13 +51,13 @@ impl Drop for TempDir {
     }
 }
 
-/// Zeitstempel `now + offset_ms` im Docker-Format.
+/// Timestamp `now + offset_ms` in Docker format.
 fn ts(offset_ms: i64) -> String {
     let t = OffsetDateTime::now_utc() + time::Duration::milliseconds(offset_ms);
     t.format(&Rfc3339).unwrap()
 }
 
-/// Docker-Multiplex-Rahmen (`1` = stdout, `2` = stderr).
+/// Docker multiplex frame (`1` = stdout, `2` = stderr).
 fn mux(stream: u8, ts: &str, line: &str) -> Vec<u8> {
     let payload = format!("{ts} {line}\n").into_bytes();
     let mut f = vec![stream, 0, 0, 0];
@@ -67,7 +67,7 @@ fn mux(stream: u8, ts: &str, line: &str) -> Vec<u8> {
 }
 
 // ---------------------------------------------------------------------
-// Mock-Docker-API
+// Mock Docker API
 // ---------------------------------------------------------------------
 
 #[derive(Default)]
@@ -83,7 +83,7 @@ impl Feed {
         self.frames.lock().unwrap().push_back(f);
         self.notify.notify_one();
     }
-    /// Beendet den laufenden Log-Strom, sobald alle Rahmen gesendet sind.
+    /// Ends the running log stream as soon as all frames have been sent.
     fn end_stream(&self) {
         self.end.store(true, Ordering::SeqCst);
         self.notify.notify_one();
@@ -101,7 +101,7 @@ struct MockContainer {
 struct MockState {
     running: Vec<MockContainer>,
     feeds: HashMap<String, Arc<Feed>>,
-    /// `(container-id, query)` jeder Log-Anfrage.
+    /// `(container-id, query)` of each log request.
     log_requests: Vec<(String, String)>,
     paths: Vec<String>,
 }
@@ -194,7 +194,7 @@ async fn serve(mut s: UnixStream, st: Arc<Mutex<MockState>>) {
             .unwrap_or("/")
             .to_owned();
         let (path, query) = target.split_once('?').unwrap_or((&target, ""));
-        // Optionales Versionspräfix `/v1.xx`.
+        // Optional version prefix `/v1.xx`.
         let path = match path.strip_prefix("/v") {
             Some(r) => r
                 .split_once('/')
@@ -290,7 +290,7 @@ struct Reader {
 
 impl Reader {
     async fn start(selectors: Vec<Selector>, peer_uid: u32) -> Self {
-        // Hohes Limit: die Tests prüfen Zustellung, nicht die Ratenbegrenzung.
+        // High limit: the tests check delivery, not rate limiting.
         Self::start_limited(selectors, peer_uid, 1_000_000).await
     }
 
@@ -365,8 +365,8 @@ fn w(src: &str, ctr: &str, stream: &str, msg: &str) -> WireLine {
     }
 }
 
-/// Wie [`w`], aber mit dem Zeitstempel einer empfangenen Zeile (der Wert
-/// hängt von der Uhr ab und wird getrennt geprüft).
+/// Like [`w`], but with the timestamp of a received line (the value
+/// depends on the clock and is checked separately).
 fn without_ts(mut l: WireLine) -> WireLine {
     l.ts_ms = 0;
     l
@@ -396,17 +396,17 @@ async fn reads_only_listed_containers() {
         ("id-near", "web2", &[]),
     ]);
     let mut c = r.connect().await;
-    // Lässt dem Reader Zeit, die Container zu finden.
+    // Gives the reader time to find the containers.
     tokio::time::sleep(Duration::from_millis(400)).await;
     r.mock.feed("id-web").push(mux(1, &ts(10), "hello out"));
     r.mock.feed("id-web").push(mux(2, &ts(11), "hello err"));
     r.mock.feed("id-api").push(mux(1, &ts(12), "api line"));
-    // Nicht konfigurierte Container: Zeilen würden ankommen, wenn gelesen.
+    // Unconfigured containers: lines would arrive if they were read.
     r.mock.feed("id-db").push(mux(1, &ts(13), "secret db"));
     r.mock.feed("id-near").push(mux(1, &ts(14), "near miss"));
     let mut got = collect_wire(&mut c, 3).await;
     got.sort_by(|a, b| a.msg.cmp(&b.msg));
-    // Der Docker-Zeitstempel wird mitgegeben (hier: ca. jetzt).
+    // The Docker timestamp is passed along (here: about now).
     let now_ms = OffsetDateTime::now_utc().unix_timestamp() * 1000;
     assert!(got.iter().all(|l| (l.ts_ms - now_ms).abs() < 60_000));
     let got: Vec<WireLine> = got.into_iter().map(without_ts).collect();
@@ -423,7 +423,7 @@ async fn reads_only_listed_containers() {
     assert!(ids.contains(&"id-web".to_owned()) && ids.contains(&"id-api".to_owned()));
     assert!(!ids.contains(&"id-db".to_owned()), "{ids:?}");
     assert!(!ids.contains(&"id-near".to_owned()), "{ids:?}");
-    // Nur der Docker-Lese-Endpunkt wird angefragt.
+    // Only the Docker log endpoint is queried.
     let paths = r.mock.state.lock().unwrap().paths.clone();
     assert!(paths
         .iter()
@@ -440,11 +440,11 @@ async fn follows_restart_and_recreation_with_the_same_name() {
     let f1 = r.mock.feed("id-1");
     f1.push(mux(1, &ts(10), "before restart"));
     assert_eq!(next_wire(&mut c).await.msg, "before restart");
-    // Container-Neustart: der Strom endet, der Container läuft wieder.
+    // Container restart: the stream ends, the container runs again.
     f1.end_stream();
     tokio::time::sleep(Duration::from_millis(500)).await;
-    // Docker liefert ab `since` (Sekunden): die alte Zeile kommt noch einmal
-    // (mit älterem Zeitstempel als die zuletzt gesehene) und wird verworfen.
+    // Docker delivers from `since` (seconds): the old line comes again
+    // (with an older timestamp than the last one seen) and is discarded.
     f1.push(mux(1, &ts(-3_600_000), "old duplicate"));
     f1.push(mux(1, &ts(500), "after restart"));
     assert_eq!(next_wire(&mut c).await.msg, "after restart");
@@ -453,7 +453,7 @@ async fn follows_restart_and_recreation_with_the_same_name() {
         reqs.iter().filter(|(i, _)| i == "id-1").count() >= 2,
         "{reqs:?}"
     );
-    // Neu angelegt: gleicher Name, neue ID; die alte ist nicht mehr gelistet.
+    // Newly created: same name, new ID; the old one is no longer listed.
     f1.end_stream();
     r.mock.set_running(&[("id-2", "web", &[])]);
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -465,7 +465,7 @@ async fn follows_restart_and_recreation_with_the_same_name() {
 
 #[tokio::test]
 async fn rejects_foreign_peer_and_second_connection() {
-    // Fremder Peer: UID passt nicht.
+    // Foreign peer: UID does not match.
     let r = Reader::start(vec![name_sel("web", "nginx")], euid().wrapping_add(1)).await;
     r.mock.set_running(&[("id-web", "web", &[])]);
     let mut c = r.connect().await;
@@ -478,7 +478,7 @@ async fn rejects_foreign_peer_and_second_connection() {
     assert_eq!(n, 0, "a foreign peer gets no data");
     r.shutdown().await;
 
-    // Erlaubter Peer: nur eine Verbindung zugleich.
+    // Permitted peer: only one connection at a time.
     let r = Reader::start(vec![name_sel("web", "nginx")], euid()).await;
     r.mock.set_running(&[("id-web", "web", &[])]);
     let mut first = r.connect().await;
@@ -505,15 +505,15 @@ async fn applies_backpressure_and_loses_nothing() {
     for i in 0..N {
         feed.push(mux(1, &ts(10), &format!("{i} {pad}")));
     }
-    // Ohne verbundenen Daemon bleibt der Strom stehen: es wird nicht alles
-    // gelesen und gepuffert.
+    // Without a connected daemon the stream stands still: not everything is
+    // read and buffered.
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let sent = feed.sent.load(Ordering::SeqCst);
     assert!(
         sent > 0 && sent < N,
         "sent {sent} of {N} without a consumer"
     );
-    // Mit Daemon kommt alles an, in Reihenfolge.
+    // With a daemon everything arrives, in order.
     let mut c = r.connect().await;
     for i in 0..N {
         let l = next_wire(&mut c).await;
@@ -524,7 +524,7 @@ async fn applies_backpressure_and_loses_nothing() {
 
 #[tokio::test]
 async fn a_noisy_container_is_rate_limited_and_does_not_starve_others() {
-    // 20 Zeilen/s je Container; der laute Container sendet 2000 Zeilen.
+    // 20 lines/s per container; the noisy container sends 2000 lines.
     let r = Reader::start_limited(
         vec![
             name_sel("noisy", "noisy-src"),
@@ -601,7 +601,7 @@ async fn source_checks_the_reader_identity() {
             });
         }
     });
-    // Falscher Reader-Benutzer: der Peer wird abgewiesen.
+    // Wrong reader user: the peer is rejected.
     let (tx, mut rx) = mpsc::channel(8);
     let (stop, stop_rx) = watch::channel(false);
     let t = tokio::spawn(docker::run(
@@ -614,7 +614,7 @@ async fn source_checks_the_reader_identity() {
         .is_err());
     stop.send_replace(true);
     t.await.unwrap();
-    // Richtiger Benutzer.
+    // Correct user.
     let (tx, mut rx) = mpsc::channel(8);
     let (stop, stop_rx) = watch::channel(false);
     let t = tokio::spawn(docker::run(source_cfg(&sock, euid()), tx, stop_rx));
@@ -643,8 +643,8 @@ async fn source_enforces_the_frame_limit_and_drops_invalid_lines() {
             let n = c2.fetch_add(1, Ordering::SeqCst);
             tokio::spawn(async move {
                 if n == 0 {
-                    // Ungültiges und zu großes Material: erst unbekannte
-                    // Quelle, Steuerzeichen, dann ein Rahmen über dem Limit.
+                    // Invalid and oversized material: first an unknown
+                    // source, control characters, then a frame above the limit.
                     for bad in [
                         w("other", "web", "stdout", "unknown source"),
                         w("nginx", "web", "stdout", "a\nFailed password"),
@@ -658,7 +658,7 @@ async fn source_enforces_the_frame_limit_and_drops_invalid_lines() {
                     write_frame(&mut s, &good).await.unwrap();
                     let huge = vec![b'x'; MAX_FRAME + 1];
                     let _ = write_frame(&mut s, &huge).await;
-                    // Die Gegenseite beendet die Verbindung.
+                    // The other side ends the connection.
                     let mut b = [0u8; 1];
                     let _ = tokio::time::timeout(Duration::from_secs(5), s.read(&mut b)).await;
                 } else {
@@ -673,7 +673,7 @@ async fn source_enforces_the_frame_limit_and_drops_invalid_lines() {
     let (stop, stop_rx) = watch::channel(false);
     let t = tokio::spawn(docker::run(source_cfg(&sock, euid()), tx, stop_rx));
     assert_eq!(recv(&mut rx).await.text, "kept");
-    // Nach dem Rahmen über dem Limit wird neu verbunden.
+    // After the frame above the limit, reconnect.
     assert_eq!(recv(&mut rx).await.text, "again");
     assert!(conns.load(Ordering::SeqCst) >= 2);
     assert!(rx.try_recv().is_err());
@@ -734,7 +734,7 @@ async fn source_waits_for_a_reader_that_is_not_there_yet() {
 }
 
 // ---------------------------------------------------------------------
-// Ende-zu-Ende: Container-Zeilen -> Detector -> Signal
+// End-to-end: container lines -> detector -> signal
 // ---------------------------------------------------------------------
 
 const SCENARIOS: &str = r#"
@@ -831,7 +831,7 @@ async fn kubernetes_pod_log_becomes_a_signal() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     let mut content = String::new();
     for i in 0..5 {
-        // Jede Zeile in zwei CRI-Teilen (P + F).
+        // Each line in two CRI parts (P + F).
         content.push_str(&format!(
             "{t} stderr P Failed password for invalid user u{i} \n{t} stderr F from 45.33.32.157 port 22 ssh2\n",
             t = ts(i)

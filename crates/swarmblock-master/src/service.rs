@@ -1,8 +1,8 @@
-//! `ClientService` auf dem Strict-Listener (TECH_STACK 1.3, 5.2, 5.5).
+//! `ClientService` on the strict listener (TECH_STACK 1.3, 5.2, 5.5).
 //!
-//! Identitaet (Zone, Client-/Bouncer-ID) stammt ausschliesslich aus
-//! [`PeerInfo`]; Request-Felder bestimmen sie nie. Nach aussen gibt es nur
-//! generische Fehler, Details stehen im Log.
+//! Identity (zone, client/bouncer ID) comes exclusively from
+//! [`PeerInfo`]; request fields never determine it. Externally there are only
+//! generic errors; details are in the log.
 
 use std::collections::HashMap;
 use std::num::NonZeroU32;
@@ -48,21 +48,21 @@ use crate::store::{
 };
 use crate::util::hex;
 
-/// Zeitlimit fuer das Zustellen einer Nachricht an einen langsamen Client.
+/// Time limit for delivering a message to a slow client.
 const SEND_TIMEOUT: Duration = Duration::from_secs(30);
-/// Puffer je Stream.
+/// Buffer per stream.
 const STREAM_BUFFER: usize = 16;
 
-/// Hoechstens alle so viele Millisekunden schreibt ein Heartbeat `last_seen` in die DB.
+/// At most every this many milliseconds a heartbeat writes `last_seen` to the DB.
 const TOUCH_INTERVAL_MS: i64 = 30_000;
-/// Ab dieser Zahl gemerkter Heartbeat-Zeitpunkte werden abgelaufene entfernt.
+/// From this number of remembered heartbeat times on, expired ones are removed.
 const TOUCH_CLEANUP_THRESHOLD: usize = 10_000;
-/// `Renew`-Versuche pro Minute und Client (Schutz vor teuren Proof-Pruefungen; der
-/// Mindestabstand erfolgreicher Erneuerungen ist `cert_renew_min_interval`).
+/// `Renew` attempts per minute and client (protection against expensive proof checks; the
+/// minimum interval between successful renewals is `cert_renew_min_interval`).
 const RENEW_ATTEMPTS_PER_MINUTE: u32 = 6;
-/// Burst der `Renew`-Versuche pro Client.
+/// Burst of `Renew` attempts per client.
 const RENEW_ATTEMPTS_BURST: u32 = 3;
-/// Hoechstalter eines wiederverwendeten, signierten Snapshots.
+/// Maximum age of a reused, signed snapshot.
 const SNAPSHOT_REUSE_MS: i64 = 30_000;
 
 type Keyed = RateLimiter<String, DefaultKeyedStateStore<String>, DefaultClock>;
@@ -73,7 +73,7 @@ fn keyed(per_minute: u32, burst: u32) -> Keyed {
     RateLimiter::keyed(Quota::per_minute(rate).allow_burst(burst))
 }
 
-/// Zuletzt gebauter und signierter Snapshot einer Zone.
+/// Last built and signed snapshot of a zone.
 struct CachedSnapshot {
     snapshot: BlocklistSnapshot,
     omitted: usize,
@@ -81,15 +81,15 @@ struct CachedSnapshot {
     built_at_ms: i64,
 }
 
-/// Mindestabstand zwischen zwei Alarmen wegen einer zu grossen Allowlist je Scope.
+/// Minimum interval between two alarms due to an oversized allowlist per scope.
 const ALLOWLIST_ALARM_INTERVAL: Duration = Duration::from_secs(300);
 
-/// Zeitpunkt des letzten Alarms je Scope (gedrosselt).
+/// Time of the last alarm per scope (throttled).
 static ALLOWLIST_ALARMS: Mutex<Option<HashMap<String, std::time::Instant>>> = Mutex::new(None);
 
-/// Alarm: Die Allowlist eines Scopes ueberschreitet [`MAX_SIGNED_ALLOWLIST_ENTRIES`].
-/// Empfaenger lehnen Snapshots mit mehr Eintraegen ab, deshalb wird nur ein gekuerzter
-/// Stand verteilt. Je Scope hoechstens ein Alarm pro [`ALLOWLIST_ALARM_INTERVAL`].
+/// Alarm: the allowlist of a scope exceeds [`MAX_SIGNED_ALLOWLIST_ENTRIES`].
+/// Receivers reject snapshots with more entries, so only a truncated
+/// state is distributed. At most one alarm per scope per [`ALLOWLIST_ALARM_INTERVAL`].
 pub(crate) fn alarm_allowlist_over_cap(scope: &str, entries: usize) {
     let now = std::time::Instant::now();
     let mut guard = ALLOWLIST_ALARMS
@@ -112,8 +112,8 @@ pub(crate) fn alarm_allowlist_over_cap(scope: &str, entries: usize) {
     );
 }
 
-/// Sortiert und dedupliziert die Netze und begrenzt sie auf `max` Eintraege (die ersten
-/// in sortierter Reihenfolge). Liefert die Netze und die Zahl der weggelassenen Eintraege.
+/// Sorts and deduplicates the networks and limits them to `max` entries (the first
+/// in sorted order). Returns the networks and the number of omitted entries.
 pub(crate) fn cap_allowlist(mut nets: Vec<IpNet>, max: usize) -> (Vec<IpNet>, usize) {
     nets.sort();
     nets.dedup();
@@ -122,9 +122,9 @@ pub(crate) fn cap_allowlist(mut nets: Vec<IpNet>, max: usize) -> (Vec<IpNet>, us
     (nets, omitted)
 }
 
-/// Master-Allowlist einer Zone für die Verteilung an Clients und Bouncer: globale
-/// plus zonale Netze, ohne die eingebauten Schutznetze (die hat jeder Empfänger selbst).
-/// Begrenzt auf [`MAX_SIGNED_ALLOWLIST_ENTRIES`], sonst lehnen Empfänger jeden Snapshot ab.
+/// Master allowlist of a zone for distribution to clients and bouncers: global
+/// plus zonal networks, without the built-in protected networks (every receiver has those itself).
+/// Limited to [`MAX_SIGNED_ALLOWLIST_ENTRIES`], otherwise receivers reject every snapshot.
 pub(crate) fn zone_allowlist(allow: &Allowlists, zone_id: &str) -> Vec<IpPrefix> {
     let mut nets = allow.global_nets();
     nets.extend(allow.zone_nets(zone_id));
@@ -138,9 +138,9 @@ pub(crate) fn zone_allowlist(allow: &Allowlists, zone_id: &str) -> Vec<IpPrefix>
     nets.iter().map(net_to_ip_prefix).collect()
 }
 
-/// Letzter signierter Snapshot je Zone: gleichzeitige Subscribes derselben Version
-/// signieren nicht erneut. Wiederverwendet wird nur bei identischem Inhalt (Version,
-/// Decisions, Allowlist) und jungem Alter; die Zone-Sperre serialisiert Bau und Signatur.
+/// Last signed snapshot per zone: concurrent subscribes of the same version
+/// do not sign again. Reuse only happens with identical content (version,
+/// decisions, allowlist) and a young age; the zone lock serializes build and signature.
 #[derive(Default)]
 struct SnapshotCache {
     zones: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Option<CachedSnapshot>>>>>,
@@ -157,19 +157,19 @@ impl SnapshotCache {
     }
 }
 
-/// Implementierung des `ClientService`.
+/// Implementation of the `ClientService`.
 pub struct ClientServiceImpl<S> {
     state: Arc<MasterState<S>>,
     subscribe_limiter: Keyed,
     heartbeat_limiter: Keyed,
     renew_limiter: Keyed,
-    /// Zeitpunkt des letzten `touch_client` je Client.
+    /// Time of the last `touch_client` per client.
     touched: Mutex<HashMap<String, i64>>,
     snapshots: Arc<SnapshotCache>,
 }
 
 impl<S> ClientServiceImpl<S> {
-    /// Neuer Dienst auf dem gemeinsamen Zustand.
+    /// New service on the shared state.
     #[must_use]
     pub fn new(state: Arc<MasterState<S>>) -> Self {
         let cfg = &state.cfg;
@@ -184,7 +184,7 @@ impl<S> ClientServiceImpl<S> {
     }
 }
 
-/// Signiert in `spawn_blocking` (hybride Signatur ist rechenintensiv).
+/// Signs in `spawn_blocking` (the hybrid signature is computationally intensive).
 async fn sign_blocking<F>(key: &Arc<HybridKeyPair>, what: &'static str, f: F) -> Result<Signed, End>
 where
     F: FnOnce(&HybridKeyPair) -> Result<Signed, BlocklistError> + Send + 'static,
@@ -213,7 +213,7 @@ fn unauthenticated(reason: &str) -> Status {
     Status::unauthenticated("unauthenticated")
 }
 
-/// Art des Aufrufs (bestimmt Rate-Limit und Session-Registrierung).
+/// Kind of call (determines rate limit and session registration).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Call {
     Push,
@@ -222,19 +222,19 @@ enum Call {
     Renew,
 }
 
-/// Authentifizierter Teilnehmer eines Aufrufs.
+/// Authenticated participant of a call.
 struct Authed {
     zone_id: String,
     client_id: String,
     kind: ClientKind,
     record: ClientRecord,
     peer: PeerInfo,
-    /// Session-Registrierung (Push, Subscribe); wird vor der Statuspruefung angelegt.
+    /// Session registration (push, subscribe); created before the status check.
     guard: Option<SessionGuard>,
 }
 
 impl<S: MasterStore> ClientServiceImpl<S> {
-    /// Stufe (a): Identitaet aus dem Kanal, Status aus dem Store.
+    /// Stage (a): identity from the channel, status from the store.
     async fn authenticate<T>(
         &self,
         request: &Request<T>,
@@ -299,10 +299,10 @@ impl<S: MasterStore> ClientServiceImpl<S> {
                 None
             }
         };
-        // Der Resolver hat den Status beim Verbindungsaufbau geprueft; Verbindungen
-        // leben laenger als ein Status, daher je Aufruf erneut. Die Session ist vorher
-        // registriert: Wird der Client danach gesperrt/entfernt, beendet `terminate`
-        // diese Session, und wurde er davor gesperrt, sieht die Pruefung es.
+        // The resolver checked the status when the connection was set up; connections
+        // live longer than one status, so it is checked again on each call. The session is
+        // registered beforehand: if the client is blocked/removed afterwards, `terminate`
+        // ends this session, and if it was blocked before, the check sees it.
         let record = self
             .state
             .store
@@ -340,8 +340,8 @@ impl<S: MasterStore> ClientServiceImpl<S> {
         })
     }
 
-    /// Hoechstens alle [`TOUCH_INTERVAL_MS`] je Client in die DB schreiben; merkt den
-    /// Zeitpunkt vor dem Schreiben (ein Fehler wird beim naechsten Intervall wiederholt).
+    /// At most every [`TOUCH_INTERVAL_MS`] per client written to the DB; records the
+    /// time before writing (an error is retried at the next interval).
     fn touch_due(&self, auth: &Authed, now: i64) -> bool {
         let mut map = self
             .touched
@@ -360,18 +360,18 @@ impl<S: MasterStore> ClientServiceImpl<S> {
         }
     }
 
-    /// Zertifikatserneuerung. Identitaet (Zone, ID, Art) und hybrider Schluessel
-    /// stammen aus dem Kanal und dem Store; vom CSR wird nur der oeffentliche
-    /// Ed25519-Schluessel uebernommen. Das alte Zertifikat bleibt als vorherige
-    /// Seriennummer gueltig (hoechstens `prev_cert_grace`, bis zur ersten Verbindung
-    /// mit dem neuen Zertifikat).
+    /// Certificate renewal. Identity (zone, ID, kind) and hybrid key
+    /// come from the channel and the store; only the public
+    /// Ed25519 key is taken from the CSR. The old certificate remains valid as the previous
+    /// serial number (at most `prev_cert_grace`, until the first connection
+    /// with the new certificate).
     ///
-    /// Reihenfolge (fail-closed): Audit `client.cert_renew_intended`, dann Update des
-    /// Zertifikats, dann Ergebnis-Audit `client.cert_renewed` (nicht fatal). Das
-    /// Mindestintervall gilt nur fuer eine Erneuerung mit dem **aktuellen**
-    /// Zertifikat: Wer das vorherige Zertifikat vorlegt, hat das neue nie benutzt (die
-    /// Antwort ging offenbar verloren) und darf sofort erneut erneuern; das vorherige
-    /// Zertifikat ist danach ersetzt, sodass dies je Erneuerung hoechstens einmal geht.
+    /// Order (fail-closed): audit `client.cert_renew_intended`, then update of the
+    /// certificate, then result audit `client.cert_renewed` (not fatal). The
+    /// minimum interval applies only to a renewal with the **current**
+    /// certificate: whoever presents the previous certificate never used the new one (the
+    /// response was evidently lost) and may renew again immediately; the previous
+    /// certificate is replaced afterwards, so this can happen at most once per renewal.
     async fn renew_inner(&self, auth: &Authed, req: RenewRequest) -> Result<RenewResponse, Status> {
         let st = &self.state;
         let key = format!("{}/{}", auth.zone_id, auth.client_id);
@@ -385,8 +385,8 @@ impl<S: MasterStore> ClientServiceImpl<S> {
         let min_interval =
             i64::try_from(st.cfg.cert_renew_min_interval.as_millis()).unwrap_or(i64::MAX);
 
-        // Das vorgelegte Zertifikat muss das aktuelle oder (Uebergang) das vorherige sein
-        // und darf nicht widerrufen sein (die Verbindung kann aelter als der Widerruf sein).
+        // The presented certificate must be the current one or (transition) the previous one
+        // and must not be revoked (the connection may be older than the revocation).
         let presented = auth
             .peer
             .peer_cert_der
@@ -402,7 +402,7 @@ impl<S: MasterStore> ClientServiceImpl<S> {
         let Some(current_serial) = auth.record.cert_serial.clone() else {
             return Err(unauthenticated("no current certificate serial"));
         };
-        // Mit dem vorherigen Zertifikat zaehlt auch ein Widerruf der aktuellen Seriennummer.
+        // With the previous certificate, a revocation of the current serial number also counts.
         let mut checks = vec![
             (RevocationKind::CertSerial, serial.clone()),
             (RevocationKind::KeyId, auth.record.key_id.to_vec()),
@@ -415,7 +415,7 @@ impl<S: MasterStore> ClientServiceImpl<S> {
                 return Err(unauthenticated("certificate or key revoked"));
             }
         }
-        // Rate-Limit nur bei Erneuerung mit dem aktuellen Zertifikat (siehe oben).
+        // Rate limit only for a renewal with the current certificate (see above).
         let min_interval = if is_current { min_interval } else { 0 };
         if is_current
             && auth
@@ -427,7 +427,7 @@ impl<S: MasterStore> ClientServiceImpl<S> {
             return Err(Status::resource_exhausted("rate limit exceeded"));
         }
 
-        // Proof: hybride Signatur des registrierten Schluessels ueber BLAKE3(csr)||exporter.
+        // Proof: hybrid signature of the registered key over BLAKE3(csr)||exporter.
         let msg = renew_proof_message(&req.csr_der, &auth.peer.exporter);
         let verified = match (
             HybridSignature::from_bytes(&req.proof),
@@ -479,7 +479,7 @@ impl<S: MasterStore> ClientServiceImpl<S> {
                 "remote_ip": auth.peer.remote_addr.ip().to_string(),
             })
         };
-        // Absicht zuerst und fail-closed: ohne Audit-Eintrag wird nichts ausgestellt.
+        // Intent first and fail-closed: nothing is issued without an audit entry.
         st.audit_checked(
             "client",
             "client.cert_renew_intended",
@@ -510,8 +510,8 @@ impl<S: MasterStore> ClientServiceImpl<S> {
                 return Err(Status::aborted("conflict"));
             }
         }
-        // Ergebnis-Audit: das Update ist committed, ein Fehler hier darf die Antwort
-        // nicht mehr verhindern.
+        // Result audit: the update is committed, an error here must no longer
+        // prevent the response.
         st.audit(
             "client",
             "client.cert_renewed",
@@ -537,7 +537,7 @@ impl<S: MasterStore> ClientServiceImpl<S> {
         };
         let key = format!("{}/{}", auth.zone_id, auth.client_id);
 
-        // (b) Rate-Limit und Groessenlimit
+        // (b) Rate limit and size limit
         if st.push_limiter.check_key(&key).is_err() {
             crate::metrics::batch_rejected(&auth.zone_id, "rate_limited");
             st.report_abuse(
@@ -554,8 +554,8 @@ impl<S: MasterStore> ClientServiceImpl<S> {
             return Err(Status::resource_exhausted("batch too large"));
         }
 
-        // (c) Replay, nur lesend. Die Batch-ID steht im Payload; er wird dafuer
-        // nur dekodiert, nicht ausgewertet (Auswertung erst nach der Signatur).
+        // (c) Replay, read-only. The batch ID is in the payload; it is only
+        // decoded for this, not evaluated (evaluation only after the signature).
         let batch = SignalBatch::decode(signed.payload.as_slice()).map_err(|_| {
             crate::metrics::batch_rejected(&auth.zone_id, "malformed");
             Status::invalid_argument("invalid batch")
@@ -564,7 +564,7 @@ impl<S: MasterStore> ClientServiceImpl<S> {
             crate::metrics::batch_rejected(&auth.zone_id, "malformed");
             return Err(Status::invalid_argument("invalid batch"));
         }
-        // Anzahl vor Replay-Zugriff, Pruefkosten-Budget und Signatur.
+        // Count before replay access, verification cost budget and signature.
         if batch.signals.len() > cfg.max_signals_per_batch {
             tracing::warn!(client = %key, n = batch.signals.len(), "too many signals in batch");
             crate::metrics::batch_rejected(&auth.zone_id, "too_many_signals");
@@ -581,7 +581,7 @@ impl<S: MasterStore> ClientServiceImpl<S> {
             return Err(Status::already_exists("batch already seen"));
         }
 
-        // (d) Schluessel und hybride Signatur, begrenzt durch das Pruefkosten-Budget
+        // (d) Key and hybrid signature, limited by the verification cost budget
         if signed.key_id.as_slice() != auth.record.key_id.as_slice() {
             crate::metrics::batch_rejected(&auth.zone_id, "invalid_signature");
             st.report_abuse(
@@ -625,7 +625,7 @@ impl<S: MasterStore> ClientServiceImpl<S> {
             .await;
             return Err(unauthenticated("batch signature invalid"));
         }
-        // Erst jetzt wird der Replay-Zustand veraendert.
+        // Only now is the replay state changed.
         if !st
             .store
             .record_batch(&auth.client_id, &batch.batch_id, st.now())
@@ -636,12 +636,12 @@ impl<S: MasterStore> ClientServiceImpl<S> {
             return Err(Status::already_exists("batch already seen"));
         }
 
-        // (e) fachliche Verarbeitung
-        // Scheitert die Verarbeitung intern (z. B. DB-Fehler), wird die Batch-ID wieder
-        // vergessen: Der Client wiederholt den Batch und bekommt kein `AlreadyExists` fuer
-        // Signale, die nie verarbeitet wurden. Teilweise verarbeitete Batches sind
-        // unschaedlich: Signale werden nach `signal_id` dedupliziert (siehe
-        // `process_batch`), die Wiederholung zaehlt bereits erfasste Signale nicht doppelt.
+        // (e) functional processing
+        // If processing fails internally (e.g. DB error), the batch ID is forgotten again:
+        // the client repeats the batch and does not get `AlreadyExists` for
+        // signals that were never processed. Partially processed batches are
+        // harmless: signals are deduplicated by `signal_id` (see
+        // `process_batch`), so the repetition does not count already recorded signals twice.
         match st.process_batch(&ctx, &batch).await {
             Ok(ack) => Ok(ack),
             Err(e) => {
@@ -687,7 +687,7 @@ impl<S: MasterStore> ClientService for ClientServiceImpl<S> {
             .await?;
         let from_version = request.into_inner().from_version;
         let guard = auth.guard.take().ok_or_else(|| internal("no session"))?;
-        // Zuerst abonnieren, dann lesen: so geht zwischen Lesen und Live-Strom nichts verloren.
+        // Subscribe first, then read: so nothing is lost between reading and the live stream.
         let sub = self
             .state
             .bus
@@ -773,16 +773,16 @@ impl<S: MasterStore> ClientService for ClientServiceImpl<S> {
     }
 }
 
-/// Eine laufende Blocklisten-Subscription.
+/// A running blocklist subscription.
 struct SubscribeTask<S> {
     state: Arc<MasterState<S>>,
     zone_id: String,
     client_id: String,
     kind: ClientKind,
     key_id: [u8; 32],
-    /// Version, die der Client nach den bisher gesendeten Nachrichten hat.
+    /// Version that the client has after the messages sent so far.
     cursor: u64,
-    /// Master-Allowlist, die der Client mit der letzten Nachricht erhalten hat.
+    /// Master allowlist that the client received with the last message.
     sent_allowlist: Vec<IpPrefix>,
     truncation_audited: bool,
     tx: mpsc::Sender<Result<SyncMessage, Status>>,
@@ -791,7 +791,7 @@ struct SubscribeTask<S> {
     _stream_gauge: crate::metrics::StreamGauge,
 }
 
-/// Ereignis der Hauptschleife (die Futures der `select!` sind danach freigegeben).
+/// Event of the main loop (the futures of the `select!` are released afterwards).
 enum Wake {
     Terminated,
     Shutdown,
@@ -802,7 +802,7 @@ enum Wake {
     ControlTick,
 }
 
-/// Stream beenden.
+/// End the stream.
 struct End;
 
 impl<S: MasterStore> SubscribeTask<S> {
@@ -867,8 +867,8 @@ impl<S: MasterStore> SubscribeTask<S> {
         self.send_control().await
     }
 
-    /// Steuerinformation neu prüfen. Hat sich die Master-Allowlist der Zone geändert,
-    /// geht vorher ein neuer signierter Snapshot hinaus (gleiche Version, neuer Inhalt).
+    /// Re-check control information. If the master allowlist of the zone has changed,
+    /// a new signed snapshot goes out first (same version, new content).
     async fn on_control(&mut self) -> Result<(), End> {
         if self.allowlist_changed() {
             self.send_snapshot().await?;
@@ -893,7 +893,7 @@ impl<S: MasterStore> SubscribeTask<S> {
         {
             Ok(Some(r)) => r.status == ClientStatus::Active && r.key_id == self.key_id,
             Ok(None) => false,
-            // Store-Fehler: Stream nicht abbrechen.
+            // Store error: do not abort the stream.
             Err(_) => true,
         }
     }
@@ -1030,7 +1030,7 @@ impl<S: MasterStore> SubscribeTask<S> {
                 let delta = self.delta(from, c.to_version, ops, allowlist);
                 self.send_delta(delta).await
             }
-            // Nichts Neues (Gueltigkeit erneuern), zu viel oder Cursor unbrauchbar.
+            // Nothing new (renew validity), too much, or cursor unusable.
             _ => self.send_snapshot().await,
         }
     }
@@ -1048,7 +1048,7 @@ impl<S: MasterStore> SubscribeTask<S> {
             let delta = self.delta(self.cursor, v, vec![op_of(ev.change)], allowlist);
             self.send_delta(delta).await
         } else {
-            // Luecke (z. B. umsortierte Ereignisse): aus dem Log nachholen.
+            // Gap (e.g. reordered events): catch up from the log.
             let from = self.cursor;
             self.send_delta_since(from).await
         }

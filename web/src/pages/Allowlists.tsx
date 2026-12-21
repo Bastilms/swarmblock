@@ -14,7 +14,7 @@ export function Allowlists() {
   const me = useMe().data;
   const [scope, setScope] = useState<'zone' | 'global'>('zone');
   const zone = scope === 'zone' ? sel.zone : null;
-  // Lesen und Schreiben verlangen dieselbe Berechtigung: global admin@master, Zone ab operator.
+  // Reading and writing require the same permission: global admin@master, zone from operator.
   const allowed = scope === 'global' ? canMaster(me, 'admin') : canZone(me, sel.zone, 'operator');
   const enabled = allowed && (scope === 'global' || !!sel.zone);
   const key = ['allowlist', scope, zone];

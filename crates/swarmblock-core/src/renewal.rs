@@ -1,11 +1,11 @@
-//! Erneuerung von Client-/Bouncer-Zertifikaten (TECH_STACK 2.3 "Rotation über die
-//! Enrollment-API", 5.2).
+//! Renewal of client/bouncer certificates (TECH_STACK 2.3 "Rotation via the
+//! enrollment API", 5.2).
 //!
-//! Gemeinsame Bausteine für Client und Bouncer: Zeitplan (Erneuerung, wenn die
-//! Restlaufzeit unter einen Bruchteil der Gesamtlaufzeit fällt, mit Jitter),
-//! Wiederholungs-Backoff, der Proof-Text und der `Renew`-Aufruf samt Prüfung der
-//! Antwort. Das Speichern von Schlüssel und Zertifikat bleibt Sache des Aufrufers
-//! (eigene Dateiablage).
+//! Shared building blocks for client and bouncer: schedule (renewal when the
+//! remaining lifetime falls below a fraction of the total lifetime, with jitter),
+//! retry backoff, the proof text and the `Renew` call including checking the
+//! response. Storing the key and certificate remains the caller's task
+//! (own file storage).
 
 use std::time::Duration;
 
@@ -22,30 +22,30 @@ use crate::pki::{
 };
 use crate::tls::verify_client_cert_with_ca;
 
-/// Standard: Erneuerung, sobald weniger als ein Drittel der Gesamtlaufzeit übrig ist.
+/// Default: renewal as soon as less than a third of the total lifetime remains.
 pub const DEFAULT_RENEW_FRACTION: f64 = 1.0 / 3.0;
-/// Anteil des Erneuerungsfensters, um den der Jitter den Zeitpunkt höchstens vorzieht.
+/// Share of the renewal window by which the jitter brings the time forward at most.
 const JITTER_SHARE: f64 = 0.2;
-/// Erste Wartezeit nach einem fehlgeschlagenen Erneuerungsversuch.
+/// First waiting time after a failed renewal attempt.
 pub const RETRY_MIN: Duration = Duration::from_secs(30);
-/// Obergrenze der Wartezeit zwischen Erneuerungsversuchen.
+/// Upper limit of the waiting time between renewal attempts.
 pub const RETRY_MAX: Duration = Duration::from_secs(3_600);
 
-/// Fehler einer Erneuerung.
+/// Error of a renewal.
 #[derive(Debug, Error)]
 pub enum RenewError {
-    /// Der Master hat abgelehnt (gRPC-Statuscode).
+    /// The master rejected it (gRPC status code).
     #[error("renewal rejected by the master: {0}")]
     Rejected(tonic::Code),
-    /// Die Antwort des Masters ist unbrauchbar.
+    /// The master's response is unusable.
     #[error("invalid renewal response: {0}")]
     InvalidResponse(&'static str),
-    /// Lokaler Fehler (Zertifikat, Schlüsselerzeugung, Signatur).
+    /// Local error (certificate, key generation, signature).
     #[error("local error: {0}")]
     Local(String),
 }
 
-/// Zufallswert im Bereich `[0, 1]` (für Jitter; bei Fehler `0`).
+/// Random value in the range `[0, 1]` (for jitter; `0` on error).
 #[must_use]
 pub fn random_unit() -> f64 {
     let mut b = [0u8; 4];
@@ -55,9 +55,9 @@ pub fn random_unit() -> f64 {
     f64::from(u32::from_le_bytes(b)) / f64::from(u32::MAX)
 }
 
-/// Wartezeit bis zum nächsten Erneuerungsversuch: Der Zeitpunkt liegt
-/// `fraction` der Gesamtlaufzeit vor Ablauf, um bis zu 20 % dieses Fensters
-/// vorgezogen (`jitter` in `[0, 1]`). Null, wenn die Erneuerung schon fällig ist.
+/// Waiting time until the next renewal attempt: the time lies
+/// `fraction` of the total lifetime before expiry, brought forward by up to 20 %
+/// of this window (`jitter` in `[0, 1]`). Zero if renewal is already due.
 #[must_use]
 pub fn renewal_delay(v: &CertValidity, now_ms: i64, fraction: f64, jitter: f64) -> Duration {
     let window = v.total_ms() as f64 * fraction.clamp(0.0, 1.0);
@@ -71,8 +71,8 @@ pub fn renewal_delay(v: &CertValidity, now_ms: i64, fraction: f64, jitter: f64) 
     }
 }
 
-/// Wartezeit vor dem Versuch Nummer `attempt` (0 = erster Wiederholungsversuch):
-/// verdoppelt sich ab [`RETRY_MIN`] bis [`RETRY_MAX`] (Jitter macht der Aufrufer).
+/// Waiting time before attempt number `attempt` (0 = first retry attempt):
+/// doubles from [`RETRY_MIN`] up to [`RETRY_MAX`] (the caller applies the jitter).
 #[must_use]
 pub fn retry_delay(attempt: u32) -> Duration {
     RETRY_MIN
@@ -80,8 +80,8 @@ pub fn retry_delay(attempt: u32) -> Duration {
         .min(RETRY_MAX)
 }
 
-/// Text, über den der Erneuerungs-Proof gebildet wird:
-/// `BLAKE3(csr_der) || tls_exporter` (Kontext `CTX_RENEW`).
+/// Text from which the renewal proof is formed:
+/// `BLAKE3(csr_der) || tls_exporter` (context `CTX_RENEW`).
 #[must_use]
 pub fn renew_proof_message(csr_der: &[u8], exporter: &[u8; EXPORTER_LEN]) -> Vec<u8> {
     let mut msg = Vec::with_capacity(32 + EXPORTER_LEN);
@@ -90,23 +90,22 @@ pub fn renew_proof_message(csr_der: &[u8], exporter: &[u8; EXPORTER_LEN]) -> Vec
     msg
 }
 
-/// Ergebnis einer erfolgreichen Erneuerung.
+/// Result of a successful renewal.
 pub struct Renewed {
-    /// Neues Zertifikat (DER).
+    /// New certificate (DER).
     pub cert_der: Vec<u8>,
-    /// Neuer TLS-Schlüssel (PKCS#8, DER) zum neuen Zertifikat.
+    /// New TLS key (PKCS#8, DER) for the new certificate.
     pub key_pkcs8: Zeroizing<Vec<u8>>,
-    /// Ende der Gültigkeit (Unix-Millisekunden).
+    /// End of validity (Unix milliseconds).
     pub not_after_ms: i64,
 }
 
-/// Fordert über `channel` (Strict-mTLS-Verbindung mit dem aktuellen Zertifikat;
-/// `exporter` stammt von genau diesem Kanal) ein neues Zertifikat an. Erzeugt
-/// lokal einen neuen Ed25519-TLS-Schlüssel samt CSR, signiert den Proof mit dem
-/// hybriden Identitätsschlüssel und prüft die Antwort: gleiche Identität, passt
-/// zum neuen Schlüssel, führt zur gepinnten CA (die CA der Antwort wird nur bei
-/// gleichem Fingerprint wie `pinned_ca_der` akzeptiert; gespeichert bleibt die
-/// gepinnte CA) und ist jetzt gültig.
+/// Requests a new certificate via `channel` (strict mTLS connection with the current
+/// certificate; `exporter` comes from exactly this channel). Creates locally a new
+/// Ed25519 TLS key with CSR, signs the proof with the hybrid identity key and checks
+/// the response: same identity, matches the new key, leads to the pinned CA (the CA
+/// of the response is only accepted with the same fingerprint as `pinned_ca_der`;
+/// the stored one remains the pinned CA) and is now valid.
 pub async fn request_renewal(
     channel: Channel,
     exporter: &[u8; EXPORTER_LEN],
@@ -181,7 +180,7 @@ mod tests {
     fn delay_is_zero_once_due_and_jitter_only_pulls_earlier() {
         let c = v(90);
         let hour = 3_600_000;
-        // 90 h Laufzeit, Erneuerung bei 30 h Rest: fällig nach 60 h (ohne Jitter).
+        // 90 h lifetime, renewal at 30 h remaining: due after 60 h (without jitter).
         assert_eq!(
             renewal_delay(&c, 0, DEFAULT_RENEW_FRACTION, 0.0),
             Duration::from_millis(60 * hour as u64)
@@ -190,12 +189,12 @@ mod tests {
             renewal_delay(&c, 60 * hour, DEFAULT_RENEW_FRACTION, 0.0),
             Duration::ZERO
         );
-        // Maximaler Jitter: 20 % des 30-h-Fensters = 6 h früher.
+        // Maximum jitter: 20 % of the 30 h window = 6 h earlier.
         assert_eq!(
             renewal_delay(&c, 0, DEFAULT_RENEW_FRACTION, 1.0),
             Duration::from_millis(54 * hour as u64)
         );
-        // Abgelaufen: sofort.
+        // Expired: immediately.
         assert_eq!(
             renewal_delay(&c, 100 * hour, DEFAULT_RENEW_FRACTION, 0.5),
             Duration::ZERO

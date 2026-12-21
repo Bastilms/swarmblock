@@ -1,47 +1,43 @@
-//! Schluesselverzeichnis des Community-Masters (TECH_STACK 2.4, 5.2).
+//! Key directory of the community master (TECH_STACK 2.4, 5.2).
 //!
-//! # Ausstellen (`[community] enabled = true`)
+//! # Issuing (`[community] enabled = true`)
 //!
-//! Das Verzeichnis enthaelt alle Peers mit Rolle `downstream_submaster` und
-//! gesetzter `operator_id` (aktiviert: `active`, deaktiviert: `revoked`). Es wird
-//! neu ausgestellt (Version +1, persistiert in `key_directories`), wenn sich der
-//! Inhalt aendert oder die halbe Gueltigkeit verstrichen ist, und je Session an
-//! alle verbundenen, sendeberechtigten Sub-Master gesendet. Der Schluessel-
-//! Rollover (`previous_key_ids`) wird nicht automatisch befuellt (die Peer-Tabelle
-//! haelt je Master einen Pin).
+//! The directory contains all peers with role `downstream_submaster` and
+//! a set `operator_id` (enabled: `active`, disabled: `revoked`). It is reissued
+//! (version +1, persisted in `key_directories`) when the content changes or half
+//! of the validity has elapsed, and is sent per session to all connected,
+//! send-authorized sub-masters. The key rollover (`previous_key_ids`) is not
+//! filled automatically (the peer table holds one pin per master).
 //!
-//! # Empfangen
+//! # Receiving
 //!
-//! Nur von Peers mit Rolle `upstream_community` und `receive_mode = apply`; die
-//! Signatur wird gegen den **gepinnten** Schluessel des Absenders geprueft, der
-//! Aussteller muss die Peer-ID des Absenders sein, die Version muss monoton
-//! steigen. Das zuletzt akzeptierte Verzeichnis wird persistiert.
+//! Only from peers with role `upstream_community` and `receive_mode = apply`; the
+//! signature is checked against the **pinned** key of the sender; the issuer must be
+//! the peer ID of the sender; the version must rise monotonically. The last accepted
+//! directory is persisted.
 //!
-//! # Aufloesung ([`CommunityDirectory`])
+//! # Resolution ([`CommunityDirectory`])
 //!
-//! Ein Schluessel loest sich auf, wenn er in einem gueltigen Verzeichnis eines
-//! aktivierten `upstream_community`-Peers mit Status `active` und innerhalb
-//! seines Zeitfensters steht und nicht von einem anderen aktiven Eintrag als
-//! `previous_key_id` abgeloest wurde. Lokale Pins haben Vorrang; ein Eintrag wird
-//! nie aufgeloest, wenn
+//! A key resolves if it appears in a valid directory of an enabled
+//! `upstream_community` peer with status `active` and within its time window, and
+//! was not superseded by another active entry as `previous_key_id`. Local pins
+//! take precedence; an entry is never resolved if
 //!
-//! - seine `master_id` die eigene ist,
-//! - sein Schluessel lokal unter einer **anderen** `master_id` gepinnt ist,
-//! - der lokale Peer der `master_id` deaktiviert ist oder einen anderen Schluessel
-//!   gepinnt hat,
-//! - sein Schluessel lokal widerrufen wurde (entfernter Peer, `revocations`),
-//! - dieselbe `key_id` in den (gecachten) Verzeichnissen unter verschiedenen
-//!   `master_id`s steht (Widerspruch: alle beteiligten Eintraege entfallen, gedrosselter
-//!   Alarm `directory_conflict`).
+//! - its `master_id` is the own one,
+//! - its key is pinned locally under a **different** `master_id`,
+//! - the local peer of the `master_id` is disabled or has pinned a different key,
+//! - its key was revoked locally (removed peer, `revocations`),
+//! - the same `key_id` appears in the (cached) directories under different
+//!   `master_id`s (conflict: all involved entries lapse, throttled alarm
+//!   `directory_conflict`).
 //!
-//! Mehrere `upstream_community`-Aussteller werden deterministisch nach `peer_id`
-//! sortiert ausgewertet.
+//! Several `upstream_community` issuers are evaluated deterministically, sorted
+//! by `peer_id`.
 //!
-//! # Rollback-Schutz
+//! # Rollback protection
 //!
-//! Die gespeicherte Version gilt nur fuer denselben gepinnten Schluessel
-//! (`issuer_key_id`); wird der Peer entfernt, entfaellt die Zeile. Ein neuer Schluessel
-//! beginnt daher wieder bei Version 1.
+//! The stored version applies only to the same pinned key (`issuer_key_id`); if the
+//! peer is removed, the row lapses. A new key therefore starts again at version 1.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, RwLock};
@@ -117,9 +113,9 @@ impl CachedDirectory {
 #[derive(Debug, Default)]
 struct CacheInner {
     by_issuer: BTreeMap<String, CachedDirectory>,
-    /// `key_id`s, die in den Verzeichnissen unter verschiedenen `master_id`s stehen.
+    /// `key_id`s that appear in the directories under different `master_id`s.
     conflicted: HashSet<KeyId>,
-    /// Lokal widerrufene Schluessel (entfernte Peers).
+    /// Locally revoked keys (removed peers).
     revoked: HashSet<KeyId>,
 }
 
@@ -144,7 +140,7 @@ impl CacheInner {
     }
 }
 
-/// Zuletzt akzeptierte Verzeichnisse je Aussteller (im Speicher, geteilt mit
+/// Most recently accepted directories per issuer (in memory, shared with
 /// [`CommunityDirectory`]).
 #[derive(Debug, Default)]
 pub(crate) struct DirectoryCache {
@@ -164,8 +160,8 @@ impl DirectoryCache {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Setzt das Verzeichnis des Ausstellers; liefert die widerspruechlichen
-    /// `key_id`s (sonst leer).
+    /// Sets the directory of the issuer; returns the contradictory
+    /// `key_id`s (otherwise empty).
     pub(crate) fn set(&self, issuer: &str, dir: &KeyDirectory) -> Vec<KeyId> {
         let mut inner = self.write();
         inner
@@ -183,7 +179,7 @@ impl DirectoryCache {
         inner.recompute_conflicts();
     }
 
-    /// Ersetzt die Menge lokal widerrufener Schluessel.
+    /// Replaces the set of locally revoked keys.
     pub(crate) fn set_revoked(&self, keys: HashSet<KeyId>) {
         self.write().revoked = keys;
     }
@@ -193,7 +189,7 @@ impl DirectoryCache {
     }
 }
 
-/// Aufloesung von Origins/Hops ueber das Verzeichnis des Upstream-Community-Masters.
+/// Resolution of origins/hops via the directory of the upstream community master.
 pub struct CommunityDirectory {
     registry: Arc<PeerRegistry>,
     cache: Arc<DirectoryCache>,
@@ -219,7 +215,7 @@ impl CommunityDirectory {
         }
     }
 
-    /// Lokale Pins haben Vorrang vor dem Verzeichnis (siehe Moduldoku).
+    /// Local pins take precedence over the directory (see module docs).
     fn locally_acceptable(&self, e: &CachedEntry, inner: &CacheInner) -> bool {
         if e.master_id == self.own_master_id
             || inner.revoked.contains(&e.key_id)
@@ -240,8 +236,8 @@ impl CommunityDirectory {
         }
     }
 
-    /// Findet den aktiven Eintrag; `pred` waehlt den Eintrag. Die Aussteller werden
-    /// nach `peer_id` sortiert ausgewertet (deterministisch, `BTreeMap`).
+    /// Finds the active entry; `pred` selects the entry. The issuers are
+    /// evaluated sorted by `peer_id` (deterministic, `BTreeMap`).
     fn find(&self, pred: impl Fn(&CachedEntry, &CachedDirectory) -> bool) -> Option<CachedEntry> {
         let now = self.clock.now_millis();
         let inner = self.cache.read();
@@ -288,8 +284,8 @@ impl KeyDirectoryTrait for CommunityDirectory {
 }
 
 impl<S: MasterStore> MasterState<S> {
-    /// Laedt die persistierten Verzeichnisse der aktivierten `upstream_community`-
-    /// Peers in den Speicher (bei jedem Neuladen der Peer-Tabelle).
+    /// Loads the persisted directories of the enabled `upstream_community` peers
+    /// into memory (on every reload of the peer table).
     pub(crate) async fn reload_key_directories(&self) -> Result<(), MasterError> {
         let mut keep = HashSet::new();
         for p in self.peers.registry.all() {
@@ -300,7 +296,7 @@ impl<S: MasterStore> MasterState<S> {
             let Some(stored) = self.store.get_key_directory(&p.peer_id).await? else {
                 continue;
             };
-            // Zeile eines frueheren Schluessels (anderer Pin): nicht laden.
+            // Row of an earlier key (other pin): do not load.
             if stored.issuer_key_id != p.key_id {
                 continue;
             }
@@ -313,8 +309,9 @@ impl<S: MasterStore> MasterState<S> {
             let Ok(key) = HybridPublicKey::from_bytes(&p.public_key) else {
                 continue;
             };
-            // Erneut pruefen (Signatur gegen den gepinnten Schluessel); die
-            // Versionsgrenze steht in der Datenbank selbst.
+            // Check again (signature against the pinned key); the version bound is in the database
+            // itself.
+            // The version bound is in the database itself.
             let skew =
                 i64::try_from(self.peers.cfg.clock_skew_tolerance.as_millis()).unwrap_or(i64::MAX);
             if let Ok(dir) = verify_key_directory(
@@ -329,7 +326,7 @@ impl<S: MasterStore> MasterState<S> {
                 }
             }
         }
-        // Kleiner Master: das durchgereichte Verzeichnis des gepinnten Community-Masters.
+        // Small master: the passed-on directory of the pinned community master.
         for (peer_id, pin) in self.peers.pins.all() {
             let enabled = self
                 .peers
@@ -379,8 +376,8 @@ impl<S: MasterStore> MasterState<S> {
         Ok(())
     }
 
-    /// Bewertet ein eingehendes Schluesselverzeichnis (Ergebnis-Label wie bei
-    /// Decisions: `directory_applied` oder Ablehnungsgrund).
+    /// Evaluates an incoming key directory (result label as for decisions:
+    /// `directory_applied` or rejection reason).
     pub async fn handle_peer_key_directory(&self, peer_id: &str, signed: Signed) -> &'static str {
         let label = match self.evaluate_key_directory(peer_id, &signed).await {
             Ok(l) | Err(l) => l,
@@ -403,8 +400,8 @@ impl<S: MasterStore> MasterState<S> {
         if sender.receive_mode == ReceiveMode::Off {
             return Err("receive_mode_none");
         }
-        // Aussteller: ein direkt gepinnter Community-Peer, oder (kleiner Master) der ueber
-        // den Access-Master durchgereichte, beim Join gepinnte Community-Master.
+        // Issuer: a directly pinned community peer, or (small master) the community master
+        // passed on via the access master and pinned at join.
         let (issuer, key) = match sender.role {
             PeerRole::UpstreamCommunity => (
                 peer_id.to_owned(),
@@ -425,7 +422,7 @@ impl<S: MasterStore> MasterState<S> {
             .get_key_directory(&issuer)
             .await
             .map_err(|_| "internal")?;
-        // Der Rollback-Zaehler gilt nur fuer denselben gepinnten Schluessel.
+        // The rollback counter applies only to the same pinned key.
         let last = stored
             .as_ref()
             .filter(|s| s.issuer_key_id.as_slice() == key_id.as_bytes().as_slice())
@@ -485,8 +482,8 @@ impl<S: MasterStore> MasterState<S> {
         Ok("directory_applied")
     }
 
-    /// Stellt das Verzeichnis aus (nur `[community] enabled`): liefert das
-    /// aktuelle (ggf. neu ausgestellte) signierte Verzeichnis und seine Version.
+    /// Issues the directory (only `[community] enabled`): returns the
+    /// current (possibly newly issued) signed directory and its version.
     pub async fn ensure_key_directory(&self) -> Result<Option<(u64, Signed)>, MasterError> {
         if !self.peers.community.enabled {
             return Ok(None);
@@ -568,7 +565,7 @@ impl<S: MasterStore> MasterState<S> {
             )
             .await?;
         if !saved {
-            // Parallel ausgestellt: das gespeicherte gilt.
+            // Issued in parallel: the stored one applies.
             return Ok(None);
         }
         self.audit(

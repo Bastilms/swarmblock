@@ -1,4 +1,4 @@
-//! Aufruf externer Binaries ohne Shell mit fester Argumentliste.
+//! Invoking external binaries without a shell and with a fixed argument list.
 
 use std::future::Future;
 use std::io;
@@ -12,15 +12,15 @@ use tokio::process::Command;
 
 use crate::error::{ClientError, Result};
 
-/// Fester `PATH` für aufgerufene Programme (die Umgebung wird sonst geleert).
+/// Fixed `PATH` for invoked programs (otherwise the environment is cleared).
 pub const SAFE_PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
 
-/// Setzt eine bereinigte Umgebung: nur `PATH` (fest) und `LC_ALL=C`.
+/// Sets a cleaned environment: only `PATH` (fixed) and `LC_ALL=C`.
 pub fn sanitize_env(cmd: &mut Command) -> &mut Command {
     cmd.env_clear().env("PATH", SAFE_PATH).env("LC_ALL", "C")
 }
 
-/// Absolute Pfade der aufgerufenen Programme (kein `PATH`-Lookup).
+/// Absolute paths of the invoked programs (no `PATH` lookup).
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, default)]
 pub struct BinPaths {
@@ -49,7 +49,7 @@ impl Default for BinPaths {
 }
 
 impl BinPaths {
-    /// Alle Pfade müssen absolut sein.
+    /// All paths must be absolute.
     pub fn validate(&self) -> Result<()> {
         for (name, p) in [
             ("nft", &self.nft),
@@ -68,10 +68,10 @@ impl BinPaths {
     }
 }
 
-/// Ergebnis eines Programmaufrufs.
+/// Result of a program invocation.
 #[derive(Debug, Clone, Default)]
 pub struct ExecOutput {
-    /// Exit-Code (`None`, wenn durch Signal beendet).
+    /// Exit code (`None` if terminated by a signal).
     pub code: Option<i32>,
     /// Standardausgabe.
     pub stdout: String,
@@ -80,20 +80,20 @@ pub struct ExecOutput {
 }
 
 impl ExecOutput {
-    /// Erfolg (Exit-Code 0).
+    /// Success (exit code 0).
     #[must_use]
     pub fn success(&self) -> bool {
         self.code == Some(0)
     }
 }
 
-/// Boxed Future eines Aufrufs.
+/// Boxed future of an invocation.
 pub type ExecFuture<'a> = Pin<Box<dyn Future<Output = io::Result<ExecOutput>> + Send + 'a>>;
 
-/// Ausführung externer Programme (austauschbar für Tests).
+/// Execution of external programs (replaceable for tests).
 pub trait Exec: Send + Sync + 'static {
-    /// Startet `program` mit `args` (kein Shell-Aufruf), schreibt optional
-    /// `stdin` und wartet auf das Ende.
+    /// Starts `program` with `args` (no shell invocation), optionally writes
+    /// `stdin` and waits for completion.
     fn run<'a>(
         &'a self,
         program: &'a str,
@@ -102,10 +102,10 @@ pub trait Exec: Send + Sync + 'static {
     ) -> ExecFuture<'a>;
 }
 
-/// Echte Ausführung über `tokio::process`.
+/// Real execution via `tokio::process`.
 #[derive(Debug, Clone, Copy)]
 pub struct SystemExec {
-    /// Zeitlimit je Aufruf.
+    /// Timeout per invocation.
     pub timeout: Duration,
 }
 
@@ -153,7 +153,7 @@ impl Exec for SystemExec {
     }
 }
 
-/// Führt aus und verlangt Exit-Code 0.
+/// Runs and requires exit code 0.
 pub(crate) async fn run_ok(
     exec: &dyn Exec,
     program: &str,
@@ -173,7 +173,7 @@ pub(crate) async fn run_ok(
     }
 }
 
-/// Führt aus, liefert den Output unabhängig vom Exit-Code.
+/// Runs and returns the output regardless of the exit code.
 pub(crate) async fn run(
     exec: &dyn Exec,
     program: &str,

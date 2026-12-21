@@ -1,11 +1,11 @@
-//! Log-Quellen: Dateien, journald, Syslog-TCP, Docker- und Kubernetes-Container.
+//! Log sources: files, journald, syslog TCP, Docker and Kubernetes containers.
 //!
-//! Container-Quellen (`docker`, `kubernetes`) liefern Zeilen mit der
-//! Vertrauensstufe [`SourceTrust::Container`] (keine Sofortsperre) und der
-//! Quellkennung `docker:<source_name>` bzw. `k8s:<source_name>`; `source_name`
-//! kommt aus der Client-Konfiguration (`sources.docker`/`sources.kubernetes`).
-//! Die Namensräume sind von `syslog:` getrennt, ein Syslog-Absender kann sich
-//! nicht als Container ausgeben.
+//! Container sources (`docker`, `kubernetes`) deliver lines with the
+//! trust level [`SourceTrust::Container`] (no immediate block) and the
+//! source identifier `docker:<source_name>` or `k8s:<source_name>`; `source_name`
+//! comes from the client configuration (`sources.docker`/`sources.kubernetes`).
+//! The namespaces are separate from `syslog:`, so a syslog sender cannot
+//! pose as a container.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -21,18 +21,18 @@ pub mod journald;
 pub mod kubernetes;
 pub mod syslog;
 
-/// Standard für das Höchstalter einer Container-Logzeile (Originalzeitstempel).
+/// Default for the maximum age of a container log line (original timestamp).
 pub const DEFAULT_MAX_LINE_AGE: Duration = Duration::from_secs(600);
-/// Höchstens so weit darf ein Originalzeitstempel in der Zukunft liegen.
+/// At most this far may an original timestamp lie in the future.
 const MAX_FUTURE_SKEW: time::Duration = time::Duration::seconds(60);
 
-/// Zeit, mit der eine Zeile mit Originalzeitstempel (Docker, CRI) erkannt wird.
+/// Time with which a line with an original timestamp (Docker, CRI) is assessed.
 ///
-/// Der Originalzeitstempel gilt, damit nach einem Stau oder Neustart alte
-/// Zeilen nicht als gleichzeitig gewertet werden (Burst-Fehlalarme). Liegt er
-/// mehr als 60 s in der Zukunft (Uhrabweichung, gefälscht), gilt die
-/// Empfangszeit `now`. Ist die Zeile älter als `max_age`, ist das Ergebnis
-/// `None` (verwerfen und zählen).
+/// The original timestamp applies, so that after a backlog or restart old
+/// lines are not counted as simultaneous (burst false alarms). If it lies
+/// more than 60 s in the future (clock skew, forged), the receipt time
+/// `now` applies. If the line is older than `max_age`, the result is
+/// `None` (discard and count).
 #[must_use]
 pub(crate) fn effective_time(
     original: OffsetDateTime,
@@ -49,59 +49,60 @@ pub(crate) fn effective_time(
     Some(original)
 }
 
-/// Vertrauensstufe einer Quelle.
+/// Trust level of a source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceTrust {
-    /// Lokale, rechtegeprüfte Datei.
+    /// Local file, checked for permissions.
     LocalFile,
-    /// Lokale Datei, die world-writable ist (reduziertes Vertrauen).
+    /// Local file that is world-writable (reduced trust).
     LocalFileUntrusted,
-    /// journald des Hosts.
+    /// journald of the host.
     Journald,
-    /// Syslog über TLS mit Client-Zertifikat des Absenders.
+    /// Syslog over TLS with the sender's client certificate.
     SyslogTls,
-    /// Syslog über Klartext-TCP.
+    /// Syslog over plaintext TCP.
     SyslogPlain,
-    /// Container-Log (Docker, Kubernetes): der Inhalt stammt vom Container.
+    /// Container log (Docker, Kubernetes): the content comes from the container.
     Container,
 }
 
 impl SourceTrust {
-    /// Ob Ereignisse dieser Quelle eine lokale Sofortsperre auslösen dürfen
-    /// (5.5): nur `LocalFile`, `Journald`, `SyslogTls`.
+    /// Whether events of this source may trigger a local immediate block
+    /// (5.5): only `LocalFile`, `Journald`, `SyslogTls`.
     #[must_use]
     pub fn allows_immediate_block(self) -> bool {
         matches!(self, Self::LocalFile | Self::Journald | Self::SyslogTls)
     }
 }
 
-/// Eine Logzeile mit Herkunft.
+/// A log line with origin.
 #[derive(Debug, Clone)]
 pub struct LogLine {
-    /// Quellkennung: `file:<pfad>`, `journald:<unit>`, `syslog:<programm>`, `docker:<name>`, `k8s:<name>`.
+    /// Source identifier: `file:<path>`, `journald:<unit>`, `syslog:<program>`, `docker:<name>`,
+    /// `k8s:<name>`.
     pub source_id: String,
-    /// Text (ohne Zeilenende).
+    /// Text (without line ending).
     pub text: String,
-    /// Strukturierte Felder (journald; bei Syslog z. B. `sender`).
+    /// Structured fields (journald; for syslog e.g. `sender`).
     pub fields: Option<BTreeMap<String, String>>,
     /// Empfangszeit.
     pub received_at: OffsetDateTime,
-    /// Vertrauensstufe der Quelle.
+    /// Trust level of the source.
     pub trust: SourceTrust,
 }
 
-/// Ergebnis von [`read_line_limited`].
+/// Result of [`read_line_limited`].
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum LineRead {
-    /// Vollständige Zeile (ohne `\n`).
+    /// Complete line (without `\n`).
     Line(Vec<u8>),
-    /// Zeile länger als das Limit; der Rest bis `\n` wurde verworfen.
+    /// Line longer than the limit; the rest up to `\n` was discarded.
     TooLong,
-    /// Ende des Stroms (ein unvollständiger Rest wird verworfen).
+    /// End of the stream (an incomplete remainder is discarded).
     Eof,
 }
 
-/// Liest bis `\n` mit hartem Längenlimit (kein unbegrenztes Puffern).
+/// Reads up to `\n` with a hard length limit (no unbounded buffering).
 pub(crate) async fn read_line_limited<R>(r: &mut R, max: usize) -> io::Result<LineRead>
 where
     R: AsyncBufRead + Unpin,
@@ -173,12 +174,12 @@ mod tests {
         let now = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
         let age = Duration::from_secs(600);
         let at = |d: i64| now + time::Duration::seconds(d);
-        // Original innerhalb des Fensters bleibt erhalten.
+        // Original within the window is preserved.
         assert_eq!(effective_time(at(-30), now, age), Some(at(-30)));
         assert_eq!(effective_time(at(-600), now, age), Some(at(-600)));
-        // Zu alt: verwerfen.
+        // Too old: discard.
         assert_eq!(effective_time(at(-601), now, age), None);
-        // Leicht in der Zukunft: Original; weiter als 60 s: Empfangszeit.
+        // Slightly in the future: original; more than 60 s: receipt time.
         assert_eq!(effective_time(at(60), now, age), Some(at(60)));
         assert_eq!(effective_time(at(61), now, age), Some(now));
         assert_eq!(effective_time(at(86_400 * 365), now, age), Some(now));

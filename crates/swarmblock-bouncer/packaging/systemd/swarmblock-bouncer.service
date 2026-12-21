@@ -9,8 +9,8 @@ ExecStart=/usr/bin/swarmblock-bouncer run --config /etc/swarmblock/bouncer.toml
 Restart=on-failure
 RestartSec=5s
 
-# Unprivilegiert, ohne Capabilities, nur ausgehendes Netz (plus optionaler
-# Pull-Endpunkt auf einem hohen Port).
+# Unprivileged, no capabilities, outbound network only (plus an optional
+# pull endpoint on a high port).
 User=swarmblock-bouncer
 Group=swarmblock-bouncer
 CapabilityBoundingSet=
@@ -34,7 +34,7 @@ StateDirectoryMode=0700
 ConfigurationDirectory=swarmblock
 UMask=0077
 
-# Nur IP (Master, Ziel-APIs, Pull-Endpunkt); kein AF_UNIX noetig.
+# Only IP (master, target APIs, pull endpoint); AF_UNIX is not needed.
 RestrictAddressFamilies=AF_INET AF_INET6
 IPAddressAllow=any
 RestrictNamespaces=yes

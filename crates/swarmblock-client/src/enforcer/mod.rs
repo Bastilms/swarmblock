@@ -1,10 +1,10 @@
-//! Durchsetzungs-Backends (TECH_STACK.md 2.2, "Durchsetzung (Enforcer)").
+//! Enforcement backends (TECH_STACK.md 2.2, "Enforcement (enforcer)").
 //!
-//! Der Trait [`Enforcer`] kennt nur typisierte [`IpNet`]-Werte; an externe
-//! Binaries gelangen ausschließlich aus `IpNet` formatierte Adressen und feste
-//! Argumentlisten (keine Shell). Alle Backends verändern nur ihre eigenen
-//! Objekte (nftables-Tabelle `inet swarmblock`, ipset-Sets `swarmblock4/6`,
-//! ufw-Regeln mit dem Kommentar `swarmblock`).
+//! The trait [`Enforcer`] only knows typed [`IpNet`] values; to external
+//! binaries only addresses formatted from `IpNet` and fixed argument lists
+//! (no shell) arrive. All backends modify only their own
+//! objects (nftables table `inet swarmblock`, ipset sets `swarmblock4/6`,
+//! ufw rules with the comment `swarmblock`).
 
 use std::future::Future;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -25,14 +25,14 @@ pub use mock::MockEnforcer;
 pub use nft::NftBackend;
 pub use ufw::UfwBackend;
 
-/// Ein gewünschter Eintrag: Netz und Ablaufzeit (Unix-Millisekunden).
+/// A desired entry: network and expiry time (Unix milliseconds).
 pub type Desired = (IpNet, i64);
 
-/// Ein im Backend vorhandener Eintrag: Netz und, falls das Backend sie kennt,
-/// die Ablaufzeit (Unix-Millisekunden).
+/// An entry present in the backend: network and, if the backend knows it,
+/// the expiry time (Unix milliseconds).
 pub type Present = (IpNet, Option<i64>);
 
-/// Aktuelle Unix-Zeit in Millisekunden.
+/// Current Unix time in milliseconds.
 #[must_use]
 pub fn unix_now_ms() -> i64 {
     SystemTime::now()
@@ -40,7 +40,7 @@ pub fn unix_now_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
-/// Verbleibende Sekunden bis `expires_at_ms` (mindestens 1, höchstens `u32::MAX`).
+/// Remaining seconds until `expires_at_ms` (at least 1, at most `u32::MAX`).
 #[must_use]
 pub fn remaining_secs(expires_at_ms: i64, now_ms: i64) -> u32 {
     let ms = expires_at_ms.saturating_sub(now_ms).max(0);
@@ -48,33 +48,33 @@ pub fn remaining_secs(expires_at_ms: i64, now_ms: i64) -> u32 {
     u32::try_from(secs.clamp(1, i64::from(u32::MAX))).unwrap_or(u32::MAX)
 }
 
-/// Gemeinsame Schnittstelle der Backends.
+/// Common interface of the backends.
 ///
-/// Alle Methoden sind idempotent. Das Backend löscht nie fremde Objekte.
+/// All methods are idempotent. The backend never deletes foreign objects.
 pub trait Enforcer: Send + Sync {
-    /// Name des Backends (Logs/Status).
+    /// Name of the backend (logs/status).
     fn name(&self) -> &'static str;
 
-    /// Gleicht den Bestand idempotent an `desired` an: fehlende Einträge
-    /// werden hinzugefügt, nicht mehr gewünschte entfernt, Einträge mit
-    /// deutlich abweichender Ablaufzeit erneuert.
+    /// Reconciles the inventory idempotently with `desired`: missing entries
+    /// are added, no longer desired ones are removed, entries with
+    /// whose expiry deviates significantly are renewed.
     fn sync(&self, desired: &[Desired]) -> impl Future<Output = Result<()>> + Send;
 
-    /// Fügt einen Eintrag mit Lebensdauer `ttl` hinzu.
+    /// Adds an entry with lifetime `ttl`.
     fn add_temporary(&self, net: IpNet, ttl: Duration) -> impl Future<Output = Result<()>> + Send;
 
-    /// Entfernt einen Eintrag (kein Fehler, wenn er fehlt).
+    /// Removes an entry (no error if it is missing).
     fn remove(&self, net: IpNet) -> impl Future<Output = Result<()>> + Send;
 
-    /// Aktueller Bestand der eigenen Objekte.
+    /// Current inventory of the own objects.
     fn list(&self) -> impl Future<Output = Result<Vec<Present>>> + Send;
 
-    /// Entfernt alle eigenen Objekte (Tabelle/Sets/Regeln).
+    /// Removes all own objects (table/sets/rules).
     fn flush_owned(&self) -> impl Future<Output = Result<()>> + Send;
 }
 
-/// Laufzeitwahl des Backends (Enum-Dispatch, da der Trait nicht
-/// objektsicher ist).
+/// Runtime choice of the backend (enum dispatch, since the trait is not
+/// object-safe).
 pub enum Backend {
     /// nftables.
     Nft(NftBackend),
@@ -87,7 +87,7 @@ pub enum Backend {
 }
 
 impl Backend {
-    /// Name für Logmeldungen.
+    /// Name for log messages.
     #[must_use]
     pub fn name_for_log(&self) -> &'static str {
         Enforcer::name(self)
@@ -150,21 +150,21 @@ impl Enforcer for Backend {
     }
 }
 
-/// Differenz zwischen Bestand und Wunsch.
+/// Difference between inventory and desired state.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Diff {
-    /// Hinzuzufügen (Netz, Ablaufzeit ms).
+    /// To be added (network, expiry ms).
     pub add: Vec<Desired>,
-    /// Zu entfernen.
+    /// To be removed.
     pub del: Vec<IpNet>,
 }
 
-/// Toleranz, ab der eine abweichende Ablaufzeit erneuert wird.
+/// Tolerance from which a deviating expiry is renewed.
 pub const REFRESH_SLACK_MS: i64 = 5_000;
 
-/// Berechnet die Differenz. Einträge, die in beiden vorkommen, werden nur
-/// erneuert (löschen + neu hinzufügen), wenn das Backend die Ablaufzeit kennt
-/// und sie um mehr als [`REFRESH_SLACK_MS`] abweicht.
+/// Computes the difference. Entries that occur in both are only renewed
+/// (delete + re-add) if the backend knows the expiry time
+/// and it deviates by more than [`REFRESH_SLACK_MS`].
 #[must_use]
 pub fn diff(current: &[Present], desired: &[Desired]) -> Diff {
     use std::collections::BTreeMap;

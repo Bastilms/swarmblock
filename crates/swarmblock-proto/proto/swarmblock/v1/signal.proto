@@ -4,43 +4,43 @@ package swarmblock.v1;
 
 // Signal (TECH_STACK.md 6.1).
 //
-// `client_id` und `zone_id` sind bewusst NICHT Teil der Nachricht: Der Master
-// leitet sie aus dem Client-Zertifikat ab und setzt sie selbst. Die Signatur
-// liegt im Umschlag `Signed` (payload = SignalBatch), nicht im Signal.
+// `client_id` and `zone_id` are deliberately NOT part of the message: the master
+// derives them from the client certificate and sets them itself. The signature
+// is in the `Signed` envelope (payload = SignalBatch), not in the signal.
 
 message Evidence {
-  // Zaehler der Beobachtungen.
+  // Counter of observations.
   uint32 count = 1;
-  // Beobachtungszeitspanne (Unix-Millisekunden).
+  // Observation period (Unix milliseconds).
   int64 first_seen_ms = 2;
   int64 last_seen_ms = 3;
-  // Protokoll, z. B. "ssh", "http".
+  // Protocol, e.g. "ssh", "http".
   string protocol = 4;
-  // Client-Angabe, vom Master nicht verifizierbar.
+  // Client-supplied value, not verifiable by the master.
   bool tcp_established = 5;
-  // Anzahl distinct Konten (keine Nutzernamen).
+  // Number of distinct accounts (no user names).
   uint32 distinct_accounts = 6;
-  // Anzahl distinct Pfade (keine Rohlogs).
+  // Number of distinct paths (no raw logs).
   uint32 distinct_paths = 7;
 }
 
 message Signal {
-  // UUIDv7, 16 Byte; Dedup/Replay-Schutz.
+  // UUIDv7, 16 bytes; dedup/replay protection.
   bytes signal_id = 1;
-  // 4 (IPv4) oder 16 (IPv6) Byte.
+  // 4 (IPv4) or 16 (IPv6) bytes.
   bytes source_ip = 2;
-  // z. B. "ssh-bruteforce".
+  // e.g. "ssh-bruteforce".
   string scenario = 3;
-  // Basisschwere aus dem Szenario (0..=255; Wertebereich wird vom Master geprueft).
+  // Base severity from the scenario (0..=255; the master checks the value range).
   uint32 severity = 4;
   Evidence evidence = 5;
-  // Beobachtungszeit, Unix-Millisekunden.
+  // Observation time, Unix milliseconds.
   int64 observed_at_ms = 6;
 }
 
-// Payload von `Signed` bei ClientService.PushSignals (eine Signatur pro Batch).
+// Payload of `Signed` in ClientService.PushSignals (one signature per batch).
 message SignalBatch {
-  // Client-erzeugte Batch-ID, UUIDv7 (16 Byte).
+  // Client-generated batch ID, UUIDv7 (16 bytes).
   bytes batch_id = 1;
   repeated Signal signals = 2;
   int64 sent_at_ms = 3;

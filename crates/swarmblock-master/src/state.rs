@@ -1,8 +1,8 @@
-//! Gemeinsamer Laufzeitzustand des Masters: Store, Identitaet, Bus, Sessions,
-//! Allowlists, Limiter und die Bewertungszustaende je Zone.
+//! Shared runtime state of the master: store, identity, bus, sessions,
+//! allowlists, limiters and the evaluation states per zone.
 //!
-//! Die fachlichen Teile liegen in `signals` (Signalverarbeitung/Decisions),
-//! `service` (gRPC), `admin` (Verwaltungsfunktionen) und `jobs`.
+//! The functional parts are in `signals` (signal processing/decisions),
+//! `service` (gRPC), `admin` (administration functions) and `jobs`.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
@@ -38,10 +38,10 @@ use crate::store::{
     ZoneStore,
 };
 
-/// State-Schluessel: Master-globaler Dry-Run (JSON).
+/// State key: master-wide dry run (JSON).
 pub const STATE_DRY_RUN_MASTER: &str = "dry_run_master";
 
-/// Alle Store-Faehigkeiten, die der Master braucht.
+/// All store capabilities that the master needs.
 pub trait MasterStore:
     ZoneStore
     + ClientStore
@@ -90,32 +90,32 @@ impl<T> MasterStore for T where
 
 type KeyedLimiter = RateLimiter<String, DefaultKeyedStateStore<String>, DefaultClock>;
 
-/// Ab dieser Zahl getrackter Schluessel werden die Limiter aufgeraeumt.
+/// From this number of tracked keys on, the limiters are cleaned up.
 const LIMITER_CLEANUP_THRESHOLD: usize = 10_000;
-/// Hoechstzahl getrackter Melder je Zaehl-Schluessel.
+/// Maximum number of tracked reporters per counting key.
 pub(crate) const MAX_REPORTERS_PER_KEY: usize = 32;
-/// Gueltigkeit der gecachten Zahl aktiver Clients.
+/// Validity of the cached number of active clients.
 const ACTIVE_CLIENTS_TTL_MS: Millis = 10_000;
-/// Hoechstzahl gemerkter Client-Adressen.
+/// Maximum number of remembered client addresses.
 const MAX_CLIENT_IPS: usize = 100_000;
-/// Mindestabstand zwischen zwei Meldungen wegen verworfener Client-Adressen.
+/// Minimum interval between two reports due to discarded client addresses.
 const CLIENT_IP_OVERFLOW_THROTTLE_MS: Millis = 60 * 1000;
-/// Breite eines Statistik-Buckets fuer Signalzaehler.
+/// Width of a statistics bucket for signal counters.
 const STATS_BUCKET_MS: Millis = 10 * 60 * 1000;
-/// Aufbewahrung der Signalzaehler im Speicher.
+/// Retention of the signal counters in memory.
 pub const STATS_RETENTION_MS: Millis = 24 * 60 * 60 * 1000;
-/// Hoechstzahl verschiedener Zaehl-Schluessel (Zone, Client, Szenario).
+/// Maximum number of different counting keys (zone, client, scenario).
 const MAX_STATS_KEYS: usize = 50_000;
 
-/// Signalzaehler je (Zone, Client, Szenario): Buckets `(Beginn, Anzahl)`.
+/// Signal counters per (zone, client, scenario): buckets `(start, count)`.
 type SignalStats = HashMap<(String, String, String), VecDeque<(Millis, u32)>>;
 
-/// Persistierter Master-Dry-Run.
+/// Persisted master dry run.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DryRunState {
-    /// Eingeschaltet.
+    /// Switched on.
     pub enabled: bool,
-    /// Ablaufzeitpunkt (Unix-Millisekunden).
+    /// Expiry time (Unix milliseconds).
     pub until: Option<Millis>,
 }
 
@@ -128,14 +128,14 @@ impl From<DryRunState> for DryRunSetting {
     }
 }
 
-/// Fruehere Meldung eines Clients zu einem Zaehl-Schluessel (fuer Trust-Bestaetigungen).
+/// Earlier report of a client for a counting key (for trust confirmations).
 #[derive(Debug, Clone)]
 pub(crate) struct Reporter {
     pub info: ClientInfo,
     pub at: i64,
 }
 
-/// Begrenztes Fenster gesehener `signal_id`s eines Clients (Zeit und Anzahl).
+/// Bounded window of seen `signal_id`s of a client (time and count).
 #[derive(Debug, Default)]
 pub(crate) struct SeenSignals {
     ids: HashSet<[u8; 16]>,
@@ -143,7 +143,7 @@ pub(crate) struct SeenSignals {
 }
 
 impl SeenSignals {
-    /// Merkt die ID; `false`, wenn sie im Fenster schon gesehen wurde (Duplikat).
+    /// Records the ID; `false` if it was already seen in the window (duplicate).
     pub(crate) fn insert(
         &mut self,
         id: [u8; 16],
@@ -167,7 +167,7 @@ impl SeenSignals {
         true
     }
 
-    /// Entfernt Eintraege, die aelter als das Fenster sind.
+    /// Removes entries that are older than the window.
     pub(crate) fn expire(&mut self, now: Millis, window_ms: Millis) {
         while let Some((id, at)) = self.order.front().copied() {
             if now.saturating_sub(at) < window_ms {
@@ -183,7 +183,7 @@ impl SeenSignals {
     }
 }
 
-/// Bewertungszustand einer Zone.
+/// Evaluation state of a zone.
 pub(crate) struct ZoneRuntime {
     pub policy: ZonePolicy,
     pub board: ScoreBoard,
@@ -191,23 +191,23 @@ pub(crate) struct ZoneRuntime {
     pub seeded: HashSet<String>,
     pub dirty: HashSet<String>,
     pub reporters: HashMap<IpNet, BTreeMap<String, Reporter>>,
-    /// Gesehene `signal_id`s je Client (Dedup).
+    /// Seen `signal_id`s per client (dedup).
     pub seen_signals: HashMap<String, SeenSignals>,
     pub active_clients: Option<(u32, Millis)>,
 }
 
-/// Ergebnis des Merkens einer Client-Adresse.
+/// Result of recording a client address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ClientIpInsert {
-    /// Neu gemerkt oder geaendert.
+    /// Newly recorded or changed.
     Changed,
-    /// Unveraendert.
+    /// Unchanged.
     Unchanged,
-    /// Tabelle voll: die Adresse wurde verworfen.
+    /// Table full: the address was discarded.
     Dropped,
 }
 
-/// Merkt `ip` unter `key`, solange die Tabelle `cap` Eintraege nicht erreicht hat.
+/// Records `ip` under `key` as long as the table has not reached `cap` entries.
 pub(crate) fn insert_client_ip(
     map: &mut HashMap<(String, String), IpAddr>,
     cap: usize,
@@ -225,7 +225,7 @@ pub(crate) fn insert_client_ip(
     }
 }
 
-/// Zaehler verworfener Client-Adressen seit der letzten Meldung.
+/// Counter of discarded client addresses since the last report.
 #[derive(Debug, Default)]
 pub(crate) struct ClientIpOverflow {
     dropped: u64,
@@ -233,7 +233,7 @@ pub(crate) struct ClientIpOverflow {
 }
 
 impl ClientIpOverflow {
-    /// Ist jetzt eine Meldung faellig (mindestens eine Verwerfung und Drosselfrist abgelaufen)?
+    /// Is a report now due (at least one discard and the throttle interval elapsed)?
     pub(crate) fn report_due(&self, now: Millis) -> bool {
         if self.dropped == 0 {
             return false;
@@ -245,7 +245,7 @@ impl ClientIpOverflow {
     }
 }
 
-/// Zerlegt `host:port` (IPv6-Literale in eckigen Klammern); `None` bei anderer Form.
+/// Splits `host:port` (IPv6 literals in square brackets); `None` for other forms.
 pub(crate) fn split_host_port(endpoint: &str) -> Option<(&str, u16)> {
     let (host, port) = endpoint.rsplit_once(':')?;
     let port = port.parse().ok()?;
@@ -256,12 +256,12 @@ pub(crate) fn split_host_port(endpoint: &str) -> Option<(&str, u16)> {
     (!host.is_empty()).then_some((host, port))
 }
 
-/// Admin- und Management-Netze (`admin_networks` und `admin_source_nets`), dedupliziert.
-/// Ein Netz mit Praefixlaenge 0 (Wildcard) wird NICHT uebernommen: sonst waere alles
-/// geschuetzt. Netze breiter als die absolute Admin-Grenze (IPv4 /16, IPv6 /32) werden
-/// ebenfalls nicht uebernommen (sonst schuetzt z. B. `0.0.0.0/1` die halbe Welt vor
-/// Sperren). Der Standard ist leer (kein Wildcard-Default), Loopback ist ohnehin
-/// eingebaut. Die Liste dient nur dem Schutz vor Sperren (Never-Block).
+/// Admin and management networks (`admin_networks` and `admin_source_nets`), deduplicated.
+/// A network with prefix length 0 (wildcard) is NOT taken over: otherwise everything would be
+/// protected. Networks broader than the absolute admin floor (IPv4 /16, IPv6 /32) are
+/// likewise not taken over (otherwise e.g. `0.0.0.0/1` would protect half the world from
+/// blocks). The default is empty (no wildcard default); loopback is built in anyway.
+/// The list only serves to protect against blocks (never-block).
 pub(crate) fn admin_protected_nets(cfg: &MasterConfig) -> Result<Vec<IpNet>, MasterError> {
     let conv = |e: crate::config::ConfigError| MasterError::Invalid(e.to_string());
     let mut nets = cfg.admin_networks().map_err(conv)?;
@@ -292,23 +292,23 @@ pub(crate) fn admin_protected_nets(cfg: &MasterConfig) -> Result<Vec<IpNet>, Mas
     Ok(out)
 }
 
-/// Obergrenze aufgeloester Adressen je Peer-Endpunkt (Schutz vor aufgeblaehten Antworten).
+/// Upper limit of resolved addresses per peer endpoint (protection against bloated responses).
 pub(crate) const MAX_PEER_ADDRS_PER_ENDPOINT: usize = 16;
 
-/// Zeitlimit je Namensaufloesung eines Peer-Endpunkts.
+/// Time limit per name resolution of a peer endpoint.
 pub(crate) const PEER_LOOKUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Herkunft eines Treffers in der Infrastruktur-Menge (never-block ohne Allowlist).
+/// Origin of a hit in the infrastructure set (never-block without allowlist).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InfraKind {
-    /// Admin-/Management-Netz oder IP-Literal eines Peer-Endpunkts: vom Master selbst konfiguriert.
+    /// Admin/management network or IP literal of a peer endpoint: configured by the master itself.
     Configured,
-    /// Adresse aus der Namensaufloesung eines Peer-Endpunkts: vom Betreiber des DNS beeinflussbar.
+    /// Address from the name resolution of a peer endpoint: can be influenced by the DNS operator.
     Resolved,
 }
 
-/// Ordnet einen Treffer der Infrastruktur zu. Konfigurierte Netze gehen vor, damit ein
-/// Treffer auf ein eigenes Netz nie als aufgeloester Endpunkt gilt.
+/// Assigns a hit to the infrastructure. Configured networks take precedence, so that a
+/// hit on an own network never counts as a resolved endpoint.
 pub(crate) fn classify_infra_hit(
     net: &IpNet,
     configured: &[IpNet],
@@ -324,18 +324,18 @@ pub(crate) fn classify_infra_hit(
     }
 }
 
-/// Ergebnis von [`filter_peer_addrs`].
+/// Result of [`filter_peer_addrs`].
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct FilteredPeerAddrs {
-    /// Verbleibende Adressen (ohne Duplikate, hoechstens [`MAX_PEER_ADDRS_PER_ENDPOINT`]).
+    /// Remaining addresses (without duplicates, at most [`MAX_PEER_ADDRS_PER_ENDPOINT`]).
     pub ips: Vec<IpAddr>,
-    /// Verworfene, nicht geeignete Adressen (Loopback, Unspecified, Multicast, Link-Local, Broadcast).
+    /// Discarded, unsuitable addresses (loopback, unspecified, multicast, link-local, broadcast).
     pub rejected: usize,
-    /// Abgeschnittene Adressen ueber der Obergrenze.
+    /// Truncated addresses above the limit.
     pub truncated: usize,
 }
 
-/// Ist die Adresse als Schutzziel fuer Peer-Endpunkte ungeeignet?
+/// Is the address unsuitable as a protection target for peer endpoints?
 fn unsuitable_peer_addr(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
@@ -349,15 +349,15 @@ fn unsuitable_peer_addr(ip: IpAddr) -> bool {
             v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
-                // Link-Local fe80::/10 (Rust-Stable hat dafuer keine Methode).
+                // Link-local fe80::/10 (Rust stable has no method for it).
                 || (v6.segments()[0] & 0xffc0) == 0xfe80
         }
     }
 }
 
-/// Filtert die von der Namensaufloesung gelieferten Adressen eines Peer-Endpunkts:
-/// ungeeignete Adressen werden verworfen, Duplikate entfernt (Reihenfolge bleibt
-/// erhalten) und die Liste auf [`MAX_PEER_ADDRS_PER_ENDPOINT`] begrenzt.
+/// Filters the addresses returned by name resolution of a peer endpoint:
+/// unsuitable addresses are discarded, duplicates removed (order remains
+/// preserved), and the list limited to [`MAX_PEER_ADDRS_PER_ENDPOINT`].
 pub(crate) fn filter_peer_addrs(addrs: impl IntoIterator<Item = IpAddr>) -> FilteredPeerAddrs {
     let mut out = FilteredPeerAddrs::default();
     for raw in addrs {
@@ -375,10 +375,10 @@ pub(crate) fn filter_peer_addrs(addrs: impl IntoIterator<Item = IpAddr>) -> Filt
     out
 }
 
-/// Haelt das Flag eines laufenden Namensaufloesungs-Laufs; gibt es beim Drop frei.
+/// Holds the flag of a running name resolution; releases it on drop.
 pub(crate) struct PeerRefreshGuard(Arc<AtomicBool>);
 
-/// Setzt das Flag, wenn kein Lauf aktiv ist. `None`, wenn schon ein Lauf laeuft.
+/// Sets the flag if no run is active. `None` if a run is already in progress.
 pub(crate) fn begin_peer_refresh(flag: &Arc<AtomicBool>) -> Option<PeerRefreshGuard> {
     flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .ok()
@@ -391,54 +391,54 @@ impl Drop for PeerRefreshGuard {
     }
 }
 
-/// Gemeinsamer Zustand (hinter `Arc` geteilt).
+/// Shared state (shared behind `Arc`).
 pub struct MasterState<S> {
-    /// Persistenz.
+    /// Persistence.
     pub store: Arc<S>,
-    /// Kryptografische Identitaet.
+    /// Cryptographic identity.
     pub identity: Arc<MasterIdentity>,
-    /// Master-ID.
+    /// Master ID.
     pub master_id: String,
-    /// Dienstkonfiguration.
+    /// Service configuration.
     pub cfg: ServiceConfig,
     allow_lists: RwLock<Allowlists>,
-    /// Uhr.
+    /// Clock.
     pub clock: Arc<dyn Clock>,
-    /// Decision-Bus.
+    /// Decision bus.
     pub bus: Arc<dyn DecisionBus>,
-    /// Laufende Streams/Aufrufe.
+    /// Running streams/calls.
     pub sessions: SessionRegistry,
-    /// Peering (Master-zu-Master): Peer-Abbild, Sessions, Zaehler.
+    /// Peering (master-to-master): peer image, sessions, counters.
     pub peers: Arc<PeerHub>,
-    /// Access-Master-Rolle (Accounts, Aggregation).
+    /// Access master role (accounts, aggregation).
     pub access: crate::access::AccessRuntime,
-    /// Validierungsgrenzen fuer Decisions.
+    /// Validation limits for decisions.
     pub limits: DecisionLimits,
     pub(crate) zones: Mutex<HashMap<String, ZoneRuntime>>,
     pub(crate) decide_lock: AsyncMutex<()>,
-    /// Serialisiert `PUT /allowlist` (Speichern, Anwenden, Signal) und die Start-Anpassung.
+    /// Serializes `PUT /allowlist` (save, apply, signal) and the startup adjustment.
     /// Write side: every effective allowlist change (persist, apply, version bump, signal).
     /// Read side: snapshot building and catch-up deltas. This way the version and the
     /// allowlist of a sent message always belong to the same state.
     pub(crate) allowlist_lock: AsyncRwLock<()>,
     pub(crate) client_ips: Mutex<HashMap<(String, String), IpAddr>>,
-    /// Admin-/Management-Netze (nie sperren).
+    /// Admin/management networks (never block).
     admin_nets: Vec<IpNet>,
-    /// Aufgeloeste Adressen der Peer-Endpunkte mit Hostnamen (Schluessel: `host:port`).
+    /// Resolved addresses of the peer endpoints with host names (key: `host:port`).
     peer_addrs: Mutex<HashMap<String, Vec<IpAddr>>>,
-    /// Laeuft gerade eine Namensaufloesung der Peer-Endpunkte (kein Ueberlappen).
+    /// Is a name resolution of the peer endpoints currently running (no overlap)?
     peer_addr_busy: Arc<AtomicBool>,
-    /// Clients im Status `active` (Zone, Client).
+    /// Clients in status `active` (zone, client).
     active_client_keys: Mutex<HashSet<(String, String)>>,
-    /// Verworfene Client-Adressen (fuer die gedrosselte Meldung).
+    /// Discarded client addresses (for the throttled report).
     client_ip_overflow: Mutex<ClientIpOverflow>,
     signal_stats: Mutex<SignalStats>,
     pub(crate) push_limiter: KeyedLimiter,
     pub(crate) verify_limiter: KeyedLimiter,
     pub(crate) abuse_limiter: KeyedLimiter,
-    /// Gueltigkeit neu ausgestellter Client-/Bouncer-Zertifikate (auch bei Erneuerung).
+    /// Validity of newly issued client/bouncer certificates (also on renewal).
     pub client_cert_validity: std::time::Duration,
-    /// Zum Neuausstellen des Serverzertifikats (Job).
+    /// For reissuing the server certificate (job).
     pub server_cert_issuer: crate::identity::ServerCertIssuer,
     control_tx: watch::Sender<u64>,
     shutdown_tx: watch::Sender<bool>,
@@ -463,7 +463,7 @@ fn per_minute_limiter(per_minute: u32, burst: u32) -> Result<KeyedLimiter, Maste
 }
 
 impl<S: MasterStore> MasterState<S> {
-    /// Erzeugt den Zustand mit eigenem In-Prozess-Bus.
+    /// Creates the state with its own in-process bus.
     pub fn new(
         store: Arc<S>,
         identity: Arc<MasterIdentity>,
@@ -474,7 +474,7 @@ impl<S: MasterStore> MasterState<S> {
         Self::with_bus(store, identity, cfg, clock, bus)
     }
 
-    /// Erzeugt den Zustand mit vorgegebenem Bus.
+    /// Creates the state with a given bus.
     pub fn with_bus(
         store: Arc<S>,
         identity: Arc<MasterIdentity>,
@@ -538,13 +538,13 @@ impl<S: MasterStore> MasterState<S> {
         }))
     }
 
-    /// Aktuelle Zeit der Master-Uhr.
+    /// Current time of the master clock.
     #[must_use]
     pub fn now(&self) -> Millis {
         self.clock.now_millis()
     }
 
-    /// `valid_until` fuer Nachrichten, die jetzt ausgestellt werden.
+    /// `valid_until` for messages that are issued now.
     #[must_use]
     pub fn valid_until(&self, now: Millis) -> Millis {
         now.saturating_add(i64::try_from(self.cfg.blocklist_valid_for.as_millis()).unwrap_or(0))
@@ -562,8 +562,8 @@ impl<S: MasterStore> MasterState<S> {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Haengt ein Audit-Ereignis an (Fehler werden nur geloggt). Nur fuer
-    /// Systemereignisse; sicherheitsrelevante Schreiboperationen nutzen
+    /// Appends an audit event (errors are only logged). Only for
+    /// system events; security-relevant write operations use
     /// [`Self::audit_checked`].
     pub async fn audit(
         &self,
@@ -577,8 +577,8 @@ impl<S: MasterStore> MasterState<S> {
             .ok()
     }
 
-    /// Haengt ein Audit-Ereignis an; ein Fehler wird zurueckgegeben (fail-closed:
-    /// die auditpflichtige Aktion darf dann nicht ausgefuehrt werden).
+    /// Appends an audit event; an error is returned (fail-closed:
+    /// the action requiring audit may then not be executed).
     pub async fn audit_checked(
         &self,
         actor: &str,
@@ -599,7 +599,7 @@ impl<S: MasterStore> MasterState<S> {
         })
     }
 
-    /// Veroeffentlicht eine neue/geaenderte Decision auf dem Bus.
+    /// Publishes a new or changed decision on the bus.
     pub async fn publish_upsert(&self, zone_id: &str, body: DecisionBody) {
         let ev = DeltaEvent {
             zone_id: zone_id.to_owned(),
@@ -610,7 +610,7 @@ impl<S: MasterStore> MasterState<S> {
         }
     }
 
-    /// Veroeffentlicht die Entfernung einer Decision auf dem Bus.
+    /// Publishes the removal of a decision on the bus.
     pub async fn publish_remove(&self, zone_id: &str, decision_id: Vec<u8>, version: u64) {
         let ev = DeltaEvent {
             zone_id: zone_id.to_owned(),
@@ -624,35 +624,35 @@ impl<S: MasterStore> MasterState<S> {
         }
     }
 
-    /// Signalisiert allen Streams, die Steuerinformation neu zu pruefen.
+    /// Signals all streams to re-check the control information.
     pub fn bump_control(&self) {
         self.control_tx.send_modify(|v| *v = v.wrapping_add(1));
     }
 
-    /// Beobachter fuer Aenderungen der Steuerinformation.
+    /// Observer for changes of the control information.
     #[must_use]
     pub fn control_watch(&self) -> watch::Receiver<u64> {
         self.control_tx.subscribe()
     }
 
-    /// Beginnt das Herunterfahren: beendet alle Streams.
+    /// Starts the shutdown: ends all streams.
     pub fn begin_shutdown(&self) {
         self.shutdown_tx.send_replace(true);
     }
 
-    /// Beobachter fuer das Herunterfahren.
+    /// Observer for the shutdown.
     #[must_use]
     pub fn shutdown_watch(&self) -> watch::Receiver<bool> {
         self.shutdown_tx.subscribe()
     }
 
-    /// Merkt die zuletzt gesehene Adresse eines Clients (Schutz eigener IPs).
-    /// Liefert `true`, wenn sich die gemerkte Adresse geaendert hat (der Aufrufer
-    /// persistiert sie dann).
+    /// Remembers the last seen address of a client (protection of own IPs).
+    /// Returns `true` if the remembered address has changed (the caller
+    /// then persists it).
     ///
-    /// Ist die Tabelle voll (`MAX_CLIENT_IPS`), wird die Adresse verworfen. Dann ist
-    /// dieser Client NICHT gegen Sperren geschuetzt (eigene-Client-Schutz fehlt), bis
-    /// wieder Platz ist. Der Aufrufer ruft danach [`Self::report_client_ip_overflow`].
+    /// If the table is full (`MAX_CLIENT_IPS`), the address is discarded. Then
+    /// this client is NOT protected against blocks (own-client protection is missing)
+    /// until there is room again. The caller then calls [`Self::report_client_ip_overflow`].
     pub fn note_client_ip(&self, zone_id: &str, client_id: &str, ip: IpAddr) -> bool {
         let key = (zone_id.to_owned(), client_id.to_owned());
         let outcome = insert_client_ip(&mut self.client_ips(), MAX_CLIENT_IPS, key, ip);
@@ -669,8 +669,8 @@ impl<S: MasterStore> MasterState<S> {
         }
     }
 
-    /// Meldet verworfene Client-Adressen: Alarm, Audit und Metrik, hoechstens einmal je
-    /// Minute. Ohne neue Verwerfung geschieht nichts.
+    /// Reports discarded client addresses: alarm, audit and metric, at most once per
+    /// minute. Without a new discard nothing happens.
     pub async fn report_client_ip_overflow(&self) {
         let now = self.now();
         let dropped = {
@@ -701,7 +701,7 @@ impl<S: MasterStore> MasterState<S> {
         .await;
     }
 
-    /// Merkt, dass ein Client im Status `active` ist (oder nicht mehr).
+    /// Records that a client is in status `active` (or no longer is).
     pub(crate) fn set_client_active(&self, zone_id: &str, client_id: &str, active: bool) {
         let mut keys = self
             .active_client_keys
@@ -715,17 +715,17 @@ impl<S: MasterStore> MasterState<S> {
         }
     }
 
-    /// Netze, die der Master nie sperrt, ausser den Allowlists: Admin-/Management-Netze
-    /// sowie die Adressen der Peer-Endpunkte (IP-Literale direkt, Hostnamen aus dem
-    /// Cache der Namensaufloesung).
+    /// Networks that the master never blocks, besides the allowlists: admin/management networks
+    /// and the addresses of the peer endpoints (IP literals directly, host names from the
+    /// cache of the name resolution).
     pub(crate) fn infra_nets(&self) -> Vec<IpNet> {
         let (mut out, resolved) = self.infra_parts();
         out.extend(resolved);
         out
     }
 
-    /// Infrastruktur-Netze aufgeteilt: (vom Master konfiguriert = Admin-Netze und
-    /// IP-Literale der Peer-Endpunkte, aus Namensaufloesung).
+    /// Infrastructure networks split: (configured by the master = admin networks and
+    /// IP literals of the peer endpoints, from name resolution).
     fn infra_parts(&self) -> (Vec<IpNet>, Vec<IpNet>) {
         let mut configured = self.admin_nets.clone();
         let mut resolved_nets = Vec::new();
@@ -749,15 +749,15 @@ impl<S: MasterStore> MasterState<S> {
         (configured, resolved_nets)
     }
 
-    /// Woher stammt ein Treffer der Infrastruktur-Menge? `None`: kein Treffer.
+    /// Where does a hit of the infrastructure set come from? `None`: no hit.
     pub(crate) fn infra_hit_kind(&self, net: &IpNet) -> Option<InfraKind> {
         let (configured, resolved) = self.infra_parts();
         classify_infra_hit(net, &configured, &resolved)
     }
 
-    /// Grund, warum der Master `net` in `zone` nie sperrt (Allowlists, Admin-/Peer-Netze,
-    /// aktive Clients der Zone); `None`, wenn keiner greift. Die Labels entsprechen den
-    /// Ablehnungsgruenden beim Eingang.
+    /// Reason why the master never blocks `net` in `zone` (allowlists, admin/peer networks,
+    /// active clients of the zone); `None` if none applies. The labels correspond to the
+    /// rejection reasons on input.
     pub(crate) fn never_block_reason(&self, zone_id: &str, net: &IpNet) -> Option<&'static str> {
         if self.allow().overlaps(zone_id, net) {
             return Some("allowlisted");
@@ -772,7 +772,7 @@ impl<S: MasterStore> MasterState<S> {
         own.then_some("own_client")
     }
 
-    /// Adressen aktiver Clients, deren Zone `keep` zulaesst.
+    /// Addresses of active clients whose zone allows `keep`.
     fn active_client_nets_where(&self, keep: impl Fn(&str) -> bool) -> Vec<IpNet> {
         let keys = self
             .active_client_keys
@@ -786,30 +786,30 @@ impl<S: MasterStore> MasterState<S> {
             .collect()
     }
 
-    /// Ueberlappt das Netz einen Admin-Netz oder Peer-Endpunkt?
+    /// Does the network overlap an admin network or peer endpoint?
     pub(crate) fn infra_overlaps(&self, net: &IpNet) -> bool {
         self.infra_nets()
             .iter()
             .any(|n| n.contains(net) || net.contains(n))
     }
 
-    /// Ueberlappt das Netz die Adresse eines aktiven Clients (irgendeiner Zone)?
+    /// Does the network overlap the address of an active client (of any zone)?
     pub(crate) fn active_client_overlaps_any_zone(&self, net: &IpNet) -> bool {
         self.active_client_nets_where(|_| true)
             .iter()
             .any(|n| n.contains(net) || net.contains(n))
     }
 
-    /// Alles, was der Master zusaetzlich zu den Allowlists nie sperrt, fuer eine Zone:
-    /// Admin-/Management-Netze, Peer-Endpunkte und Adressen aktiver Clients der Zone.
+    /// Everything the master additionally never blocks besides the allowlists, for a zone:
+    /// admin/management networks, peer endpoints and addresses of active clients of the zone.
     pub(crate) fn never_block_extra(&self, zone_id: &str) -> Vec<IpNet> {
         let mut out = self.infra_nets();
         out.extend(self.active_client_nets_where(|z| z == zone_id));
         out
     }
 
-    /// Menge, die der Master nie sperrt (Allowlists der Zone plus [`Self::never_block_extra`]).
-    /// Grundlage des Ausschneidens manueller Blocks.
+    /// Set that the master never blocks (allowlists of the zone plus [`Self::never_block_extra`]).
+    /// Basis for carving out manual blocks.
     #[must_use]
     pub fn never_block_set(&self, zone_id: &str) -> ProtectedSet {
         let mut set = self.allow().protected_set(zone_id);
@@ -819,8 +819,8 @@ impl<S: MasterStore> MasterState<S> {
         set
     }
 
-    /// Die eingetragenen Netze aus [`Self::never_block_set`], die `net` schneiden
-    /// (fuer die Meldung ausgeschnittener Bereiche).
+    /// The entered networks from [`Self::never_block_set`] that cut `net`
+    /// (for reporting carved-out ranges).
     #[must_use]
     pub fn never_block_overlapping(&self, zone_id: &str, net: &IpNet) -> Vec<IpNet> {
         let mut all = self.allow().protected_nets(zone_id);
@@ -828,17 +828,17 @@ impl<S: MasterStore> MasterState<S> {
         overlapping_nets(&all, net)
     }
 
-    /// Startet die Namensaufloesung der Peer-Endpunkte, sofern kein Lauf aktiv ist.
-    /// Der Guard gibt das Flag beim Drop frei (auch bei Panic).
+    /// Starts the name resolution of the peer endpoints, if no run is active.
+    /// The guard releases the flag on drop (also on panic).
     pub(crate) fn try_begin_peer_refresh(&self) -> Option<PeerRefreshGuard> {
         begin_peer_refresh(&self.peer_addr_busy)
     }
 
-    /// Erneuert den Cache der aufgeloesten Peer-Hostnamen. Ein fehlgeschlagener
-    /// Aufloesungsversuch (auch ein Timeout) behaelt die letzten bekannten Adressen
-    /// (Warnung im Log). Je Endpunkt gilt [`PEER_LOOKUP_TIMEOUT`], die Adressen werden
-    /// durch [`filter_peer_addrs`] gefiltert und begrenzt.
-    /// Liefert die Zahl der Hostnamen, die aufgeloest wurden.
+    /// Renews the cache of the resolved peer host names. A failed resolution
+    /// attempt (also a timeout) keeps the last known addresses (warning in the log).
+    /// Per endpoint [`PEER_LOOKUP_TIMEOUT`] applies; the addresses are filtered by
+    /// [`filter_peer_addrs`] and limited.
+    /// Returns the number of host names that were resolved.
     pub async fn refresh_peer_addresses(&self) -> Result<usize, MasterError> {
         let endpoints: Vec<String> = self
             .peers
@@ -894,14 +894,14 @@ impl<S: MasterStore> MasterState<S> {
         Ok(count)
     }
 
-    /// Lesezugriff auf die Allowlists (nicht ueber ein `await` halten).
+    /// Read access to the allowlists (do not hold across an `await`).
     pub fn allow(&self) -> RwLockReadGuard<'_, Allowlists> {
         self.allow_lists
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Ersetzt die globale (`zone_id = None`) oder zonale Allowlist zur Laufzeit.
+    /// Replaces the global (`zone_id = None`) or zonal allowlist at runtime.
     pub fn replace_allowlist(&self, zone_id: Option<&str>, nets: Vec<IpNet>) {
         let mut guard = self
             .allow_lists
@@ -913,13 +913,13 @@ impl<S: MasterStore> MasterState<S> {
         }
     }
 
-    /// Laedt persistierten Laufzeitzustand: per API gepflegte Allowlists (ersetzen die
-    /// Konfiguration ihres Geltungsbereichs) und die zuletzt gesehenen Client-Adressen.
+    /// Loads persisted runtime state: allowlists maintained via the API (replacing the
+    /// configuration of their scope) and the last seen client addresses.
     pub async fn restore_runtime(&self) -> Result<(), MasterError> {
         for (scope, entries) in self.store.list_allowlists().await? {
             if entries.len() > swarmblock_core::blocklist::MAX_SIGNED_ALLOWLIST_ENTRIES {
-                // Alarm statt nur Warnung: Der Stand wird unveraendert geladen, verteilt
-                // werden aber nur die ersten Eintraege bis zur signierten Grenze.
+                // Alarm, not just a warning: state is loaded unchanged; only the first
+                // entries up to the signed limit are distributed.
                 crate::service::alarm_allowlist_over_cap(&scope, entries.len());
             } else if entries.len() > crate::allowlist::MAX_ALLOWLIST_ENTRIES {
                 tracing::warn!(
@@ -960,8 +960,8 @@ impl<S: MasterStore> MasterState<S> {
             self.note_client_ip(&z, &c, ip);
         }
         self.report_client_ip_overflow().await;
-        // Ein Absturz zwischen Speichern und Anwenden einer Allowlist-Aenderung wird hier
-        // repariert: Bestandsdecisions global und je Zone einmal gegen die geladenen Listen pruefen.
+        // A crash between saving and applying an allowlist change is repaired here:
+        // check the existing decisions once, globally and per zone, against the loaded lists.
         let _allow_guard = self.allowlist_lock.write().await;
         self.apply_allowlist_change(None, "system").await?;
         for zone in self.store.list_zones().await? {
@@ -973,8 +973,8 @@ impl<S: MasterStore> MasterState<S> {
         Ok(())
     }
 
-    /// Zaehlt angenommene Signale je Zone, Client und Szenario (im Speicher,
-    /// Aufloesung 10 Minuten, Aufbewahrung 24 Stunden, geht beim Neustart verloren).
+    /// Counts accepted signals per zone, client and scenario (in memory,
+    /// resolution 10 minutes, retention 24 hours; lost on restart).
     pub(crate) fn record_signals<'a>(
         &self,
         zone_id: &str,
@@ -1000,8 +1000,8 @@ impl<S: MasterStore> MasterState<S> {
         }
     }
 
-    /// Signalzaehler der Zone seit `since` (Bucket-genau: ein Bucket zaehlt, wenn er
-    /// nicht vor dem Bucket von `since` beginnt): `(client, szenario, anzahl)`.
+    /// Signal counters of the zone since `since` (exact to the bucket: a bucket counts if
+    /// it does not start before the bucket of `since`): `(client, scenario, count)`.
     #[must_use]
     pub fn signal_counts(&self, zone_id: &str, since: Millis) -> Vec<(String, String, u64)> {
         let from = since - since.rem_euclid(STATS_BUCKET_MS);
@@ -1025,7 +1025,7 @@ impl<S: MasterStore> MasterState<S> {
         out
     }
 
-    /// Verwirft Signalzaehler, die aelter als die Aufbewahrung sind.
+    /// Discards signal counters that are older than the retention.
     pub(crate) fn prune_signal_stats(&self, now: Millis) {
         let oldest = now.saturating_sub(STATS_RETENTION_MS);
         let mut stats = self
@@ -1040,11 +1040,11 @@ impl<S: MasterStore> MasterState<S> {
         });
     }
 
-    /// Setzt die Policy einer Zone: validiert, persistiert und tauscht sie zur Laufzeit.
-    /// Der Bewertungszustand der Zone (ScoreBoard, Trust-Konto) wird neu aufgebaut; offene
-    /// Trust-Aenderungen werden vorher in die Datenbank geschrieben und beim naechsten
-    /// Signal des Clients aus ihr neu geladen. Beobachtungen im Fenster, Sperrfristen und
-    /// Bestaetigungszaehler gehen dabei verloren.
+    /// Sets the policy of a zone: validates, persists and swaps it at runtime.
+    /// The evaluation state of the zone (ScoreBoard, trust account) is rebuilt; open
+    /// trust changes are written to the database beforehand and reloaded from it at the next
+    /// signal of the client. Observations in the window, block periods and confirmation
+    /// counters are lost in the process.
     pub async fn set_zone_policy(
         &self,
         zone_id: &str,
@@ -1073,7 +1073,7 @@ impl<S: MasterStore> MasterState<S> {
         Ok(())
     }
 
-    /// Bekannte Adressen von Clients (Zone, Client, Adresse).
+    /// Known addresses of clients (zone, client, address).
     pub(crate) fn known_client_ips(&self) -> Vec<(String, String, IpAddr)> {
         self.client_ips()
             .iter()
@@ -1081,13 +1081,13 @@ impl<S: MasterStore> MasterState<S> {
             .collect()
     }
 
-    /// Entfernt die Adresse eines Clients (nach Entfernen).
+    /// Removes the address of a client (after removal).
     pub(crate) fn forget_client_ip(&self, zone_id: &str, client_id: &str) {
         self.client_ips()
             .remove(&(zone_id.to_owned(), client_id.to_owned()));
     }
 
-    /// Raeumt die Limiter auf.
+    /// Cleans up the limiters.
     pub(crate) fn cleanup_limiters(&self) {
         for l in [
             &self.push_limiter,
@@ -1101,7 +1101,7 @@ impl<S: MasterStore> MasterState<S> {
         }
     }
 
-    /// Laedt die Laufzeitdaten einer Zone, falls noch nicht geschehen.
+    /// Loads the runtime data of a zone, if not done yet.
     pub(crate) async fn ensure_zone(&self, zone_id: &str) -> Result<(), MasterError> {
         if self.zones().contains_key(zone_id) {
             return Ok(());
@@ -1132,7 +1132,7 @@ impl<S: MasterStore> MasterState<S> {
         Ok(())
     }
 
-    /// Fuehrt `f` mit dem Laufzeitzustand der Zone aus (Zone wird bei Bedarf geladen).
+    /// Executes `f` with the runtime state of the zone (zone is loaded if needed).
     pub(crate) async fn with_zone<R>(
         &self,
         zone_id: &str,
@@ -1146,12 +1146,12 @@ impl<S: MasterStore> MasterState<S> {
         Ok(f(rt))
     }
 
-    /// Policy der Zone.
+    /// Policy of the zone.
     pub async fn zone_policy(&self, zone_id: &str) -> Result<ZonePolicy, MasterError> {
         self.with_zone(zone_id, |z| z.policy.clone()).await
     }
 
-    /// Zahl der Clients (Art `client`) im Status `active` (kurz gecacht).
+    /// Number of clients (kind `client`) in status `active` (briefly cached).
     pub(crate) async fn active_clients(&self, zone_id: &str) -> Result<u32, MasterError> {
         let now = self.now();
         let cached = self
@@ -1174,14 +1174,14 @@ impl<S: MasterStore> MasterState<S> {
         Ok(n)
     }
 
-    /// Verwirft den Cache der aktiven Clients (nach Statusaenderungen).
+    /// Discards the cache of active clients (after status changes).
     pub fn invalidate_active_clients(&self, zone_id: &str) {
         if let Some(z) = self.zones().get_mut(zone_id) {
             z.active_clients = None;
         }
     }
 
-    /// Master-globaler Dry-Run.
+    /// Master-wide dry run.
     pub async fn master_dry_run(&self) -> Result<DryRunState, MasterError> {
         Ok(match self.store.get_state(STATE_DRY_RUN_MASTER).await? {
             Some(text) => serde_json::from_str(&text)
@@ -1190,7 +1190,7 @@ impl<S: MasterStore> MasterState<S> {
         })
     }
 
-    /// Baut die (unsignierte) Steuerinformation fuer einen Teilnehmer.
+    /// Builds the (unsigned) control information for a participant.
     pub async fn build_control(
         &self,
         zone_id: &str,
@@ -1219,7 +1219,7 @@ impl<S: MasterStore> MasterState<S> {
         };
         Ok(ControlInfo {
             zone_id: zone_id.to_owned(),
-            // Monoton, solange die Uhr nicht rueckwaerts springt.
+            // Monotonic, as long as the clock does not jump backwards.
             version: u64::try_from(now).unwrap_or(0),
             valid_until_ms: self.valid_until(now),
             master_time_ms: now,
@@ -1232,7 +1232,7 @@ impl<S: MasterStore> MasterState<S> {
         })
     }
 
-    /// Baut den Snapshot der Zone. Liefert zusaetzlich die Zahl weggelassener Eintraege.
+    /// Builds the snapshot of the zone. Additionally returns the number of omitted entries.
     pub async fn build_snapshot(
         &self,
         zone_id: &str,
@@ -1246,7 +1246,7 @@ impl<S: MasterStore> MasterState<S> {
         let mut decisions = snap.decisions;
         let total = decisions.len();
         let max_len = DEFAULT_MAX_PAYLOAD_BYTES - 1024;
-        // Obere Schaetzung der kodierten Groesse (Feld-Header + Laenge je Eintrag).
+        // Upper estimate of the encoded size (field header + length per entry).
         let oversized = |d: &[DecisionBody]| {
             d.iter()
                 .map(|x| prost::Message::encoded_len(x) + 6)
@@ -1255,7 +1255,7 @@ impl<S: MasterStore> MasterState<S> {
                 > max_len
         };
         if decisions.len() > self.cfg.snapshot_max_entries || oversized(&decisions) {
-            // Allow-Eintraege zuerst (sie schuetzen), dann hoechste Scores.
+            // Allow entries first (they protect), then highest scores.
             let allow = i32::from(swarmblock_proto::v1::Action::Allow);
             decisions.sort_by(|a, b| {
                 (b.action == allow)
@@ -1284,7 +1284,7 @@ impl<S: MasterStore> MasterState<S> {
         ))
     }
 
-    /// Standard-Grenze fuer eingehende Nachrichten (Payload) in Bytes.
+    /// Default limit for incoming messages (payload) in bytes.
     #[must_use]
     pub fn max_message_len(&self) -> usize {
         self.cfg.max_push_bytes.saturating_add(16 * 1024)
@@ -1304,9 +1304,9 @@ mod infra_hit_tests {
         let configured = [net("46.44.0.0/16"), net("203.0.113.7/32")];
         let resolved = [net("198.51.100.4/32")];
         let kind = |n: &str| classify_infra_hit(&net(n), &configured, &resolved);
-        // Adresse eines DNS-aufgeloesten Peer-Endpunkts: verwerfen, aber kein Trust-Abzug.
+        // Address of a DNS-resolved peer endpoint: discard, but no trust deduction.
         assert_eq!(kind("198.51.100.4/32"), Some(InfraKind::Resolved));
-        // Admin-Netz und IP-Literal: wie bisher bestrafen.
+        // Admin network and IP literal: penalize as before.
         assert_eq!(kind("46.44.1.1/32"), Some(InfraKind::Configured));
         assert_eq!(kind("203.0.113.0/24"), Some(InfraKind::Configured));
         assert_eq!(kind("192.0.2.1/32"), None);
@@ -1366,7 +1366,7 @@ mod never_block_tests {
         assert!(!nets.iter().any(|n| n.contains(&ip("8.8.8.8"))));
         assert!(!nets.iter().any(|n| n.contains(&ip("10.1.2.3"))));
         assert!(nets.contains(&"46.44.0.0/16".parse().unwrap()));
-        // IPv6: alles breiter als /32 wird verworfen, /48 bleibt.
+        // IPv6: everything broader than /32 is discarded, /48 remains.
         assert!(!nets
             .iter()
             .any(|n| matches!(n, IpNet::V6(_)) && n.prefix_len() < 32));
@@ -1433,7 +1433,7 @@ mod never_block_tests {
             ClientIpInsert::Dropped
         );
         assert!(!map.contains_key(&key("c")));
-        // Bekannter Client bleibt aktualisierbar.
+        // Known client remains updatable.
         assert_eq!(
             insert_client_ip(&mut map, 2, key("a"), ip("46.1.1.1")),
             ClientIpInsert::Unchanged

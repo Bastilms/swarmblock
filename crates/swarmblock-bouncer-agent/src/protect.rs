@@ -1,19 +1,19 @@
-//! Selbstschutz: Ableitung der Never-Block-Menge aus dem System
-//! (TECH_STACK 2.10 "Never-Block-Menge und Allowlist", 2.2 "Selbstschutz").
+//! Self-protection: derivation of the never-block set from the system
+//! (TECH_STACK 2.10 "Never-block set and allowlist", 2.2 "Self-protection").
 //!
-//! Eigene Interface-Adressen, Default-Gateway, DNS-Resolver und der Endpunkt
-//! des Remote-Bouncers. Die Ableitung läuft im privilegierten Prozess und
-//! wird bei jedem Durchlauf neu gebildet; je Quelle bleibt der letzte
-//! erfolgreiche Stand erhalten ([`Deriver`]); der Endpunkt kommt als IP-Literal aus
-//! der Konfiguration, aufgelöste Adressen meldet der unprivilegierte Prozess
-//! (nur als Host-Adressen, begrenzt; sie können nur schützen).
+//! Own interface addresses, default gateway, DNS resolvers and the endpoint
+//! of the remote bouncer. The derivation runs in the privileged process and
+//! is formed anew on every run; per source the last successful state remains
+//! ([`Deriver`]); the endpoint comes as an IP literal from the configuration,
+//! resolved addresses are reported by the unprivileged process
+//! (only as host addresses, limited; they can only protect).
 //!
 //! * Interfaces: `if-addrs` (Linux, BSD, Windows).
-//! * Default-Gateway: Linux `/proc/net/route` und `/proc/net/ipv6_route`;
-//!   FreeBSD/OpenBSD `netstat -rn`; Windows `route print` (nur Parser und
-//!   Aufruf skizziert, nicht auf Windows ausgeführt).
-//! * DNS-Resolver: `/etc/resolv.conf` (Unix). Windows: noch nicht abgeleitet
-//!   (die Resolver stehen dort in `never_block` einzutragen).
+//! * Default gateway: Linux `/proc/net/route` and `/proc/net/ipv6_route`;
+//!   FreeBSD/OpenBSD `netstat -rn`; Windows `route print` (only the parser and
+//!   call are sketched, not executed on Windows).
+//! * DNS resolvers: `/etc/resolv.conf` (Unix). Windows: not derived yet
+//!   (the resolvers must be entered there in `never_block`).
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
@@ -22,46 +22,46 @@ use ipnet::IpNet;
 
 use crate::backend::exec::Exec;
 
-/// Wie der Default-Gateway ermittelt wird.
+/// How the default gateway is determined.
 #[derive(Debug, Clone)]
 pub enum GatewaySource {
-    /// Linux: `/proc/net/route` und `/proc/net/ipv6_route` (Pfade
-    /// austauschbar für Tests).
+    /// Linux: `/proc/net/route` and `/proc/net/ipv6_route` (paths
+    /// exchangeable for tests).
     Proc {
-        /// IPv4-Routen.
+        /// IPv4 routes.
         route_v4: PathBuf,
-        /// IPv6-Routen.
+        /// IPv6 routes.
         route_v6: PathBuf,
     },
-    /// BSD: Ausgabe von `netstat -rn`.
+    /// BSD: output of `netstat -rn`.
     Netstat {
-        /// Absoluter Pfad von `netstat`.
+        /// Absolute path of `netstat`.
         program: String,
     },
-    /// Windows: Ausgabe von `route print`.
+    /// Windows: output of `route print`.
     RoutePrint {
-        /// Absoluter Pfad von `route.exe`.
+        /// Absolute path of `route.exe`.
         program: String,
     },
-    /// Nicht ableiten.
+    /// Do not derive.
     None,
 }
 
-/// Quellen der Ableitung.
+/// Sources of the derivation.
 #[derive(Debug, Clone)]
 pub struct ProtectSources {
-    /// Gateway-Quelle.
+    /// Gateway source.
     pub gateway: GatewaySource,
-    /// `/etc/resolv.conf` (leer: nicht auswerten).
+    /// `/etc/resolv.conf` (empty: do not evaluate).
     pub resolv_conf: Option<PathBuf>,
-    /// Interface-Adressen berücksichtigen.
+    /// Take interface addresses into account.
     pub interfaces: bool,
-    /// Zusätzliche feste Adressen (z. B. IP-Literal des Remote-Bouncers).
+    /// Additional fixed addresses (e.g. IP literal of the remote bouncer).
     pub extra: Vec<IpAddr>,
 }
 
 impl ProtectSources {
-    /// Standardquellen des Systems.
+    /// Standard sources of the system.
     #[must_use]
     pub fn system(extra: Vec<IpAddr>) -> Self {
         #[cfg(target_os = "linux")]
@@ -90,7 +90,7 @@ impl ProtectSources {
     }
 }
 
-/// Default-Gateway aus `/proc/net/route`.
+/// Default gateway from `/proc/net/route`.
 #[must_use]
 pub fn parse_proc_net_route(text: &str) -> Vec<IpAddr> {
     let mut out = Vec::new();
@@ -109,7 +109,7 @@ pub fn parse_proc_net_route(text: &str) -> Vec<IpAddr> {
     out
 }
 
-/// Default-Gateway aus `/proc/net/ipv6_route`.
+/// Default gateway from `/proc/net/ipv6_route`.
 #[must_use]
 pub fn parse_proc_net_ipv6_route(text: &str) -> Vec<IpAddr> {
     let mut out = Vec::new();
@@ -130,8 +130,8 @@ pub fn parse_proc_net_ipv6_route(text: &str) -> Vec<IpAddr> {
     out
 }
 
-/// Default-Gateways aus `netstat -rn` (FreeBSD/OpenBSD): Zeilen
-/// `default <gateway> <flags> ...`; ein Zonenanhang (`fe80::1%em0`) entfällt.
+/// Default gateways from `netstat -rn` (FreeBSD/OpenBSD): lines
+/// `default <gateway> <flags> ...`; a zone suffix (`fe80::1%em0`) is dropped.
 #[must_use]
 pub fn parse_netstat_default(text: &str) -> Vec<IpAddr> {
     text.lines()
@@ -145,8 +145,8 @@ pub fn parse_netstat_default(text: &str) -> Vec<IpAddr> {
         .collect()
 }
 
-/// Default-Gateways aus `route print` (Windows): Zeilen
-/// `0.0.0.0 0.0.0.0 <gateway> <interface> <metric>` bzw. IPv6
+/// Default gateways from `route print` (Windows): lines
+/// `0.0.0.0 0.0.0.0 <gateway> <interface> <metric>` or IPv6
 /// `<if> <metric> ::/0 <gateway>`.
 #[must_use]
 pub fn parse_route_print(text: &str) -> Vec<IpAddr> {
@@ -166,7 +166,7 @@ pub fn parse_route_print(text: &str) -> Vec<IpAddr> {
     out
 }
 
-/// `nameserver`-Zeilen aus `resolv.conf`.
+/// `nameserver` lines from `resolv.conf`.
 #[must_use]
 pub fn parse_resolv_conf(text: &str) -> Vec<IpAddr> {
     text.lines()
@@ -196,7 +196,7 @@ async fn gateways(src: &GatewaySource, exec: &dyn Exec) -> SourceResult {
             let mut v = parse_proc_net_route(
                 &read(route_v4).map_err(|e| format!("{}: {e}", route_v4.display()))?,
             );
-            // Ohne IPv6 fehlt die Datei legitim.
+            // Without IPv6 the file is legitimately missing.
             match read(route_v6) {
                 Ok(t) => v.extend(parse_proc_net_ipv6_route(&t)),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -218,20 +218,19 @@ async fn gateways(src: &GatewaySource, exec: &dyn Exec) -> SourceResult {
     }
 }
 
-/// Aufeinanderfolgende erfolgreiche, aber leere Ergebnisse, bevor eine
-/// zuvor nicht leere Quelle als wirklich leer gilt.
+/// Consecutive successful but empty results before a source that was previously
+/// non-empty counts as really empty.
 pub const EMPTY_CONFIRMATIONS: u32 = 3;
-/// Fehlerwarnungen einer Quelle höchstens bei jedem n-ten aufeinanderfolgenden
-/// Fehler (der erste wird immer gemeldet).
+/// Error warnings of a source at most on every n-th consecutive
+/// error (the first is always reported).
 const WARN_EVERY: u64 = 20;
 
-/// Letzter erfolgreicher Stand einer Quelle.
+/// Last successful state of a source.
 ///
-/// Die Menge schrumpft nur durch eine erfolgreiche, nicht leere Ableitung oder
-/// nach [`EMPTY_CONFIRMATIONS`] aufeinanderfolgenden erfolgreichen leeren
-/// Ergebnissen. Fehler und einzelne leere Ergebnisse (Netzflap, Timeout)
-/// behalten den letzten Stand: sonst könnte Gateway oder Resolver gesperrt
-/// werden (Never-Block fiele weg).
+/// The set shrinks only through a successful, non-empty derivation or after
+/// [`EMPTY_CONFIRMATIONS`] consecutive successful empty results. Errors and single
+/// empty results (network flap, timeout) keep the last state: otherwise the gateway
+/// or resolver could be blocked (never-block would drop out).
 #[derive(Debug, Default)]
 struct SourceState {
     last: Vec<IpAddr>,
@@ -240,7 +239,7 @@ struct SourceState {
 }
 
 impl SourceState {
-    /// Übernimmt ein Ergebnis; liefert `true` bei einem Fehler.
+    /// Takes over a result; returns `true` on an error.
     fn update(&mut self, name: &str, res: SourceResult) -> bool {
         match res {
             Err(e) => {
@@ -276,8 +275,8 @@ impl SourceState {
     }
 }
 
-/// Zustandsbehaftete Ableitung der Never-Block-Menge (je Quelle der letzte
-/// erfolgreiche Stand).
+/// Stateful derivation of the never-block set (per source the last
+/// successful state).
 #[derive(Debug, Default)]
 pub struct Deriver {
     interfaces: SourceState,
@@ -287,20 +286,20 @@ pub struct Deriver {
 }
 
 impl Deriver {
-    /// Neuer Zustand (noch nichts abgeleitet).
+    /// New state (nothing derived yet).
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Anzahl fehlgeschlagener Quellenabfragen seit dem Start.
+    /// Number of failed source queries since the start.
     #[must_use]
     pub fn failures(&self) -> u64 {
         self.failures
     }
 
-    /// Leitet die Never-Block-Menge ab (Einzeladressen, sortiert, ohne
-    /// Doppelte).
+    /// Derives the never-block set (single addresses, sorted, without
+    /// duplicates).
     pub async fn derive(&mut self, src: &ProtectSources, exec: &dyn Exec) -> Vec<IpNet> {
         let mut ips: Vec<IpAddr> = Vec::new();
         if src.interfaces {
@@ -453,7 +452,7 @@ mod tests {
             s,
             vec!["192.168.0.1/32", "198.51.100.53/32", "203.0.113.5/32"]
         );
-        // Interfaces: mindestens eine Adresse (Loopback)
+        // Interfaces: at least one address (loopback)
         let with_if = Deriver::new()
             .derive(
                 &ProtectSources {
@@ -466,7 +465,7 @@ mod tests {
             )
             .await;
         assert!(!with_if.is_empty());
-        // BSD-Weg über die Exec-Attrappe
+        // BSD path via the exec dummy
         let bsd = Deriver::new()
             .derive(
                 &ProtectSources {
@@ -524,14 +523,14 @@ mod tests {
         ];
         assert_eq!(d.derive(&src, &SystemExec::default()).await, want);
         assert_eq!(d.failures(), 0);
-        // Quellen nicht lesbar: letzter Stand bleibt, Fehler werden gezählt
+        // Sources not readable: last state remains, errors are counted
         std::fs::remove_file(dir.path().join("route")).unwrap();
         std::fs::remove_file(dir.path().join("resolv.conf")).unwrap();
         for _ in 0..10 {
             assert_eq!(d.derive(&src, &SystemExec::default()).await, want);
         }
         assert_eq!(d.failures(), 20);
-        // Quelle wieder da: neuer Stand ersetzt den alten
+        // Source available again: new state replaces the old one
         std::fs::write(dir.path().join("resolv.conf"), "nameserver 198.51.100.54\n").unwrap();
         std::fs::write(dir.path().join("route"), ROUTE).unwrap();
         let got = d.derive(&src, &SystemExec::default()).await;
@@ -573,7 +572,7 @@ mod tests {
         for _ in 0..(EMPTY_CONFIRMATIONS - 1) {
             assert_eq!(d.derive(&src, &SystemExec::default()).await, gw);
         }
-        // eine nicht leere Ableitung setzt den Zähler zurück
+        // a non-empty derivation resets the counter
         std::fs::write(dir.path().join("route"), ROUTE).unwrap();
         assert_eq!(d.derive(&src, &SystemExec::default()).await, gw);
         std::fs::write(dir.path().join("route"), ROUTE_EMPTY).unwrap();

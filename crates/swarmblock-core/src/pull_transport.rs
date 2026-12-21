@@ -1,19 +1,19 @@
-//! Kanalbindung für HTTPS-Listener (Pull-Endpunkt des Remote-Bouncers,
-//! TECH_STACK 2.10, 3, 5.11): mTLS plus hybride Kanalbindung auf dem rohen
-//! TLS-Stream, *vor* dem HTTP-Start. Der Stream kann danach von einem
-//! beliebigen HTTP-Server bzw. -Client (hyper) genutzt werden.
+//! Channel binding for HTTPS listeners (pull endpoint of the remote bouncer,
+//! TECH_STACK 2.10, 3, 5.11): mTLS plus hybrid channel binding on the raw
+//! TLS stream, *before* the HTTP start. The stream can afterwards be used by any
+//! HTTP server or client (hyper).
 //!
-//! Im Unterschied zu [`crate::transport`] (Master-Kanäle, gRPC/h2) gilt:
+//! In contrast to [`crate::transport`] (master channels, gRPC/h2):
 //!
-//! * eigenes Kontext- und Exporter-Label ([`CTX_PULL_CHANNEL_BINDING`]), damit
-//!   eine Bindung nie zwischen Master- und Pull-Kanal verwechselt werden kann;
-//! * ein Listener bedient beide Zustände: mit Client-Zertifikat (strikt, Prüfung
-//!   gegen den registrierten hybriden Schlüssel des Agents) und ohne
-//!   (Enrollment, der Schlüssel kommt aus dem Rahmen; die Zugehörigkeit weist
-//!   erst das Einmal-Token nach, siehe [`AgentEnrollRequest`]).
+//! * own context and exporter label ([`CTX_PULL_CHANNEL_BINDING`]), so that a
+//!   binding can never be confused between the master and the pull channel;
+//! * one listener serves both states: with a client certificate (strict, checked
+//!   against the registered hybrid key of the agent) and without
+//!   (enrollment; the key comes from the frame; membership is only proven by the
+//!   one-time token, see [`AgentEnrollRequest`]).
 //!
-//! Rahmen und Ablauf (Initiator sendet zuerst, Responder prüft und antwortet)
-//! entsprechen [`crate::transport`].
+//! Frame and flow (initiator sends first, responder checks and replies)
+//! correspond to [`crate::transport`].
 
 use std::io;
 use std::net::SocketAddr;
@@ -42,16 +42,15 @@ use crate::transport::{
     CLIENT_HANDSHAKE_TIMEOUT, PROTOCOL_VERSION,
 };
 
-/// Server-Stream nach erfolgreicher Kanalbindung am Pull-Endpunkt.
+/// Server stream after successful channel binding at the pull endpoint.
 pub struct PullStream {
     inner: tokio_rustls::server::TlsStream<TcpStream>,
     info: PeerInfo,
 }
 
 impl PullStream {
-    /// Geprüfte Peer-Informationen. `identity == None`: Enrollment-Zustand
-    /// (kein Client-Zertifikat, der Schlüssel stammt aus dem Rahmen und ist
-    /// noch nicht registriert).
+    /// Checked peer information. `identity == None`: enrollment state (no client
+    /// certificate; the key comes from the frame and is not yet registered).
     #[must_use]
     pub fn peer_info(&self) -> &PeerInfo {
         &self.info
@@ -120,26 +119,26 @@ fn check_message(
     Ok(())
 }
 
-/// Annehmende Seite des Pull-Endpunkts: TLS-Accept plus Kanalbindung als
-/// Responder. Mit Client-Zertifikat strikt (Auflösung über `resolver`), ohne
-/// im Enrollment-Zustand.
+/// Accepting side of the pull endpoint: TLS accept plus channel binding as
+/// responder. With client certificate: strict (resolution via `resolver`);
+/// without it: enrollment state.
 #[derive(Clone)]
 pub struct PullAcceptor {
-    /// TLS-Acceptor (`tls::pull_server_config_reloadable`).
+    /// TLS acceptor (`tls::pull_server_config_reloadable`).
     pub tls_acceptor: TlsAcceptor,
-    /// Eigener hybrider Schlüssel des Pull-Endpunkts.
+    /// Own hybrid key of the pull endpoint.
     pub own_key: Arc<HybridKeyPair>,
-    /// Eigenes Serverzertifikat (dieselbe Instanz wie in der TLS-Konfiguration).
+    /// Own server certificate (same instance as in the TLS configuration).
     pub own_cert: Arc<ReloadableServerCert>,
-    /// Auflösung der Client-Zertifikate (registrierte Agents; widerrufene
-    /// liefern `Err`).
+    /// Resolution of client certificates (registered agents; revoked ones
+    /// return `Err`).
     pub resolver: Arc<dyn PeerResolver>,
-    /// Timeout für TLS-Accept plus Bindung.
+    /// Timeout for TLS accept plus binding.
     pub handshake_timeout: Duration,
 }
 
 impl PullAcceptor {
-    /// Führt TLS-Accept und Kanalbindung durch.
+    /// Performs TLS accept and channel binding.
     pub async fn accept(&self, tcp: TcpStream) -> Result<PullStream, TransportError> {
         let remote_addr = tcp.peer_addr()?;
         tokio::time::timeout(self.handshake_timeout, self.accept_inner(tcp, remote_addr))
@@ -216,23 +215,23 @@ impl PullAcceptor {
     }
 }
 
-/// Erwarteter Pull-Endpunkt-Schlüssel auf Client-Seite.
+/// Expected pull endpoint key on the client side.
 #[derive(Debug, Clone)]
 pub enum PullExpected {
-    /// Registrierter bzw. gepinnter Schlüssel (normaler Betrieb, Erneuerung).
+    /// Registered or pinned key (normal operation, renewal).
     Key(Box<HybridPublicKey>),
-    /// Nur die Key-ID ist bekannt (Enrollment, aus dem Token); der Schlüssel
-    /// kommt aus der Antwort und muss zur ID passen.
+    /// Only the key ID is known (enrollment, from the token); the key comes from
+    /// the response and must match the ID.
     KeyId(KeyId),
 }
 
-/// Aufgebaute, gebundene Client-Verbindung.
+/// Established, bound client connection.
 pub struct PullConnection {
-    /// TLS-Stream nach der Kanalbindung (für hyper o. Ä.).
+    /// TLS stream after the channel binding (for hyper or similar).
     pub tls: tokio_rustls::client::TlsStream<TcpStream>,
-    /// Verifizierter Schlüssel des Pull-Endpunkts.
+    /// Verified key of the pull endpoint.
     pub server_key: HybridPublicKey,
-    /// TLS-Exporter-Wert (für kanalgebundene Beweise).
+    /// TLS exporter value (for channel-bound proofs).
     pub exporter: [u8; EXPORTER_LEN],
 }
 
@@ -242,9 +241,9 @@ impl std::fmt::Debug for PullConnection {
     }
 }
 
-/// Baut TCP, TLS und die Kanalbindung (als Initiator) auf. `host` ist der
-/// TLS-Servername (DNS-Name oder IP-Literal), `own_cert_der` das Leaf aus
-/// `config` (ohne: Enrollment).
+/// Builds TCP, TLS and the channel binding (as initiator). `host` is the TLS server
+/// name (DNS name or IP literal), `own_cert_der` the leaf from `config`
+/// (without: enrollment).
 pub async fn connect_pull(
     addr: SocketAddr,
     host: &str,
@@ -309,75 +308,75 @@ pub async fn connect_pull(
 }
 
 // ---------------------------------------------------------------------------
-// Enrollment und Erneuerung eines Bouncer-Agents (HTTP-Nutzdaten)
+// Enrollment and renewal of a bouncer agent (HTTP payloads)
 // ---------------------------------------------------------------------------
 
-/// Pfad des Agent-Enrollments (`POST`, nur im Enrollment-Zustand).
+/// Path of the agent enrollment (`POST`, only in the enrollment state).
 pub const PATH_AGENT_ENROLL: &str = "/v1/agent/enroll";
-/// Pfad der Zertifikatserneuerung (`POST`, nur mit gültigem Client-Zertifikat).
+/// Path of the certificate renewal (`POST`, only with a valid client certificate).
 pub const PATH_AGENT_RENEW: &str = "/v1/agent/renew";
 
-/// Enrollment-Anfrage eines Bouncer-Agents (prost-kodiert, `POST` auf
+/// Enrollment request of a bouncer agent (prost-encoded, `POST` to
 /// [`PATH_AGENT_ENROLL`]).
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct AgentEnrollRequest {
-    /// Einmal-Token (Geheimnis aus dem Enrollment-Token).
+    /// One-time token (secret from the enrollment token).
     #[prost(bytes = "vec", tag = "1")]
     pub token: Vec<u8>,
-    /// CSR (DER, Ed25519) für das TLS-Zertifikat.
+    /// CSR (DER, Ed25519) for the TLS certificate.
     #[prost(bytes = "vec", tag = "2")]
     pub csr_der: Vec<u8>,
-    /// Hybrider Public Key des Agents (`HybridPublicKey::to_bytes`).
+    /// Hybrid public key of the agent (`HybridPublicKey::to_bytes`).
     #[prost(bytes = "vec", tag = "3")]
     pub hybrid_public_key: Vec<u8>,
-    /// Hybride Signatur (Kontext `CTX_AGENT_ENROLL`) über
+    /// Hybrid signature (context `CTX_AGENT_ENROLL`) over
     /// [`agent_enroll_proof_message`].
     #[prost(bytes = "vec", tag = "4")]
     pub proof: Vec<u8>,
 }
 
-/// Antwort auf [`AgentEnrollRequest`].
+/// Response to [`AgentEnrollRequest`].
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct AgentEnrollResponse {
-    /// Vergebene Agent-ID.
+    /// Assigned agent ID.
     #[prost(string, tag = "1")]
     pub agent_id: String,
-    /// Zone des Remote-Bouncers.
+    /// Zone of the remote bouncer.
     #[prost(string, tag = "2")]
     pub zone_id: String,
-    /// Ausgestelltes Zertifikat (DER).
+    /// Issued certificate (DER).
     #[prost(bytes = "vec", tag = "3")]
     pub cert_der: Vec<u8>,
-    /// CA des Pull-Endpunkts (DER).
+    /// CA of the pull endpoint (DER).
     #[prost(bytes = "vec", tag = "4")]
     pub ca_der: Vec<u8>,
 }
 
-/// Erneuerungsanfrage (`POST` auf [`PATH_AGENT_RENEW`]).
+/// Renewal request (`POST` to [`PATH_AGENT_RENEW`]).
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct AgentRenewRequest {
-    /// CSR (DER, Ed25519) mit neuem TLS-Schlüssel.
+    /// CSR (DER, Ed25519) with a new TLS key.
     #[prost(bytes = "vec", tag = "1")]
     pub csr_der: Vec<u8>,
-    /// Hybride Signatur (Kontext `CTX_AGENT_RENEW`) über
-    /// [`crate::renewal::renew_proof_message`] (CSR-Hash plus Exporter).
+    /// Hybrid signature (context `CTX_AGENT_RENEW`) over
+    /// [`crate::renewal::renew_proof_message`] (CSR hash plus exporter).
     #[prost(bytes = "vec", tag = "2")]
     pub proof: Vec<u8>,
 }
 
-/// Antwort auf [`AgentRenewRequest`].
+/// Response to [`AgentRenewRequest`].
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct AgentRenewResponse {
-    /// Neues Zertifikat (DER).
+    /// New certificate (DER).
     #[prost(bytes = "vec", tag = "1")]
     pub cert_der: Vec<u8>,
-    /// CA des Pull-Endpunkts (DER).
+    /// CA of the pull endpoint (DER).
     #[prost(bytes = "vec", tag = "2")]
     pub ca_der: Vec<u8>,
 }
 
-/// Text des Enrollment-Proofs:
-/// `BLAKE3(token) || BLAKE3(csr) || hybrider_public_key || tls_exporter`.
+/// Text of the enrollment proof:
+/// `BLAKE3(token) || BLAKE3(csr) || hybrid_public_key || tls_exporter`.
 #[must_use]
 pub fn agent_enroll_proof_message(
     token_secret: &[u8],

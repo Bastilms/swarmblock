@@ -1,5 +1,5 @@
-//! Hybride Kanalbindung (TECH_STACK Abschnitt 3): Datenstruktur,
-//! kanonische Kodierung, Signatur und Prüfung. Kein TLS-Code.
+//! Hybrid channel binding (TECH_STACK section 3): data structure,
+//! canonical encoding, signature and verification. No TLS code.
 
 use thiserror::Error;
 
@@ -7,19 +7,19 @@ use crate::crypto::{
     CryptoError, HybridKeyPair, HybridPublicKey, HybridSignature, KeyId, CTX_CHANNEL_BINDING,
 };
 
-/// Kontext-Label der Kanalbindung (auch Exporter-Label).
+/// Context label of the channel binding (also exporter label).
 pub const CHANNEL_BINDING_LABEL: &[u8] = CTX_CHANNEL_BINDING;
-/// Länge des TLS-Exporter-Werts.
+/// Length of the TLS exporter value.
 pub const EXPORTER_LEN: usize = 32;
-/// Länge eines Zertifikat-Fingerprints.
+/// Length of a certificate fingerprint.
 pub const CERT_FINGERPRINT_LEN: usize = 32;
 
-/// Rolle/Richtung einer Seite im Handshake.
+/// Role/direction of one side in the handshake.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
-    /// Verbindungsaufbauende Seite.
+    /// The side that initiates the connection.
     Initiator,
-    /// Annehmende Seite.
+    /// The accepting side.
     Responder,
 }
 
@@ -31,7 +31,7 @@ impl Role {
         }
     }
 
-    /// Die jeweils andere Rolle.
+    /// The respective other role.
     #[must_use]
     pub fn opposite(self) -> Self {
         match self {
@@ -41,35 +41,35 @@ impl Role {
     }
 }
 
-/// `derive_key`-Kontext des Zertifikat-Fingerprints.
+/// `derive_key` context of the certificate fingerprint.
 const CERT_FINGERPRINT_DERIVE_CONTEXT: &str = "swarmblock cert-fingerprint v1";
 
-/// Fingerprint eines TLS-Zertifikats: BLAKE3-`derive_key` (Kontext
-/// `swarmblock cert-fingerprint v1`) über das DER.
+/// Fingerprint of a TLS certificate: BLAKE3 `derive_key` (context
+/// `swarmblock cert-fingerprint v1`) over the DER.
 #[must_use]
 pub fn cert_fingerprint(cert_der: &[u8]) -> [u8; CERT_FINGERPRINT_LEN] {
     blake3::derive_key(CERT_FINGERPRINT_DERIVE_CONTEXT, cert_der)
 }
 
-/// Fehler bei Signatur/Prüfung der Kanalbindung.
+/// Errors when signing or verifying the channel binding.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ChannelBindingError {
-    /// Der Signatur-/Prüfschlüssel passt nicht zur angegebenen Key-ID.
+    /// The signing/verification key does not match the given key ID.
     #[error("key does not match the key id in the binding")]
     KeyIdMismatch,
-    /// Ein Feld ist zu lang für die u32-Längenkodierung.
+    /// A field is too long for the u32 length encoding.
     #[error("field too long for u32 length prefix")]
     FieldTooLong,
-    /// Ungültige Kanalsicht.
+    /// Invalid channel view.
     #[error("invalid channel view: {0}")]
     InvalidView(&'static str),
-    /// Signatur ungültig oder Krypto-Fehler.
+    /// Signature invalid or crypto error.
     #[error(transparent)]
     Crypto(#[from] CryptoError),
 }
 
-/// Die lokale Sicht auf einen aufgebauten Kanal. Die eigene Rolle stammt aus
-/// der TLS-Richtung (nie vom Netz); Konstruktion nur über [`ChannelView::new`].
+/// The local view of an established channel. The own role comes from
+/// the TLS direction (never from the network); constructed only via [`ChannelView::new`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChannelView {
     own_role: Role,
@@ -82,11 +82,11 @@ pub struct ChannelView {
 }
 
 impl ChannelView {
-    /// Erzeugt die Sicht. `exporter` ist der TLS-Exporter-Wert (RFC 5705/8446)
-    /// mit Label `swarmblock-channel-binding-v1`.
+    /// Creates the view. `exporter` is the TLS exporter value (RFC 5705/8446)
+    /// with label `swarmblock-channel-binding-v1`.
     ///
-    /// Abgelehnt werden: all-zero Exporter, gleiche eigene und fremde
-    /// Key-ID sowie `protocol_version < 1`.
+    /// Rejected are: an all-zero exporter, an identical own and foreign
+    /// key ID, as well as `protocol_version < 1`.
     pub fn new(
         own_role: Role,
         own_key_id: KeyId,
@@ -121,27 +121,27 @@ impl ChannelView {
     }
 }
 
-/// Kanonische, aus Sicht des Signierenden formulierte Bindung.
+/// Canonical binding, formulated from the perspective of the signer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChannelBinding {
-    /// Rolle des Signierenden.
+    /// Role of the signer.
     pub signer_role: Role,
-    /// Key-ID des Signierenden.
+    /// Key ID of the signer.
     pub signer_key_id: KeyId,
-    /// Key-ID der Gegenseite des Signierenden.
+    /// Key ID of the counterpart of the signer.
     pub counterpart_key_id: KeyId,
-    /// Zertifikat-Fingerprint des Signierenden.
+    /// Certificate fingerprint of the signer.
     pub signer_cert_fingerprint: [u8; CERT_FINGERPRINT_LEN],
-    /// Zertifikat-Fingerprint der Gegenseite des Signierenden.
+    /// Certificate fingerprint of the counterpart of the signer.
     pub counterpart_cert_fingerprint: [u8; CERT_FINGERPRINT_LEN],
-    /// Protokollversion.
+    /// Protocol version.
     pub protocol_version: u32,
-    /// TLS-Exporter-Wert.
+    /// TLS exporter value.
     pub exporter: [u8; EXPORTER_LEN],
 }
 
 fn put_field(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), ChannelBindingError> {
-    // Längenpräfix als u32 big-endian; zu lange Felder werden nie gekürzt.
+    // Length prefix as u32 big-endian; overlong fields are never truncated.
     let len = u32::try_from(bytes.len()).map_err(|_| ChannelBindingError::FieldTooLong)?;
     out.extend_from_slice(&len.to_be_bytes());
     out.extend_from_slice(bytes);
@@ -149,14 +149,14 @@ fn put_field(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), ChannelBindingError>
 }
 
 impl ChannelBinding {
-    /// Deterministische Kodierung: feste Feldreihenfolge, jedes Feld mit
-    /// u32-BE-Längenpräfix.
+    /// Deterministic encoding: fixed field order, each field with a
+    /// u32 BE length prefix.
     pub fn encode(&self) -> Result<Vec<u8>, ChannelBindingError> {
         self.encode_with_label(CHANNEL_BINDING_LABEL)
     }
 
-    /// Wie [`ChannelBinding::encode`], mit eigenem Domänen-Label (z. B. für den
-    /// Pull-Endpunkt: `CTX_PULL_CHANNEL_BINDING`).
+    /// Like [`ChannelBinding::encode`], with its own domain label (e.g. for the
+    /// pull endpoint: `CTX_PULL_CHANNEL_BINDING`).
     pub fn encode_with_label(&self, label: &[u8]) -> Result<Vec<u8>, ChannelBindingError> {
         let mut out = Vec::with_capacity(256);
         put_field(&mut out, label)?;
@@ -172,7 +172,7 @@ impl ChannelBinding {
 }
 
 impl ChannelView {
-    /// Die Bindung, die die lokale Seite signiert.
+    /// The binding that the local side signs.
     #[must_use]
     pub fn own_binding(&self) -> ChannelBinding {
         ChannelBinding {
@@ -186,8 +186,8 @@ impl ChannelView {
         }
     }
 
-    /// Die Bindung, die die Gegenseite signiert haben muss; ihre Rolle ist
-    /// immer die der eigenen Seite entgegengesetzte.
+    /// The binding that the counterpart must have signed; its role is always
+    /// the opposite of the own side's role.
     #[must_use]
     pub fn expected_peer_binding(&self) -> ChannelBinding {
         ChannelBinding {
@@ -202,7 +202,7 @@ impl ChannelView {
     }
 }
 
-/// Signiert die eigene Bindung mit dem eigenen hybriden Schlüssel.
+/// Signs the own binding with the own hybrid key.
 pub fn sign_binding(
     key: &HybridKeyPair,
     view: &ChannelView,
@@ -210,8 +210,8 @@ pub fn sign_binding(
     sign_binding_with(CTX_CHANNEL_BINDING, key, view)
 }
 
-/// Wie [`sign_binding`], mit eigenem Kontext-Label (Signaturkontext und
-/// Label in der Kodierung sind identisch).
+/// Like [`sign_binding`], with its own context label (signature context and
+/// label in the encoding are identical).
 pub fn sign_binding_with(
     context: &[u8],
     key: &HybridKeyPair,
@@ -223,13 +223,12 @@ pub fn sign_binding_with(
     Ok(key.sign(context, &view.own_binding().encode_with_label(context)?)?)
 }
 
-/// Prüft die Bindung der Gegenseite gegen den erwarteten (registrierten bzw.
-/// gepinnten) hybriden Schlüssel, nie gegen einen mitgelieferten.
+/// Checks the counterpart's binding against the expected (registered or
+/// pinned) hybrid key, never against a supplied one.
 ///
-/// Die Rolle der Gegenseite ist stets `view.own_role.opposite()` (aus der
-/// TLS-Richtung, nie vom Netz). Eine zurückgespiegelte eigene Signatur
-/// scheitert, weil sie mit der eigenen Rolle und vertauschten Key-IDs bzw.
-/// Fingerprints signiert wurde.
+/// The counterpart's role is always `view.own_role.opposite()` (from the TLS
+/// direction, never from the network). A reflected own signature fails, because
+/// it was signed with the own role and swapped key IDs or fingerprints.
 pub fn verify_binding(
     expected_peer_key: &HybridPublicKey,
     view: &ChannelView,
@@ -238,7 +237,7 @@ pub fn verify_binding(
     verify_binding_with(CTX_CHANNEL_BINDING, expected_peer_key, view, sig)
 }
 
-/// Wie [`verify_binding`], mit eigenem Kontext-Label.
+/// Like [`verify_binding`], with its own context label.
 pub fn verify_binding_with(
     context: &[u8],
     expected_peer_key: &HybridPublicKey,
@@ -347,9 +346,9 @@ mod tests {
     #[test]
     fn reflected_signature_with_own_role_is_rejected() {
         let f = fixture();
-        // Der Responder bekommt eine mit Responder-Rolle signierte Bindung
-        // (gleiche Rolle wie lokal) zurück; die erwartete Rolle ist
-        // Initiator, die Prüfung scheitert.
+        // The responder receives back a binding signed with the responder role
+        // (same role as locally); the expected role is
+        // initiator, so the check fails.
         let sig_r = sign_binding(&f.resp_key, &f.resp_view).unwrap();
         assert!(verify_binding(f.resp_key.public_key(), &f.resp_view, &sig_r).is_err());
         assert!(verify_binding(f.init_key.public_key(), &f.resp_view, &sig_r).is_err());
@@ -358,7 +357,7 @@ mod tests {
     #[test]
     fn reflected_own_signature_is_rejected() {
         let f = fixture();
-        // Der Responder bekommt seine eigene Signatur zurückgespiegelt.
+        // The responder receives its own signature reflected back.
         let own_sig = sign_binding(&f.resp_key, &f.resp_view).unwrap();
         assert!(verify_binding(f.init_key.public_key(), &f.resp_view, &own_sig).is_err());
         assert!(verify_binding(f.resp_key.public_key(), &f.resp_view, &own_sig).is_err());
@@ -443,7 +442,7 @@ mod tests {
     fn pull_domain_is_separate_from_the_master_channel() {
         use crate::crypto::CTX_PULL_CHANNEL_BINDING;
         let f = fixture();
-        // Mit dem Standardkontext signiert: am Pull-Kanal ungültig und umgekehrt.
+        // Signed with the standard context: invalid on the pull channel and vice versa.
         let master_sig = sign_binding(&f.init_key, &f.init_view).unwrap();
         assert!(verify_binding_with(
             CTX_PULL_CHANNEL_BINDING,
@@ -462,7 +461,7 @@ mod tests {
             &pull_sig,
         )
         .unwrap();
-        // Das Label steckt in der Kodierung.
+        // The label is part of the encoding.
         let b = f.init_view.own_binding();
         assert_ne!(
             b.encode().unwrap(),

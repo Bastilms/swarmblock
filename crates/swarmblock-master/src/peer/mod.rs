@@ -1,29 +1,29 @@
-//! Peering (Master <-> Master, TECH_STACK 1.3, 3, 5.2, 5.7, 6.4), Meilenstein 7a:
-//! Peer-Verwaltung und gesicherter Kanal. Die fachliche Bewertung fremder
-//! Decisions (Hop-/Origin-Pruefung, Quorum, Policy) folgt in 7b; eingehende
-//! Nachrichten werden hier nur geprueft (Kanal, Replay, Signatur) und in
-//! `peer_inbox` abgelegt.
+//! Peering (master <-> master, TECH_STACK 1.3, 3, 5.2, 5.7, 6.4), milestone 7a:
+//! peer management and secured channel. The functional evaluation of foreign
+//! decisions (hop/origin check, quorum, policy) follows in 7b; incoming
+//! messages are only checked here (channel, replay, signature) and stored in
+//! `peer_inbox`.
 //!
-//! # Ablauf
+//! # Flow
 //!
-//! * **Pinning ohne gemeinsame CA:** Jeder Peer ist ueber ein *Peer-Angebot*
-//!   ([`PeerOffer`]: Master-ID, Endpoint, CA-Zertifikat, hybrider Public Key,
-//!   Fingerprints) importiert. Es ist oeffentlich, nicht geheim; die Echtheit
-//!   stellt der Out-of-band-Abgleich der angezeigten Fingerprints sicher.
-//! * **Listener** (`peer_listen`): TLS 1.3 nur `X25519MLKEM768`, Client-Zertifikat
-//!   Pflicht. Der Verifier akzeptiert nur Zertifikate mit Identitaet
-//!   `Master{master_id}`, die von der fuer genau diese `master_id` gepinnten CA
-//!   ausgestellt sind (aktuelle Peer-Tabelle, nur `enabled`). Der
-//!   [`PeerStoreResolver`] liefert den gepinnten hybriden Schluessel fuer die
-//!   Kanalbindung (`BindingMode::Strict`). Rolle und Modi eines Peers stammen
-//!   ausschliesslich aus der Tabelle.
-//! * **Wer baut auf?** Die Seite mit der lexikografisch **kleineren** `master_id`
-//!   baut die Verbindung auf (Dialer mit Backoff und Jitter); die Seite mit der
-//!   groesseren ID akzeptiert nur (der Resolver lehnt Verbindungen von Peers mit
-//!   groesserer ID ab). So entsteht je Peer-Paar genau ein Stream.
-//! * **Huellen:** Jedes Stream-Element ist ein `Signed` ueber ein `PeerEnvelope`
-//!   (Kontext `CTX_PEER_ENVELOPE`) mit persistierter, monotoner Sequenznummer je
-//!   Peer und Gueltigkeitsfenster; Pruefreihenfolge siehe [`receive`].
+//! * **Pinning without a shared CA:** every peer is imported via a *peer offer*
+//!   ([`PeerOffer`]: master ID, endpoint, CA certificate, hybrid public key,
+//!   fingerprints). It is public, not secret; its authenticity is ensured by the
+//!   out-of-band comparison of the displayed fingerprints.
+//! * **Listener** (`peer_listen`): TLS 1.3 only `X25519MLKEM768`, client certificate
+//!   mandatory. The verifier accepts only certificates with identity
+//!   `Master{master_id}` that are issued by the CA pinned for exactly this `master_id`
+//!   (current peer table, only `enabled`). The
+//!   [`PeerStoreResolver`] supplies the pinned hybrid key for the channel binding
+//!   (`BindingMode::Strict`). Role and modes of a peer come exclusively from the
+//!   table.
+//! * **Who connects?** The side with the lexicographically **smaller** `master_id`
+//!   sets up the connection (dialer with backoff and jitter); the side with the
+//!   larger ID only accepts (the resolver rejects connections from peers with a
+//!   larger ID). This way exactly one stream arises per peer pair.
+//! * **Envelopes:** every stream element is a `Signed` over a `PeerEnvelope`
+//!   (context `CTX_PEER_ENVELOPE`) with a persisted, monotonic sequence number per
+//!   peer and validity window; for the check order see [`receive`].
 
 mod abuse;
 pub(crate) mod aggregate;
@@ -67,51 +67,51 @@ pub use send::SendError;
 pub use service::{serve_peer, PeerServiceImpl};
 pub(crate) use session::run_session;
 
-/// Zusaetzlich zur Payload erlaubter Overhead eines `Signed` (Key-ID, Signatur, Framing).
+/// Additionally to the payload, permitted overhead of a `Signed` (key ID, signature, framing).
 pub const SIGNED_OVERHEAD: usize = 8 * 1024;
 
-/// Je Peer ueberschreibbare Rate-Limits (`rate_limits_json`); fehlende Werte
-/// stammen aus der `[peer]`-Konfiguration.
+/// Per-peer overridable rate limits (`rate_limits_json`); missing values
+/// come from the `[peer]` configuration.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RateLimitOverrides {
-    /// Nachrichten pro Minute (Dauerrate).
+    /// Messages per minute (sustained rate).
     pub messages_per_minute: Option<u32>,
-    /// Burst der Nachrichten.
+    /// Burst of messages.
     pub message_burst: Option<u32>,
-    /// Signaturpruefungen pro Minute (Pruefkosten-Budget).
+    /// Signature checks per minute (check cost budget).
     pub verify_per_minute: Option<u32>,
-    /// Burst des Pruefkosten-Budgets.
+    /// Burst of the check cost budget.
     pub verify_burst: Option<u32>,
-    /// Hoechste Payload-Groesse in Bytes.
+    /// Largest payload size in bytes.
     pub max_message_bytes: Option<usize>,
-    /// Quellen-Limit (5.7): neu uebernommene Decisions pro Stunde.
+    /// Source limit (5.7): newly adopted decisions per hour.
     pub max_new_decisions_per_hour: Option<u32>,
-    /// Quellen-Limit (5.7): abgedeckte Adress-Einheiten aktiver Decisions.
+    /// Source limit (5.7): covered address units of active decisions.
     pub max_covered_addresses: Option<u64>,
 }
 
-/// Wirksame Limits eines Peers.
+/// Effective limits of a peer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EffectiveLimits {
-    /// Nachrichten pro Minute.
+    /// Messages per minute.
     pub messages_per_minute: u32,
-    /// Nachrichten-Burst.
+    /// Message burst.
     pub message_burst: u32,
-    /// Pruefungen pro Minute.
+    /// Checks per minute.
     pub verify_per_minute: u32,
-    /// Pruefungs-Burst.
+    /// Check burst.
     pub verify_burst: u32,
-    /// Hoechste Payload-Groesse.
+    /// Largest payload size.
     pub max_message_bytes: usize,
-    /// Neu uebernommene Decisions pro Stunde.
+    /// Newly adopted decisions per hour.
     pub max_new_decisions_per_hour: u32,
-    /// Abgedeckte Adress-Einheiten aktiver Decisions.
+    /// Covered address units of active decisions.
     pub max_covered_addresses: u64,
 }
 
 impl RateLimitOverrides {
-    /// Parst `rate_limits_json` streng (unbekannte Felder und Nullwerte sind Fehler).
+    /// Parses `rate_limits_json` strictly (unknown fields and zero values are errors).
     pub fn parse(json: &str) -> Result<Self, String> {
         let value: serde_json::Value =
             serde_json::from_str(json).map_err(|e| format!("invalid rate_limits: {e}"))?;
@@ -142,7 +142,7 @@ impl RateLimitOverrides {
         Ok(v)
     }
 
-    /// Wirksame Werte; `max_message_bytes` ist durch die Konfiguration gedeckelt.
+    /// Effective values; `max_message_bytes` is capped by the configuration.
     #[must_use]
     pub fn effective(&self, cfg: &PeerConfig) -> EffectiveLimits {
         EffectiveLimits {

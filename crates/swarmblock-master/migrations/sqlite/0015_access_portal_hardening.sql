@@ -1,15 +1,14 @@
--- Access-Portal, Haertung (Befunde P-01, P-10).
+-- Access portal, hardening (findings P-01, P-10).
 --
--- 1. Versiegelte Portal-Daten (Kontaktadressen, Adressen in Anmelde-Links) werden ab jetzt
---    mit einem eigenen, aus dem Wurzelschluessel abgeleiteten Teilschluessel und einem
---    eigenen AAD-Praefix versiegelt (nicht mehr mit dem Wurzelschluessel und dem Kontext der
---    TOTP-Geheimnisse). Das Portal ist neu und hat noch keine Produktivdaten; statt
---    Bestandsdaten beim Start umzuschluesseln, werden die unter dem alten Schluessel
---    versiegelten Werte hier verworfen:
---      * Kontaktadressen werden beim naechsten Login des Inhabers neu erfasst (bis dahin
---        entfallen nur die Benachrichtigungs-Mails, die Hinweise im Portal bleiben);
---      * offene Anmelde-Links werden ungueltig (Anfrage einfach wiederholen).
---    Der Vorgang wird im Audit-Log festgehalten (nur Zahlen), falls etwas betroffen ist.
+-- 1. Sealed portal data (contact addresses, addresses in login links) is from now on
+--    sealed with its own sub-key derived from the root key and its own AAD prefix
+--    (no longer with the root key and the context of the TOTP secrets). The portal is new
+--    and has no production data yet; instead of re-encrypting existing data at start,
+--    the values sealed under the old key are discarded here:
+--      * contact addresses are recorded again at the holder's next login (until then only
+--        the notification e-mails are missing; the hints in the portal remain);
+--      * open login links become invalid (simply repeat the request).
+--    The process is recorded in the audit log (numbers only) if anything was affected.
 INSERT INTO audit_events (at, actor, action, target, details_json)
 SELECT CAST(strftime('%s', 'now') AS INTEGER) * 1000, 'migration',
        'access.portal_seal_key_migrated', NULL,
@@ -24,10 +23,10 @@ WHERE EXISTS (SELECT 1 FROM access_accounts WHERE contact_sealed IS NOT NULL)
 UPDATE access_accounts SET contact_sealed = NULL WHERE contact_sealed IS NOT NULL;
 DELETE FROM access_portal_links;
 
--- 2. Wartezeit nach einer Selbstloeschung (`[access.portal] reregister_cooldown`): kein
---    Sperreintrag, sondern ein eigener, zeitlich begrenzter Eintrag mit dem Identitaets-HMAC.
---    Er wird nach Ablauf geloescht (TECH_STACK 5.10) und enthaelt nichts anderes als den
---    Hash und zwei Zeitpunkte.
+-- 2. Waiting time after a self-deletion (`[access.portal] reregister_cooldown`): not a
+--    block entry, but its own time-limited entry with the identity HMAC.
+--    It is deleted after expiry (TECH_STACK 5.10) and contains nothing but
+--    the hash and two times.
 CREATE TABLE access_reregister_cooldowns (
     identity_hash BLOB PRIMARY KEY CHECK (length(identity_hash) = 32),
     created_at    INTEGER NOT NULL,

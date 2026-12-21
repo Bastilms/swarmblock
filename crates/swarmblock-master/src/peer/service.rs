@@ -1,6 +1,6 @@
-//! `PeerService` auf dem Peer-Listener. Identitaet, Rolle und Modi stammen
-//! ausschliesslich aus [`PeerInfo`] (Zertifikat, Kanalbindung) und der lokalen
-//! Peer-Tabelle; Nachrichteninhalte bestimmen sie nie.
+//! `PeerService` on the peer listener. Identity, role and modes come
+//! exclusively from [`PeerInfo`] (certificate, channel binding) and the local
+//! peer table; message contents never determine them.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -24,17 +24,17 @@ use crate::config::MasterConfig;
 use crate::error::MasterError;
 use crate::state::{MasterState, MasterStore};
 
-/// HTTP/2-Keepalive des Peer-Listeners (erkennt tote Verbindungen).
+/// HTTP/2 keepalive of the peer listener (detects dead connections).
 const PEER_KEEPALIVE: Duration = Duration::from_secs(30);
 
-/// Implementierung des `PeerService`.
+/// Implementation of the `PeerService`.
 pub struct PeerServiceImpl<S> {
     state: Arc<MasterState<S>>,
     inbox: Arc<dyn PeerInbox>,
 }
 
 impl<S> PeerServiceImpl<S> {
-    /// Neuer Dienst.
+    /// New service.
     #[must_use]
     pub fn new(state: Arc<MasterState<S>>, inbox: Arc<dyn PeerInbox>) -> Self {
         Self { state, inbox }
@@ -65,7 +65,7 @@ impl<S: MasterStore> PeerService for PeerServiceImpl<S> {
             return Err(unauthenticated("identity kind not allowed"));
         };
         let hub = self.state.peers.clone();
-        // Status je Aufruf erneut pruefen: Verbindungen leben laenger als ein Status.
+        // Check status again on each call: connections live longer than a status.
         let peer = hub
             .registry
             .get(&master_id)
@@ -91,8 +91,8 @@ impl<S: MasterStore> PeerService for PeerServiceImpl<S> {
     }
 }
 
-/// Betreibt den Peer-Listener (Strict-mTLS, dynamischer Verifier) bis `shutdown`
-/// fertig ist. Laufende Sessions enden ueber [`MasterState::begin_shutdown`].
+/// Runs the peer listener (strict mTLS, dynamic verifier) until `shutdown`
+/// completes. Running sessions end via [`MasterState::begin_shutdown`].
 pub async fn serve_peer<S: MasterStore>(
     listener: TcpListener,
     state: Arc<MasterState<S>>,

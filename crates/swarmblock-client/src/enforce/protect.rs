@@ -1,9 +1,9 @@
-//! Selbstschutz: Ableitung der Never-Block-Menge aus dem System
-//! (TECH_STACK.md 2.2, "Selbstschutz").
+//! Self-protection: deriving the never-block set from the system
+//! (TECH_STACK.md 2.2, "Self-protection").
 //!
-//! Eigene Interface-Adressen (`if-addrs`), Default-Gateway
-//! (`/proc/net/route`, `/proc/net/ipv6_route`), DNS-Resolver
-//! (`/etc/resolv.conf`) und die konfigurierten Master-Endpunkte (IP-Literale).
+//! Own interface addresses (`if-addrs`), default gateway
+//! (`/proc/net/route`, `/proc/net/ipv6_route`), DNS resolver
+//! (`/etc/resolv.conf`) and the configured master endpoints (IP literals).
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
@@ -12,7 +12,7 @@ use ipnet::IpNet;
 
 use crate::error::{ClientError, Result};
 
-/// Quellen der Ableitung (Pfade sind für Tests austauschbar).
+/// Sources of the derivation (paths are replaceable for tests).
 #[derive(Debug, Clone)]
 pub struct ProtectSources {
     /// `/proc/net/route`.
@@ -21,14 +21,14 @@ pub struct ProtectSources {
     pub route_v6: PathBuf,
     /// `/etc/resolv.conf`.
     pub resolv_conf: PathBuf,
-    /// Master-Endpunkte als IP-Literale (optional mit Port).
+    /// Master endpoints as IP literals (optionally with port).
     pub master_endpoints: Vec<IpAddr>,
-    /// Interface-Adressen berücksichtigen.
+    /// Consider interface addresses.
     pub interfaces: bool,
 }
 
 impl ProtectSources {
-    /// Standardpfade des Systems.
+    /// Standard paths of the system.
     #[must_use]
     pub fn system(master_endpoints: Vec<IpAddr>) -> Self {
         Self {
@@ -41,10 +41,10 @@ impl ProtectSources {
     }
 }
 
-/// Parst Master-Endpunkte: nur IP-Literale (`1.2.3.4`, `[::1]:8443`,
-/// `1.2.3.4:8443`). Hostnamen werden abgelehnt, weil der Enforcer-Prozess
-/// keinen Netzwerkzugriff (DNS) hat. Den Master-Hostnamen aus `client.toml`
-/// löst der Client-Daemon auf und schützt ihn automatisch.
+/// Parses master endpoints: only IP literals (`1.2.3.4`, `[::1]:8443`,
+/// `1.2.3.4:8443`). Hostnames are rejected because the enforcer process
+/// has no network access (DNS). The master hostname from `client.toml`
+/// is resolved by the client daemon and protected automatically.
 pub fn parse_endpoints(entries: &[String]) -> Result<Vec<IpAddr>> {
     entries
         .iter()
@@ -62,7 +62,7 @@ pub fn parse_endpoints(entries: &[String]) -> Result<Vec<IpAddr>> {
         .collect()
 }
 
-/// Default-Gateway aus `/proc/net/route`.
+/// Default gateway from `/proc/net/route`.
 #[must_use]
 pub fn parse_proc_net_route(text: &str) -> Vec<IpAddr> {
     let mut out = Vec::new();
@@ -81,7 +81,7 @@ pub fn parse_proc_net_route(text: &str) -> Vec<IpAddr> {
     out
 }
 
-/// Default-Gateway aus `/proc/net/ipv6_route`.
+/// Default gateway from `/proc/net/ipv6_route`.
 #[must_use]
 pub fn parse_proc_net_ipv6_route(text: &str) -> Vec<IpAddr> {
     let mut out = Vec::new();
@@ -102,7 +102,7 @@ pub fn parse_proc_net_ipv6_route(text: &str) -> Vec<IpAddr> {
     out
 }
 
-/// `nameserver`-Zeilen aus `resolv.conf`.
+/// `nameserver` lines from `resolv.conf`.
 #[must_use]
 pub fn parse_resolv_conf(text: &str) -> Vec<IpAddr> {
     text.lines()
@@ -119,7 +119,7 @@ fn read(path: &std::path::Path) -> String {
     std::fs::read_to_string(path).unwrap_or_default()
 }
 
-/// Leitet die abgeleitete Never-Block-Menge ab (Einzeladressen).
+/// Derives the never-block set (single addresses).
 #[must_use]
 pub fn derive(src: &ProtectSources) -> Vec<IpNet> {
     let mut ips: Vec<IpAddr> = Vec::new();
@@ -235,7 +235,7 @@ mod tests {
             s,
             vec!["192.168.0.1/32", "198.51.100.53/32", "203.0.113.5/32"]
         );
-        // mit Interfaces: mindestens eine Adresse (Loopback)
+        // with interfaces: at least one address (loopback)
         let with_if = derive(&ProtectSources {
             interfaces: true,
             route_v4: "/nonexistent".into(),

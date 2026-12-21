@@ -1,8 +1,8 @@
-//! Peer-Angebot: oeffentliche Daten, mit denen ein anderer Master diesen Master
-//! als Peer pinnen kann (TECH_STACK 2.3: gepinntes Zertifikat + gepinnter hybrider
-//! Schluessel, keine gemeinsame Root-CA). Format: JSON, base64 (Standard-Alphabet)
-//! kodiert. Das Angebot ist nicht geheim; seine Echtheit wird ueber den
-//! Out-of-band-Abgleich der Fingerprints gesichert.
+//! Peer offer: public data with which another master can pin this master
+//! as a peer (TECH_STACK 2.3: pinned certificate + pinned hybrid
+//! key, no shared root CA). Format: JSON, base64 (standard alphabet)
+//! encoded. The offer is not secret; its authenticity is secured via the
+//! out-of-band comparison of the fingerprints.
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -17,45 +17,45 @@ use crate::keystore::KeyStore;
 use crate::store::StateStore;
 use crate::util::hex;
 
-/// Version des Angebotsformats.
+/// Version of the offer format.
 pub const OFFER_VERSION: u32 = 1;
-/// Hoechstgroesse eines Angebots (Text) beim Import.
+/// Maximum size of an offer (text) on import.
 pub const MAX_OFFER_LEN: usize = 64 * 1024;
 
-/// Peer-Angebot.
+/// Peer offer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeerOffer {
-    /// Formatversion ([`OFFER_VERSION`]).
+    /// Format version ([`OFFER_VERSION`]).
     pub version: u32,
-    /// Master-ID (wird zur Peer-ID des Importeurs).
+    /// Master ID (becomes the peer ID of the importer).
     pub master_id: String,
-    /// Oeffentlicher `host:port` des Peer-Listeners.
+    /// Public `host:port` of the peer listener.
     pub endpoint: String,
-    /// TLS-Servername, den der Verbindungsaufbauer erwartet.
+    /// TLS server name that the connecting side expects.
     pub tls_server_name: String,
-    /// CA-Zertifikat (DER, base64).
+    /// CA certificate (DER, base64).
     pub ca_cert_der_b64: String,
-    /// Hybrider Public Key (Ed25519 || ML-DSA-65, base64).
+    /// Hybrid public key (Ed25519 || ML-DSA-65, base64).
     pub public_key_b64: String,
-    /// BLAKE3-Fingerprint des CA-Zertifikats (hex) zum Abgleich.
+    /// BLAKE3 fingerprint of the CA certificate (hex) for comparison.
     pub ca_fingerprint: String,
-    /// Key-ID des hybriden Public Keys (hex) zum Abgleich.
+    /// Key ID of the hybrid public key (hex) for comparison.
     pub key_id: String,
-    /// BLAKE3-Fingerprint des aktuellen Leaf-Zertifikats (hex); informativ.
+    /// BLAKE3 fingerprint of the current leaf certificate (hex); informational.
     #[serde(default)]
     pub cert_fingerprint: Option<String>,
 }
 
 impl PeerOffer {
-    /// JSON, base64-kodiert (eine Zeile).
+    /// JSON, base64-encoded (one line).
     pub fn encode(&self) -> Result<String, MasterError> {
         let json = serde_json::to_vec(self)
             .map_err(|e| MasterError::Invalid(format!("cannot encode peer offer: {e}")))?;
         Ok(STANDARD.encode(json))
     }
 
-    /// Dekodiert ein Angebot: base64(JSON) oder rohes JSON (Text darf von
-    /// Leerraum umgeben sein).
+    /// Decodes an offer: base64(JSON) or raw JSON (the text may be surrounded by
+    /// whitespace).
     pub fn decode(text: &str) -> Result<Self, MasterError> {
         let text = text.trim();
         if text.is_empty() || text.len() > MAX_OFFER_LEN {
@@ -80,8 +80,8 @@ impl PeerOffer {
     }
 }
 
-/// Erstellt das Peer-Angebot dieses Masters (`swarmblock-master peer export`).
-/// Braucht `peer.public_endpoint` in der Konfiguration.
+/// Creates the peer offer of this master (`swarmblock-master peer export`).
+/// Requires `peer.public_endpoint` in the configuration.
 pub async fn export_peer_offer(cfg: &MasterConfig) -> Result<PeerOffer, MasterError> {
     let endpoint = cfg
         .peer

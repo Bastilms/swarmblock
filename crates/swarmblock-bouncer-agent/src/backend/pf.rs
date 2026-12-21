@@ -1,16 +1,16 @@
-//! BSD-pf-Backend (FreeBSD, OpenBSD).
+//! BSD pf backend (FreeBSD, OpenBSD).
 //!
-//! Der Agent verwaltet ausschließlich die eigene pf-Tabelle (Standard
-//! `swarmblock`). Aufruf von `pfctl` mit absolutem Pfad, fester Argumentliste
-//! und geleerter Umgebung (keine Shell); die Adressen stammen ausschließlich
-//! aus formatierten [`IpNet`]-Werten und werden über stdin übergeben.
+//! The agent manages exclusively the own pf table (default
+//! `swarmblock`). `pfctl` is called with an absolute path, a fixed argument list
+//! and a cleared environment (no shell); the addresses come exclusively
+//! from formatted [`IpNet`] values and are passed via stdin.
 //!
-//! * Lesen: `pfctl -t <table> -T show`.
-//! * Abgleich: `pfctl -t <table> -T replace -f -` ersetzt die Tabelle atomar
-//!   durch die Sollmenge (nur wenn sich etwas ändert).
-//! * Dry-Run/Differenz: `-T delete -f -` bzw. `-T add -f -`.
+//! * Read: `pfctl -t <table> -T show`.
+//! * Reconciliation: `pfctl -t <table> -T replace -f -` replaces the table atomically
+//!   with the desired set (only if something changes).
+//! * Dry run/difference: `-T delete -f -` or `-T add -f -`.
 //!
-//! Die Regel, die die Tabelle verwendet, liegt beim Administrator, z. B. in
+//! The rule that uses the table is the administrator's responsibility, e.g. in
 //! `pf.conf`:
 //!
 //! ```text
@@ -29,7 +29,7 @@ use super::{diff, entry_text, parse_entry, Applied, Backend, Report};
 use crate::config::{valid_table_name, PfConfig};
 use crate::error::{AgentError, BackendError, Result};
 
-/// Textliste für stdin: ein Eintrag je Zeile.
+/// Text list for stdin: one entry per line.
 #[must_use]
 pub fn table_text<'a>(nets: impl IntoIterator<Item = &'a IpNet>) -> String {
     let mut s = String::new();
@@ -40,8 +40,8 @@ pub fn table_text<'a>(nets: impl IntoIterator<Item = &'a IpNet>) -> String {
     s
 }
 
-/// Argumente von `pfctl` für die Tabelle `table` und die Aktion `action`
-/// (`show`, `replace`, `add`, `delete`); `stdin_list` hängt `-f -` an.
+/// Arguments of `pfctl` for the table `table` and the action `action`
+/// (`show`, `replace`, `add`, `delete`); `stdin_list` appends `-f -`.
 #[must_use]
 pub fn pfctl_args(table: &str, action: &str, stdin_list: bool) -> Vec<String> {
     let mut a: Vec<String> = ["-t", table, "-T", action]
@@ -55,18 +55,18 @@ pub fn pfctl_args(table: &str, action: &str, stdin_list: bool) -> Vec<String> {
     a
 }
 
-/// Ergebnis von [`parse_show`].
+/// Result of [`parse_show`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ShowParsed {
-    /// Erkannte Einträge.
+    /// Recognized entries.
     pub entries: BTreeSet<IpNet>,
-    /// Nicht lesbare Zeilen (z. B. fremde Einträge wie `!1.2.3.0/24`).
+    /// Unreadable lines (e.g. foreign entries such as `!1.2.3.0/24`).
     pub unparsable: Vec<String>,
 }
 
-/// Parst die Ausgabe von `-T show` (ein Eintrag je Zeile). Nicht lesbare
-/// Zeilen führen nicht zum Fehler, sondern werden gesammelt: die Tabelle
-/// gehört dem Agent, und `-T replace` setzt sie samt Fremdeinträgen neu.
+/// Parses the output of `-T show` (one entry per line). Unreadable
+/// lines do not lead to an error but are collected: the table belongs to the
+/// agent, and `-T replace` resets it including foreign entries.
 #[must_use]
 pub fn parse_show(out: &str) -> ShowParsed {
     let mut p = ShowParsed::default();
@@ -85,7 +85,7 @@ pub fn parse_show(out: &str) -> ShowParsed {
     p
 }
 
-/// pf-Backend.
+/// pf backend.
 pub struct Pf {
     table: String,
     pfctl: String,
@@ -94,7 +94,7 @@ pub struct Pf {
 }
 
 impl Pf {
-    /// Neues Backend; prüft Tabellennamen und Pfad.
+    /// New backend; checks table name and path.
     pub fn new(cfg: &PfConfig, max_entries: usize, exec: Arc<dyn Exec>) -> Result<Self> {
         if !valid_table_name(&cfg.table) {
             return Err(AgentError::Config(format!(
@@ -116,7 +116,7 @@ impl Pf {
         })
     }
 
-    /// Liest die Tabelle; nicht lesbare Einträge werden protokolliert.
+    /// Reads the table; unreadable entries are logged.
     async fn show(&self) -> std::result::Result<ShowParsed, BackendError> {
         let args = pfctl_args(&self.table, "show", false);
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -133,8 +133,8 @@ impl Pf {
             }
             return Ok(p);
         }
-        // Eine noch nicht angelegte Tabelle ist leer; `-T replace`/`-T add`
-        // legen sie an.
+        // A table not yet created is empty; `-T replace`/`-T add`
+        // create it.
         if out.stderr.to_ascii_lowercase().contains("does not exist") {
             return Ok(ShowParsed::default());
         }
@@ -191,7 +191,7 @@ impl Backend for Pf {
         })
     }
 
-    /// Atomarer Abgleich über `-T replace` (nur bei Änderungen).
+    /// Atomic reconciliation via `-T replace` (only on changes).
     async fn sync(&self, desired: &BTreeSet<IpNet>) -> std::result::Result<Report, BackendError> {
         if desired.len() > self.max_entries {
             return Err(BackendError::Limit(format!(
@@ -202,7 +202,7 @@ impl Backend for Pf {
         }
         let shown = self.show().await?;
         let d = diff(&shown.entries, desired);
-        // Unlesbare Einträge zwingen zum Ersetzen, auch ohne Differenz.
+        // Unreadable entries force a replacement, even without a difference.
         if !d.add.is_empty() || !d.remove.is_empty() || !shown.unparsable.is_empty() {
             self.pfctl("replace", Some(&table_text(desired))).await?;
         }
@@ -232,8 +232,8 @@ mod tests {
         }
     }
 
-    /// pf-Attrappe: hält die Tabelle, `show` liefert sie, `replace`/`add`/
-    /// `delete` verändern sie anhand von stdin.
+    /// pf dummy: holds the table, `show` returns it, `replace`/`add`/
+    /// `delete` change it based on stdin.
     fn fake_pf(initial: &[&str]) -> Arc<FakeExec> {
         let table = std::sync::Mutex::new(set(initial));
         Arc::new(FakeExec::new(move |c| {
@@ -320,12 +320,12 @@ mod tests {
             }
         }));
         let pf = Pf::new(&cfg(), 100, exec.clone()).unwrap();
-        // die Sollmenge entspricht den lesbaren Einträgen: trotzdem ersetzen
+        // the desired set corresponds to the readable entries: replace anyway
         let r = pf.sync(&set(&["1.1.1.1"])).await.unwrap();
         assert_eq!((r.added, r.removed, r.unchanged), (0, 0, 1));
         assert_eq!(*table.lock().unwrap(), vec!["1.1.1.1".to_owned()]);
         assert!(exec.calls().iter().any(|c| c.args[3] == "replace"));
-        // list() meldet nur die lesbaren Einträge
+        // list() reports only the readable entries
         table.lock().unwrap().push("junk".into());
         assert_eq!(pf.list().await.unwrap(), set(&["1.1.1.1"]));
     }
@@ -360,12 +360,12 @@ mod tests {
             calls[1].stdin.as_deref(),
             Some("1.1.1.1\n2.2.2.0/24\n2001:db8::/64\n")
         );
-        // zweiter Lauf: nur noch `show`
+        // second run: only `show` anymore
         pf.sync(&want).await.unwrap();
         let calls = exec.calls();
         assert_eq!(calls.len(), 3);
         assert_eq!(calls[2].args[3], "show");
-        // jeder Aufruf betrifft nur die eigene Tabelle
+        // each call affects only the own table
         assert!(calls.iter().all(|c| c.args[1] == "swarmblock"));
     }
 

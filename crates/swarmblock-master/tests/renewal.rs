@@ -1,5 +1,5 @@
-//! Integrationstests: Zertifikatserneuerung von Clients/Bouncern (`ClientService.Renew`)
-//! und des Master-Serverzertifikats (echte TCP-Verbindungen, mTLS, Temp-Verzeichnis).
+//! Integration tests: certificate renewal of clients/bouncers (`ClientService.Renew`)
+//! and of the master server certificate (real TCP connections, mTLS, temp directory).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::net::SocketAddr;
@@ -213,7 +213,7 @@ impl Env {
         .map_err(|e| e.to_string())
     }
 
-    /// Verbindung samt Kanalbindung moeglich (Resolver akzeptiert das Zertifikat)?
+    /// Connection including channel binding possible (resolver accepts the certificate)?
     async fn heartbeat_ok(&self, c: &TestClient) -> bool {
         connect(
             &format!("http://localhost:{}", self.grpc_addr.port()),
@@ -227,7 +227,7 @@ impl Env {
         .is_ok()
     }
 
-    /// Fuehrt eine Erneuerung mit eigenem CSR und Proof durch.
+    /// Performs a renewal with its own CSR and proof.
     async fn renew(
         &self,
         c: &TestClient,
@@ -259,7 +259,7 @@ impl Env {
     }
 }
 
-/// Die Zertifikatsfelder und der Status sind unveraendert (`last_addr` darf sich aendern).
+/// The certificate fields and the status are unchanged (`last_addr` may change).
 fn assert_unchanged(
     now: &swarmblock_master::store::ClientRecord,
     before: &swarmblock_master::store::ClientRecord,
@@ -313,11 +313,11 @@ async fn renewal_swaps_serial_keeps_identity_and_old_serial_works_until_replaced
     assert_eq!(rec.prev_cert_serial, Some(old_serial.clone()));
     assert!(rec.cert_renewed_at.is_some());
     assert_eq!(rec.status, ClientStatus::Active);
-    // Der hybride Identitaetsschluessel bleibt gleich.
+    // The hybrid identity key stays the same.
     assert_eq!(rec.key_id, *a.key.key_id().as_bytes());
 
-    // Altes Zertifikat (Uebergang) und neues (neuer TLS-Schluessel) funktionieren; die
-    // erste Verbindung mit dem neuen Zertifikat beendet den Uebergang.
+    // Old certificate (transition) and new one (new TLS key) work; the
+    // first connection with the new certificate ends the transition.
     let b = updated(&a, resp, key);
     assert!(env.heartbeat_ok(&a).await);
     assert!(env.heartbeat_ok(&b).await);
@@ -327,7 +327,7 @@ async fn renewal_swaps_serial_keeps_identity_and_old_serial_works_until_replaced
         "old serial ends with first use of the new one"
     );
 
-    // Audit-Eintraege: Absicht vor Ergebnis.
+    // Audit entries: intent before result.
     let intended = env
         .store
         .list_filtered(
@@ -364,8 +364,8 @@ async fn renewal_swaps_serial_keeps_identity_and_old_serial_works_until_replaced
         swarmblock_master::util::hex(&new_serial)
     );
 
-    // Zweite Erneuerung nach dem Mindestabstand: Das urspruengliche Zertifikat ist
-    // dann weder aktuell noch vorherig und wird abgelehnt.
+    // Second renewal after the minimum interval: the original certificate is then
+    // neither current nor previous and is rejected.
     env.clock.advance(11 * 60 * 1000);
     let (resp2, key2) = env.renew(&b, &own(&a)).await.unwrap();
     let c = updated(&a, resp2, key2);
@@ -382,7 +382,7 @@ async fn renewal_swaps_serial_keeps_identity_and_old_serial_works_until_replaced
 async fn previous_serial_stops_working_when_the_old_certificate_expires() {
     let env = Env::start().await;
     let a = env.active(ClientKind::Client).await;
-    // Kurzlebiges aktuelles Zertifikat (gleicher TLS-Schluessel-Typ, gleiche Identitaet).
+    // Short-lived current certificate (same TLS key type, same identity).
     let (csr, key) = generate_csr(&own(&a)).unwrap();
     let short = env
         .identity
@@ -421,7 +421,7 @@ async fn identity_comes_from_the_certificate_not_the_csr() {
     };
     let (resp, _) = env.renew(&a, &foreign).await.unwrap();
     assert_eq!(identity_from_cert_der(&resp.cert_der).unwrap(), own(&a));
-    // Auch als Bouncer-Hinweis im CSR bleibt es die Client-Identitaet.
+    // Also as a bouncer hint in the CSR it remains the client identity.
     env.clock.advance(11 * 60 * 1000);
     let hint = Identity::Bouncer {
         zone_id: ZONE.into(),
@@ -434,7 +434,7 @@ async fn identity_comes_from_the_certificate_not_the_csr() {
 #[tokio::test]
 async fn wrong_proof_is_rejected_and_changes_nothing() {
     let env = Env::start().await;
-    // Je Variante ein eigener Client (die Versuche pro Client sind begrenzt).
+    // One client per variant (the attempts per client are limited).
     for variant in 0..4 {
         let a = env.active(ClientKind::Client).await;
         let before = env.record(&a).await;
@@ -442,19 +442,19 @@ async fn wrong_proof_is_rejected_and_changes_nothing() {
         let (csr, _) = generate_csr(&own(&a)).unwrap();
         let msg = renew_proof_message(&csr, &exporter);
         let proof = match variant {
-            // fremder hybrider Schluessel
+            // foreign hybrid key
             0 => HybridKeyPair::generate()
                 .unwrap()
                 .sign(CTX_RENEW, &msg)
                 .unwrap(),
-            // falscher Kontext
+            // wrong context
             1 => a.key.sign(CTX_SIGNAL_BATCH, &msg).unwrap(),
-            // Exporter eines anderen Kanals
+            // exporter of another channel
             2 => a
                 .key
                 .sign(CTX_RENEW, &renew_proof_message(&csr, &[7; 32]))
                 .unwrap(),
-            // Proof fuer einen anderen CSR
+            // proof for another CSR
             _ => a
                 .key
                 .sign(
@@ -475,7 +475,7 @@ async fn wrong_proof_is_rejected_and_changes_nothing() {
         assert_unchanged(&env.record(&a).await, &before);
     }
 
-    // Falsche Proof-Laenge und kaputter CSR.
+    // Wrong proof length and broken CSR.
     let a = env.active(ClientKind::Client).await;
     let before = env.record(&a).await;
     let (ch, exporter) = env.channel(&a).await.unwrap();
@@ -514,10 +514,10 @@ async fn renewal_is_rate_limited_per_client() {
     let b = updated(&a, resp, key);
     let err = env.renew(&b, &own(&a)).await.unwrap_err();
     assert_eq!(err.code(), Code::ResourceExhausted);
-    // Ein anderer Client ist nicht betroffen.
+    // Another client is not affected.
     let other = env.active(ClientKind::Client).await;
     env.renew(&other, &own(&other)).await.unwrap();
-    // Nach dem Mindestabstand geht es wieder.
+    // After the minimum interval it works again.
     env.clock.advance(10 * 60 * 1000 + 1);
     env.renew(&b, &own(&a)).await.unwrap();
 }
@@ -527,7 +527,7 @@ async fn suspended_removed_or_pending_clients_cannot_renew() {
     let env = Env::start().await;
     let op = Actor::operator("op");
 
-    // Suspendiert: bestehende Verbindung und neue Verbindung.
+    // Suspended: existing connection and new connection.
     let a = env.active(ClientKind::Client).await;
     let (ch, exporter) = env.channel(&a).await.unwrap();
     env.admin
@@ -551,7 +551,7 @@ async fn suspended_removed_or_pending_clients_cannot_renew() {
     assert!(env.channel(&a).await.is_err());
     assert_eq!(env.record(&a).await.cert_renewed_at, None);
 
-    // Entfernt (Seriennummer auf der Sperrliste).
+    // Removed (serial number on the revocation list).
     let r = env.active(ClientKind::Client).await;
     let (ch, exporter) = env.channel(&r).await.unwrap();
     env.admin
@@ -573,7 +573,7 @@ async fn suspended_removed_or_pending_clients_cannot_renew() {
         .unwrap_err();
     assert_eq!(err.code(), Code::Unauthenticated);
 
-    // Pending (nie freigegeben): schon die Verbindung scheitert.
+    // Pending (never approved): the connection already fails.
     let p = env.enroll(ClientKind::Client).await;
     assert!(env.channel(&p).await.is_err());
 }
@@ -621,16 +621,16 @@ async fn server_certificate_is_renewed_and_new_handshakes_use_it() {
     let issuer = &env.state.server_cert_issuer;
     let old_cert = env.identity.server_cert_der();
 
-    // Eine bestehende Verbindung ueberlebt den Austausch.
+    // An existing connection survives the exchange.
     let (existing, _) = env.channel(&a).await.unwrap();
     let mut existing = ClientServiceClient::new(existing);
     existing.heartbeat(HeartbeatRequest {}).await.unwrap();
 
-    // Standard (30 Tage): noch nicht faellig.
+    // Default (30 days): not yet due.
     assert!(!env.state.run_server_cert_check().await.unwrap());
     assert_eq!(env.identity.server_cert_der(), old_cert);
 
-    // Fuer das Zertifikat mit 365 Tagen Restlaufzeit ist 400 Tage "faellig".
+    // For the certificate with 365 days of remaining lifetime, 400 days means "due".
     assert!(renew_server_cert_if_due(
         &env.identity,
         issuer,
@@ -648,7 +648,7 @@ async fn server_certificate_is_renewed_and_new_handshakes_use_it() {
             master_id: "m1".into()
         }
     );
-    // Persistiert (DB und Keystore) und beim Neustart wieder geladen.
+    // Persisted (DB and key store) and reloaded on restart.
     let reloaded = MasterIdentity::load(&open_keystore(&env.cfg), env.store.as_ref())
         .await
         .unwrap();
@@ -682,7 +682,7 @@ async fn server_certificate_is_renewed_and_new_handshakes_use_it() {
         .unwrap();
     assert_eq!(events.len(), 1);
 
-    // Neue TLS-Handshakes auf dem Client-Listener liefern das neue Zertifikat.
+    // New TLS handshakes on the client listener deliver the new certificate.
     let connector = tokio_rustls::TlsConnector::from(env.tls_for(&a));
     let tcp = TcpStream::connect(env.grpc_addr).await.unwrap();
     let tls = connector
@@ -694,12 +694,12 @@ async fn server_certificate_is_renewed_and_new_handshakes_use_it() {
         .to_vec();
     assert_eq!(cert_fingerprint(&seen), cert_fingerprint(&new_cert));
     drop(tls);
-    // ... und die volle Verbindung samt Kanalbindung klappt mit dem neuen Zertifikat.
+    // ... and the full connection including channel binding works with the new certificate.
     assert!(env.heartbeat_ok(&a).await);
-    // Die bestehende Verbindung laeuft weiter.
+    // The existing connection continues.
     existing.heartbeat(HeartbeatRequest {}).await.unwrap();
 
-    // Enrollment-Listener: Kette enthaelt das neue Leaf und die CA.
+    // Enrollment listener: chain contains the new leaf and the CA.
     let token = swarmblock_core::enroll_token::EnrollmentToken::parse(
         &create_enrollment_token(&env.cfg, ZONE, ClientKind::Client, Duration::from_secs(600))
             .await
@@ -717,7 +717,7 @@ async fn server_certificate_is_renewed_and_new_handshakes_use_it() {
     .await
     .unwrap();
 
-    // Ein zweiter Lauf mit Standardfrist erneuert nicht erneut.
+    // A second run with the default deadline does not renew again.
     assert!(!env.state.run_server_cert_check().await.unwrap());
 }
 
@@ -725,7 +725,7 @@ async fn server_certificate_is_renewed_and_new_handshakes_use_it() {
 async fn already_expired_server_certificate_is_replaced_at_the_check() {
     let env = Env::start().await;
     let before = env.identity.server_cert_der();
-    // Uhr ein Jahr und einen Tag vor: Restlaufzeit negativ.
+    // Clock one year and one day ahead: remaining lifetime negative.
     env.clock.advance(366 * 86_400_000);
     assert!(env.state.run_server_cert_check().await.unwrap());
     assert_ne!(env.identity.server_cert_der(), before);
@@ -736,10 +736,10 @@ async fn previous_serial_expires_after_the_grace_period() {
     let env = Env::start().await;
     let a = env.active(ClientKind::Client).await;
     env.renew(&a, &own(&a)).await.unwrap();
-    // Innerhalb der Frist gilt das alte Zertifikat (auch zum Erneuern).
+    // Within the deadline the old certificate applies (also for renewing).
     env.clock.advance(23 * 3_600 * 1000);
     assert!(env.heartbeat_ok(&a).await);
-    // Danach nicht mehr.
+    // Not any more afterwards.
     env.clock.advance(2 * 3_600 * 1000);
     assert!(!env.heartbeat_ok(&a).await, "grace period elapsed");
 }
@@ -770,7 +770,7 @@ async fn previous_serial_is_dead_when_the_current_one_is_revoked() {
 async fn retry_with_previous_certificate_after_a_lost_response_is_not_rate_limited() {
     let env = Env::start().await;
     let a = env.active(ClientKind::Client).await;
-    // Die Antwort der ersten Erneuerung geht verloren; das alte Zertifikat gilt weiter.
+    // The response of the first renewal is lost; the old certificate remains valid.
     let (lost, _) = env.renew(&a, &own(&a)).await.unwrap();
     let lost_serial = cert_serial(&lost.cert_der).unwrap();
     let (resp, key) = env.renew(&a, &own(&a)).await.unwrap();
@@ -778,7 +778,7 @@ async fn retry_with_previous_certificate_after_a_lost_response_is_not_rate_limit
     assert_ne!(lost_serial, new_serial);
     let rec = env.record(&a).await;
     assert_eq!(rec.cert_serial, Some(new_serial));
-    // Mit dem ausgelieferten (aktuellen) Zertifikat gilt das Mindestintervall.
+    // With the delivered (current) certificate the minimum interval applies.
     let b = updated(&a, resp, key);
     let err = env.renew(&b, &own(&a)).await.unwrap_err();
     assert_eq!(err.code(), Code::ResourceExhausted);

@@ -1,9 +1,9 @@
-//! `PeerResolver` fuer den Client-Listener (Strict-mTLS): Identitaet aus dem
-//! Zertifikat, Zustand aus der Datenbank. Akzeptiert die aktuelle und die
-//! vorherige Zertifikats-Seriennummer (Uebergang nach einer Erneuerung), diese aber nur
-//! bis `cert_renewed_at + prev_cert_grace` und nur, solange sich der Teilnehmer noch
-//! nicht mit der neuen Seriennummer verbunden hat (dann wird sie geloescht). Ist die
-//! aktuelle Seriennummer widerrufen, gilt auch die vorherige nicht mehr.
+//! `PeerResolver` for the client listener (strict mTLS): identity from the
+//! certificate, state from the database. Accepts the current and the
+//! previous certificate serial number (transition after a renewal), the latter only
+//! until `cert_renewed_at + prev_cert_grace` and only as long as the participant has not yet
+//! connected with the new serial number (then it is deleted). If the
+//! current serial number is revoked, the previous one is no longer valid either.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,7 +19,7 @@ use crate::store::{
     RevocationStore,
 };
 
-/// Loest Client-/Bouncer-Zertifikate gegen den Store auf.
+/// Resolves client/bouncer certificates against the store.
 pub struct StoreResolver<S> {
     store: Arc<S>,
     clock: Arc<dyn Clock>,
@@ -27,8 +27,8 @@ pub struct StoreResolver<S> {
 }
 
 impl<S> StoreResolver<S> {
-    /// Neuer Resolver; `prev_cert_grace` ist die Weitergeltung der vorherigen
-    /// Seriennummer nach einer Erneuerung.
+    /// New resolver; `prev_cert_grace` is how long the previous
+    /// serial number remains valid after a renewal.
     #[must_use]
     pub fn new(store: Arc<S>, clock: Arc<dyn Clock>, prev_cert_grace: Duration) -> Self {
         Self {
@@ -39,7 +39,7 @@ impl<S> StoreResolver<S> {
     }
 }
 
-/// Gilt die vorherige Seriennummer noch? (`cert_renewed_at + grace > now`.)
+/// Is the previous serial number still valid? (`cert_renewed_at + grace > now`.)
 #[must_use]
 pub fn prev_serial_in_grace(renewed_at: Option<i64>, now: i64, grace: Duration) -> bool {
     let grace = i64::try_from(grace.as_millis()).unwrap_or(i64::MAX);
@@ -55,9 +55,9 @@ impl<S> StoreResolver<S>
 where
     S: ClientStore + RevocationStore + AccessStore + Send + Sync + 'static,
 {
-    /// Zertifikate kleiner Master (`small_setup`, Access-Master): Account `active`,
-    /// Schluessel registriert und nicht widerrufen, Seriennummer aktuell (oder, im
-    /// Uebergang nach einer Erneuerung, die vorherige), nichts auf der Sperrliste.
+    /// Certificates of small masters (`small_setup`, access master): account `active`,
+    /// key registered and not revoked, serial number current (or, during the
+    /// transition after a renewal, the previous one), nothing on the revocation list.
     async fn resolve_small_setup(
         &self,
         identity: Identity,
@@ -174,8 +174,8 @@ where
             return Err(deny("client not active"));
         }
         let serial = cert_serial(peer_cert_der)?;
-        // Aktuelle Seriennummer oder, waehrend des Uebergangs nach einer Erneuerung,
-        // die vorherige (das alte Zertifikat laeuft ueber seine Gueltigkeit ab).
+        // Current serial number or, during the transition after a renewal,
+        // the previous one (the old certificate expires at the end of its validity).
         let current = record.cert_serial.as_deref() == Some(serial.as_slice());
         let previous = record.prev_cert_serial.as_deref() == Some(serial.as_slice())
             && prev_serial_in_grace(
@@ -199,7 +199,7 @@ where
             return Err(deny("certificate revoked"));
         }
         if previous {
-            // Das vorherige Zertifikat gilt nur, solange das aktuelle nicht widerrufen ist.
+            // The previous certificate applies only as long as the current one is not revoked.
             let Some(cur) = record.cert_serial.clone() else {
                 return Err(deny("no current certificate serial"));
             };
@@ -215,7 +215,7 @@ where
             return Err(deny("stored key inconsistent"));
         }
         if current && record.prev_cert_serial.is_some() {
-            // Erste Verbindung mit der neuen Seriennummer: das alte Zertifikat entfaellt.
+            // First connection with the new serial number: the old certificate lapses.
             if let Some(cur) = &record.cert_serial {
                 if let Err(e) = self
                     .store

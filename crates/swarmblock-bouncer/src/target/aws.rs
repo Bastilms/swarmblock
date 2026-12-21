@@ -1,23 +1,23 @@
-//! AWS WAF v2: zwei IPSets (IPv4 und IPv6), per SigV4-signiertem JSON-Aufruf
-//! (`GetIPSet`/`UpdateIPSet`, Protokoll `application/x-amz-json-1.1`).
+//! AWS WAF v2: two IP sets (IPv4 and IPv6), via SigV4-signed JSON calls
+//! (`GetIPSet`/`UpdateIPSet`, protocol `application/x-amz-json-1.1`).
 //!
-//! `UpdateIPSet` ersetzt die komplette Adressliste und verlangt das beim
-//! Lesen gelieferte `LockToken` (optimistisches Sperren). Ein Konflikt
-//! (`WAFOptimisticLockException`) führt zu einem Fehler; der nächste Abgleich
-//! liest neu. Zugangsdaten werden vor jedem Abgleich neu aus Datei bzw.
-//! Umgebung gelesen. Es werden ausschließlich die konfigurierten IPSets
-//! verändert. Adressen werden immer als CIDR geschrieben (`1.2.3.4/32`).
+//! `UpdateIPSet` replaces the complete address list and requires the `LockToken`
+//! delivered on reading (optimistic locking). A conflict
+//! (`WAFOptimisticLockException`) leads to an error; the next reconciliation reads
+//! anew. Credentials are re-read from the file or environment before every
+//! reconciliation. Only the configured IP sets are modified. Addresses are always
+//! written as CIDR (`1.2.3.4/32`).
 //!
-//! # Besitz
+//! # Ownership
 //!
-//! Weil `UpdateIPSet` das ganze Set ersetzt, gehört das Set exklusiv diesem
-//! Bouncer. Jede Schreibung setzt die Beschreibung des IPSets auf einen
-//! Fingerabdruck der geschriebenen Adressen (`swarmblock-managed:<hex>`). Passt
-//! der Fingerabdruck beim Lesen nicht zu den vorhandenen Adressen (Set nicht
-//! von uns zuletzt geschrieben, z. B. beim ersten Lauf oder nach einer
-//! Fremdänderung) und ist das Set nicht leer, wird gewarnt und dieses Ziel
-//! bricht ab, bis in der Konfiguration `take_ownership = true` gesetzt wird.
-//! Dann werden fremde Einträge überschrieben (und die Beschreibung ersetzt).
+//! Because `UpdateIPSet` replaces the whole set, the set belongs exclusively to
+//! this bouncer. Every write sets the description of the IP set to a fingerprint
+//! of the written addresses (`swarmblock-managed:<hex>`). If the fingerprint does
+//! not match the existing addresses on reading (set not last written by us, e.g.
+//! on the first run or after a foreign change) and the set is not empty, a warning
+//! is issued and this target aborts until `take_ownership = true` is set in the
+//! configuration.
+//! Then foreign entries are overwritten (and the description replaced).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -58,10 +58,10 @@ struct SetState {
     lock_token: String,
 }
 
-/// Präfix der Beschreibung eines von diesem Bouncer geschriebenen IPSets.
+/// Prefix of the description of an IP set written by this bouncer.
 const MARKER_PREFIX: &str = "swarmblock-managed:";
 
-/// Beschreibung mit dem Fingerabdruck der Adressen.
+/// Description with the fingerprint of the addresses.
 fn marker(addresses: &BTreeSet<IpNet>) -> String {
     let mut h = blake3::Hasher::new();
     for a in addresses {
@@ -71,7 +71,7 @@ fn marker(addresses: &BTreeSet<IpNet>) -> String {
     format!("{MARKER_PREFIX}{}", &h.finalize().to_hex()[..32])
 }
 
-/// AWS-WAF-Ziel.
+/// AWS WAF target.
 #[derive(Debug)]
 pub struct AwsWaf {
     name: String,
@@ -91,7 +91,7 @@ pub struct AwsWaf {
 
 impl AwsWaf {
     #[allow(clippy::too_many_arguments)]
-    /// Neues Ziel. `endpoint`: Standard `https://wafv2.<region>.amazonaws.com`.
+    /// New target. `endpoint`: default `https://wafv2.<region>.amazonaws.com`.
     pub fn new(
         name: &str,
         http: Http,
@@ -132,7 +132,7 @@ impl AwsWaf {
         })
     }
 
-    /// Liest die Zugangsdaten aus Datei (`key=value`) oder Umgebung.
+    /// Reads the credentials from file (`key=value`) or environment.
     fn credentials(&self) -> Result<Credentials, TargetError> {
         let (mut id, mut secret, mut token) = (None, None, None);
         if let Some(path) = &self.credentials_file {
@@ -458,7 +458,7 @@ mod tests {
         .unwrap()
     }
 
-    /// Antwort für ein von uns zuletzt geschriebenes Set.
+    /// Response for a set last written by us.
     fn get_response(addrs: &[&str], token: &str) -> Value {
         let set: BTreeSet<IpNet> = addrs.iter().map(|a| net(a)).collect();
         json!({ "IPSet": { "Addresses": addrs, "Description": marker(&set), "Name": "x" }, "LockToken": token })
@@ -507,7 +507,7 @@ mod tests {
             assert!(auth.contains(
                 "SignedHeaders=content-type;host;x-amz-date;x-amz-security-token;x-amz-target"
             ));
-            // Signatur serverseitig nachrechnen.
+            // Recompute the signature server-side.
             let date = r.header("x-amz-date").unwrap();
             let creds = Credentials {
                 access_key: "AKIDEXAMPLE".into(),
@@ -628,7 +628,7 @@ mod tests {
             match r.header("x-amz-target").unwrap_or_default() {
                 "AWSWAF_20190729.GetIPSet" => (
                     200,
-                    // fremd gepflegtes Set: andere Beschreibung
+                    // set maintained by others: different description
                     json!({"IPSet": {"Addresses": ["7.7.7.7/32"], "Description": "office", "Name": "x"}, "LockToken": "l"}),
                 ),
                 _ => (200, json!({"NextLockToken": "n"})),
@@ -638,12 +638,12 @@ mod tests {
         let e = w.sync(&BTreeSet::new()).await.unwrap_err().to_string();
         assert!(e.contains("take_ownership"), "{e}");
         assert_eq!(w.foreign_entries(), 1);
-        // nichts wurde geschrieben
+        // nothing was written
         assert!(srv
             .requests()
             .iter()
             .all(|r| r.header("x-amz-target") != Some("AWSWAF_20190729.UpdateIPSet")));
-        // Bestätigt: wird übernommen und mit unserem Fingerabdruck beschrieben.
+        // Confirmed: is adopted and described with our fingerprint.
         w.take_ownership = true;
         let r = w
             .sync(&[net("1.2.3.4")].into_iter().collect())

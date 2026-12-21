@@ -1,9 +1,9 @@
-//! HTTP-Client für die Ziel-APIs: reqwest mit rustls und aws-lc-rs.
+//! HTTP client for the target APIs: reqwest with rustls and aws-lc-rs.
 //!
-//! Hinweis: Anders als die Verbindungen zwischen swarmblock-Komponenten
-//! (TLS 1.3, nur X25519MLKEM768) sprechen die Drittanbieter-APIs TLS 1.2 und
-//! 1.3 mit den Standard-Gruppen des Anbieters. Das ist eine dokumentierte
-//! Ausnahme nur für Drittanbieter-Ziele (TECH_STACK 5.11, "best effort").
+//! Note: unlike the connections between swarmblock components (TLS 1.3, only
+//! X25519MLKEM768), the third-party APIs speak TLS 1.2 and 1.3 with the standard
+//! groups of the provider. This is a documented exception only for third-party targets
+//! (TECH_STACK 5.11, "best effort").
 
 use std::path::Path;
 use std::sync::Arc;
@@ -14,15 +14,15 @@ use rustls::pki_types::CertificateDer;
 
 use crate::error::{BouncerError, Result, TargetError};
 
-/// Obergrenze für Antworten der Ziel-APIs.
+/// Upper limit for responses from the target APIs.
 const MAX_RESPONSE: usize = 32 * 1024 * 1024;
 
-/// Wiederholungsstrategie (Backoff mit Jitter).
+/// Retry strategy (backoff with jitter).
 #[derive(Debug, Clone, Copy)]
 pub struct Retry {
-    /// Gesamtzahl Versuche (mindestens 1).
+    /// Total number of attempts (at least 1).
     pub attempts: u32,
-    /// Wartezeit vor dem zweiten Versuch; verdoppelt sich je Versuch.
+    /// Waiting time before the second attempt; doubles per attempt.
     pub base_delay: Duration,
 }
 
@@ -35,7 +35,7 @@ impl Default for Retry {
     }
 }
 
-/// HTTP-Client mit Wiederholungen.
+/// HTTP client with retries.
 #[derive(Debug, Clone)]
 pub struct Http {
     client: reqwest::Client,
@@ -43,8 +43,8 @@ pub struct Http {
     max_response: usize,
 }
 
-/// Baut die rustls-Konfiguration: Wurzeln aus `ca_pem` (Pinning) oder die
-/// eingebauten Mozilla-Wurzeln.
+/// Builds the rustls configuration: roots from `ca_pem` (pinning) or the
+/// built-in Mozilla roots.
 pub fn tls_config(ca_pem: Option<&Path>) -> Result<rustls::ClientConfig> {
     let mut roots = rustls::RootCertStore::empty();
     match ca_pem {
@@ -80,7 +80,7 @@ pub fn tls_config(ca_pem: Option<&Path>) -> Result<rustls::ClientConfig> {
 }
 
 impl Http {
-    /// Neuer Client.
+    /// New client.
     pub fn new(ca_pem: Option<&Path>, retry: Retry) -> Result<Self> {
         let client = reqwest::Client::builder()
             .use_preconfigured_tls(tls_config(ca_pem)?)
@@ -99,7 +99,7 @@ impl Http {
         })
     }
 
-    /// Kleinere Antwortgrenze (nur Tests).
+    /// Smaller response limit (tests only).
     #[cfg(test)]
     #[must_use]
     pub fn with_max_response(mut self, max: usize) -> Self {
@@ -107,8 +107,8 @@ impl Http {
         self
     }
 
-    /// Liest den Körper chunkweise und bricht bei Überschreitung der Grenze
-    /// ab, ohne die ganze Antwort zu puffern.
+    /// Reads the body chunk by chunk and aborts when the limit is exceeded,
+    /// without buffering the entire response.
     async fn read_body(
         &self,
         mut resp: reqwest::Response,
@@ -128,7 +128,7 @@ impl Http {
         }
     }
 
-    /// Der zugrunde liegende Client (zum Bauen von Anfragen).
+    /// The underlying client (for building requests).
     #[must_use]
     pub fn client(&self) -> &reqwest::Client {
         &self.client
@@ -149,10 +149,10 @@ impl Http {
         hint.map_or(jittered, |h| h.min(Duration::from_secs(30)).max(jittered))
     }
 
-    /// Sendet die von `make` gebaute Anfrage. Transportfehler sowie 429/5xx
-    /// werden mit Backoff wiederholt. Liefert Status und Körper der letzten
-    /// Antwort (auch bei Fehlerstatus); `make` wird je Versuch neu aufgerufen
-    /// (z. B. für frische Signaturen).
+    /// Sends the request built by `make`. Transport errors as well as 429/5xx are
+    /// retried with backoff. Returns status and body of the last response
+    /// (also on error status); `make` is called anew per attempt
+    /// (e.g. for fresh signatures).
     pub async fn send(
         &self,
         make: impl Fn() -> reqwest::RequestBuilder + Send,
@@ -207,7 +207,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    /// Server, der endlos chunked antwortet, bis der Client abbricht.
+    /// Server that answers endlessly chunked until the client aborts.
     async fn endless_chunked() -> (String, Arc<AtomicUsize>) {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap();
@@ -251,7 +251,7 @@ mod tests {
             matches!(&e, TargetError::Response(m) if m.contains("too large")),
             "{e}"
         );
-        // Der Server kam nicht weit über die Grenze hinaus (kein Vollpuffern).
+        // The server did not get far beyond the limit (no full buffering).
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(sent.load(Ordering::SeqCst) < 1024 * 1024);
     }

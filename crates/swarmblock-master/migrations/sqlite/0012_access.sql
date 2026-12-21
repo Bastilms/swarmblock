@@ -1,10 +1,9 @@
--- Access-Master (TECH_STACK 2.12, 6.4, 6.7), Meilenstein 7c3a.
+-- Access master (TECH_STACK 2.12, 6.4, 6.7), milestone 7c3a.
 --
--- 1. `peers`: neue Rollen `access` (aus Sicht des kleinen Masters) und `small_setup`
---    (aus Sicht des Access-Masters) sowie `account_id`. SQLite kann eine CHECK-
---    Bedingung nicht aendern; die Tabelle wird neu aufgebaut. Das Loeschen der
---    alten Tabelle loest das ON DELETE CASCADE auf `peer_seq` aus, deshalb werden
---    die Sequenznummern vorher gesichert und danach wiederhergestellt.
+-- 1. `peers`: new roles `access` (from the view of the small master) and `small_setup`
+--    (from the view of the access master) as well as `account_id`. SQLite cannot change a CHECK
+--    condition; the table is rebuilt. Dropping the old table triggers ON DELETE CASCADE
+--    on `peer_seq`, so the sequence numbers are saved beforehand and restored afterwards.
 
 CREATE TABLE peer_seq_backup AS SELECT peer_id, out_seq, in_seq FROM peer_seq;
 
@@ -29,7 +28,7 @@ CREATE TABLE peers_new (
     enabled            INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
     created_at         INTEGER NOT NULL,
     canary             INTEGER NOT NULL DEFAULT 0 CHECK (canary IN (0, 1)),
-    -- Nur bei role = small_setup: Access-Account (6.7).
+    -- Only with role = small_setup: access account (6.7).
     account_id         TEXT,
     CHECK ((role = 'small_setup') = (account_id IS NOT NULL))
 ) STRICT;
@@ -55,9 +54,9 @@ DROP TABLE peer_seq_backup;
 
 CREATE INDEX peers_account ON peers (account_id);
 
--- 2. Access-Accounts (6.7). `login_identity` wird nie im Klartext gespeichert:
---    nur der Hash der kanonisierten Identitaet und eine maskierte Anzeige. Beide
---    Spalten sind in 7c3a Platzhalter (Portal/OIDC folgen in 7c3b).
+-- 2. Access accounts (6.7). `login_identity` is never stored in plain text:
+--    only the hash of the canonicalized identity and a masked display. Both
+--    columns are placeholders in 7c3a (portal/OIDC follow in 7c3b).
 CREATE TABLE access_accounts (
     account_id            TEXT PRIMARY KEY CHECK (length(account_id) BETWEEN 1 AND 64),
     login_identity_hash   BLOB CHECK (login_identity_hash IS NULL OR length(login_identity_hash) = 32),
@@ -70,7 +69,7 @@ CREATE TABLE access_accounts (
 
 CREATE INDEX access_accounts_identity ON access_accounts (login_identity_hash);
 
--- Registrierte hybride Master-Schluessel der kleinen Master eines Accounts.
+-- Registered hybrid master keys of the small masters of an account.
 CREATE TABLE access_keys (
     key_id           BLOB PRIMARY KEY CHECK (length(key_id) = 32),
     account_id       TEXT NOT NULL REFERENCES access_accounts (account_id),
@@ -80,14 +79,14 @@ CREATE TABLE access_keys (
     prev_cert_serial BLOB,
     cert_renewed_at  INTEGER,
     registered_at    INTEGER NOT NULL,
-    -- Bis hierhin zaehlt der Schluessel nur mit Minimalgewicht.
+    -- Until here the key counts only with minimum weight.
     grace_until      INTEGER NOT NULL,
     revoked_at       INTEGER
 ) STRICT;
 
 CREATE INDEX access_keys_account ON access_keys (account_id);
 
--- Enrollment-Tokens fuer Accounts: nur der Hash, einmalig, kurzlebig.
+-- Enrollment tokens for accounts: only the hash, single use, short-lived.
 CREATE TABLE access_enroll_tokens (
     token_hash     BLOB PRIMARY KEY CHECK (length(token_hash) = 32),
     account_id     TEXT NOT NULL REFERENCES access_accounts (account_id),
@@ -100,7 +99,7 @@ CREATE TABLE access_enroll_tokens (
 
 CREATE INDEX access_enroll_tokens_account ON access_enroll_tokens (account_id);
 
--- Sperreintraege (Entfernung wegen Missbrauch): nur der Hash der kanonisierten Identitaet.
+-- Block entries (removal due to abuse): only the hash of the canonicalized identity.
 CREATE TABLE access_bans (
     identity_hash BLOB PRIMARY KEY CHECK (length(identity_hash) = 32),
     created_at    INTEGER NOT NULL,
@@ -108,9 +107,9 @@ CREATE TABLE access_bans (
     reason        TEXT NOT NULL DEFAULT ''
 ) STRICT;
 
--- 3. Kleiner Master: die Verbindung zum Access-Master (Zugangsdaten, gepinnter
---    Community-Schluessel als Verzeichnis-Pin). Der TLS-Schluessel liegt nur
---    verschluesselt (AES-256-GCM, Schluessel aus dem Keystore) in der Datenbank.
+-- 3. Small master: the connection to the access master (credentials, pinned
+--    community key as directory pin). The TLS key is stored in the database only
+--    encrypted (AES-256-GCM, key from the key store).
 CREATE TABLE access_links (
     peer_id              TEXT PRIMARY KEY,
     account_id           TEXT NOT NULL,

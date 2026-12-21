@@ -1,7 +1,7 @@
-//! Konfiguration des Bouncers (TOML, unbekannte Felder werden abgelehnt).
+//! Configuration of the bouncer (TOML; unknown fields are rejected).
 //!
-//! Zugangsdaten zu den Zielen stehen nie in dieser Datei, nur Pfade zu
-//! Secret-Dateien (Modus 0600).
+//! Credentials for the targets never appear in this file, only paths to
+//! secret files (mode 0600).
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -11,116 +11,116 @@ use serde::Deserialize;
 
 use crate::error::{BouncerError, Result};
 
-/// Master-Verbindung.
+/// Master connection.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MasterSection {
-    /// URI des Client-Listeners (`http://host:port`; TLS macht der Connector).
+    /// URI of the client listener (`http://host:port`; TLS is handled by the connector).
     pub url: String,
-    /// TCP-Adresse als `host:port`.
+    /// TCP address as `host:port`.
     pub addr: String,
-    /// Kleinste Wartezeit vor einem Verbindungsversuch (Sekunden).
+    /// Smallest waiting time before a connection attempt (seconds).
     #[serde(default = "d_reconnect_min")]
     pub reconnect_min_secs: u64,
-    /// Größte Wartezeit (Sekunden).
+    /// Largest waiting time (seconds).
     #[serde(default = "d_reconnect_max")]
     pub reconnect_max_secs: u64,
-    /// Heartbeat-Intervall (Sekunden).
+    /// Heartbeat interval (seconds).
     #[serde(default = "d_heartbeat")]
     pub heartbeat_interval_secs: u64,
-    /// Das Zertifikat wird erneuert, sobald weniger als dieser Bruchteil seiner
-    /// Gesamtlaufzeit übrig ist (mit Jitter, bis zu 20 % früher).
+    /// The certificate is renewed as soon as less than this fraction of its
+    /// total lifetime remains (with jitter, up to 20 % earlier).
     #[serde(default = "d_renew_fraction")]
     pub renew_remaining_fraction: f64,
 }
 
-/// Cloudflare-Account-Liste (IP-Liste).
+/// Cloudflare account (IP list).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CloudflareConfig {
-    /// Name des Ziels (Label in Logs/Metriken).
+    /// Name of the target (label in logs/metrics).
     pub name: String,
-    /// Account-ID.
+    /// Account ID.
     pub account_id: String,
-    /// ID der IP-Liste, die ausschließlich dieser Bouncer verwaltet.
+    /// ID of the IP list that only this bouncer manages.
     pub list_id: String,
-    /// Datei mit dem API-Token (Modus 0600).
+    /// File with the API token (mode 0600).
     pub api_token_file: PathBuf,
-    /// Höchstzahl Einträge in der Liste.
+    /// Maximum number of entries in the list.
     #[serde(default = "d_cf_max")]
     pub max_entries: usize,
-    /// API-Basis (Standard: `https://api.cloudflare.com/client/v4`).
+    /// API base (default: `https://api.cloudflare.com/client/v4`).
     #[serde(default = "d_cf_base")]
     pub api_base: String,
 }
 
-/// Verweis auf ein AWS-WAF-IPSet.
+/// Reference to an AWS WAF IP set.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IpSetRef {
-    /// Name des IPSets.
+    /// Name of the IP set.
     pub name: String,
-    /// ID des IPSets.
+    /// ID of the IP set.
     pub id: String,
 }
 
-/// AWS-WAF-v2-IPSets (getrennt für IPv4 und IPv6).
+/// AWS WAF v2 IP sets (separate for IPv4 and IPv6).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AwsWafConfig {
-    /// Name des Ziels.
+    /// Name of the target.
     pub name: String,
-    /// Region (bei `CLOUDFRONT` zwingend `us-east-1`).
+    /// Region (for `CLOUDFRONT` mandatorily `us-east-1`).
     pub region: String,
-    /// `REGIONAL` oder `CLOUDFRONT`.
+    /// `REGIONAL` or `CLOUDFRONT`.
     #[serde(default = "d_scope")]
     pub scope: String,
-    /// IPSet für IPv4.
+    /// IP set for IPv4.
     pub ipset_v4: IpSetRef,
-    /// IPSet für IPv6 (ohne: IPv6-Einträge werden nicht geschrieben).
+    /// IP set for IPv6 (without it, IPv6 entries are not written).
     #[serde(default)]
     pub ipset_v6: Option<IpSetRef>,
-    /// Datei mit `aws_access_key_id=`, `aws_secret_access_key=` und optional
-    /// `aws_session_token=` (Modus 0600). Ohne Angabe: Umgebungsvariablen
+    /// File with `aws_access_key_id=`, `aws_secret_access_key=` and optionally
+    /// `aws_session_token=` (mode 0600). If not specified: environment variables
     /// `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`.
     #[serde(default)]
     pub credentials_file: Option<PathBuf>,
-    /// Höchstzahl Einträge je IPSet (AWS-Limit: 10000).
+    /// Maximum number of entries per IP set (AWS limit: 10000).
     #[serde(default = "d_aws_max")]
     pub max_entries: usize,
-    /// Endpunkt statt `https://wafv2.<region>.amazonaws.com`.
+    /// Endpoint instead of `https://wafv2.<region>.amazonaws.com`.
     #[serde(default)]
     pub endpoint: Option<String>,
-    /// Bestätigt, dass Einträge, die nicht zuletzt von diesem Bouncer in die
-    /// IPSets geschrieben wurden, überschrieben werden dürfen (`UpdateIPSet`
-    /// ersetzt das ganze Set). Ohne Bestätigung bricht das Ziel bei fremden
-    /// Einträgen ab.
+    /// Confirms that entries which were not last written by this bouncer into the
+    /// IP sets may be overwritten (`UpdateIPSet` replaces the whole set). Without
+    /// confirmation the target aborts on foreign
+    /// entries.
     #[serde(default)]
     pub take_ownership: bool,
 }
 
-/// OPNsense-Alias.
+/// OPNsense alias.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpnsenseConfig {
-    /// Name des Ziels.
+    /// Name of the target.
     pub name: String,
-    /// Basis-URL, z. B. `https://fw.example.org`.
+    /// Base URL, e.g. `https://fw.example.org`.
     pub base_url: String,
-    /// Name des (vorher angelegten) Aliases, den dieser Bouncer verwaltet.
+    /// Name of the (previously created) alias that this bouncer manages.
     pub alias: String,
-    /// Datei mit `key=` und `secret=` (Modus 0600).
+    /// File with `key=` and `secret=` (mode 0600).
     pub api_credentials_file: PathBuf,
-    /// CA (PEM), der das Serverzertifikat vertraut wird (Pinning); ohne
-    /// Angabe gelten die eingebauten Mozilla-Wurzeln.
+    /// CA (PEM) that the server certificate is trusted against (pinning); without
+    /// specification the built-in Mozilla roots apply.
     #[serde(default)]
     pub ca_file: Option<PathBuf>,
-    /// Höchstzahl Einträge im Alias.
+    /// Maximum number of entries in the alias.
     #[serde(default = "d_opn_max")]
     pub max_entries: usize,
 }
 
-/// Ziel-Backend.
+/// Target backend.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TargetConfig {
@@ -133,7 +133,7 @@ pub enum TargetConfig {
 }
 
 impl TargetConfig {
-    /// Name des Ziels.
+    /// Name of the target.
     #[must_use]
     pub fn name(&self) -> &str {
         match self {
@@ -144,109 +144,109 @@ impl TargetConfig {
     }
 }
 
-/// Pull-Endpunkt (HTTPS, nur lesend).
+/// Pull endpoint (HTTPS, read only).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PullSection {
-    /// Lauschadresse.
+    /// Listen address.
     pub listen: SocketAddr,
-    /// Serverzertifikat (PEM, Kette).
+    /// Server certificate (PEM, chain).
     pub cert_file: PathBuf,
-    /// Privater Schlüssel (PEM).
+    /// Private key (PEM).
     pub key_file: PathBuf,
-    /// Abgelöst: statische Token-Datei. Pull-Tokens werden mit
-    /// `swarmblock-bouncer pull-token create|list|revoke` verwaltet; ist dieses
-    /// Feld gesetzt, verweigert die Konfiguration den Start mit einem Hinweis.
+    /// Superseded: static token file. Pull tokens are managed with
+    /// `swarmblock-bouncer pull-token create|list|revoke`; if this field is set,
+    /// the configuration refuses to start, with a note.
     #[serde(default)]
     pub token_file: Option<PathBuf>,
-    /// Erlaubte Abnehmer-Netze (leer = alle).
+    /// Permitted consumer networks (empty = all).
     #[serde(default)]
     pub allowed_networks: Vec<String>,
-    /// Anfragen je Minute und Token bzw. Quell-IP (IPv6 je /64).
+    /// Requests per minute and per token or source IP (IPv6 per /64).
     #[serde(default = "d_rate")]
     pub rate_limit_per_min: u32,
-    /// Gleichzeitige Verbindungen je Quell-IP (IPv6 je /64).
+    /// Simultaneous connections per source IP (IPv6 per /64).
     #[serde(default = "d_conns_per_ip")]
     pub max_connections_per_ip: usize,
 }
 
-/// Pull-Listener für Bouncer-Agents: mTLS mit Zertifikaten der eigenen CA des
-/// Remote-Bouncers plus hybride Kanalbindung (TECH_STACK 2.10, 5.11). Läuft
-/// getrennt vom Token-Endpunkt `[pull]`, damit die Kanalbindung vor dem
-/// HTTP-Start stattfinden kann.
+/// Pull listener for bouncer agents: mTLS with certificates of the own CA of the
+/// remote bouncer plus hybrid channel binding (TECH_STACK 2.10, 5.11). Runs
+/// separately from the token endpoint `[pull]`, so that the channel binding can take
+/// place before the HTTP start.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentPullSection {
-    /// Lauschadresse.
+    /// Listen address.
     pub listen: SocketAddr,
-    /// DNS-Namen und IP-Adressen, unter denen Agents den Listener erreichen
-    /// (Subject Alternative Names des Serverzertifikats).
+    /// DNS names and IP addresses under which the agents reach the listener
+    /// (subject alternative names of the server certificate).
     pub server_names: Vec<String>,
-    /// `host:port`, den das Enrollment-Token den Agents als Endpunkt nennt.
+    /// `host:port` that the enrollment token names to the agents as the endpoint.
     pub endpoint: String,
-    /// Gültigkeit der Agent-Zertifikate (Sekunden); die Agents erneuern sie
-    /// rechtzeitig selbst.
+    /// Validity of the agent certificates (seconds); the agents renew them
+    /// themselves in good time.
     #[serde(default = "d_agent_cert_secs")]
     pub cert_validity_secs: u64,
-    /// Erlaubte Netze der Agents (leer = alle).
+    /// Permitted networks of the agents (empty = all).
     #[serde(default)]
     pub allowed_networks: Vec<String>,
-    /// Anfragen je Minute und Agent bzw. Quell-IP (IPv6 je /64).
+    /// Requests per minute and per agent or source IP (IPv6 per /64).
     #[serde(default = "d_rate")]
     pub rate_limit_per_min: u32,
-    /// Gleichzeitige Verbindungen je Quell-IP (IPv6 je /64).
+    /// Simultaneous connections per source IP (IPv6 per /64).
     #[serde(default = "d_conns_per_ip")]
     pub max_connections_per_ip: usize,
 }
 
-/// Prometheus-Endpunkt (nur Loopback).
+/// Prometheus endpoint (loopback only).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MetricsSection {
-    /// Lauschadresse (Loopback).
+    /// Listen address (loopback).
     pub listen: SocketAddr,
 }
 
-/// Konfiguration des Bouncers.
+/// Configuration of the bouncer.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BouncerConfig {
-    /// Zustandsverzeichnis (Schlüssel, gepinnte Werte, Rollback-Zähler).
+    /// State directory (keys, pinned values, rollback counter).
     pub state_dir: PathBuf,
     /// Master.
     pub master: MasterSection,
-    /// Lokaler Dry-Run-Schalter (Oder-Verknüpfung mit den Master-Schaltern).
+    /// Local dry-run switch (OR combination with the master switches).
     #[serde(default)]
     pub dry_run: bool,
-    /// Lokale Allowlist (CIDR); wird nie gesperrt.
+    /// Local allowlist (CIDR); is never blocked.
     #[serde(default)]
     pub allowlist: Vec<String>,
-    /// Never-Block-Menge (CIDR): Admin-Netze, Master-Endpunkte, eigene
-    /// Egress-Adressen, Adressen der Ziel-APIs.
+    /// Never-block set (CIDR): admin networks, master endpoints, own egress
+    /// addresses, addresses of the target APIs.
     #[serde(default)]
     pub never_block: Vec<String>,
-    /// Abgleichintervall (Sekunden); entfernt auch abgelaufene Einträge.
+    /// Reconciliation interval (seconds); also removes expired entries.
     #[serde(default = "d_sync")]
     pub sync_interval_secs: u64,
-    /// Budget für Teilpräfixe beim Ausschneiden geschützter Adressen.
+    /// Budget for partial prefixes when cutting out protected addresses.
     #[serde(default = "d_parts")]
     pub max_parts: usize,
-    /// Höchstzahl gleichzeitig durchgesetzter breiter Admin-Blocks.
+    /// Maximum number of simultaneously enforced broad admin blocks.
     #[serde(default = "d_wide")]
     pub max_wide_blocks: usize,
-    /// Ziel-Backends.
+    /// Target backends.
     #[serde(default)]
     pub targets: Vec<TargetConfig>,
-    /// Pull-Endpunkt (Reverse-Proxys/Provider, Bearer-Token).
+    /// Pull endpoint (reverse proxies/providers, bearer token).
     #[serde(default)]
     pub pull: Option<PullSection>,
-    /// Pull-Listener für Bouncer-Agents (mTLS plus Kanalbindung).
+    /// Pull listener for bouncer agents (mTLS plus channel binding).
     #[serde(default)]
     pub agent_pull: Option<AgentPullSection>,
-    /// Metriken.
+    /// Metrics.
     #[serde(default)]
     pub metrics: Option<MetricsSection>,
-    /// Kommandozeilen-Schalter `--reset-rollback-state` (nicht in der Datei).
+    /// Command-line switch `--reset-rollback-state` (not in the file).
     #[serde(skip)]
     pub reset_rollback_state: bool,
 }
@@ -297,7 +297,7 @@ fn d_wide() -> usize {
     4
 }
 
-/// Parst CIDR- oder Einzeladressen-Einträge.
+/// Parses CIDR or single-address entries.
 pub fn parse_nets(what: &str, items: &[String]) -> Result<Vec<IpNet>> {
     items
         .iter()
@@ -329,7 +329,7 @@ fn valid_label(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
-/// Erlaubt `https://`; `http://` nur für Loopback (lokale Gateways, Tests).
+/// Allows `https://`; `http://` only for loopback (local gateways, tests).
 fn check_api_url(what: &str, url: &str) -> Result<()> {
     let parsed = reqwest::Url::parse(url)
         .map_err(|e| BouncerError::Config(format!("{what}: invalid URL: {e}")))?;
@@ -349,14 +349,14 @@ fn check_api_url(what: &str, url: &str) -> Result<()> {
 }
 
 impl BouncerConfig {
-    /// Lädt und validiert die Datei.
+    /// Loads and validates the file.
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)
             .map_err(|e| BouncerError::Config(format!("cannot read {}: {e}", path.display())))?;
         Self::parse(&text)
     }
 
-    /// Parst und validiert TOML-Text.
+    /// Parses and validates TOML text.
     pub fn parse(text: &str) -> Result<Self> {
         let cfg: Self = toml::from_str(text).map_err(|e| BouncerError::Config(e.to_string()))?;
         cfg.validate()?;
@@ -484,7 +484,7 @@ impl BouncerConfig {
         Ok(())
     }
 
-    /// Zusätzliche Prüfung für `run`: mindestens ein Ziel oder der Pull-Endpunkt.
+    /// Additional check for `run`: at least one target or the pull endpoint.
     pub fn validate_for_run(&self) -> Result<()> {
         if self.targets.is_empty() && self.pull.is_none() && self.agent_pull.is_none() {
             return Err(BouncerError::Config(
@@ -495,13 +495,13 @@ impl BouncerConfig {
         Ok(())
     }
 
-    /// Lokale Allowlist.
+    /// Local allowlist.
     pub fn allowlist_nets(&self) -> Result<Vec<IpNet>> {
         parse_nets("allowlist", &self.allowlist)
     }
 
-    /// Never-Block-Menge: konfigurierte Netze plus die IP-Literale der
-    /// Ziel-API-Endpunkte.
+    /// Never-block set: configured networks plus the IP literals of the
+    /// target API endpoints.
     pub fn never_block_nets(&self) -> Result<Vec<IpNet>> {
         let mut nets = parse_nets("never_block", &self.never_block)?;
         let mut add_host = |url: &str| {
@@ -539,8 +539,8 @@ impl BouncerConfig {
         Ok(nets)
     }
 
-    /// Hostnamen (keine IP-Literale) der Ziel-API-Endpunkte und des Masters.
-    /// Ihre aufgelösten Adressen werden als Never-Block aufgenommen.
+    /// Host names (no IP literals) of the target API endpoints and of the master.
+    /// Their resolved addresses are added as never-block.
     #[must_use]
     pub fn never_block_hosts(&self) -> Vec<String> {
         let mut hosts = Vec::new();
@@ -571,21 +571,21 @@ impl BouncerConfig {
         hosts
     }
 
-    /// Verzeichnis der Schlüsseldateien.
+    /// Directory of the key files.
     #[must_use]
     pub fn keys_dir(&self) -> PathBuf {
         self.state_dir.join("keys")
     }
 
-    /// Verzeichnis der gepinnten Werte.
+    /// Directory of the pinned values.
     #[must_use]
     pub fn pinned_dir(&self) -> PathBuf {
         self.state_dir.join("pinned")
     }
 }
 
-/// Löst Hostnamen auf (für Never-Block). Nicht auflösbare Namen werden
-/// übersprungen; die Adressen dürfen nur schützen.
+/// Resolves host names (for never-block). Unresolvable names are
+/// skipped; the addresses may only protect.
 pub async fn resolve_hosts(hosts: &[String]) -> Vec<IpNet> {
     let mut out = Vec::new();
     for h in hosts {
@@ -605,7 +605,7 @@ pub async fn resolve_hosts(hosts: &[String]) -> Vec<IpNet> {
     out
 }
 
-/// Löst `host:port` auf.
+/// Resolves `host:port`.
 pub async fn resolve_addrs(host_port: &str) -> Result<Vec<SocketAddr>> {
     let addrs: Vec<SocketAddr> = tokio::net::lookup_host(host_port)
         .await
@@ -699,7 +699,7 @@ listen = "127.0.0.1:9199"
             ]
         );
         let nb = c.never_block_nets().unwrap();
-        // konfiguriert + OPNsense-IP-Literal
+        // configured + OPNsense IP literal
         assert!(nb.contains(&"198.51.100.7/32".parse().unwrap()));
         assert!(nb.contains(&"192.0.2.1/32".parse().unwrap()));
     }
@@ -737,7 +737,7 @@ listen = "127.0.0.1:9199"
             "{MIN}\n[[targets]]\ntype = \"aws_waf\"\nname = \"w\"\nregion = \"eu-west-1\"\nendpoint = \"http://127.0.0.1:9\"\nipset_v4 = {{ name = \"a\", id = \"b\" }}\n[[targets]]\ntype = \"opnsense\"\nname = \"o\"\nbase_url = \"https://192.0.2.1\"\nalias = \"a\"\napi_credentials_file = \"/x\"\n"
         );
         let c = BouncerConfig::parse(&t).unwrap();
-        // IP-Literale werden nicht aufgelöst; nur der Master-Hostname bleibt.
+        // IP literals are not resolved; only the master host name remains.
         assert_eq!(c.never_block_hosts(), vec!["master.example.org".to_owned()]);
     }
 }

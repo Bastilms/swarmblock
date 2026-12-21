@@ -1,7 +1,7 @@
-//! Oeffentlicher HTTPS-Listener des Portals (TECH_STACK 5.11): TLS 1.3, `X25519MLKEM768`
-//! bevorzugt mit klassischem Fallback (die einzige Stelle mit Fallback), Serverzertifikat
-//! der oeffentlichen Web-PKI aus Dateien (Neuladen bei Aenderung), eigene Router-Instanz,
-//! getrennt von Admin-API und Datenpfad.
+//! Public HTTPS listener of the portal (TECH_STACK 5.11): TLS 1.3, `X25519MLKEM768`
+//! preferred with classic fallback (the only place with fallback), server certificate
+//! of the public Web PKI from files (reload on change), own router instance,
+//! separate from admin API and data path.
 
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
@@ -24,11 +24,11 @@ use crate::util::read_regular_file;
 
 type Stamp = (SystemTime, u64, SystemTime, u64);
 
-/// Groesste akzeptierte Zertifikats- oder Schluesseldatei (PEM). Eine Kette aus einigen
-/// Zertifikaten und ein PKCS#8-Schluessel sind weit darunter.
+/// Largest accepted certificate or key file (PEM). A chain of a few
+/// certificates and a PKCS#8 key are far below that.
 const MAX_PEM_FILE_BYTES: u64 = 1024 * 1024;
 
-/// Serverzertifikat und Schluessel des Portals aus Dateien, mit Neuladen bei Aenderung.
+/// Server certificate and key of the portal from files, with reload on change.
 pub struct PortalCertFiles {
     cert_file: PathBuf,
     key_file: PathBuf,
@@ -47,8 +47,8 @@ fn stamp_of(cert: &Path, key: &Path) -> Result<Stamp, std::io::Error> {
     Ok((c.modified()?, c.len(), k.modified()?, k.len()))
 }
 
-/// Liest Kette (PEM, Leaf zuerst) und PKCS#8-Schluessel (PEM). Der Schluessel darf fuer
-/// "Andere" nicht lesbar sein (Gruppenrechte sind erlaubt, etwa `ssl-cert`).
+/// Reads chain (PEM, leaf first) and PKCS#8 key (PEM). The key must not be
+/// readable for "others" (group rights are allowed, e.g. `ssl-cert`).
 fn read_pair(cert: &Path, key: &Path) -> Result<(Vec<Vec<u8>>, Vec<u8>), String> {
     #[cfg(unix)]
     {
@@ -61,7 +61,7 @@ fn read_pair(cert: &Path, key: &Path) -> Result<(Vec<Vec<u8>>, Vec<u8>), String>
             return Err("key_file must not be accessible by others".into());
         }
     }
-    // Nie blockierend und nur regulaere Dateien (siehe `read_regular_file`).
+    // Never blocking and only regular files (see `read_regular_file`).
     let cert_pem =
         read_regular_file(cert, MAX_PEM_FILE_BYTES).map_err(|e| format!("cert_file: {e}"))?;
     let key_pem =
@@ -86,8 +86,8 @@ fn read_pair(cert: &Path, key: &Path) -> Result<(Vec<Vec<u8>>, Vec<u8>), String>
 }
 
 impl PortalCertFiles {
-    /// Laedt Zertifikat und Schluessel; ein Fehler (fehlende Datei, falsches Format,
-    /// Schluessel passt nicht zum Zertifikat) ist ein Startfehler.
+    /// Loads certificate and key; an error (missing file, wrong format,
+    /// key does not match the certificate) is a startup error.
     pub fn load(cert_file: &Path, key_file: &Path) -> Result<Arc<Self>, MasterError> {
         let bad = |m: String| MasterError::Invalid(format!("access.portal tls: {m}"));
         let stamp = stamp_of(cert_file, key_file).map_err(|e| bad(e.to_string()))?;
@@ -102,21 +102,21 @@ impl PortalCertFiles {
         }))
     }
 
-    /// TLS-Konfiguration; neue Handshakes nutzen nach einem Neuladen das neue Zertifikat.
+    /// TLS configuration; new handshakes use the new certificate after a reload.
     pub fn tls_config(&self) -> Result<Arc<ServerConfig>, MasterError> {
         portal_server_config(self.chain.clone())
             .map_err(|e| MasterError::Invalid(format!("access.portal tls: {e}")))
     }
 
-    /// Leaf-Zertifikat (DER) der aktuellen Kette.
+    /// Leaf certificate (DER) of the current chain.
     #[must_use]
     pub fn leaf_der(&self) -> Vec<u8> {
         self.chain.leaf_der()
     }
 
-    /// Laedt neu, wenn sich Zertifikat oder Schluessel geaendert haben. Ein Fehler (halb
-    /// geschriebene Datei, passt nicht zusammen) behaelt die bisherige Kette; der naechste
-    /// Lauf versucht es erneut. `true` bei einem erfolgreichen Neuladen.
+    /// Reloads if certificate or key have changed. An error (half-written
+    /// file, not matching) keeps the previous chain; the next
+    /// run tries again. `true` on a successful reload.
     pub fn reload_if_changed(&self) -> bool {
         let Ok(now) = stamp_of(&self.cert_file, &self.key_file) else {
             tracing::warn!("portal: certificate files are not readable; keeping the old chain");
@@ -145,9 +145,9 @@ struct PortalHooks {
     state: Arc<PortalState>,
     certs: Arc<PortalCertFiles>,
     max_per_ip: usize,
-    /// Ein Wartungslauf ist noch im Gang (keine ueberlappenden Laeufe).
+    /// A maintenance run is still in progress (no overlapping runs).
     busy: Arc<AtomicBool>,
-    /// Beginn des laufenden und letzte Warnung ueber einen zu langen Wartungslauf.
+    /// Start of the running one and last warning about a too-long maintenance run.
     watch: Mutex<MaintenanceWatch>,
 }
 
@@ -157,12 +157,12 @@ struct MaintenanceWatch {
     last_warned: Option<Instant>,
 }
 
-/// Ab dieser Laufzeit gilt ein Wartungslauf als haengend (Warnung, hoechstens einmal je
+/// From this runtime on, a maintenance run counts as hanging (warning, at most once each
 /// `STUCK_WARN_EVERY`).
 const STUCK_AFTER: Duration = Duration::from_secs(60);
 const STUCK_WARN_EVERY: Duration = Duration::from_secs(60);
 
-/// Gibt `busy` beim Drop frei (auch bei einer Panik des Wartungstasks).
+/// Releases `busy` on drop (also on a panic of the maintenance task).
 struct BusyGuard(Arc<AtomicBool>);
 
 impl Drop for BusyGuard {
@@ -171,8 +171,8 @@ impl Drop for BusyGuard {
     }
 }
 
-/// Wartung des Portals: Zertifikats- und Wegwerf-Datei neu laden (blockierender Dateizugriff
-/// im Blocking-Pool), Sessions und Limiter aufraeumen, abgelaufene Anmelde-Links loeschen.
+/// Maintenance of the portal: reload certificate and throwaway file (blocking file access
+/// in the blocking pool), clean up sessions and limiters, delete expired sign-in links.
 async fn maintenance(state: Arc<PortalState>, certs: Arc<PortalCertFiles>) {
     let now = state.master.now();
     let st = state.clone();
@@ -196,8 +196,8 @@ async fn maintenance(state: Arc<PortalState>, certs: Arc<PortalCertFiles>) {
 #[async_trait::async_trait]
 impl ListenerHooks for PortalHooks {
     fn admit(&self, peer: IpAddr) -> Option<(IpAddr, usize)> {
-        // Oeffentlich: jede Quelle darf verbinden. Hinter einem vertrauten Proxy teilen sich
-        // alle Clients die Proxy-Adresse, dort gilt nur die Gesamtgrenze.
+        // Public: every source may connect. Behind a trusted proxy all
+        // clients share the proxy address, where only the total limit applies.
         if self.state.trusted_proxies.iter().any(|n| n.contains(&peer)) {
             Some((peer, self.state.cfg.max_connections))
         } else {
@@ -206,8 +206,8 @@ impl ListenerHooks for PortalHooks {
     }
 
     async fn tick(&self) {
-        // Die Wartung laeuft in einem eigenen Task: die Annahmeschleife wartet nie auf
-        // Dateizugriffe oder die Datenbank. Ein noch laufender Lauf wird nicht ueberlagert.
+        // Maintenance runs in its own task: the accept loop never waits for
+        // file accesses or the database. A still-running run is not overlapped.
         if self.busy.swap(true, Ordering::AcqRel) {
             let now = Instant::now();
             let mut w = self.watch.lock().unwrap_or_else(PoisonError::into_inner);
@@ -239,12 +239,12 @@ impl ListenerHooks for PortalHooks {
     }
 }
 
-/// Bindet den Portal-Listener.
+/// Binds the portal listener.
 pub async fn bind_portal(addr: SocketAddr) -> Result<TcpListener, MasterError> {
     Ok(TcpListener::bind(addr).await?)
 }
 
-/// Betreibt das Portal auf `listener`, bis `shutdown` fertig ist.
+/// Runs the portal on `listener` until `shutdown` has completed.
 pub async fn serve_portal(
     listener: TcpListener,
     state: Arc<PortalState>,
@@ -260,7 +260,7 @@ pub async fn serve_portal(
     serve_portal_with(listener, state, certs, opts, shutdown).await
 }
 
-/// Wie [`serve_portal`] mit einstellbaren Verbindungs-Timeouts und -Grenzen.
+/// As [`serve_portal`] with adjustable connection timeouts and limits.
 pub async fn serve_portal_with(
     listener: TcpListener,
     state: Arc<PortalState>,
@@ -269,8 +269,8 @@ pub async fn serve_portal_with(
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), MasterError> {
     let tls = certs.tls_config()?;
-    // Discovery der OIDC-Anbieter vor dem ersten Login. Ein Fehler ist kein Startfehler: der
-    // Anbieter bleibt dann nicht verfuegbar, bis ein Versuch gelingt (Wartung).
+    // Discovery of the OIDC providers before the first login. An error is not a startup error: the
+    // provider then remains unavailable until an attempt succeeds (maintenance).
     state.oidc_refresh().await;
     let app = super::http::router(state.clone());
     let limits = ListenerLimits {

@@ -1,8 +1,8 @@
-//! Konfiguration des Bouncer-Agents (TOML, unbekannte Felder werden abgelehnt).
+//! Configuration of the bouncer agent (TOML; unknown fields are rejected).
 //!
-//! Schlüsselmaterial steht nie in dieser Datei: die Identität des Agents
-//! (hybrider Schlüssel, TLS-Schlüssel und -Zertifikat, gepinnte CA und
-//! Endpunkt-Schlüssel) liegt nach `enroll` in `state_dir/identity.bin`.
+//! Key material never appears in this file: the identity of the agent (hybrid key,
+//! TLS key and certificate, pinned CA and endpoint key) lies after `enroll` in
+//! `state_dir/identity.bin`.
 
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -13,57 +13,57 @@ use serde::Deserialize;
 use crate::error::{AgentError, Result};
 use crate::fsutil::{check_exec_path, read_trusted_file};
 
-/// Pull-Endpunkt des Remote-Bouncers (mTLS plus hybride Kanalbindung; die
-/// Pins stammen aus dem Enrollment).
+/// Pull endpoint of the remote bouncer (mTLS plus hybrid channel binding; the
+/// pins come from the enrollment).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PullConfig {
-    /// Basis-URL (`https://host:port`) des Agent-Listeners; der Host muss im
-    /// Serverzertifikat stehen (`agent_pull.server_names` des Remote-Bouncers).
+    /// Base URL (`https://host:port`) of the agent listener; the host must appear in
+    /// the server certificate (`agent_pull.server_names` of the remote bouncer).
     pub url: String,
-    /// Zeitlimit für den Verbindungsaufbau samt Kanalbindung (Sekunden).
+    /// Time limit for connection setup including channel binding (seconds).
     #[serde(default = "d_connect")]
     pub connect_timeout_secs: u64,
-    /// Zeitlimit je Anfrage inklusive Antwort (Sekunden).
+    /// Time limit per request including response (seconds).
     #[serde(default = "d_request")]
     pub request_timeout_secs: u64,
-    /// Größtes akzeptiertes Antwort-Volumen je Anfrage (Bytes).
+    /// Largest accepted response volume per request (bytes).
     #[serde(default = "d_max_response")]
     pub max_response_bytes: usize,
-    /// Der Snapshot wird spätestens nach dieser Zeit neu geholt (Sekunden);
-    /// erneuert `valid_until`, auch wenn keine Deltas anfallen.
+    /// The snapshot is re-fetched at the latest after this time (seconds);
+    /// renews `valid_until`, even if no deltas arrive.
     #[serde(default = "d_refresh")]
     pub snapshot_refresh_secs: u64,
-    /// Kleinste Wartezeit nach einem Fehler (Sekunden).
+    /// Smallest waiting time after an error (seconds).
     #[serde(default = "d_backoff_min")]
     pub backoff_min_secs: u64,
-    /// Größte Wartezeit nach Fehlern (Sekunden).
+    /// Largest waiting time after errors (seconds).
     #[serde(default = "d_backoff_max")]
     pub backoff_max_secs: u64,
-    /// Das Zertifikat wird erneuert, sobald weniger als dieser Bruchteil seiner
-    /// Gesamtlaufzeit übrig ist (mit Jitter, bis zu 20 % früher).
+    /// The certificate is renewed as soon as less than this fraction of its
+    /// total lifetime remains (with jitter, up to 20 % earlier).
     #[serde(default = "d_renew_fraction")]
     pub renew_remaining_fraction: f64,
 }
 
-/// Lokale IPC zwischen unprivilegiertem Prozess (`run`) und privilegiertem
-/// Prozess (`apply-daemon`).
+/// Local IPC between the unprivileged process (`run`) and the privileged
+/// process (`apply-daemon`).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct IpcConfig {
-    /// Unix-Socket (Windows: Name der Named Pipe, `\\.\pipe\...`).
+    /// Unix socket (Windows: name of the named pipe, `\\.\pipe\...`).
     pub socket_path: PathBuf,
-    /// Nur für `apply-daemon`: UID des unprivilegierten Prozesses (Peer-Prüfung
-    /// per `SO_PEERCRED`/`LOCAL_PEERCRED`); ohne Angabe startet der
-    /// `apply-daemon` nicht.
+    /// Only for `apply-daemon`: UID of the unprivileged process (peer check
+    /// via `SO_PEERCRED`/`LOCAL_PEERCRED`); without it the
+    /// `apply-daemon` does not start.
     pub peer_uid: Option<u32>,
-    /// Optional zusätzlich die GID des Peers.
+    /// Optionally also the GID of the peer.
     pub peer_gid: Option<u32>,
-    /// Größter IPC-Rahmen (Bytes); muss die größte Listen-Nachricht
-    /// (`pull.max_response_bytes`) aufnehmen.
+    /// Largest IPC frame (bytes); must hold the largest list message
+    /// (`pull.max_response_bytes`).
     pub max_frame_bytes: usize,
-    /// Zeitlimit für das Lesen/Schreiben eines Rahmens und für die Antwort
-    /// (Sekunden).
+    /// Time limit for reading/writing a frame and for the response
+    /// (seconds).
     pub io_timeout_secs: u64,
 }
 
@@ -89,24 +89,24 @@ fn default_socket_path() -> PathBuf {
     r"\\.\pipe\swarmblock-bouncer-agent".into()
 }
 
-/// Metriken für „Bouncer nicht synchron“ (TECH_STACK 2.7, 2.10).
+/// Metrics for "bouncer out of sync" (TECH_STACK 2.7, 2.10).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MetricsConfig {
-    /// Textdatei im Prometheus-Format (Textfile-Collector des
-    /// node_exporter), wird bei jedem Durchlauf atomar neu geschrieben.
+    /// Text file in Prometheus format (textfile collector of the
+    /// node_exporter), rewritten atomically on every run.
     pub textfile: PathBuf,
 }
 
-/// Grenzen.
+/// Limits.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct LimitsConfig {
-    /// Höchstzahl Einträge im Ziel (Verdrängung nach niedrigstem Score).
+    /// Maximum number of entries in the target (eviction by lowest score).
     pub max_entries: usize,
-    /// Budget für Teilpräfixe beim Ausschneiden von Lücken.
+    /// Budget for partial prefixes when cutting out gaps.
     pub max_parts: usize,
-    /// Höchstzahl breiter Admin-Blocks.
+    /// Maximum number of broad admin blocks.
     pub max_wide_blocks: usize,
 }
 
@@ -120,92 +120,92 @@ impl Default for LimitsConfig {
     }
 }
 
-/// pf-Backend (FreeBSD/OpenBSD).
+/// pf backend (FreeBSD/OpenBSD).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PfConfig {
-    /// Eigene Tabelle (nur diese wird verändert).
+    /// Own table (only this one is modified).
     #[serde(default = "d_pf_table")]
     pub table: String,
-    /// Absoluter Pfad von `pfctl`.
+    /// Absolute path of `pfctl`.
     #[serde(default = "d_pfctl")]
     pub pfctl: String,
 }
 
-/// Richtung der Windows-Firewall-Regeln.
+/// Direction of the Windows firewall rules.
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum Direction {
-    /// Eingehend (Quelladresse gesperrt).
+    /// Inbound (source address blocked).
     Inbound,
-    /// Ausgehend (Zieladresse gesperrt).
+    /// Outbound (destination address blocked).
     Outbound,
 }
 
-/// Windows-Firewall-Backend.
+/// Windows firewall backend.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WindowsFirewallConfig {
-    /// Absoluter Pfad von `powershell.exe`.
+    /// Absolute path of `powershell.exe`.
     #[serde(default = "d_powershell")]
     pub powershell: String,
-    /// Richtungen, in denen gesperrt wird.
+    /// Directions in which blocking takes place.
     #[serde(default = "d_directions")]
     pub directions: Vec<Direction>,
 }
 
-/// Ziel-Backend.
+/// Target backend.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum BackendConfig {
     /// BSD pf.
     Pf(PfConfig),
-    /// Windows-Firewall.
+    /// Windows firewall.
     WindowsFirewall(WindowsFirewallConfig),
 }
 
-/// Gesamtkonfiguration.
+/// Overall configuration.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentConfig {
-    /// Zone, deren Blockliste gilt.
+    /// Zone whose blocklist applies.
     pub zone_id: String,
-    /// Zustandsverzeichnis des unprivilegierten Prozesses (Identität). Muss
-    /// diesem Benutzer gehören.
+    /// State directory of the unprivileged process (identity). Must belong to this
+    /// user.
     pub state_dir: PathBuf,
-    /// Zustandsverzeichnis des privilegierten Prozesses (Rollback-Zähler,
-    /// angewendete Einträge mit `expires_at`). Darf für den unprivilegierten
-    /// Benutzer nicht schreibbar sein. Pflicht für `apply-daemon`.
+    /// State directory of the privileged process (rollback counter, applied entries
+    /// with `expires_at`). Must not be writable for the unprivileged user. Mandatory
+    /// for `apply-daemon`.
     #[serde(default)]
     pub apply_state_dir: Option<PathBuf>,
-    /// Gepinnter hybrider Master-Schlüssel (`HybridPublicKey::to_bytes`).
+    /// Pinned hybrid master key (`HybridPublicKey::to_bytes`).
     pub master_public_key_file: PathBuf,
-    /// Abgleichintervall (Sekunden).
+    /// Reconciliation interval (seconds).
     #[serde(default = "d_interval")]
     pub interval_secs: u64,
-    /// Lokaler Dry-Run: keine neuen Einträge, Entfernungen laufen weiter.
+    /// Local dry run: no new entries, removals continue.
     #[serde(default)]
     pub dry_run: bool,
-    /// Lokale Allowlist (wird nie gesperrt).
+    /// Local allowlist (never blocked).
     #[serde(default)]
     pub allowlist: Vec<String>,
-    /// Zusätzliche Never-Block-Netze (Admin-Netze, Master, eigene Egress-IPs).
+    /// Additional never-block networks (admin networks, master, own egress IPs).
     #[serde(default)]
     pub never_block: Vec<String>,
-    /// Pull-Endpunkt.
+    /// Pull endpoint.
     pub pull: PullConfig,
-    /// Lokale IPC.
+    /// Local IPC.
     #[serde(default)]
     pub ipc: IpcConfig,
-    /// Metriken (Textfile).
+    /// Metrics (textfile).
     #[serde(default)]
     pub metrics: Option<MetricsConfig>,
-    /// Grenzen.
+    /// Limits.
     #[serde(default)]
     pub limits: LimitsConfig,
-    /// Ziel-Backend.
+    /// Target backend.
     pub backend: BackendConfig,
-    /// Rollback-Schutz bewusst zurücksetzen (`--reset-rollback-state`).
+    /// Deliberately reset the rollback protection (`--reset-rollback-state`).
     #[serde(skip)]
     pub reset_rollback_state: bool,
 }
@@ -247,7 +247,7 @@ fn d_directions() -> Vec<Direction> {
     vec![Direction::Inbound]
 }
 
-/// Parst Netze (`1.2.3.0/24` oder Einzeladresse), normalisiert.
+/// Parses networks (`1.2.3.0/24` or single address), normalized.
 pub fn parse_nets(what: &str, items: &[String]) -> Result<Vec<IpNet>> {
     items
         .iter()
@@ -261,7 +261,7 @@ pub fn parse_nets(what: &str, items: &[String]) -> Result<Vec<IpNet>> {
         .collect()
 }
 
-/// Gültiger pf-Tabellenname (kein Leerzeichen/Sonderzeichen).
+/// Valid pf table name (no space or special characters).
 #[must_use]
 pub fn valid_table_name(s: &str) -> bool {
     let mut c = s.chars();
@@ -271,19 +271,18 @@ pub fn valid_table_name(s: &str) -> bool {
 }
 
 impl AgentConfig {
-    /// Lädt und validiert die Datei.
+    /// Loads and validates the file.
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)
             .map_err(|e| AgentError::Config(format!("cannot read {}: {e}", path.display())))?;
         Self::parse(&text)
     }
 
-    /// Lädt die Datei für den privilegierten Prozess (`apply-daemon`): wie
-    /// [`read_trusted_file`] (kein Symlink, Eigentümer root bzw. eigener
-    /// Benutzer, nicht für Gruppe/Andere schreibbar). Zusätzlich muss ein
-    /// `pfctl`-Pfad die Programmprüfung bestehen (root-eigen, nicht
-    /// gruppen-/weltschreibbar, Elternverzeichnisse nicht weltschreibbar), weil
-    /// der Prozess ihn mit erhöhten Rechten startet.
+    /// Loads the file for the privileged process (`apply-daemon`): like
+    /// [`read_trusted_file`] (no symlink, owner root or own user, not writable for
+    /// group/others). Additionally a `pfctl` path must pass the program check
+    /// (root-owned, not group/world-writable, parent directories not world-writable),
+    /// because the process starts it with elevated rights.
     pub fn load_trusted(path: &Path) -> Result<Self> {
         let bytes = read_trusted_file(path)?;
         let text = String::from_utf8(bytes).map_err(|_| {
@@ -296,7 +295,7 @@ impl AgentConfig {
         Ok(cfg)
     }
 
-    /// Parst und validiert TOML-Text.
+    /// Parses and validates TOML text.
     pub fn parse(text: &str) -> Result<Self> {
         let cfg: Self = toml::from_str(text).map_err(|e| AgentError::Config(e.to_string()))?;
         cfg.validate()?;
@@ -380,7 +379,7 @@ impl AgentConfig {
         Ok(())
     }
 
-    /// Host und Port des Pull-Endpunkts (nur HTTPS, ohne Zugangsdaten in der URL).
+    /// Host and port of the pull endpoint (HTTPS only, no credentials in the URL).
     pub fn pull_endpoint(&self) -> Result<(String, u16)> {
         let u = url::Url::parse(&self.pull.url)
             .map_err(|e| AgentError::Config(format!("pull.url: invalid URL: {e}")))?;
@@ -405,18 +404,18 @@ impl AgentConfig {
         Ok((host, u.port_or_known_default().unwrap_or(443)))
     }
 
-    /// URL eines Pfades (`/v1/snapshot`) am Pull-Endpunkt.
+    /// URL of a path (`/v1/snapshot`) at the pull endpoint.
     #[must_use]
     pub fn pull_url(&self, path: &str) -> String {
         format!("{}{path}", self.pull.url.trim_end_matches('/'))
     }
 
-    /// Lokale Allowlist.
+    /// Local allowlist.
     pub fn allowlist_nets(&self) -> Result<Vec<IpNet>> {
         parse_nets("allowlist", &self.allowlist)
     }
 
-    /// Konfigurierte Never-Block-Netze plus das IP-Literal des Pull-Endpunkts.
+    /// Configured never-block networks plus the IP literal of the pull endpoint.
     pub fn never_block_nets(&self) -> Result<Vec<IpNet>> {
         let mut nets = parse_nets("never_block", &self.never_block)?;
         let (host, _) = self.pull_endpoint()?;
@@ -427,7 +426,7 @@ impl AgentConfig {
     }
 }
 
-/// `C:\...` oder UNC-Pfad (auf allen Plattformen prüfbar).
+/// `C:\...` or UNC path (checkable on all platforms).
 #[must_use]
 pub fn is_windows_absolute(p: &str) -> bool {
     let b = p.as_bytes();
@@ -491,7 +490,7 @@ type = "pf"
             AgentConfig::parse(&MIN.replace("type = \"pf\"", "type = \"pf\"\nbogus = 1")).is_err()
         );
         assert!(AgentConfig::parse(&MIN.replace("\"pf\"", "\"nft\"")).is_err());
-        // Die Bearer-Token-Authentifizierung gibt es für den Agent nicht mehr.
+        // The bearer-token authentication no longer exists for the agent.
         assert!(AgentConfig::parse(&MIN.replace("[pull]", "[pull]\ntoken_file = \"/t\"")).is_err());
         assert!(AgentConfig::parse(&MIN.replace("[pull]", "[pull]\nca_file = \"/t\"")).is_err());
     }
@@ -591,15 +590,15 @@ type = "pf"
         std::fs::write(&cfg, &text).unwrap();
         std::fs::set_permissions(&cfg, std::fs::Permissions::from_mode(0o644)).unwrap();
         AgentConfig::load_trusted(&cfg).unwrap();
-        // gruppenschreibbare Konfiguration
+        // group-writable configuration
         std::fs::set_permissions(&cfg, std::fs::Permissions::from_mode(0o664)).unwrap();
         assert!(AgentConfig::load_trusted(&cfg).is_err());
         std::fs::set_permissions(&cfg, std::fs::Permissions::from_mode(0o644)).unwrap();
-        // Symlink
+        // symlink
         let link = dir.path().join("link.toml");
         std::os::unix::fs::symlink(&cfg, &link).unwrap();
         assert!(AgentConfig::load_trusted(&link).is_err());
-        // schreibbares pfctl
+        // writable pfctl
         std::fs::set_permissions(&pfctl, std::fs::Permissions::from_mode(0o775)).unwrap();
         assert!(AgentConfig::load_trusted(&cfg).is_err());
     }

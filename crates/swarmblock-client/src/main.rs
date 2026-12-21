@@ -1,9 +1,9 @@
 //! swarmblock client binary.
 //!
-//! Rollen: `enforcer` (privilegierter Prozess mit `CAP_NET_ADMIN`), `daemon`
-//! (unprivilegierter Parser-/Netzwerkprozess), `docker-reader` (einziger Prozess
-//! mit Docker-Socket-Zugriff) und `enroll` (Enrollment; das
-//! Token kommt aus einer Datei oder von stdin, nie als Argument).
+//! Roles: `enforcer` (privileged process with `CAP_NET_ADMIN`), `daemon`
+//! (unprivileged parser/network process), `docker-reader` (the only process
+//! with Docker socket access) and `enroll` (enrollment; the
+//! token comes from a file or stdin, never as an argument).
 
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used)]
@@ -25,41 +25,52 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Privilegierter Enforcer-Prozess (benötigt CAP_NET_ADMIN).
+    /// Privileged enforcer process (requires CAP_NET_ADMIN).
     Enforcer {
-        /// Pfad der Enforcer-Konfiguration (TOML).
+        /// Path of the enforcer configuration (TOML).
         #[arg(long)]
         config: PathBuf,
     },
-    /// Unprivilegierter Daemon: Quellen, Erkennung, Master-Verbindung.
+    /// Unprivileged daemon: sources, detection, master connection.
     Daemon {
-        /// Pfad der Client-Konfiguration (TOML).
+        /// Path of the client configuration (TOML).
         #[arg(long)]
         config: PathBuf,
     },
-    /// Docker-Reader: einziger Prozess mit Docker-Socket-Zugriff; reicht die
-    /// Logs der konfigurierten Container an den Daemon weiter.
+    /// Docker reader: the only process with Docker socket access; forwards the
+    /// logs of the configured containers to the daemon.
     DockerReader {
-        /// Pfad der Client-Konfiguration (TOML).
+        /// Path of the client configuration (TOML).
         #[arg(long)]
         config: PathBuf,
     },
-    /// Enrollment beim Master mit einem Einmal-Token.
-    Enroll {
-        /// Pfad der Client-Konfiguration (TOML).
+    /// Read-only status of the enforcer (one request over its local socket).
+    /// Run as the service user (`service_user` in the configuration): the
+    /// enforcer admits only its configured peer user.
+    Status {
+        /// Path of the client configuration (TOML).
         #[arg(long)]
         config: PathBuf,
-        /// Datei mit dem Enrollment-Token; `-` liest von stdin.
+        /// Print the status as one JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Enrollment with the master using a one-time token.
+    Enroll {
+        /// Path of the client configuration (TOML).
+        #[arg(long)]
+        config: PathBuf,
+        /// File with the enrollment token; `-` reads from stdin.
         #[arg(long)]
         token_file: PathBuf,
-        /// Benutzer, dem state_dir nach dem Enrollment gehört (nur als root;
-        /// Standard: `service_user` der Konfiguration).
+        /// User who owns state_dir after enrollment (only as root;
+        /// default: `service_user` of the configuration).
         #[arg(long)]
         owner: Option<String>,
     },
 }
 
-/// Größtmögliche Token-Datei (Token sind kurze Textzeilen).
+/// Largest possible token file (tokens are short text lines).
 const MAX_TOKEN_FILE: u64 = 4096;
 
 fn read_token(path: &Path) -> std::io::Result<String> {
@@ -106,7 +117,7 @@ async fn run_enroll(
                 "invalid owner name {name:?}"
             )));
         }
-        // Vor dem Verbrauch des Tokens prüfen.
+        // Check before the token is consumed.
         Some(en::resolve_owner(name)?)
     } else {
         if owner.is_some() {
@@ -152,6 +163,9 @@ async fn main() -> ExitCode {
             }
             Err(e) => Err(e),
         },
+        Command::Status { config, json } => swarmblock_client::status::run(&config, json)
+            .await
+            .map(|out| print!("{out}")),
         Command::Enroll {
             config,
             token_file,
@@ -186,6 +200,27 @@ mod tests {
             .unwrap();
         assert!(matches!(r.command, Command::DockerReader { .. }));
         assert!(Cli::try_parse_from(["swarmblock-client", "docker-reader"]).is_err());
+        let s =
+            Cli::try_parse_from(["swarmblock-client", "status", "--config", "/c.toml"]).unwrap();
+        assert!(matches!(s.command, Command::Status { json: false, .. }));
+        let sj = Cli::try_parse_from([
+            "swarmblock-client",
+            "status",
+            "--config",
+            "/c.toml",
+            "--json",
+        ])
+        .unwrap();
+        assert!(matches!(sj.command, Command::Status { json: true, .. }));
+        assert!(Cli::try_parse_from(["swarmblock-client", "status"]).is_err());
+        assert!(Cli::try_parse_from([
+            "swarmblock-client",
+            "status",
+            "--config",
+            "/c.toml",
+            "--bogus",
+        ])
+        .is_err());
         let e = Cli::try_parse_from([
             "swarmblock-client",
             "enroll",
@@ -196,7 +231,7 @@ mod tests {
         ])
         .unwrap();
         assert!(matches!(e.command, Command::Enroll { .. }));
-        // Das Token wird nie als Argument akzeptiert.
+        // The token is never accepted as an argument.
         assert!(Cli::try_parse_from([
             "swarmblock-client",
             "enroll",

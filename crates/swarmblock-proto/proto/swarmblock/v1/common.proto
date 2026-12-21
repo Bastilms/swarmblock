@@ -2,72 +2,70 @@ syntax = "proto3";
 
 package swarmblock.v1;
 
-// Gemeinsame Typen. Konventionen fuer das gesamte Paket swarmblock.v1:
-//  - Zeitstempel: int64 Unix-Millisekunden (UTC), Suffix *_ms.
-//  - UUIDv7: bytes (genau 16 Byte).
-//  - IP-Adressen: bytes (4 = IPv4, 16 = IPv6), siehe IpPrefix.
-//  - Identitaet (client_id, zone_id, Rolle) steht NIE in Request-Payloads,
-//    sondern wird vom Empfaenger aus dem mTLS-Zertifikat (SAN/URI) bzw. der
-//    lokalen Peer-Tabelle abgeleitet (TECH_STACK.md Abschnitt 3, "Auth-Identitaet").
+// Shared types. Conventions for the whole swarmblock.v1 package:
+//  - Timestamps: int64 Unix milliseconds (UTC), suffix *_ms.
+//  - UUIDv7: bytes (exactly 16 bytes).
+//  - IP addresses: bytes (4 = IPv4, 16 = IPv6), see IpPrefix.
+//  - Identity (client_id, zone_id, role) is NEVER part of request payloads,
+//    but is derived by the recipient from the mTLS certificate (SAN/URI) or the
+//    local peer table (TECH_STACK.md section 3, "Auth identity").
 
-// Signatur-Umschlag (verbindlich).
+// Signature envelope (binding).
 //
-// Signierte Daten werden NIE ueber ein re-serialisiertes Objekt signiert,
-// sondern als Bytes transportiert: `payload` ist die prost-Kodierung der
-// eigentlichen Nachricht (z. B. SignalBatch, DecisionBody, BlocklistSnapshot,
-// BlocklistDelta, ControlInfo). Die Signatur wird ueber exakt diese Bytes
-// gebildet (ggf. mit Kontext-Label, das ausserhalb dieses Pakets festgelegt
-// wird). Empfaenger pruefen die Signatur ueber `payload` und dekodieren
-// `payload` erst nach erfolgreicher Pruefung.
+// Signed data is NEVER signed via a re-serialized object, but transported as
+// bytes: `payload` is the prost encoding of the actual message (e.g. SignalBatch,
+// DecisionBody, BlocklistSnapshot, BlocklistDelta, ControlInfo). The signature is
+// computed over exactly these bytes (possibly with a context label that is defined
+// outside this package). Recipients verify the signature over `payload` and decode
+// `payload` only after successful verification.
 message Signed {
-  // prost-Kodierung der signierten Nachricht.
+  // prost encoding of the signed message.
   bytes payload = 1;
-  // Key-ID des hybriden Public Keys des Signierers (32 Byte; BLAKE3 derive_key,
-  // siehe swarmblock-core KeyId). Nur ein Suchschluessel: Empfaenger loesen
-  // sie ausschliesslich ueber die lokale Pin-Tabelle/das Schluesselverzeichnis
-  // auf und pruefen die in der Payload genannte Master-Identitaet (z. B.
-  // HopStatement.master_id, DecisionBody.origin_master_id) auf Gleichheit mit
-  // der aufgeloesten Identitaet.
+  // Key ID of the signer's hybrid public key (32 bytes; BLAKE3 derive_key,
+  // see swarmblock-core KeyId). Only a lookup key: recipients resolve it
+  // exclusively via the local pin table/key directory and check the master identity
+  // named in the payload (e.g.
+  // HopStatement.master_id, DecisionBody.origin_master_id) for equality with
+  // the resolved identity.
   bytes key_id = 2;
-  // Hybride Signatur: Ed25519 (64 B) + ML-DSA-65 (3.309 B); beide muessen
-  // gueltig sein. Das Verbindungsformat (Reihenfolge/Laenge) legt der
-  // Krypto-Code fest.
+  // Hybrid signature: Ed25519 (64 B) + ML-DSA-65 (3,309 B); both must be
+  // valid. The wire format (order/length) is set by the crypto code.
+  // Concrete encoding is defined by the crypto code.
   bytes signature = 3;
 }
 
-// IP-Praefix: Adresse + Praefixlaenge.
+// IP prefix: address + prefix length.
 message IpPrefix {
-  // 4 Byte (IPv4) oder 16 Byte (IPv6), Netzwerk-Byte-Order.
+  // 4 bytes (IPv4) or 16 bytes (IPv6), network byte order.
   bytes addr = 1;
-  // 0..=32 (IPv4) bzw. 0..=128 (IPv6); einzelne Hosts: 32 bzw. 128.
+  // 0..=32 (IPv4) or 0..=128 (IPv6); single hosts: 32 or 128.
   uint32 prefix_len = 2;
 }
 
-// Antwort auf Push-Operationen.
+// Response to push operations.
 message PushAck {
-  // Anzahl akzeptierter Eintraege.
+  // Number of accepted entries.
   uint32 accepted = 1;
-  // Anzahl verworfener Eintraege (z. B. Duplikat, Replay, Rate-Limit).
+  // Number of rejected entries (e.g. duplicate, replay, rate limit).
   uint32 rejected = 2;
 }
 
-// Kanalbindung (TECH_STACK.md Abschnitt 3, "Kanalbindung"). Direkt nach dem
-// Handshake und vor jeglichen Anwendungsdaten. Wird auf dem rohen TLS-Stream
-// VOR dem HTTP/2-Start (kein gRPC-Aufruf) als Laengenpraefix-Rahmen
-// ausgetauscht: u32 big-endian Laenge + prost-Bytes dieser Nachricht. Der
-// Initiator (Verbindungsaufbauer) sendet zuerst. Die signierte kanonische
-// Struktur (Kontext-Label, Rolle/Richtung, Key-IDs, Zertifikats-
-// Fingerprints, Protokollversion, TLS-Exporter-Wert) wird von jeder Seite
-// lokal rekonstruiert und NICHT uebertragen.
+// Channel binding (TECH_STACK.md section 3, "Channel binding"). Directly after the
+// handshake and before any application data. It is exchanged on the raw TLS stream
+// BEFORE the HTTP/2 start (no gRPC call) as a length-prefixed frame:
+// u32 big-endian length + prost bytes of this message. The initiator (the side
+// that opens the connection) sends first. The signed canonical structure (context
+// label, role/direction, key IDs, certificate fingerprints, protocol version, TLS
+// exporter value) is reconstructed locally by each side and NOT transmitted.
 message ChannelBindingMessage {
-  // Key-ID (BLAKE3 derive_key) des hybriden Public Keys des Absenders (32 Byte).
+  // Key ID (BLAKE3 derive_key) of the sender's hybrid public key (32 bytes).
   bytes key_id = 1;
-  // Hybride Signatur ueber die lokal rekonstruierte Struktur.
+  // Hybrid signature over the locally reconstructed structure.
   bytes signature = 2;
   uint32 protocol_version = 3;
-  // Nur beim Enrollment gesetzt (Master: sein hybrider Public Key, den der
-  // Client per BLAKE3-KeyId gegen den Fingerprint aus dem Token prueft;
-  // Client: sein neuer Public Key, den der Master vorlaeufig akzeptiert).
-  // Ausserhalb des Enrollments wird das Feld ignoriert.
+  // Only set during enrollment (master: its hybrid public key, which the client
+  // checks via the BLAKE3 KeyId against the fingerprint from the token;
+  // client: its new public key, which the master accepts provisionally).
+  // Outside of enrollment this field is ignored.
   bytes public_key = 4;
 }

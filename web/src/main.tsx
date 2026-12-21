@@ -18,7 +18,7 @@ const queryClient = new QueryClient({
     },
   },
 });
-// Beim Abmelden alle gecachten Daten verwerfen.
+// Discard all cached data on sign-out.
 adapter.subscribe(() => {
   if (!adapter.isAuthenticated()) queryClient.clear();
 });

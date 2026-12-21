@@ -1,4 +1,4 @@
-//! OpenAPI-Beschreibung der Admin-API (`utoipa`).
+//! OpenAPI description of the admin API (`utoipa`).
 
 use utoipa::openapi::security::{ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa::{Modify, OpenApi};
@@ -10,14 +10,14 @@ use super::access::{
 };
 use super::error::ErrorBody;
 use super::types::{
-    AllowResponse, AllowlistBody, AllowlistChangeBody, ApiTokenView, AuditPage, AuditView,
-    BlockResponse, ClientCounts, ClientView, CommunityCandidateView, CommunityDecisionView,
-    CommunityDisputeView, CommunityStatusView, CommunityWithdrawRequest, CreateApiToken,
-    CreateUser, CreateZone, CreatedApiToken, CreatedUser, DecisionCounts, DecisionPage,
-    DecisionView, DisabledRequest, DisputeRequest, DryRunRequest, EnrollmentTokenRequest,
-    EnrollmentTokenResponse, Health, ImportPeerRequest, LoginRequest, ManualDecisionRequest,
-    MasterDryRun, Me, PeerEnabledRequest, PeerView, SignalCount, StatsView, TopTarget,
-    UpdatePeerRequest, UserView, WithdrawResponse, ZoneView,
+    AllowResponse, AllowlistBody, AllowlistChangeBody, ApiTokenView, ApproveClientRequest,
+    AuditPage, AuditView, BlockResponse, ClientCounts, ClientView, CommunityCandidateView,
+    CommunityDecisionView, CommunityDisputeView, CommunityStatusView, CommunityWithdrawRequest,
+    CreateApiToken, CreateUser, CreateZone, CreatedApiToken, CreatedUser, DecisionCounts,
+    DecisionPage, DecisionView, DisabledRequest, DisputeRequest, DryRunRequest,
+    EnrollmentTokenRequest, EnrollmentTokenResponse, Health, ImportPeerRequest, LoginRequest,
+    ManualDecisionRequest, MasterDryRun, Me, PeerEnabledRequest, PeerView, SignalCount, StatsView,
+    TopTarget, UpdatePeerRequest, UserView, WithdrawResponse, ZoneView,
 };
 use super::{access, handlers, session, user_admin};
 
@@ -42,7 +42,7 @@ impl Modify for BearerAuth {
     }
 }
 
-/// OpenAPI-Dokument der Admin-API.
+/// OpenAPI document of the admin API.
 #[derive(OpenApi)]
 #[openapi(
     info(
@@ -111,7 +111,7 @@ impl Modify for BearerAuth {
         access::community_leave,
     ),
     components(schemas(
-        ErrorBody, Health, ZoneView, CreateZone, DryRunRequest, ClientView,
+        ErrorBody, Health, ZoneView, CreateZone, DryRunRequest, ApproveClientRequest, ClientView,
         EnrollmentTokenRequest, EnrollmentTokenResponse, DecisionView, DecisionPage,
         ManualDecisionRequest, BlockResponse, AllowResponse, AllowlistBody, AllowlistChangeBody, ClientCounts,
         DecisionCounts, TopTarget, SignalCount, StatsView, AuditView, AuditPage,

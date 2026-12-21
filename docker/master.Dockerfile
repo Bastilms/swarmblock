@@ -1,6 +1,6 @@
-# Build-Kontext: Workspace-Root.
-#   docker build -f docker/master.Dockerfile -t swarmblock-master .     (Standard-Target "master", ohne Panel)
-#   docker build -f docker/master.Dockerfile --target master-panel -t swarmblock-master:panel .  (Panel unter /usr/share/swarmblock/panel; in master.toml admin_panel_dir setzen)
+# Build context: workspace root.
+#   docker build -f docker/master.Dockerfile -t swarmblock-master .     (default target "master", without panel)
+#   docker build -f docker/master.Dockerfile --target master-panel -t swarmblock-master:panel .  (panel under /usr/share/swarmblock/panel; set admin_panel_dir in master.toml)
 FROM rust:1-bookworm AS build
 # hadolint ignore=DL3008
 RUN apt-get update \
@@ -29,11 +29,11 @@ EXPOSE 7443 7444 8443
 ENTRYPOINT ["/usr/local/bin/swarmblock-master"]
 CMD ["run", "--config", "/etc/swarmblock/master.toml"]
 
-# Master mit eingebautem Panel: admin_panel_dir = "/usr/share/swarmblock/panel".
+# Master with built-in panel: admin_panel_dir = "/usr/share/swarmblock/panel".
 FROM master-base AS master-panel
 COPY --from=panel-build /web/dist /usr/share/swarmblock/panel
 
-# Statisches Webpanel (nginx, non-root, Port 8080). Alternative zu master-panel (Master mit admin_panel_dir).
+# Static web panel (nginx, non-root, port 8080). Alternative to master-panel (master with admin_panel_dir).
 FROM nginxinc/nginx-unprivileged:1.28-bookworm AS panel
 COPY docker/panel-nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=panel-build /web/dist /usr/share/nginx/html

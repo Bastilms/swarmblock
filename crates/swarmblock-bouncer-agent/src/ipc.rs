@@ -1,23 +1,22 @@
-//! Lokale IPC zwischen dem unprivilegierten Prozess (`run`: Netz, TLS,
-//! Transport) und dem kleinen privilegierten Prozess (`apply-daemon`:
-//! Signaturprüfung, Sollmenge, Backend) – TECH_STACK 2.10 "Privilegientrennung
-//! Bouncer-Agent", Muster des Client-Enforcers (2.2).
+//! Local IPC between the unprivileged process (`run`: network, TLS,
+//! transport) and the small privileged process (`apply-daemon`:
+//! signature check, target set, backend) – TECH_STACK 2.10 "Privilege separation
+//! bouncer agent", modeled on the client enforcer (2.2).
 //!
-//! Der privilegierte Prozess nimmt ausschließlich **typisierte** Werte an:
+//! The privileged process accepts exclusively **typed** values:
 //!
-//! * `Forward`: die ORIGINAL signierten Snapshot-/Delta-Bytes (`Signed`) plus
-//!   die Art; geprüft (Signatur, Zone, Version, `valid_until`, Präfixgrenzen,
-//!   Never-Block …) wird im privilegierten Prozess selbst. Der
-//!   unprivilegierte Prozess ist nur Transport.
-//! * `Endpoints`: Host-Adressen (4 bzw. 16 Byte) des Remote-Bouncers, die nur
-//!   schützen (Never-Block), höchstens [`MAX_ENDPOINT_ADDRS`].
-//! * `Status`: nur lesend.
+//! * `Forward`: the ORIGINAL signed snapshot/delta bytes (`Signed`) plus
+//!   the kind; checked (signature, zone, version, `valid_until`, prefix limits,
+//!   never-block …) in the privileged process itself. The
+//!   unprivileged process is only transport.
+//! * `Endpoints`: host addresses (4 or 16 bytes) of the remote bouncer that only
+//!   protect (never-block), at most [`MAX_ENDPOINT_ADDRS`].
+//! * `Status`: read only.
 //!
-//! Der Rahmen ist `u32` (BE) Länge plus prost-Nachricht. Unter Unix lauscht der
-//! Server auf einem Unix-Socket und prüft jeden Peer per `SO_PEERCRED`
-//! (`LOCAL_PEERCRED` auf FreeBSD) gegen die konfigurierte UID/GID. Die
-//! Verarbeitung ist über beliebige Streams testbar; die Windows-Variante
-//! (Named Pipe) ist nur skizziert (siehe README).
+//! The frame is `u32` (BE) length plus prost message. Under Unix the server listens
+//! on a Unix socket and checks every peer via `SO_PEERCRED` (`LOCAL_PEERCRED` on
+//! FreeBSD) against the configured UID/GID. The processing is testable via arbitrary
+//! streams; the Windows variant (named pipe) is only sketched (see README).
 
 use std::future::Future;
 use std::io;
@@ -29,61 +28,61 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::error::{AgentError, Result};
 
-/// Höchstzahl gemeldeter Endpunkt-Adressen.
+/// Maximum number of reported endpoint addresses.
 pub const MAX_ENDPOINT_ADDRS: usize = 16;
 
-/// Art der weitergereichten Nachricht.
+/// Kind of the forwarded message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)]
 #[repr(i32)]
 pub enum ForwardKind {
-    /// Ungesetzt (ungültig).
+    /// Unset (invalid).
     Unspecified = 0,
-    /// Signierter Snapshot.
+    /// Signed snapshot.
     Snapshot = 1,
-    /// Signiertes Delta.
+    /// Signed delta.
     Delta = 2,
 }
 
-/// Original signierte Nachricht.
+/// Original signed message.
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct Forward {
     /// [`ForwardKind`].
     #[prost(enumeration = "ForwardKind", tag = "1")]
     pub kind: i32,
-    /// Unveränderte `Signed`-Nachricht des Masters.
+    /// Unchanged `Signed` message of the master.
     #[prost(message, optional, tag = "2")]
     pub signed: Option<Signed>,
 }
 
-/// Adressen des Remote-Bouncers (nur schützend).
+/// Addresses of the remote bouncer (protecting only).
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct Endpoints {
-    /// Je Adresse 4 (IPv4) oder 16 (IPv6) Byte.
+    /// 4 (IPv4) or 16 (IPv6) bytes per address.
     #[prost(bytes = "vec", repeated, tag = "1")]
     pub addrs: Vec<Vec<u8>>,
 }
 
-/// Statusabfrage.
+/// Status query.
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct StatusRequest {}
 
-/// Anfrage.
+/// Request.
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct Request {
-    /// Inhalt.
+    /// Content.
     #[prost(oneof = "request::Body", tags = "1, 2, 3")]
     pub body: Option<request::Body>,
 }
 
-/// Varianten von [`Request`].
+/// Variants of [`Request`].
 pub mod request {
-    /// Inhalt einer Anfrage.
+    /// Content of a request.
     #[derive(Clone, PartialEq, prost::Oneof)]
     pub enum Body {
-        /// Signierte Liste.
+        /// Signed list.
         #[prost(message, tag = "1")]
         Forward(super::Forward),
-        /// Endpunkt-Adressen.
+        /// Endpoint addresses.
         #[prost(message, tag = "2")]
         Endpoints(super::Endpoints),
         /// Status.
@@ -93,7 +92,7 @@ pub mod request {
 }
 
 impl Request {
-    /// Anfrage `Forward`.
+    /// Request `Forward`.
     #[must_use]
     pub fn forward(kind: ForwardKind, signed: Signed) -> Self {
         Self {
@@ -104,7 +103,7 @@ impl Request {
         }
     }
 
-    /// Anfrage `Endpoints`.
+    /// Request `Endpoints`.
     #[must_use]
     pub fn endpoints(addrs: &[std::net::IpAddr]) -> Self {
         Self {
@@ -120,7 +119,7 @@ impl Request {
         }
     }
 
-    /// Anfrage `Status`.
+    /// Request `Status`.
     #[must_use]
     pub fn status() -> Self {
         Self {
@@ -129,88 +128,88 @@ impl Request {
     }
 }
 
-/// Ergebnis einer Anfrage.
+/// Result of a request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)]
 #[repr(i32)]
 pub enum Outcome {
-    /// Ungesetzt.
+    /// Unset.
     Unspecified = 0,
-    /// Nachricht angenommen.
+    /// Message accepted.
     Applied = 1,
-    /// Delta passt nicht; Snapshot nötig.
+    /// Delta does not fit; snapshot required.
     NeedSnapshot = 2,
-    /// Nachricht verworfen (Prüfung fehlgeschlagen); `detail` nennt den Grund.
+    /// Message discarded (check failed); `detail` names the reason.
     Rejected = 3,
-    /// Anfrage ungültig (kein typisierter Wert, falsche Größe, …).
+    /// Request invalid (no typed value, wrong size, …).
     Invalid = 4,
-    /// Erfolgreich (Endpunkte, Status).
+    /// Successful (endpoints, status).
     Ok = 5,
 }
 
-/// Zustand der Liste im privilegierten Prozess.
+/// State of the list in the privileged process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)]
 #[repr(i32)]
 pub enum ListState {
-    /// Noch nie ein gültiger Stand empfangen.
+    /// Never received a valid state.
     Empty = 0,
-    /// Gültig.
+    /// Valid.
     Valid = 1,
-    /// `valid_until` abgelaufen.
+    /// `valid_until` expired.
     Expired = 2,
 }
 
-/// Status des privilegierten Prozesses.
+/// Status of the privileged process.
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct StatusInfo {
-    /// Version des aktuellen Standes (0 = keiner).
+    /// Version of the current state (0 = none).
     #[prost(uint64, tag = "1")]
     pub current_version: u64,
-    /// Persistierter Rollback-Zähler.
+    /// Persisted rollback counter.
     #[prost(uint64, tag = "2")]
     pub persisted_version: u64,
     /// [`ListState`].
     #[prost(enumeration = "ListState", tag = "3")]
     pub list_state: i32,
-    /// Einträge im Ziel nach dem letzten Abgleich.
+    /// Entries in the target after the last reconciliation.
     #[prost(uint64, tag = "4")]
     pub entries: u64,
-    /// Zeitpunkt des letzten erfolgreichen Abgleichs (Unix-Millisekunden).
+    /// Time of the last successful reconciliation (Unix milliseconds).
     #[prost(int64, tag = "5")]
     pub last_sync_ok_ms: i64,
-    /// Der letzte Abgleich ist fehlgeschlagen.
+    /// The last reconciliation failed.
     #[prost(bool, tag = "6")]
     pub sync_failing: bool,
-    /// Wegen der Obergrenze verdrängte Einträge (letzter Abgleich).
+    /// Entries evicted because of the cap (last reconciliation).
     #[prost(uint64, tag = "7")]
     pub evicted: u64,
-    /// Dry-Run ist wirksam.
+    /// Dry run is effective.
     #[prost(bool, tag = "8")]
     pub dry_run: bool,
-    /// `valid_until` des aktuellen Standes (Unix-Millisekunden, 0 = keiner).
+    /// `valid_until` of the current state (Unix milliseconds, 0 = none).
     #[prost(int64, tag = "9")]
     pub list_valid_until_ms: i64,
-    /// Fehlgeschlagene Quellenabfragen der Never-Block-Ableitung seit dem
+    /// Failed source queries of the never-block derivation since the start.
     /// Start.
     #[prost(uint64, tag = "10")]
     pub protect_derive_failures: u64,
 }
 
-/// Antwort.
+/// Response.
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct Response {
     /// [`Outcome`].
     #[prost(enumeration = "Outcome", tag = "1")]
     pub outcome: i32,
-    /// Kurzer Grund (nur Log).
+    /// Short reason (log only).
     #[prost(string, tag = "2")]
     pub detail: String,
-    /// Aktueller Status (bei jeder gültigen Antwort).
+    /// Current status (on every valid response).
     #[prost(message, optional, tag = "3")]
     pub status: Option<StatusInfo>,
 }
 
 impl Response {
-    /// Antwort ohne Status.
+    /// Response without status.
     #[must_use]
     pub fn simple(outcome: Outcome, detail: impl Into<String>) -> Self {
         Self {
@@ -222,10 +221,10 @@ impl Response {
 }
 
 // ---------------------------------------------------------------------
-// Rahmen
+// Frame
 // ---------------------------------------------------------------------
 
-/// Schreibt einen Rahmen (Länge + Nutzdaten) und leert den Puffer.
+/// Writes a frame (length + payload) and empties the buffer.
 pub async fn write_frame<W: AsyncWrite + Unpin>(w: &mut W, payload: &[u8]) -> io::Result<()> {
     let len = u32::try_from(payload.len())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "frame too large"))?;
@@ -236,7 +235,7 @@ pub async fn write_frame<W: AsyncWrite + Unpin>(w: &mut W, payload: &[u8]) -> io
     w.flush().await
 }
 
-/// Liest die Rahmenlänge; `None` bei sauberem Ende vor dem Rahmen.
+/// Reads the frame length; `None` on a clean end before the frame.
 async fn read_frame_len<R: AsyncRead + Unpin>(r: &mut R) -> io::Result<Option<usize>> {
     let mut hdr = [0u8; 4];
     let mut got = 0;
@@ -254,7 +253,7 @@ async fn read_frame_len<R: AsyncRead + Unpin>(r: &mut R) -> io::Result<Option<us
     Ok(Some(u32::from_be_bytes(hdr) as usize))
 }
 
-/// Liest einen kompletten Rahmen mit Größenlimit (`None` bei sauberem Ende).
+/// Reads a complete frame with size limit (`None` on a clean end).
 pub async fn read_frame<R: AsyncRead + Unpin>(
     r: &mut R,
     max: usize,
@@ -274,23 +273,23 @@ pub async fn read_frame<R: AsyncRead + Unpin>(
 }
 
 // ---------------------------------------------------------------------
-// Server (streamgenerisch)
+// Server (stream-generic)
 // ---------------------------------------------------------------------
 
-/// Verarbeitet Anfragen.
+/// Processes requests.
 pub trait Handler: Send + Sync + 'static {
-    /// Bearbeitet eine Anfrage.
+    /// Processes a request.
     fn handle(&self, req: Request) -> impl Future<Output = Response> + Send;
 }
 
-/// Grenzen einer Verbindung.
+/// Limits of a connection.
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
-    /// Rahmenlimit.
+    /// Frame limit.
     pub max_frame_bytes: usize,
-    /// Zeitlimit für Lesen/Schreiben eines Rahmens.
+    /// Time limit for reading/writing a frame.
     pub io_timeout: Duration,
-    /// Zeitlimit für Leerlauf zwischen zwei Anfragen.
+    /// Time limit for idling between two requests.
     pub idle_timeout: Duration,
 }
 
@@ -302,7 +301,7 @@ async fn send<W: AsyncWrite + Unpin>(w: &mut W, resp: &Response, io_timeout: Dur
     )
 }
 
-/// Bedient eine Verbindung bis zum Ende, Fehler oder Zeitüberschreitung.
+/// Serves a connection until the end, an error or a timeout.
 pub async fn serve_connection<S, H>(mut stream: S, handler: Arc<H>, limits: Limits)
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -343,14 +342,14 @@ where
     }
 }
 
-/// Höchstzahl gleichzeitiger IPC-Verbindungen (Unix-Socket und Named Pipe).
+/// Maximum number of simultaneous IPC connections (Unix socket and named pipe).
 pub const MAX_IPC_CONNECTIONS: usize = 4;
 
-/// Bedient `stream` in einer eigenen Task, solange ein Platz im Semaphor frei
-/// ist; sonst wird die Verbindung sofort verworfen (`false`). Gemeinsam für
-/// Unix-Socket und Named Pipe, damit beide dieselben Grenzen
-/// (Verbindungszahl, Rahmenlimit vor der Allokation, Zeitlimits in
-/// [`serve_connection`]) einhalten.
+/// Serves `stream` in its own task as long as a slot in the semaphore is free;
+/// otherwise the connection is discarded immediately (`false`). Shared for the
+/// Unix socket and named pipe, so that both keep the same limits
+/// (connection count, frame limit before allocation, time limits in
+/// [`serve_connection`]).
 pub fn spawn_limited<S, H>(
     sem: &Arc<tokio::sync::Semaphore>,
     stream: S,
@@ -372,7 +371,7 @@ where
     true
 }
 
-/// Sendet eine Anfrage über `stream` und wartet auf die Antwort.
+/// Sends a request via `stream` and waits for the response.
 pub async fn call<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     req: &Request,
@@ -395,20 +394,20 @@ pub async fn call<S: AsyncRead + AsyncWrite + Unpin>(
 }
 
 // ---------------------------------------------------------------------
-// Unix: Socket mit Peer-Prüfung
+// Unix: socket with peer check
 // ---------------------------------------------------------------------
 
-/// Erlaubter Peer (`SO_PEERCRED`/`LOCAL_PEERCRED`).
+/// Permitted peer (`SO_PEERCRED`/`LOCAL_PEERCRED`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PeerPolicy {
-    /// Erlaubte UID des unprivilegierten Prozesses.
+    /// Permitted UID of the unprivileged process.
     pub uid: u32,
-    /// Erlaubte (effektive) GID; `None` = nicht prüfen.
+    /// Permitted (effective) GID; `None` = do not check.
     pub gid: Option<u32>,
 }
 
 impl PeerPolicy {
-    /// Ob ein Peer mit diesen Credentials zugelassen ist.
+    /// Whether a peer with these credentials is admitted.
     #[must_use]
     pub fn allows(&self, uid: u32, gid: u32) -> bool {
         uid == self.uid && self.gid.is_none_or(|g| g == gid)
@@ -432,7 +431,7 @@ mod unix {
     use super::{spawn_limited, Handler, Limits, PeerPolicy};
     use crate::error::{AgentError, Result};
 
-    /// Gebundener IPC-Server.
+    /// Bound IPC server.
     pub struct UnixServer {
         listener: UnixListener,
         peer: PeerPolicy,
@@ -457,9 +456,9 @@ mod unix {
             }
             Err(e) => return Err(e.into()),
         }
-        // Kein Folgen von Symlinks, Eigentümer = eigener (effektiver) Benutzer,
-        // nicht für Gruppe/Andere schreibbar und nicht für Andere zugänglich:
-        // sonst könnten Dritte den Socket austauschen oder umlenken.
+        // No following of symlinks, owner = own (effective) user, not writable
+        // for group/others and not accessible to others:
+        // otherwise third parties could replace or redirect the socket.
         let meta = std::fs::symlink_metadata(parent)?;
         if !meta.is_dir() {
             return Err(AgentError::Config(format!(
@@ -497,11 +496,11 @@ mod unix {
         Ok(())
     }
 
-    /// Bindet den Socket mit Modus 0660 ohne `umask` (prozessweit, nicht
-    /// thread-sicher) und ohne `chmod` auf den endgültigen Pfad: Der Socket
-    /// entsteht in einem privaten Unterverzeichnis (0700, nur wir), erhält dort
-    /// seine Rechte und wird dann atomar an den Zielpfad umbenannt. Ein
-    /// gebundener Socket bleibt nach dem Umbenennen gültig.
+    /// Binds the socket with mode 0660 without `umask` (process-wide, not
+    /// thread-safe) and without `chmod` on the final path: the socket is created
+    /// in a private subdirectory (0700, only us), receives its permissions there
+    /// and is then atomically renamed to the target path. A bound socket remains
+    /// valid after the rename.
     fn bind_private(path: &Path) -> Result<UnixListener> {
         use std::os::unix::fs::DirBuilderExt;
         let parent = path
@@ -528,7 +527,7 @@ mod unix {
     }
 
     impl UnixServer {
-        /// Bindet den Socket (Verzeichnis 0750 falls neu angelegt, Socket 0660).
+        /// Binds the socket (directory 0750 if newly created, socket 0660).
         pub fn bind(
             path: &Path,
             peer: PeerPolicy,
@@ -546,13 +545,13 @@ mod unix {
             })
         }
 
-        /// Zähler der abgewiesenen Peers.
+        /// Counter of the rejected peers.
         #[must_use]
         pub fn rejected_peers(&self) -> Arc<AtomicU64> {
             self.rejected_peers.clone()
         }
 
-        /// Nimmt Verbindungen an (kehrt nur nach Abbruch des Futures zurück).
+        /// Accepts connections (returns only after the future is aborted).
         pub async fn run<H: Handler>(self, handler: Arc<H>) {
             let sem = Arc::new(Semaphore::new(self.max_connections.max(1)));
             loop {
@@ -581,7 +580,7 @@ mod unix {
         }
     }
 
-    /// Verbindet sich mit dem Socket.
+    /// Connects to the socket.
     pub async fn connect(path: &PathBuf) -> Result<UnixStream> {
         UnixStream::connect(path)
             .await
@@ -590,15 +589,15 @@ mod unix {
 }
 
 // ---------------------------------------------------------------------
-// Windows: Named Pipe (Skizze, nicht ausgeführt)
+// Windows: named pipe (sketch, not executed)
 // ---------------------------------------------------------------------
 
-/// Named-Pipe-Variante für Windows. **Skizze:** kompiliert nur unter Windows
-/// und wurde nicht ausgeführt. Die Pipe nimmt keine Remote-Clients an und
-/// erlaubt nur eine erste Instanz (kein Übernehmen durch andere Prozesse). Eine
-/// eigene ACL (nur das Dienstkonto des unprivilegierten Prozesses) lässt sich
-/// ohne `unsafe` bzw. zusätzliche Windows-Crates nicht setzen; es gilt die
-/// Standard-ACL des erzeugenden Dienstes (siehe README, „Bekannte Grenzen“).
+/// Named-pipe variant for Windows. **Sketch:** compiles only under Windows
+/// and has not been executed. The pipe accepts no remote clients and permits
+/// only a first instance (no takeover by other processes). A dedicated ACL (only
+/// the service account of the unprivileged process) cannot be set without `unsafe`
+/// or additional Windows crates; the default ACL of the creating service applies
+/// (see README, "Known limits").
 #[cfg(windows)]
 pub mod windows {
     use std::sync::Arc;
@@ -609,7 +608,7 @@ pub mod windows {
     use super::{spawn_limited, Handler, Limits, MAX_IPC_CONNECTIONS};
     use crate::error::{AgentError, Result};
 
-    /// Bedient die Pipe `name` (`\\.\pipe\...`) bis zum Abbruch des Futures.
+    /// Serves the pipe `name` (`\\.\pipe\...`) until the future is aborted.
     pub async fn serve<H: Handler>(name: &str, handler: Arc<H>, limits: Limits) -> Result<()> {
         let mut server = ServerOptions::new()
             .first_pipe_instance(true)
@@ -627,13 +626,13 @@ pub mod windows {
                 .reject_remote_clients(true)
                 .create(name)
                 .map_err(|e| AgentError::Ipc(format!("cannot create the pipe {name}: {e}")))?;
-            // Über dem Limit wird die Verbindung sofort getrennt; Rahmenlimit
-            // und Zeitlimits gelten über `serve_connection` wie unter Unix.
+            // Above the limit the connection is disconnected immediately; frame limit
+            // and time limits apply via `serve_connection` as under Unix.
             spawn_limited(&sem, connected, handler.clone(), limits);
         }
     }
 
-    /// Öffnet die Pipe als Client.
+    /// Opens the pipe as a client.
     pub fn connect(name: &str) -> Result<tokio::net::windows::named_pipe::NamedPipeClient> {
         ClientOptions::new()
             .open(name)
@@ -671,12 +670,12 @@ mod tests {
             assert!(spawn_limited(&sem, s, handler.clone(), limits(1024)));
             clients.push(c);
         }
-        // dritte Verbindung: verworfen, der Client sieht Ende der Verbindung
+        // third connection: discarded, the client sees the end of the connection
         let (mut c3, s3) = tokio::io::duplex(4096);
         assert!(!spawn_limited(&sem, s3, handler.clone(), limits(1024)));
         let mut buf = [0u8; 1];
         assert_eq!(c3.read(&mut buf).await.unwrap(), 0);
-        // ein Platz wird frei, sobald eine Verbindung endet
+        // a slot becomes free as soon as a connection ends
         drop(clients.pop());
         let mut freed = false;
         for _ in 0..50 {
@@ -694,7 +693,7 @@ mod tests {
     async fn oversized_frame_is_refused_before_allocation() {
         let (mut c, s) = tokio::io::duplex(4096);
         let h = tokio::spawn(serve_connection(s, Arc::new(Echo), limits(1024)));
-        // Länge 4 GiB - 1 angekündigt, kein Inhalt: Antwort „Invalid“, Ende.
+        // announced length 4 GiB - 1, no content: response "Invalid", end.
         c.write_all(&u32::MAX.to_be_bytes()).await.unwrap();
         let body = read_frame(&mut c, 4096).await.unwrap().unwrap();
         let resp = <Response as prost::Message>::decode(body.as_slice()).unwrap();
@@ -707,7 +706,7 @@ mod tests {
         let (mut c, s) = tokio::io::duplex(4096);
         let h = tokio::spawn(serve_connection(s, Arc::new(Echo), limits(1024)));
         c.write_all(&10u32.to_be_bytes()).await.unwrap();
-        // Rest nie gesendet: io_timeout beendet die Verbindung
+        // remainder never sent: io_timeout ends the connection
         tokio::time::timeout(Duration::from_secs(3), h)
             .await
             .unwrap()
@@ -747,7 +746,7 @@ mod tests {
                 std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
                 0o750
             );
-            // keine Reste des Staging-Verzeichnisses
+            // no remnants of the staging directory
             assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
             assert_eq!(m.uid(), rustix::process::geteuid().as_raw());
         }
@@ -755,22 +754,22 @@ mod tests {
         #[tokio::test]
         async fn directory_must_be_a_private_real_directory() {
             let t = TempDir::new();
-            // Gruppe schreibbar
+            // group-writable
             let d1 = t.path().join("d1");
             std::fs::create_dir(&d1).unwrap();
             std::fs::set_permissions(&d1, std::fs::Permissions::from_mode(0o770)).unwrap();
             assert!(UnixServer::bind(&d1.join("s"), policy(), lim(), 4).is_err());
-            // für Andere zugänglich
+            // accessible to others
             std::fs::set_permissions(&d1, std::fs::Permissions::from_mode(0o755)).unwrap();
             assert!(UnixServer::bind(&d1.join("s"), policy(), lim(), 4).is_err());
-            // Symlink auf ein gutes Verzeichnis wird nicht akzeptiert
+            // symlink to a good directory is not accepted
             let real = t.path().join("real");
             std::fs::create_dir(&real).unwrap();
             std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o750)).unwrap();
             let link = t.path().join("link");
             std::os::unix::fs::symlink(&real, &link).unwrap();
             assert!(UnixServer::bind(&link.join("s"), policy(), lim(), 4).is_err());
-            // 0750 und eigener Benutzer: in Ordnung
+            // 0750 and own user: fine
             UnixServer::bind(&real.join("s"), policy(), lim(), 4).unwrap();
         }
     }

@@ -1,30 +1,30 @@
-//! Aggregate von Peers als Fremdsignal (TECH_STACK 5.7 "Fremdsignale als Eingabe",
-//! 5.10 Datenumfang).
+//! Aggregates of peers as external signal (TECH_STACK 5.7 "Foreign signals as input",
+//! 5.10 data scope).
 //!
-//! # Datenumfang
+//! # Data scope
 //!
-//! Ein [`swarmblock_proto::v1::Aggregate`] enthaelt nur Ziel (Zaehl-Schluessel:
-//! IPv4 /32, IPv6 /64), Szenario, Zeitfenster, Zaehler und die Anzahl
-//! verschiedener Melder (`distinct_clients`, eine Zahl, keine Identitaeten) sowie
-//! `single_source`. Eingehende Aggregate mit anderen Zielbreiten werden verworfen.
+//! An [`swarmblock_proto::v1::Aggregate`] contains only target (counting key:
+//! IPv4 /32, IPv6 /64), scenario, time window, counters and the number of
+//! distinct reporters (`distinct_clients`, a number, no identities) as well as
+//! `single_source`. Incoming aggregates with other target widths are discarded.
 //!
-//! # Wirkung
+//! # Effect
 //!
-//! Aggregate sind **keine** Blockbefehle. Je (Zielzone, Ziel, Peer) wird ein
-//! Beitrag `trust(peer) x aggregate_weight x min(count, 10) / 10` gehalten (bei
-//! `single_source` hoechstens `single_source_weight`), gueltig bis
-//! `last_seen + Zonenfenster`. Die Summe aller Peers wird je Ziel auf
-//! `aggregate_max_score` gedeckelt und fliesst nur als Zusatz in den Score
-//! ([`swarmblock_core::scoring::ScoreBoard::evaluate_with_external`]). Fuer eine
-//! lokale Decision gelten weiter `k` verschiedene lokale Clients, Zeitspanne und
-//! vertrauenswuerdiger Beitrag: Aggregate zaehlen nur zum Score, nie zu `k`.
+//! Aggregates are **not** block commands. Per (target zone, target, peer) a
+//! contribution `trust(peer) x aggregate_weight x min(count, 10) / 10` is held (for
+//! `single_source` at most `single_source_weight`), valid until
+//! `last_seen + zone window`. The sum of all peers is capped per target at
+//! `aggregate_max_score` and flows only as an addition into the score
+//! ([`swarmblock_core::scoring::ScoreBoard::evaluate_with_external`]). For a
+//! local decision `k` different local clients, time span and a trustworthy contribution
+//! still apply: aggregates count only toward the score, never toward `k`.
 //!
 //! # Limits
 //!
-//! Je Batch hoechstens `peer.aggregate_max_batch` Eintraege (vor der
-//! Signaturpruefung), je Peer hoechstens `peer.aggregate_max_entries_per_peer`
-//! gehaltene Beitraege, Rate und Pruefbudget wie bei allen Peer-Nachrichten.
-//! Der Speicher liegt nur im RAM und wird beim Neustart nicht wiederhergestellt.
+//! Per batch at most `peer.aggregate_max_batch` entries (before the
+//! signature check), per peer at most `peer.aggregate_max_entries_per_peer`
+//! held contributions; rate and check budget as for all peer messages.
+//! The storage lies only in RAM and is not restored on restart.
 
 use std::collections::HashMap;
 
@@ -38,25 +38,25 @@ use super::AcceptPolicy;
 use crate::state::{MasterState, MasterStore};
 use crate::store::{Millis, PeerRole, ReceiveMode};
 
-/// Laengste Szenario-Bezeichnung eines Aggregats.
+/// Longest scenario name of an aggregate.
 const MAX_SCENARIO_LEN: usize = 64;
 
-/// Ab dieser Meldungszahl erreicht der Beitrag eines Aggregats den vollen Faktor.
+/// From this number of reports on, the contribution of an aggregate reaches the full factor.
 pub(crate) const COUNT_FULL: u32 = 10;
 
-/// Faktor 0..=1 aus der Meldungszahl.
+/// Factor 0..=1 from the number of reports.
 pub(crate) fn count_factor(count: u32) -> f64 {
     f64::from(count.min(COUNT_FULL)) / f64::from(COUNT_FULL)
 }
 
 #[derive(Debug, Clone, Copy)]
 struct Entry {
-    /// Gewichteter Beitrag zum Score.
+    /// Weighted contribution to the score.
     contribution: f64,
     expires_at: Millis,
 }
 
-/// Gehaltene Fremd-Aggregate aller Zonen (nur im Speicher).
+/// Held foreign aggregates of all zones (memory only).
 #[derive(Debug, Default)]
 pub(crate) struct AggregateStore {
     zones: HashMap<String, HashMap<IpNet, HashMap<String, Entry>>>,
@@ -64,8 +64,8 @@ pub(crate) struct AggregateStore {
 }
 
 impl AggregateStore {
-    /// Setzt den Beitrag eines Peers fuer ein Ziel. `Err(())`, wenn das Limit je
-    /// Peer erreicht ist (nach Verwerfen abgelaufener Beitraege dieses Peers).
+    /// Sets the contribution of a peer for a target. `Err(())` if the limit per
+    /// peer is reached (after discarding expired contributions of this peer).
     #[allow(clippy::result_unit_err, clippy::too_many_arguments)]
     pub fn upsert(
         &mut self,
@@ -107,7 +107,7 @@ impl AggregateStore {
         Ok(())
     }
 
-    /// Summe der gueltigen Beitraege fuer das Ziel, gedeckelt auf `max_score`.
+    /// Sum of the valid contributions for the target, capped at `max_score`.
     pub fn external_score(&self, zone: &str, key: &IpNet, now: Millis, max_score: f64) -> f64 {
         let sum: f64 = self
             .zones
@@ -145,7 +145,7 @@ impl AggregateStore {
         }
     }
 
-    /// Entfernt alle Beitraege eines Peers (Not-Aus); liefert die Anzahl.
+    /// Removes all contributions of a peer (emergency stop); returns the count.
     pub fn purge_peer(&mut self, peer: &str) -> usize {
         let mut removed = 0;
         for z in self.zones.values_mut() {
@@ -159,7 +159,7 @@ impl AggregateStore {
         removed
     }
 
-    /// Verwirft abgelaufene Beitraege aller Peers.
+    /// Discards expired contributions of all peers.
     pub fn prune(&mut self, now: Millis) {
         let peers: Vec<String> = self.per_peer.keys().cloned().collect();
         for p in peers {
@@ -167,7 +167,7 @@ impl AggregateStore {
         }
     }
 
-    /// Anzahl gehaltener Beitraege (Tests).
+    /// Number of held contributions (tests).
     #[cfg(test)]
     pub fn len(&self) -> usize {
         self.per_peer.values().sum()
@@ -175,10 +175,10 @@ impl AggregateStore {
 }
 
 impl<S: MasterStore> MasterState<S> {
-    /// Bewertet ein eingehendes `AggregateBatch` (Ergebnis-Label `applied`,
-    /// `observed` oder Ablehnungsgrund). Nur mit `accept_policy.accept_aggregates`
-    /// und `receive_mode = apply` fliessen Aggregate in den Score; bei `observe`
-    /// bleibt es bei der Statistik.
+    /// Evaluates an incoming `AggregateBatch` (result label `applied`,
+    /// `observed` or rejection reason). Only with `accept_policy.accept_aggregates`
+    /// and `receive_mode = apply` do aggregates flow into the score; with `observe`
+    /// they remain statistics.
     pub async fn handle_peer_aggregates(
         &self,
         peer_id: &str,
@@ -205,8 +205,8 @@ impl<S: MasterStore> MasterState<S> {
         if sender.receive_mode == ReceiveMode::Off {
             return Err("receive_mode_none");
         }
-        // Der Access-Master reicht nur Community-Vorschlaege durch; Aggregate nimmt ein
-        // kleiner Master von ihm nie an.
+        // The access master only forwards community proposals; a small master never
+        // accepts aggregates from it.
         if sender.role == PeerRole::Access {
             return Err("not_accepted_from_access");
         }
@@ -221,7 +221,7 @@ impl<S: MasterStore> MasterState<S> {
         if batch.aggregates.len() > self.peers.cfg.aggregate_max_batch {
             return Err("too_many_entries");
         }
-        // Aggregate werden nur direkt vom Absender angenommen (keine Kette).
+        // Aggregates are accepted only directly from the sender (no chain).
         if !batch.origin_master_id.is_empty() && batch.origin_master_id != peer_id {
             return Err("wrong_sender");
         }
@@ -254,7 +254,7 @@ impl<S: MasterStore> MasterState<S> {
                 else {
                     continue;
                 };
-                // Nur der Zaehl-Schluessel selbst (IPv4 /32, IPv6 /64).
+                // Only the counting key itself (IPv4 /32, IPv6 /64).
                 let key = ScoreBoard::key_for(net.network());
                 if net != key
                     || a.scenario.is_empty()
@@ -322,7 +322,7 @@ impl<S: MasterStore> MasterState<S> {
         }
     }
 
-    /// Fremd-Aggregat-Beitrag zum Score des Ziels (gewichtet, gedeckelt).
+    /// Foreign aggregate contribution to the score of the target (weighted, capped).
     pub(crate) fn external_score(&self, zone: &str, key: &IpNet, max_score: f64) -> f64 {
         self.peers
             .aggregates()
@@ -348,14 +348,14 @@ mod tests {
         assert!((s.external_score("z", &k, 10, 0.5) - 0.5).abs() < 1e-9);
         assert_eq!(s.external_score("z", &k, 100, 10.0), 0.0);
         assert_eq!(s.external_score("other", &k, 10, 10.0), 0.0);
-        // Ersetzen zaehlt nicht doppelt gegen das Limit.
+        // Replacing does not count twice against the limit.
         s.upsert("z", k, "a", 0.1, 100, 0, 2).unwrap();
         s.upsert("z", net("203.0.113.6/32"), "a", 0.1, 100, 0, 2)
             .unwrap();
         assert!(s
             .upsert("z", net("203.0.113.7/32"), "a", 0.1, 100, 0, 2)
             .is_err());
-        // Abgelaufene Beitraege machen wieder Platz.
+        // Expired contributions make room again.
         s.upsert("z", net("203.0.113.7/32"), "a", 0.1, 300, 150, 2)
             .unwrap();
         assert_eq!(s.purge_peer("a"), 1);

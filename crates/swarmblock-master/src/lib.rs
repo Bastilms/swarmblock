@@ -1,6 +1,6 @@
-//! Master-Bibliothek: Konfiguration, Einrichtung, Enrollment, Schluesselspeicher,
-//! Persistenzschicht, Decision-Bus, Client-Dienst, Bewertung, Verteilung,
-//! Verwaltungs-API und Hintergrundjobs.
+//! Master library: configuration, setup, enrollment, key store,
+//! persistence layer, decision bus, client service, evaluation, distribution,
+//! management API and background jobs.
 
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used)]

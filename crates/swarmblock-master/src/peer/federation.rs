@@ -1,7 +1,7 @@
-//! Bewertung fremder Decisions (Meilenstein 7b, TECH_STACK 5.2, 5.5, 5.7):
-//! Herkunftspruefung, Annahme-Policy, Schutz eigener Adressen, Quorum auf
-//! Peer-Ebene, Quellen-Limits, Uebernahme (`apply`) bzw. Beobachtung
-//! (`observe`), Not-Aus und Trust-Rueckkopplung.
+//! Evaluation of foreign decisions (milestone 7b, TECH_STACK 5.2, 5.5, 5.7):
+//! origin check, acceptance policy, protection of own addresses, quorum at
+//! peer level, source limits, adoption (`apply`) or observation
+//! (`observe`), emergency stop and trust feedback.
 
 use std::sync::Arc;
 
@@ -10,7 +10,7 @@ use ipnet::IpNet;
 use prost::Message;
 use swarmblock_core::blocklist::{ip_prefix_to_net, validate_decision};
 use swarmblock_core::net::normalize_net;
-use swarmblock_core::provenance::{verify_chain, ProvenanceError};
+use swarmblock_core::provenance::{verify_chain, ProvenanceError, VerifiedDecision};
 use swarmblock_proto::v1::{Action, Decision, DecisionBody, DecisionSource, OverrideClass};
 
 use super::directory::KeyDirectory;
@@ -24,15 +24,15 @@ use crate::store::{
 };
 use crate::util::{hex, uuid_v7};
 
-/// Hoechstzahl Szenarien einer fremden Decision.
+/// Maximum number of scenarios of a foreign decision.
 const MAX_SCENARIOS: usize = 16;
-/// Laengste Szenario-Bezeichnung.
+/// Longest scenario name.
 const MAX_SCENARIO_LEN: usize = 64;
 
-/// Standard-Inbox ab 7b: bewertet Decisions fachlich ([`MasterState::handle_peer_decision`])
-/// und legt jede Nachricht als Metadaten (Absender, Art, Groesse, BLAKE3-Hash) in
-/// `peer_inbox` ab (Audit; je Peer zeilenbegrenzt). Die volle Payload bleibt nur fuer
-/// uebernommene bzw. beobachtete Decisions erhalten.
+/// Standard inbox from 7b: evaluates decisions functionally ([`MasterState::handle_peer_decision`])
+/// and stores every message as metadata (sender, kind, size, BLAKE3 hash) in
+/// `peer_inbox` (audit; limited in rows per peer). The full payload is kept only
+/// for adopted or observed decisions.
 pub struct FederationInbox<S> {
     state: Arc<MasterState<S>>,
     raw: StoreInbox<S>,
@@ -40,15 +40,15 @@ pub struct FederationInbox<S> {
 }
 
 impl<S: MasterStore> FederationInbox<S> {
-    /// Inbox mit Schluesselaufloesung ueber die Peer-Tabelle und das Verzeichnis
-    /// des Upstream-Community-Masters.
+    /// Inbox with key resolution via the peer table and the directory of the
+    /// upstream community master.
     #[must_use]
     pub fn new(state: Arc<MasterState<S>>) -> Self {
         let dir = state.peers.key_directory();
         Self::with_directory(state, dir)
     }
 
-    /// Inbox mit eigenem Schluesselverzeichnis.
+    /// Inbox with its own key directory.
     #[must_use]
     pub fn with_directory(state: Arc<MasterState<S>>, directory: Arc<dyn KeyDirectory>) -> Self {
         Self {
@@ -99,7 +99,7 @@ impl<S: MasterStore> PeerInbox for FederationInbox<S> {
     }
 }
 
-/// Rang eines Ergebnisses beim Zusammenfuehren ueber mehrere Zielzonen.
+/// Rank of a result when merging across several target zones.
 fn rank(r: &Result<&'static str, &'static str>) -> u8 {
     match r {
         Ok("applied") => 6,
@@ -111,10 +111,42 @@ fn rank(r: &Result<&'static str, &'static str>) -> u8 {
     }
 }
 
-/// Adress-Einheiten eines Ziels (IPv4 /32 = 1, /24 = 256; je Eintrag hoechstens 256).
+/// Address units of a target (IPv4 /32 = 1, /24 = 256; at most 256 per entry).
 #[must_use]
 pub fn address_units(net: &IpNet) -> u64 {
     1u64 << (net.max_prefix_len() - net.prefix_len()).min(8)
+}
+
+/// Label of a failed check of a VERIFIED origin body (the provenance chain was verified and
+/// its last hop is the sender). Only the sender's own decisions count as invalid (`invalid`).
+/// For a relayed body the check depends on clock and policy of the origin and of this master,
+/// which an honest relay cannot see: it is labelled `relayed_invalid` and not counted.
+fn origin_body_label(label: &'static str, sender_is_origin: bool) -> &'static str {
+    if label == "invalid" && !sender_is_origin {
+        "relayed_invalid"
+    } else {
+        label
+    }
+}
+
+/// Label of a provenance failure. Shared by the verified path and the unverified-body path
+/// (`unverified_body_label`), so an unknown key gets the same label in both.
+fn provenance_label(e: &ProvenanceError) -> &'static str {
+    match e {
+        ProvenanceError::HopLimit { .. } => "hop_limit",
+        ProvenanceError::UnknownKey(None) => "unknown_origin",
+        ProvenanceError::UnknownKey(Some(_)) => "unknown_hop",
+        _ => "bad_chain",
+    }
+}
+
+/// Master that relayed a verified decision: its last hop, or the origin if there is none.
+fn last_relay(verified: &VerifiedDecision) -> &str {
+    verified
+        .hops
+        .last()
+        .unwrap_or(&verified.origin_master_id)
+        .as_str()
 }
 
 fn ms(secs: u64) -> Millis {
@@ -125,7 +157,7 @@ pub(super) struct Incoming {
     pub(super) sender: Arc<PeerRecord>,
     pub(super) origin: String,
     pub(super) voter: String,
-    /// Identitaetsschluessel fuer die Unabhaengigkeit der Stimme (Ursprung, Absender).
+    /// Identity key for the independence of the vote (origin, sender).
     pub(super) keys: Vec<String>,
     pub(super) body: DecisionBody,
     pub(super) decision: Decision,
@@ -136,8 +168,8 @@ pub(super) struct Incoming {
 }
 
 impl<S: MasterStore> MasterState<S> {
-    /// Bewertet eine eingehende Decision und liefert das Ergebnis-Label
-    /// (`applied`, `observed`, `pending`, `duplicate`, `covered` oder Ablehnungsgrund).
+    /// Evaluates an incoming decision and returns the result label
+    /// (`applied`, `observed`, `pending`, `duplicate`, `covered` or rejection reason).
     pub async fn handle_peer_decision(
         &self,
         dir: &dyn KeyDirectory,
@@ -149,9 +181,9 @@ impl<S: MasterStore> MasterState<S> {
             .await
     }
 
-    /// Wie [`Self::handle_peer_decision`] mit einem bereits gelesenen Absender-Abbild
-    /// (Test-Hilfe fuer das Rennen zwischen Bewertung und Deaktivierung/Not-Aus: die
-    /// Bewertung muss den Absender unter `decide_lock` erneut pruefen).
+    /// As [`Self::handle_peer_decision`] with an already read sender image
+    /// (test helper for the race between evaluation and disabling/emergency stop: the
+    /// evaluation must check the sender again under `decide_lock`).
     #[doc(hidden)]
     pub async fn handle_peer_decision_with_sender(
         &self,
@@ -192,12 +224,12 @@ impl<S: MasterStore> MasterState<S> {
         if sender.receive_mode == ReceiveMode::Off {
             return Err("receive_mode_none");
         }
-        // Billige, signaturunabhaengige Vorpruefungen vor `verify_chain` (nur
-        // Verwerfen ist sicher; die Werte stammen aus dem noch ungeprueften Body).
+        // Cheap, signature-independent pre-checks before `verify_chain` (only
+        // discarding is safe; the values come from the still unchecked body).
         let accept =
             AcceptPolicy::parse(&sender.accept_policy_json).map_err(|_| "policy_invalid")?;
-        // Auf einem Community-Master laufen Decisions der Sub-Master in die
-        // Kandidatensammlung (5.8), nicht in eine Zone.
+        // On a community master, decisions of the sub-masters flow into the candidate
+        // collection (5.8), not into a zone.
         let community_intake =
             self.peers.community.enabled && sender.role == PeerRole::DownstreamSubmaster;
         if accept.target_zones.is_empty() && !community_intake {
@@ -214,8 +246,8 @@ impl<S: MasterStore> MasterState<S> {
         if claimed.origin_master_id == self.master_id {
             return Err("loop");
         }
-        // Vom Access-Master nimmt ein kleiner Master nur Community-Vorschlaege an: der
-        // Ursprung muss der beim Join gepinnte Community-Master sein (2.12).
+        // From the access master a small master accepts only community proposals: the
+        // origin must be the community master pinned at join (2.12).
         let access_origin = self.access_peer_origin(&sender)?;
         if access_origin
             .as_deref()
@@ -223,35 +255,24 @@ impl<S: MasterStore> MasterState<S> {
         {
             return Err("not_community_origin");
         }
-        self.check_foreign_body(
+        if let Err(label) = self.check_foreign_body(
             &claimed,
             self.now(),
             self.is_community_origin(&claimed.origin_master_id),
-        )?;
+        ) {
+            return Err(self.unverified_body_label(dir, peer_id, &decision, &claimed, label));
+        }
         if !accept.allows_decision(&claimed.scenarios) {
             return Err("scenario");
         }
         if claimed.score < accept.min_score {
             return Err("min_score");
         }
-        // Teuer: Kettensignaturen (im Pruefkosten-Budget des Peers bereits gebucht).
-        let verified = verify_chain(
-            &decision,
-            |kid| dir.resolve(kid).map(|e| (e.public_key, e.master_id)),
-            self.peers.cfg.hop_limit,
-        )
-        .map_err(|e| match e {
-            ProvenanceError::HopLimit { .. } => "hop_limit",
-            ProvenanceError::UnknownKey(None) => "unknown_origin",
-            ProvenanceError::UnknownKey(Some(_)) => "unknown_hop",
-            _ => "bad_chain",
-        })?;
-        let expected_sender = verified
-            .hops
-            .last()
-            .unwrap_or(&verified.origin_master_id)
-            .as_str();
-        if expected_sender != peer_id {
+        // Expensive: chain signatures (already booked in the peer's check cost budget).
+        let verified = self
+            .verify_provenance(dir, &decision)
+            .map_err(|e| provenance_label(&e))?;
+        if last_relay(&verified) != peer_id {
             return Err("wrong_sender");
         }
         if verified.origin_master_id == self.master_id || verified.hops.contains(&self.master_id) {
@@ -263,14 +284,17 @@ impl<S: MasterStore> MasterState<S> {
         }
         let body = verified.body;
         let now = self.now();
-        let net = self.check_foreign_body(&body, now, self.is_community_origin(&origin))?;
-        // Bereits (verifiziert) zurueckgenommen? Siehe Tombstones in `revocation.rs`.
+        // The chain is verified and ends at the sender: `origin_body_label` may apply.
+        let net = self
+            .check_foreign_body(&body, now, self.is_community_origin(&origin))
+            .map_err(|l| origin_body_label(l, origin == peer_id))?;
+        // Already (verified) withdrawn? See tombstones in `revocation.rs`.
         if self.is_revoked_tombstone(&origin, &body, now).await? {
             return Err("revoked");
         }
-        // Ursprung: lokaler Peer (Pin, Trust) oder - nicht benachbart - ein ueber das
-        // Schluesselverzeichnis des Community-Masters aufgeloester Master; dann
-        // bestimmen Absender-Trust und die `operator_id` aus dem Verzeichnis.
+        // Origin: local peer (pin, trust) or - not adjacent - a master resolved via the
+        // key directory of the community master; then the sender trust and the
+        // `operator_id` from the directory decide.
         let origin_peer = self.peers.registry.get(&origin);
         if origin_peer.as_ref().is_some_and(|p| !p.enabled) {
             return Err("unknown_origin");
@@ -288,7 +312,7 @@ impl<S: MasterStore> MasterState<S> {
             }
         }
         if community_intake && origin_operator.is_none() {
-            // Beitraege ohne `operator_id` zaehlen nie (Pflichtkriterium, 5.8).
+            // Contributions without `operator_id` never count (mandatory criterion, 5.8).
             return Err("no_operator");
         }
         let voter = origin_operator.clone().unwrap_or_else(|| origin.clone());
@@ -331,8 +355,51 @@ impl<S: MasterStore> MasterState<S> {
         best
     }
 
-    /// Fuer Peers mit Rolle `access`: Master-ID des beim Join gepinnten Community-Masters
-    /// (nur von ihm duerfen Decisions und Revocations stammen); sonst `None`.
+    /// Verifies the provenance chain of a decision (origin signature, every hop, identities).
+    /// The cost is booked before delivery in `receive.rs` (origin plus one per hop).
+    fn verify_provenance(
+        &self,
+        dir: &dyn KeyDirectory,
+        decision: &Decision,
+    ) -> Result<VerifiedDecision, ProvenanceError> {
+        verify_chain(
+            decision,
+            |kid| dir.resolve(kid).map(|e| (e.public_key, e.master_id)),
+            self.peers.cfg.hop_limit,
+        )
+    }
+
+    /// Label of a failed check of an UNVERIFIED body (before `verify_chain`). The claimed
+    /// origin is not trusted yet, so only a verified chain that ends at the sender can make
+    /// the failure the origin's and not the sender's: `relayed_invalid` (not counted).
+    /// A chain with an unknown signing key gets the label of the valid-body path
+    /// (`unknown_origin` / `unknown_hop`, not counted): this master may simply not know the
+    /// origin's key (e.g. a community decision relayed to a master without a community pin),
+    /// so the failure cannot be pinned on the sender. Not counting gives no protection
+    /// against a forged body: a sender could make the body valid and get the uncounted
+    /// `unknown_origin` anyway, so the per-peer message and verify budgets limit that case.
+    /// Any other outcome (broken chain with known keys, wrong last hop) leaves the failure
+    /// with the sender: `invalid` (counted). Other labels are returned unchanged.
+    fn unverified_body_label(
+        &self,
+        dir: &dyn KeyDirectory,
+        peer_id: &str,
+        decision: &Decision,
+        claimed: &DecisionBody,
+        label: &'static str,
+    ) -> &'static str {
+        if label != "invalid" || claimed.origin_master_id == peer_id {
+            return label;
+        }
+        match self.verify_provenance(dir, decision) {
+            Ok(verified) if last_relay(&verified) == peer_id => "relayed_invalid",
+            Err(e @ ProvenanceError::UnknownKey(_)) => provenance_label(&e),
+            _ => "invalid",
+        }
+    }
+
+    /// For peers with role `access`: master ID of the community master pinned at join
+    /// (only it may originate decisions and revocations); otherwise `None`.
     pub(super) fn access_peer_origin(
         &self,
         sender: &PeerRecord,
@@ -347,8 +414,8 @@ impl<S: MasterStore> MasterState<S> {
             .ok_or("no_pin")
     }
 
-    /// Ist `origin` ein lokal gepinnter, aktivierter Community-Master (Rolle
-    /// `upstream_community`)? Nur dessen Decisions duerfen `source = community` tragen.
+    /// Is `origin` a locally pinned, enabled community master (role
+    /// `upstream_community`)? Only its decisions may carry `source = community`.
     fn is_community_origin(&self, origin: &str) -> bool {
         self.peers
             .registry
@@ -357,10 +424,10 @@ impl<S: MasterStore> MasterState<S> {
             || self.peers.pins.is_issuer(origin, &self.peers.registry)
     }
 
-    /// Prueft die signierte Aussage selbst und liefert das normalisierte Ziel.
-    /// Community-Decisions (`community_origin`) tragen `source = community` und
-    /// `action = block` oder `observe` (Canary, 5.8); alle anderen `source = local`
-    /// und `action = block`.
+    /// Checks the signed statement itself and returns the normalized target.
+    /// Community decisions (`community_origin`) carry `source = community` and
+    /// `action = block` or `observe` (canary, 5.8); all others `source = local`
+    /// and `action = block`.
     fn check_foreign_body(
         &self,
         b: &DecisionBody,
@@ -369,6 +436,10 @@ impl<S: MasterStore> MasterState<S> {
     ) -> Result<IpNet, &'static str> {
         let tolerance =
             i64::try_from(self.peers.cfg.clock_skew_tolerance.as_millis()).unwrap_or(i64::MAX);
+        // Time tolerance: not a fault of the sender (as `not_yet_valid` of the envelope).
+        if b.created_at_ms > now.saturating_add(tolerance) {
+            return Err("not_yet_valid");
+        }
         if b.decision_id.len() != 16
             || DecisionSource::try_from(b.source)
                 != Ok(if community_origin {
@@ -379,15 +450,14 @@ impl<S: MasterStore> MasterState<S> {
             || OverrideClass::try_from(b.override_class) != Ok(OverrideClass::None)
             || !b.score.is_finite()
             || !b.confidence.is_finite()
-            // Manuelle Blocks tragen keine Szenarien; sie sind immer `single_source`
-            // und zaehlen nie auf `k_peer` (TECH_STACK 5.3, 5.7).
+            // Manual blocks carry no scenarios; they are always `single_source`
+            // and never count toward `k_peer` (TECH_STACK 5.3, 5.7).
             || (b.scenarios.is_empty() && !b.single_source)
             || b.scenarios.len() > MAX_SCENARIOS
             || b.scenarios
                 .iter()
                 .any(|s| s.is_empty() || s.len() > MAX_SCENARIO_LEN)
             || b.expires_at_ms <= b.created_at_ms
-            || b.created_at_ms > now.saturating_add(tolerance)
         {
             return Err("invalid");
         }
@@ -435,7 +505,7 @@ impl<S: MasterStore> MasterState<S> {
         };
         let policy = self.zone_policy(zone).await.map_err(|e| internal(&e))?;
         let now = inc.now;
-        // Bereits bekannt?
+        // Already known?
         if let Some(r) = self
             .store
             .get_peer_decision_by_remote(zone, &inc.origin, &inc.body.decision_id)
@@ -451,7 +521,7 @@ impl<S: MasterStore> MasterState<S> {
             };
         }
         let contributors = vec![inc.sender.peer_id.clone(), inc.origin.clone()];
-        // Schutz eigener Adressen und lokaler Vorrang (5.5).
+        // Protection of own addresses and local precedence (5.5).
         if self.allow().overlaps(zone, &inc.net) {
             self.peers
                 .alarm(
@@ -466,10 +536,10 @@ impl<S: MasterStore> MasterState<S> {
             self.auto_dispute(inc, "allowlisted").await;
             return Err("allowlisted");
         }
-        // Admin-/Management-Netze und Peer-Endpunkte werden nie gesperrt (5.5). Treffer auf
-        // konfigurierte Netze wirken wie ein Allowlist-Treffer (Trust-Abzug und Dispute).
-        // Adressen aus der Namensaufloesung eines Peer-Endpunkts verwirft der Master ebenso,
-        // ohne den Absender zu bestrafen: der DNS-Betreiber kann sie frei setzen.
+        // Admin/management networks and peer endpoints are never blocked (5.5). Hits on
+        // configured networks act like an allowlist hit (trust deduction and dispute).
+        // The master discards addresses from the name resolution of a peer endpoint as well,
+        // without penalizing the sender: the DNS operator can set them freely.
         if let Some(kind) = self.infra_hit_kind(&inc.net) {
             self.peers
                 .alarm(
@@ -505,10 +575,10 @@ impl<S: MasterStore> MasterState<S> {
             return Err("own_client");
         }
         let _guard = self.decide_lock.lock().await;
-        // Not-Aus/Deaktivierung koennen seit dem Lesen des Absenders gelaufen sein:
-        // unter dem Lock erneut gegen die Registry pruefen, bevor etwas geschrieben wird.
+        // Emergency stop/deactivation may have run since the sender was read:
+        // check again against the registry under the lock before anything is written.
         self.recheck_sources(inc)?;
-        // Eine Revocation kann seit der ersten Pruefung eingetroffen sein.
+        // A revocation may have arrived since the first check.
         if self
             .is_revoked_tombstone(&inc.origin, &inc.body, now)
             .await?
@@ -543,7 +613,7 @@ impl<S: MasterStore> MasterState<S> {
             }
         }
         if covered {
-            // Unabhaengige lokale Bestaetigung: einmalig vermerken und Trust erhoehen.
+            // Independent local confirmation: record once and increase trust.
             if covered_by_local.is_some() {
                 self.check_source_limits(inc, now).await?;
                 let new = self.new_row(inc, zone, None, false, now, now, &contributors);
@@ -570,8 +640,8 @@ impl<S: MasterStore> MasterState<S> {
             }
             return Ok("covered");
         }
-        // `action = observe` (Canary) wird wie `receive_mode = observe` behandelt:
-        // speichern/anzeigen, nie durchsetzen, nie verteilen.
+        // `action = observe` (canary) is treated like `receive_mode = observe`:
+        // store/display, never enforce, never distribute.
         let observe = inc.sender.receive_mode == ReceiveMode::Observe
             || Action::try_from(inc.body.action) == Ok(Action::Observe);
         let ttl_cap = |secs: u64| now.saturating_add(ms(secs));
@@ -602,8 +672,8 @@ impl<S: MasterStore> MasterState<S> {
             .await;
             return Ok("observed");
         }
-        // apply: Quorum auf Peer-Ebene. Das Quellen-Limit gilt schon fuer den Eintritt
-        // in die Sammlung (nicht erst bei der Uebernahme).
+        // apply: quorum at peer level. The source limit already applies on entry
+        // into the collection (not only on adoption).
         self.check_source_limits(inc, now).await?;
         let mut weight = inc.base_weight;
         if inc.body.single_source {
@@ -677,8 +747,8 @@ impl<S: MasterStore> MasterState<S> {
         let Some(v) = verdict else {
             return Ok("pending");
         };
-        // Der Schutz kann seit dem Eintritt des Beitrags entstanden sein (Allowlist, eigener
-        // Client, Admin-/Peer-Netz). Kein Trust-Abzug: der Peer konnte das nicht wissen.
+        // The protection may have arisen since the contribution entered (allowlist, own
+        // client, admin/peer network). No trust deduction: the peer could not know that.
         if let Some(reason) = self.never_block_reason(zone, &inc.net) {
             self.audit(
                 "system",
@@ -689,7 +759,7 @@ impl<S: MasterStore> MasterState<S> {
             .await;
             return Err(reason);
         }
-        // Uebernahme; das Limit gilt fuer den Absender des ausloesenden Beitrags.
+        // Adoption; the limit applies to the sender of the triggering contribution.
         let lead_sender = self
             .peers
             .registry
@@ -795,7 +865,7 @@ impl<S: MasterStore> MasterState<S> {
         }
     }
 
-    /// Quellen-Limits des Absenders (5.7), auch fuer `observe`.
+    /// Source limits of the sender (5.7), also for `observe`.
     async fn check_source_limits(&self, inc: &Incoming, now: Millis) -> Result<(), &'static str> {
         let peer = &inc.sender.peer_id;
         let limits = RateLimitOverrides::parse(&inc.sender.rate_limits_json)
@@ -833,20 +903,20 @@ impl<S: MasterStore> MasterState<S> {
 
     // ------------------------------------------------------------- Trust
 
-    /// Senkt den Trust der genannten Peers (Untergrenze `peer.trust_floor`).
+    /// Lowers the trust of the named peers (floor `peer.trust_floor`).
     pub(crate) async fn peer_trust_penalty(&self, peers: &[String], reason: &str) {
         let cfg = &self.peers.cfg;
         self.adjust_trust(peers, -cfg.trust_penalty, reason).await;
     }
 
-    /// Erhoeht den Trust nach unabhaengiger lokaler Bestaetigung (Deckel `peer.trust_cap`).
+    /// Increases the trust after independent local confirmation (cap `peer.trust_cap`).
     pub(crate) async fn peer_trust_gain(&self, peers: &[String]) {
         let cfg = &self.peers.cfg;
         self.adjust_trust(peers, cfg.trust_gain, "confirmed").await;
     }
 
-    /// Trust-Abzug wegen einer eingehenden, lokal verworfenen Decision: je Peer
-    /// hoechstens einmal pro `peer.trust_penalty_interval` (sonst nur die Ablehnung).
+    /// Trust deduction because of an incoming decision discarded locally: per peer
+    /// at most once per `peer.trust_penalty_interval` (otherwise only the rejection).
     pub(super) async fn peer_trust_penalty_limited(&self, peer: &str, reason: &str) {
         if self.peers.allow_trust_penalty(peer) {
             self.peer_trust_penalty(std::slice::from_ref(&peer.to_owned()), reason)
@@ -854,8 +924,8 @@ impl<S: MasterStore> MasterState<S> {
         }
     }
 
-    /// Prueft unter `decide_lock`, dass Absender und Ursprung noch aktiviert sind und
-    /// der Empfangsmodus des Absenders unveraendert ist.
+    /// Checks under `decide_lock` that sender and origin are still enabled and
+    /// the receive mode of the sender is unchanged.
     pub(super) fn recheck_sources(&self, inc: &Incoming) -> Result<(), &'static str> {
         let reg = &self.peers.registry;
         let sender = reg
@@ -866,8 +936,8 @@ impl<S: MasterStore> MasterState<S> {
         {
             return Err("receive_mode_none");
         }
-        // Ursprung: ein lokal gepinnter Peer muss aktiviert sein; nicht benachbarte
-        // Urspruenge stammen aus dem Verzeichnis (Pruefung beim Eintritt).
+        // Origin: a locally pinned peer must be enabled; non-adjacent
+        // origins come from the directory (checked on entry).
         if reg.get(&inc.origin).is_some_and(|p| !p.enabled) {
             return Err("unknown_origin");
         }
@@ -904,10 +974,10 @@ impl<S: MasterStore> MasterState<S> {
         }
     }
 
-    // ------------------------------------------------- Rueckkopplung lokal
+    // ------------------------------------------------- Feedback locally
 
-    /// Eine lokale Decision wurde erzeugt: bestaetigt sie aktive Peer-Decisions
-    /// desselben Ziels, steigt der Trust der Beteiligten (einmal je Decision).
+    /// A local decision was created: if it confirms active peer decisions of the
+    /// same target, the trust of the involved parties rises (once per decision).
     pub async fn confirm_peer_decisions_for(&self, zone: &str, net: &IpNet) {
         let now = self.now();
         let Ok(rows) = self.store.active_peer_decisions(now, Some(zone)).await else {
@@ -931,8 +1001,8 @@ impl<S: MasterStore> MasterState<S> {
         }
     }
 
-    /// Eine lokale Decision wurde durch den Administrator oder eine Allow-Entscheidung
-    /// entfernt: war sie von Peers uebernommen, sinkt deren Trust.
+    /// A local decision was removed by the administrator or an allow decision: if peers
+    /// had adopted it, their trust falls.
     pub(crate) async fn peer_decision_removed_locally(
         &self,
         zone: &str,
@@ -951,34 +1021,35 @@ impl<S: MasterStore> MasterState<S> {
             .mark_peer_decision_removed(r.id, self.now(), reason)
             .await
             .unwrap_or(false)
-            // Eine Allowlist-Aenderung trifft Peers ohne Vorwissen ueber die neue Liste: kein Abzug.
+            // An allowlist change affects peers without foreknowledge of the new list: no
+            // deduction.
             && reason != crate::allowlist_apply::ADJUST_REASON
         {
             self.peer_trust_penalty(&r.contributors, reason).await;
         }
     }
 
-    // ---------------------------------------------------------- Not-Aus
+    // ---------------------------------------------------------- Emergency stop
 
-    /// Zieht alle von `peer_id` stammenden oder ueber ihn uebernommenen Decisions
-    /// zurueck (Delta an die Clients) und verwirft seine gesammelten Beitraege.
-    /// Zurueckgezogene Ursprungs-Decisions werden nicht erneut uebernommen.
+    /// Withdraws all decisions originating from `peer_id` or adopted via it
+    /// (delta to the clients) and discards its collected contributions.
+    /// Withdrawn origin decisions are not adopted again.
     pub async fn withdraw_peer_decisions(
         &self,
         peer_id: &str,
         actor: &str,
     ) -> Result<usize, MasterError> {
-        // Reihenfolge: zuerst `community_lock`, dann `decide_lock` (Community-Eintritt
-        // haelt nur `community_lock`): ein laufender Eintritt kann nach dem Not-Aus keine
-        // Beitraege des Peers mehr ablegen.
+        // Order: first `community_lock`, then `decide_lock` (community entry holds
+        // only `community_lock`): a running entry cannot store contributions of the peer
+        // after the emergency stop.
         let _community_guard = self.peers.community_lock.lock().await;
         let _guard = self.decide_lock.lock().await;
         let now = self.now();
         let purged = self.peers.quorum().purge_peer(peer_id)
             + self.peers.community_quorum().purge_peer(peer_id);
         let purged_aggregates = self.peers.aggregates().purge_peer(peer_id);
-        // Community-Decisions, die ohne die Stimme des Peers das Quorum nicht mehr
-        // erfuellen, werden zurueckgezogen.
+        // Community decisions that no longer meet the quorum without the peer's vote
+        // are withdrawn.
         if self.peers.community.enabled {
             self.reevaluate_community_votes_locked().await?;
         }
@@ -1019,7 +1090,7 @@ impl<S: MasterStore> MasterState<S> {
         Ok(n)
     }
 
-    /// Anzahl aktiver Peer-Decisions je Absender: `(durchgesetzt, beobachtet)`.
+    /// Number of active peer decisions per sender: `(enforced, observed)`.
     pub async fn peer_decision_counts(&self, peer_id: &str) -> Result<(u64, u64), MasterError> {
         let rows = self.store.active_peer_decisions(self.now(), None).await?;
         let (mut e, mut o) = (0, 0);
@@ -1033,7 +1104,7 @@ impl<S: MasterStore> MasterState<S> {
         Ok((e, o))
     }
 
-    /// Beobachtete (nicht durchgesetzte) Decisions der Zone fuer die Anzeige.
+    /// Observed (not enforced) decisions of the zone for display.
     pub async fn observed_decisions(
         &self,
         zone_id: &str,

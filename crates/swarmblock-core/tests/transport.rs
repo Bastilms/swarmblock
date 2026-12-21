@@ -265,7 +265,7 @@ async fn wrong_server_key_fails() {
 async fn resolver_key_mismatch_fails_and_server_keeps_running() {
     let s = setup();
     let other = HybridKeyPair::generate().unwrap();
-    // Server kennt für dieses Zertifikat einen anderen Schlüssel.
+    // The server knows a different key for this certificate.
     let srv = start_server(
         &s.p,
         s.master.clone(),
@@ -277,7 +277,7 @@ async fn resolver_key_mismatch_fails_and_server_keeps_running() {
     assert!(strict_connect(&s, srv.addr, s.master.public_key().clone())
         .await
         .is_err());
-    // Mit dem registrierten Schlüssel gelingt es.
+    // The registered key works.
     let good = Setup {
         p: make_pki_with(&s.p),
         master: s.master.clone(),
@@ -336,12 +336,12 @@ async fn missing_binding_times_out_without_affecting_others() {
     )
     .await;
     let mut raw = raw_tls(&s, srv.addr).await;
-    // Währenddessen funktionieren andere Verbindungen.
+    // Meanwhile other connections work.
     let ch = strict_connect(&s, srv.addr, s.master.public_key().clone())
         .await
         .unwrap();
     heartbeat(ch).await.unwrap();
-    // Der stumme Client wird nach dem Timeout getrennt.
+    // The silent client is disconnected after the timeout.
     let mut buf = [0u8; 16];
     let r = tokio::time::timeout(Duration::from_secs(5), raw.read(&mut buf))
         .await
@@ -366,7 +366,7 @@ async fn oversized_frame_aborts() {
         .unwrap();
     raw.flush().await.unwrap();
     let mut buf = [0u8; 16];
-    // Weit vor dem Handshake-Timeout wird getrennt.
+    // Far before the handshake timeout, the connection is disconnected.
     let r = tokio::time::timeout(Duration::from_secs(5), raw.read(&mut buf))
         .await
         .expect("server did not close");
@@ -441,7 +441,7 @@ async fn pre_handshake_check_closes_connection_before_tls() {
         Some(check),
     )
     .await;
-    // Abgelehnt: TCP wird sofort geschlossen, ohne dass der Server TLS spricht.
+    // Rejected: TCP is closed immediately, without the server speaking TLS.
     let mut raw = TcpStream::connect(srv.addr).await.unwrap();
     let mut buf = [0u8; 16];
     let r = tokio::time::timeout(Duration::from_secs(2), raw.read(&mut buf))
@@ -451,7 +451,7 @@ async fn pre_handshake_check_closes_connection_before_tls() {
     assert!(strict_connect(&s, srv.addr, s.master.public_key().clone())
         .await
         .is_err());
-    // Erlaubt: Verbindung funktioniert, der Server laeuft weiter.
+    // Allowed: the connection works, the server keeps running.
     allow.store(true, std::sync::atomic::Ordering::SeqCst);
     let ch = strict_connect(&s, srv.addr, s.master.public_key().clone())
         .await

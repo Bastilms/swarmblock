@@ -5,44 +5,44 @@ package swarmblock.v1;
 import "swarmblock/v1/client.proto";
 import "swarmblock/v1/common.proto";
 
-// Access-Master (TECH_STACK 2.12). `Join` laeuft auf dem Enrollment-Listener
-// (ohne Client-Zertifikat, Access-Master-CA und -Schluessel aus dem Token
-// gepinnt); `Renew` und `Exchange` laufen auf dem Strict-mTLS-Listener mit dem
-// Zertifikat der Access-Master-CA (Rolle `small_setup`, Account aus SAN/URI).
-// Account und Rolle stehen nie in Request-Feldern.
+// Access master (TECH_STACK 2.12). `Join` runs on the enrollment listener
+// (without client certificate; the access-master CA and key are pinned from the
+// token); `Renew` and `Exchange` run on the strict mTLS listener with the
+// certificate of the access-master CA (role `small_setup`, account from SAN/URI).
+// Account and role never appear in request fields.
 service AccessService {
   rpc Join(JoinRequest) returns (JoinResponse);
-  // Erneuerung des `small_setup`-Zertifikats (Messages aus client.proto).
+  // Renewal of the `small_setup` certificate (messages from client.proto).
   rpc Renew(RenewRequest) returns (RenewResponse);
-  // Wie PeerService.Exchange: Signed mit payload = PeerEnvelope. Kleiner Master ->
-  // Access-Master: Decisions; Access-Master -> kleiner Master: durchgereichte
-  // Community-Vorschlaege und das Schluesselverzeichnis des Community-Masters.
+  // As PeerService.Exchange: Signed with payload = PeerEnvelope. Small master ->
+  // access master: decisions; access master -> small master: relayed
+  // community proposals and the key directory of the community master.
   rpc Exchange(stream Signed) returns (stream Signed);
 }
 
 message JoinRequest {
-  // Geheimes Einmal-Token; der Access-Master speichert nur dessen Hash.
+  // Secret single-use token; the access master stores only its hash.
   bytes token = 1;
-  // PKCS#10-CSR (DER) fuer das klassische Ed25519-Zertifikat.
+  // PKCS#10 CSR (DER) for the classical Ed25519 certificate.
   bytes csr_der = 2;
-  // Hybrider Public Key des kleinen Masters (Ed25519 + ML-DSA-65).
+  // Hybrid public key of the small master (Ed25519 + ML-DSA-65).
   bytes hybrid_public_key = 3;
-  // Proof-of-Possession: hybride Signatur (Kontext `swarmblock-access-join-v1`)
-  // ueber BLAKE3-derive(token) || BLAKE3(csr_der) || hybrid_public_key || tls_exporter.
+  // Proof of possession: hybrid signature (context `swarmblock-access-join-v1`)
+  // over BLAKE3-derive(token) || BLAKE3(csr_der) || hybrid_public_key || tls_exporter.
   bytes proof = 4;
 }
 
 message JoinResponse {
-  // Zertifikat (DER) der Access-Master-CA, Identitaet `small_setup` + account_id.
+  // Certificate (DER) of the access-master CA, identity `small_setup` + account_id.
   bytes cert_der = 1;
   repeated bytes ca_chain_der = 2;
   string account_id = 3;
   string access_master_id = 4;
-  // Hybrider Public Key des Community-Masters; sein Fingerprint steht im Token.
+  // Hybrid public key of the community master; its fingerprint is in the token.
   bytes community_public_key = 5;
   string community_master_id = 6;
-  // Ende der Karenzzeit des neuen Schluessels (Unix-ms).
+  // End of the grace period of the new key (Unix ms).
   int64 grace_until_ms = 7;
-  // Oeffentlicher `host:port` des Strict-mTLS-Listeners (Exchange/Renew).
+  // Public `host:port` of the strict mTLS listener (Exchange/Renew).
   string data_endpoint = 8;
 }

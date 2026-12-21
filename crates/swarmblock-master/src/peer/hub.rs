@@ -1,5 +1,5 @@
-//! Laufzeitzustand des Peerings: Peer-Abbild, Sessions (je Peer genau eine,
-//! die neueste gewinnt), ausgehende Kanaele, Zaehler und Audit-Drosselung.
+//! Runtime state of the peering: peer image, sessions (exactly one per peer;
+//! the newest wins), outgoing channels, counters and audit throttling.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
@@ -20,56 +20,56 @@ use crate::config::{CommunityConfig, ConfigError, MasterConfig, PeerConfig};
 use crate::sessions::{SessionGuard, SessionRegistry};
 use crate::store::{AuditLog, Millis, NewAuditEvent};
 
-/// Gemerkte `decision_id`s automatischer Disputes (Menge und Reihenfolge).
+/// Remembered `decision_id`s of automatic disputes (set and order).
 type AutoDisputed = (HashSet<Vec<u8>>, VecDeque<Vec<u8>>);
 
-/// Puffer der ausgehenden Nachrichten je Session.
+/// Buffer of outgoing messages per session.
 const OUTBOUND_BUFFER: usize = 16;
-/// Hoechstzahl getrackter Audit-Drosselschluessel.
+/// Maximum number of tracked audit throttle keys.
 const MAX_AUDIT_KEYS: usize = 10_000;
 
-/// Zaehler eines Peers (zusaetzlich zu den Prometheus-Metriken; fuer Tests und Anzeige).
+/// Counters of a peer (in addition to the Prometheus metrics; for tests and display).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PeerStats {
-    /// Akzeptierte (geprueft und abgelegte) Nachrichten.
+    /// Accepted (checked and stored) messages.
     pub received: u64,
-    /// Gesendete Nachrichten.
+    /// Sent messages.
     pub sent: u64,
-    /// Verworfene Nachrichten nach Grund.
+    /// Discarded messages by reason.
     pub dropped: BTreeMap<&'static str, u64>,
-    /// Sequenz-/Fensterfehler (Replay, abgelaufen, zu frueh).
+    /// Sequence/window errors (replay, expired, too early).
     pub sequence_errors: u64,
-    /// Bewertete eingehende Decisions nach Ergebnis (`applied`, `observed`,
-    /// `pending`, `duplicate` oder Ablehnungsgrund).
+    /// Evaluated incoming decisions by result (`applied`, `observed`,
+    /// `pending`, `duplicate` or rejection reason).
     pub decisions: BTreeMap<&'static str, u64>,
 }
 
 impl PeerStats {
-    /// Summe aller verworfenen Nachrichten.
+    /// Sum of all discarded messages.
     #[must_use]
     pub fn dropped_total(&self) -> u64 {
         self.dropped.values().sum()
     }
 }
 
-/// Gepinnter Community-Schluessel einer Verbindung zu einem Access-Master (Verzeichnis-Pin,
-/// aus der Tabelle `access_links`).
+/// Pinned community key of a connection to an access master (directory pin,
+/// from the table `access_links`).
 #[derive(Debug, Clone)]
 pub struct CommunityPin {
-    /// Master-ID des Community-Masters (Aussteller des Verzeichnisses).
+    /// Master ID of the community master (issuer of the directory).
     pub master_id: String,
-    /// Gepinnter hybrider Public Key.
+    /// Pinned hybrid public key.
     pub key: HybridPublicKey,
 }
 
-/// Verzeichnis-Pins je Access-Peer (Schluessel: Peer-ID des Access-Masters).
+/// Directory pins per access peer (key: peer ID of the access master).
 #[derive(Debug, Default)]
 pub struct CommunityPins {
     inner: RwLock<HashMap<String, CommunityPin>>,
 }
 
 impl CommunityPins {
-    /// Ersetzt alle Pins.
+    /// Replaces all pins.
     pub fn replace(&self, pins: HashMap<String, CommunityPin>) {
         *self
             .inner
@@ -77,7 +77,7 @@ impl CommunityPins {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = pins;
     }
 
-    /// Pin der Verbindung zum Access-Peer `peer_id`.
+    /// Pin of the connection to the access peer `peer_id`.
     #[must_use]
     pub fn get(&self, peer_id: &str) -> Option<CommunityPin> {
         self.inner
@@ -87,7 +87,7 @@ impl CommunityPins {
             .cloned()
     }
 
-    /// Alle Pins `(Access-Peer-ID, Pin)`, nach Peer-ID sortiert.
+    /// All pins `(access peer ID, pin)`, sorted by peer ID.
     #[must_use]
     pub fn all(&self) -> Vec<(String, CommunityPin)> {
         let mut v: Vec<_> = self
@@ -101,7 +101,7 @@ impl CommunityPins {
         v
     }
 
-    /// Ist `master_id` ein ueber einen aktivierten Access-Peer gepinnter Community-Master?
+    /// Is `master_id` a community master pinned via an enabled access peer?
     #[must_use]
     pub fn is_issuer(&self, master_id: &str, registry: &PeerRegistry) -> bool {
         self.all().iter().any(|(peer, pin)| {
@@ -113,8 +113,8 @@ impl CommunityPins {
     }
 }
 
-/// Aufloesung des gepinnten Community-Schluessels selbst (Ursprung durchgereichter
-/// Community-Vorschlaege am kleinen Master).
+/// Resolution of the pinned community key itself (origin of passed-on
+/// community proposals at the small master).
 pub struct PinDirectory {
     pins: Arc<CommunityPins>,
     registry: Arc<PeerRegistry>,
@@ -149,17 +149,17 @@ pub(super) struct OutboundEntry {
     pub tx: Arc<AsyncMutex<mpsc::Sender<Signed>>>,
 }
 
-/// Gemeinsamer Zustand des Peerings (Teil von `MasterState`).
+/// Shared state of the peering (part of `MasterState`).
 pub struct PeerHub {
-    /// Einstellungen.
+    /// Settings.
     pub cfg: PeerConfig,
-    /// Eigene Master-ID.
+    /// Own master ID.
     pub master_id: String,
-    /// Community-Rolle (`[community]`).
+    /// Community role (`[community]`).
     pub community: CommunityConfig,
-    /// Peer-Tabelle im Speicher.
+    /// Peer table in memory.
     pub registry: Arc<PeerRegistry>,
-    /// Aktive Sessions (Schluessel: leere Zone, Peer-ID).
+    /// Active sessions (key: empty zone, peer ID).
     pub sessions: SessionRegistry,
     pub(super) signing_key: Arc<HybridKeyPair>,
     pub(super) clock: Arc<dyn Clock>,
@@ -167,7 +167,7 @@ pub struct PeerHub {
     stats: Mutex<HashMap<String, PeerStats>>,
     audit_last: Mutex<HashMap<(String, String), Millis>>,
     penalty_last: Mutex<HashMap<String, Millis>>,
-    /// Missbrauchszaehler je Peer (ungueltige Nachrichten, Trennung, Sperrzeit).
+    /// Abuse counters per peer (invalid messages, disconnect, block time).
     pub(super) abuse: Mutex<HashMap<String, AbuseCounter>>,
     next_session: AtomicU64,
     quorum: Mutex<Quorum>,
@@ -175,23 +175,26 @@ pub struct PeerHub {
     aggregates: Mutex<AggregateStore>,
     aggregate_sent: Mutex<HashMap<String, Millis>>,
     pub(crate) directories: Arc<DirectoryCache>,
-    /// Verzeichnis-Pins der Verbindungen zu Access-Mastern (kleiner Master).
+    /// Directory pins of the connections to access masters (small master).
     pub pins: Arc<CommunityPins>,
-    /// Kandidaten-Beitraege der Community (Unabhaengigkeits-Quorum `k_c`).
+    /// Candidate contributions of the community (independence quorum `k_c`).
     community_quorum: Mutex<Quorum>,
-    /// Zeitpunkte der Disputes je `operator_id` (Rate-Limit).
+    /// Times of the manual disputes per `operator_id` (rate limit).
     dispute_times: Mutex<HashMap<String, VecDeque<Millis>>>,
-    /// Serialisiert Entstehung, Hochstufung, Dispute und Zurueckziehen von
-    /// Community-Decisions.
+    /// Times of the automatic disputes (hints) per `operator_id`. Own budget with the same
+    /// limit: hints never use up the budget of manual disputes, and vice versa.
+    hint_times: Mutex<HashMap<String, VecDeque<Millis>>>,
+    /// Serializes creation, promotion, dispute and withdrawal of
+    /// community decisions.
     pub(crate) community_lock: AsyncMutex<()>,
-    /// Community-Allowlist: eingebaute Liste reservierter/privater Netze plus
-    /// `[community] allowlist` und `allowlist_file` (periodisch neu geladen). Adressen
-    /// daraus werden nie zu Community-Decisions. Die API-gepflegte globale Allowlist
-    /// des Masters gilt zusaetzlich (siehe `MasterState::community_protected`).
+    /// Community allowlist: built-in list of reserved/private networks plus
+    /// `[community] allowlist` and `allowlist_file` (reloaded periodically). Addresses
+    /// from it never become community decisions. The API-maintained global allowlist
+    /// of the master additionally applies (see `MasterState::community_protected`).
     community_allow: RwLock<crate::allowlist::AllowSet>,
-    /// Zeitpunkt des letzten (Versuchs eines) Neuladens der Community-Allowlist.
+    /// Time of the last (attempt at a) reload of the community allowlist.
     community_allow_loaded: AtomicI64,
-    /// `decision_id`s, fuer die schon ein automatischer Dispute gesendet wurde.
+    /// `decision_id`s for which an automatic dispute was already sent.
     auto_disputed: Mutex<AutoDisputed>,
     forward_wakeup: Notify,
 }
@@ -208,19 +211,19 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Eine laufende Peer-Session. Beim Drop wird sie abgemeldet.
+/// A running peer session. It is deregistered on drop.
 pub struct PeerSession {
     hub: Arc<PeerHub>,
-    /// Peer-ID.
+    /// Peer ID.
     pub peer_id: String,
     id: u64,
-    /// Abbruchsignal.
+    /// Abort signal.
     pub guard: SessionGuard,
 }
 
 impl PeerSession {
-    /// Laufende Nummer der Session (je Hub eindeutig); erlaubt, nur Eigenes aufzuraeumen,
-    /// wenn eine neuere Session desselben Peers schon registriert ist.
+    /// Running number of the session (unique per hub); allows cleaning up only
+    /// one's own session when a newer session of the same peer is already registered.
     #[must_use]
     pub fn id(&self) -> u64 {
         self.id
@@ -238,7 +241,7 @@ impl Drop for PeerSession {
 }
 
 impl PeerHub {
-    /// Neuer Zustand.
+    /// New state.
     #[must_use]
     pub fn new(cfg: &MasterConfig, signing_key: Arc<HybridKeyPair>, clock: Arc<dyn Clock>) -> Self {
         Self {
@@ -263,6 +266,7 @@ impl PeerHub {
             pins: Arc::new(CommunityPins::default()),
             community_quorum: Mutex::new(Quorum::default()),
             dispute_times: Mutex::new(HashMap::new()),
+            hint_times: Mutex::new(HashMap::new()),
             community_lock: AsyncMutex::new(()),
             community_allow: RwLock::new(crate::allowlist::builtin()),
             community_allow_loaded: AtomicI64::new(0),
@@ -271,8 +275,8 @@ impl PeerHub {
         }
     }
 
-    /// Schluesselverzeichnis fuer die Herkunftspruefung: lokale Pins zuerst, danach
-    /// das Verzeichnis des Upstream-Community-Masters.
+    /// Key directory for the origin check: local pins first, then
+    /// the directory of the upstream community master.
     #[must_use]
     pub fn key_directory(&self) -> Arc<dyn KeyDirectory> {
         Arc::new(CompositeDirectory::new(vec![
@@ -291,18 +295,18 @@ impl PeerHub {
         ]))
     }
 
-    /// Aktuelle Zeit.
+    /// Current time.
     #[must_use]
     pub fn now(&self) -> Millis {
         self.clock.now_millis()
     }
 
-    /// Baut die Community-Allowlist neu aus der eingebauten Liste, `[community]
-    /// allowlist` und `allowlist_file`. Bei einem Fehler (z. B. nicht lesbare Datei)
-    /// bleibt der bisherige Stand erhalten. Liefert die Zahl der Eintraege.
+    /// Rebuilds the community allowlist from the built-in list, `[community]
+    /// allowlist` and `allowlist_file`. On an error (e.g. unreadable file) the
+    /// previous state remains. Returns the number of entries.
     ///
     /// # Errors
-    /// Ungueltiger Eintrag oder nicht lesbare Datei.
+    /// Invalid entry or unreadable file.
     pub fn reload_community_allow(&self) -> Result<usize, ConfigError> {
         self.community_allow_loaded
             .store(self.now(), Ordering::Relaxed);
@@ -318,15 +322,15 @@ impl PeerHub {
         Ok(count)
     }
 
-    /// Ist das Neuladen der Community-Allowlist faellig (Abstand `interval_ms`)?
+    /// Is the reload of the community allowlist due (interval `interval_ms`)?
     pub(crate) fn community_allow_reload_due(&self, interval_ms: Millis) -> bool {
         self.now()
             .saturating_sub(self.community_allow_loaded.load(Ordering::Relaxed))
             >= interval_ms
     }
 
-    /// Ueberlappt `net` mit der Community-Allowlist dieses Hubs (ohne die globale
-    /// Master-Allowlist)?
+    /// Does `net` overlap the community allowlist of this hub (without the global
+    /// master allowlist)?
     pub(crate) fn community_allow_overlaps(&self, net: &ipnet::IpNet) -> bool {
         self.community_allow
             .read()
@@ -334,8 +338,9 @@ impl PeerHub {
             .overlaps(net)
     }
 
-    /// Merkt, dass fuer `decision_id` ein automatischer Dispute gesendet wird; `false`,
-    /// wenn das schon geschehen ist (je Decision hoechstens einmal, nicht je Zone).
+    /// Records that an automatic dispute is being sent for `decision_id`; `false`
+    /// if that already happened (at most once per decision, not per zone). A mark that is
+    /// not released by [`Self::auto_dispute_release`] stays: call it when the send fails.
     pub(crate) fn auto_dispute_once(&self, decision_id: &[u8]) -> bool {
         let mut guard = lock(&self.auto_disputed);
         let (set, order) = &mut *guard;
@@ -352,23 +357,38 @@ impl PeerHub {
         true
     }
 
-    /// Nimmt den zuletzt gezaehlten Dispute-Versuch des Betreibers zurueck (ein
-    /// Duplikat verbraucht das Rate-Limit nicht).
-    pub(crate) fn dispute_refund(&self, operator: &str) {
-        if let Some(q) = lock(&self.dispute_times).get_mut(operator) {
+    /// Releases the mark of an automatic dispute whose send failed, so that a later
+    /// hit for the same decision retries it.
+    pub(crate) fn auto_dispute_release(&self, decision_id: &[u8]) {
+        let mut guard = lock(&self.auto_disputed);
+        let (set, order) = &mut *guard;
+        if set.remove(decision_id) {
+            order.retain(|id| id.as_slice() != decision_id);
+        }
+    }
+
+    /// Takes back the most recently counted dispute attempt of the operator (a
+    /// duplicate does not consume the rate limit). `automatic` selects the budget.
+    pub(crate) fn dispute_refund(&self, operator: &str, automatic: bool) {
+        let times = if automatic {
+            &self.hint_times
+        } else {
+            &self.dispute_times
+        };
+        if let Some(q) = lock(times).get_mut(operator) {
             q.pop_back();
         }
     }
 
-    /// Meldet eine Session an. Eine bereits bestehende Session desselben Peers
-    /// wird beendet (die neueste gewinnt; je Peer gibt es hoechstens einen Stream).
-    /// Liefert die Session und den Empfaenger der ausgehenden Nachrichten.
+    /// Registers a session. An existing session of the same peer
+    /// is ended (the newest wins; there is at most one stream per peer).
+    /// Returns the session and the receiver of the outgoing messages.
     pub fn open_session(self: &Arc<Self>, peer_id: &str) -> (PeerSession, mpsc::Receiver<Signed>) {
         self.sessions.terminate("", peer_id);
         let guard = self.sessions.register("", peer_id);
         let id = self.next_session.fetch_add(1, Ordering::Relaxed);
-        // Neue Session: Der Peer hat moeglicherweise Nachrichten verpasst; die
-        // ausgehenden Decisions werden beim naechsten Abgleich erneut gesendet.
+        // New session: the peer may have missed messages; the outgoing decisions
+        // are sent again at the next reconciliation.
         lock(&self.sent).remove(peer_id);
         self.forward_wakeup.notify_one();
         let (tx, rx) = mpsc::channel(OUTBOUND_BUFFER);
@@ -391,24 +411,24 @@ impl PeerHub {
         )
     }
 
-    /// Beendet alle Sessions eines Peers (Deaktivierung, Entfernung, Aenderung).
+    /// Ends all sessions of a peer (disabling, removal, change).
     pub fn terminate(&self, peer_id: &str) -> usize {
         self.sessions.terminate("", peer_id)
     }
 
-    /// Ist eine Session des Peers aktiv?
+    /// Is a session of the peer active?
     #[must_use]
     pub fn is_connected(&self, peer_id: &str) -> bool {
         lock(&self.outbound).contains_key(peer_id)
     }
 
-    /// Anzahl aktiver Streams des Peers (soll 0 oder 1 sein).
+    /// Number of active streams of the peer (should be 0 or 1).
     #[must_use]
     pub fn session_count(&self, peer_id: &str) -> usize {
         self.sessions.active("", peer_id)
     }
 
-    /// Zaehler eines Peers.
+    /// Counters of a peer.
     #[must_use]
     pub fn stats(&self, peer_id: &str) -> PeerStats {
         lock(&self.stats).get(peer_id).cloned().unwrap_or_default()
@@ -437,7 +457,7 @@ impl PeerHub {
         crate::metrics::peer_sequence_error(peer_id);
     }
 
-    /// Zaehlt das Ergebnis der Bewertung einer eingehenden Decision.
+    /// Counts the result of the evaluation of an incoming decision.
     pub(crate) fn count_decision(&self, peer_id: &str, result: &'static str) {
         self.with_stats(peer_id, |s| *s.decisions.entry(result).or_default() += 1);
         crate::metrics::peer_decision_received(peer_id, result);
@@ -454,12 +474,32 @@ impl PeerHub {
         lock(&self.community_quorum)
     }
 
-    /// Erlaubt hoechstens `max_per_hour` Disputes je `operator_id` und Stunde
-    /// (jeder Versuch zaehlt). `true`, wenn der Versuch zulaessig ist.
-    pub(crate) fn dispute_allowed(&self, operator: &str, max_per_hour: u32) -> bool {
+    /// Allows at most `max_per_hour` disputes per `operator_id` and hour (every attempt
+    /// counts), separately for manual disputes and for automatic ones (hints). `true` if the
+    /// attempt is permitted.
+    pub(crate) fn dispute_allowed(
+        &self,
+        operator: &str,
+        max_per_hour: u32,
+        automatic: bool,
+    ) -> bool {
+        let times = if automatic {
+            &self.hint_times
+        } else {
+            &self.dispute_times
+        };
+        self.budget_allowed(times, operator, max_per_hour)
+    }
+
+    fn budget_allowed(
+        &self,
+        times: &Mutex<HashMap<String, VecDeque<Millis>>>,
+        operator: &str,
+        max_per_hour: u32,
+    ) -> bool {
         const HOUR_MS: Millis = 3_600_000;
         let now = self.now();
-        let mut map = lock(&self.dispute_times);
+        let mut map = lock(times);
         if map.len() >= MAX_AUDIT_KEYS && !map.contains_key(operator) {
             map.retain(|_, q| q.back().is_some_and(|at| now.saturating_sub(*at) < HOUR_MS));
             if map.len() >= MAX_AUDIT_KEYS {
@@ -484,8 +524,8 @@ impl PeerHub {
         lock(&self.aggregates)
     }
 
-    /// Darf an `peer_id` jetzt ein Aggregat-Batch gesendet werden (Abstand
-    /// `aggregate_send_interval`)? Merkt den Zeitpunkt bei `true`.
+    /// May an aggregate batch now be sent to `peer_id` (interval
+    /// `aggregate_send_interval`)? Records the time on `true`.
     pub(crate) fn aggregate_send_due(&self, peer_id: &str) -> bool {
         let now = self.now();
         let interval =
@@ -504,7 +544,7 @@ impl PeerHub {
         true
     }
 
-    /// Merkt, dass `key` an `peer_id` gesendet wurde; `false`, wenn schon geschehen.
+    /// Records that `key` was sent to `peer_id`; `false` if that already happened.
     pub(crate) fn mark_sent(&self, peer_id: &str, key: String) -> bool {
         let mut map = lock(&self.sent);
         if map.len() >= MAX_AUDIT_KEYS && !map.contains_key(peer_id) {
@@ -513,31 +553,31 @@ impl PeerHub {
         map.entry(peer_id.to_owned()).or_default().insert(key)
     }
 
-    /// Vergisst eine fehlgeschlagene Sendung (wird beim naechsten Abgleich wiederholt).
+    /// Forgets a failed transmission (it is repeated at the next reconciliation).
     pub(crate) fn unmark_sent(&self, peer_id: &str, key: &str) {
         if let Some(set) = lock(&self.sent).get_mut(peer_id) {
             set.remove(key);
         }
     }
 
-    /// Behaelt nur die gesendet-Marken, die `keep` zulaesst.
+    /// Keeps only the sent marks that `keep` permits.
     pub(crate) fn retain_sent(&self, keep: impl Fn(&str) -> bool) {
         for set in lock(&self.sent).values_mut() {
             set.retain(|k| keep(k));
         }
     }
 
-    /// Weckt den Abgleich ausgehender Decisions.
+    /// Wakes the reconciliation of outgoing decisions.
     pub fn request_forward(&self) {
         self.forward_wakeup.notify_one();
     }
 
-    /// Wartet auf eine Weckanforderung des Abgleichs ausgehender Decisions.
+    /// Waits for a wake request of the reconciliation of outgoing decisions.
     pub async fn forward_requested(&self) {
         self.forward_wakeup.notified().await;
     }
 
-    /// Schreibt einen gedrosselten Alarm-Audit-Eintrag (`action` = `key`).
+    /// Writes a throttled alarm audit entry (`action` = `key`).
     pub(crate) async fn alarm<A: AuditLog + ?Sized>(
         &self,
         store: &A,
@@ -548,7 +588,7 @@ impl PeerHub {
         self.alarm_for(store, peer_id, key, "", details).await;
     }
 
-    /// Wie [`Self::alarm`], die Drosselung gilt aber je Peer, Schluessel und `reason`.
+    /// As [`Self::alarm`], but the throttling applies per peer, key and `reason`.
     pub(crate) async fn alarm_for<A: AuditLog + ?Sized>(
         &self,
         store: &A,
@@ -596,9 +636,9 @@ impl PeerHub {
         }
     }
 
-    /// Erlaubt hoechstens einen Trust-Abzug je Peer und `peer.trust_penalty_interval`
-    /// (fuer Abzuege wegen eingehender, lokal verworfener Decisions). `true`, wenn
-    /// der Abzug jetzt erfolgen darf.
+    /// Allows at most one trust deduction per peer and `peer.trust_penalty_interval`
+    /// (for deductions because of incoming decisions discarded locally). `true` if
+    /// the deduction may happen now.
     pub(crate) fn allow_trust_penalty(&self, peer_id: &str) -> bool {
         let now = self.now();
         let interval =
@@ -620,7 +660,7 @@ impl PeerHub {
         true
     }
 
-    /// Zaehlt eine verworfene Nachricht und schreibt (gedrosselt) einen Audit-Eintrag.
+    /// Counts a discarded message and writes (throttled) an audit entry.
     pub(super) async fn dropped<A: AuditLog + ?Sized>(
         &self,
         store: &A,
@@ -664,5 +704,72 @@ impl PeerHub {
         if let Err(e) = store.append(&ev).await {
             tracing::error!(error = %e, "audit write failed");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::SystemClock;
+    use swarmblock_core::crypto::HybridKeyPair;
+
+    fn hub() -> PeerHub {
+        let dir = std::env::temp_dir().join(format!("swb-hub-unit-{}", crate::util::now_millis()));
+        let cfg = MasterConfig::for_tests("unit", dir.clone());
+        // `for_tests` writes a passphrase file next to the data directory; not needed here.
+        let _ = std::fs::remove_file(format!("{}.passphrase", dir.display()));
+        let key = Arc::new(HybridKeyPair::generate().unwrap());
+        PeerHub::new(&cfg, key, Arc::new(SystemClock))
+    }
+
+    #[test]
+    fn hint_budget_is_separate_from_the_manual_budget() {
+        let hub = hub();
+        assert!(hub.dispute_allowed("op", 2, false));
+        assert!(hub.dispute_allowed("op", 2, false));
+        assert!(
+            !hub.dispute_allowed("op", 2, false),
+            "manual budget exhausted"
+        );
+        // Exhausted manual budget: hints are still accepted, with their own budget.
+        assert!(hub.dispute_allowed("op", 2, true));
+        assert!(hub.dispute_allowed("op", 2, true));
+        assert!(!hub.dispute_allowed("op", 2, true), "hint budget exhausted");
+        // The budgets are per operator.
+        assert!(hub.dispute_allowed("other", 2, false));
+        assert!(hub.dispute_allowed("other", 2, true));
+    }
+
+    #[test]
+    fn exhausted_hint_budget_leaves_manual_disputes_accepted() {
+        let hub = hub();
+        assert!(hub.dispute_allowed("op", 1, true));
+        assert!(!hub.dispute_allowed("op", 1, true));
+        assert!(hub.dispute_allowed("op", 1, false));
+    }
+
+    #[test]
+    fn refund_gives_the_attempt_back_to_the_matching_budget_only() {
+        let hub = hub();
+        assert!(hub.dispute_allowed("op", 1, true));
+        assert!(!hub.dispute_allowed("op", 1, true));
+        hub.dispute_refund("op", true);
+        assert!(hub.dispute_allowed("op", 1, true));
+        // The manual budget was not touched by the hint.
+        assert!(hub.dispute_allowed("op", 1, false));
+    }
+
+    #[test]
+    fn released_automatic_dispute_mark_allows_a_retry() {
+        let hub = hub();
+        let id = [7u8; 16];
+        assert!(hub.auto_dispute_once(&id));
+        assert!(
+            !hub.auto_dispute_once(&id),
+            "marked while the send is pending"
+        );
+        // The send failed: the mark is released and the next hit sends again.
+        hub.auto_dispute_release(&id);
+        assert!(hub.auto_dispute_once(&id));
     }
 }

@@ -1,33 +1,33 @@
-//! Backend-unabhängige Enforcer-Kernlogik (TECH_STACK.md 2.2, 5.5).
+//! Backend-independent enforcer core logic (TECH_STACK.md 2.2, 5.5).
 //!
-//! Der Kern läuft im privilegierten Prozess. Er prüft die vom Parser
-//! unverändert durchgereichten signierten Nachrichten **selbst** (gepinnter
-//! Master-Schlüssel, [`BlocklistReceiver`], [`ControlReceiver`]), berechnet
-//! die Sperrmenge mit seiner **eigenen** Never-Block-Menge und Allowlist und
-//! setzt sie über ein [`Enforcer`]-Backend durch. Lokale Sofortsperren
-//! kommen als typisierte Einzeladresse; es gibt kein Flag, das Prüfungen
-//! abschwächt.
+//! The core runs in the privileged process. It checks the signed messages
+//! passed through unchanged by the parser **itself** (pinned
+//! master key, [`BlocklistReceiver`], [`ControlReceiver`]), computes
+//! the block set with its **own** never-block set and allowlist, and
+//! enforces it via an [`Enforcer`] backend. Local immediate blocks
+//! arrive as a typed single address; there is no flag that
+//! weakens checks.
 //!
 //! # Entscheidungen
 //!
-//! * Der Kern hält die **vollständige** Sollmenge (Master-Sperren plus lokale
-//!   Sofortsperren) und gleicht sie idempotent ab ([`Enforcer::sync`]);
-//!   Sofortsperren werden zusätzlich sofort per [`Enforcer::add_temporary`]
-//!   gesetzt.
-//! * Obergrenzen: Verdrängung bei `max_set_entries` nach niedrigstem Score,
-//!   dann kürzester Rest-TTL (lokale Sofortsperren zuletzt); Grenze für breite
-//!   Admin-Blocks nach demselben Prinzip; Teilpräfix-Budget `max_parts` im
-//!   Empfänger.
-//! * Dry-Run: keine neuen Einträge (auch keine Sofortsperren), Entfernungen
-//!   laufen weiter, bestehende Einträge laufen per TTL aus (keine
-//!   Verlängerung). Beim Verlassen wird die Sollmenge als Initial-Abgleich
-//!   gesetzt (ohne Ratenbegrenzung).
-//! * Ist die Liste beim Ende des Dry-Runs abgelaufen, wird der zuletzt gültig
-//!   berechnete Stand (nur Einträge mit eigener TTL) durchgesetzt, bis ein
-//!   neuer gültiger Snapshot eintrifft (Alarm im Log/Status).
-//! * "Master erreichbar" (nur für den Alarm der abgelaufenen Steuerinformation)
-//!   leitet der Enforcer selbst ab: eine gültig signierte Nachricht innerhalb
-//!   von `master_silence`.
+//! * The core holds the **complete** target set (master blocks plus local
+//!   immediate blocks) and reconciles it idempotently ([`Enforcer::sync`]);
+//!   immediate blocks are additionally set right away with
+//!   [`Enforcer::add_temporary`].
+//! * Upper limits: eviction at `max_set_entries` by lowest score,
+//!   then shortest remaining TTL (local immediate blocks last); limit for broad
+//!   admin blocks by the same principle; sub-prefix budget `max_parts` in the
+//!   receiver.
+//! * Dry run: no new entries (no immediate blocks either), removals
+//!   continue, existing entries expire per TTL (no
+//!   extension). On leaving, the target set is applied as the initial reconciliation
+//!   (without rate limiting).
+//! * If the list has expired at the end of the dry run, the most recently valid
+//!   computed state (only entries with their own TTL) is enforced until a
+//!   new valid snapshot arrives (alarm in log/status).
+//! * "Master reachable" (only for the alarm about the expired control information)
+//!   is derived by the enforcer itself: a validly signed message within
+//!   `master_silence`.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::net::IpAddr;
@@ -62,11 +62,11 @@ pub mod protect;
 
 use netindex::NetIndex;
 
-/// Höchstzahl vom Daemon gemeldeter Master-Adressen.
+/// Maximum number of master addresses reported by the daemon.
 pub const MAX_EXTRA_PROTECTED: usize = 64;
 
-/// Einzeladresse aus einem [`ProtectedAddr`]; `None` bei falscher Länge oder
-/// einem Präfix, das nicht genau einem Host entspricht (/32 bzw. /128).
+/// Single address from a [`ProtectedAddr`]; `None` for a wrong length or
+/// a prefix that does not correspond to exactly one host (/32 or /128).
 fn host_net(a: &ProtectedAddr) -> Option<IpNet> {
     let ip = match (a.ip.len(), a.prefix_len) {
         (4, 32) => IpAddr::V4(<[u8; 4]>::try_from(a.ip.as_slice()).ok()?.into()),
@@ -76,17 +76,33 @@ fn host_net(a: &ProtectedAddr) -> Option<IpNet> {
     Some(IpNet::from(normalize_ip(ip)))
 }
 
-/// Zeitpunkt (Wanduhr für Signaturfristen, monoton für Dry-Run-Fristen).
+/// Addresses added and removed when the extra protected set changes from `old` to `new`
+/// (both sorted host networks).
+fn extra_change(old: &[IpNet], new: &[IpNet]) -> (Vec<IpAddr>, Vec<IpAddr>) {
+    let added = new
+        .iter()
+        .filter(|n| !old.contains(n))
+        .map(IpNet::addr)
+        .collect();
+    let removed = old
+        .iter()
+        .filter(|n| !new.contains(n))
+        .map(IpNet::addr)
+        .collect();
+    (added, removed)
+}
+
+/// Point in time (wall clock for signature validity periods, monotonic for dry-run deadlines).
 #[derive(Debug, Clone, Copy)]
 pub struct Now {
     /// Unix-Millisekunden.
     pub wall_ms: i64,
-    /// Monotone Zeit.
+    /// Monotonic time.
     pub mono: Instant,
 }
 
 impl Now {
-    /// Aktuelle Zeit.
+    /// Current time.
     #[must_use]
     pub fn current() -> Self {
         let wall_ms = SystemTime::now()
@@ -98,7 +114,7 @@ impl Now {
         }
     }
 
-    /// Zeit nach `d` (für Tests).
+    /// Time after `d` (for tests).
     #[must_use]
     pub fn after(self, d: Duration) -> Self {
         Self {
@@ -110,49 +126,49 @@ impl Now {
     }
 }
 
-/// Grenzen für lokale Sofortsperren.
+/// Limits for local immediate blocks.
 #[derive(Debug, Clone, Copy)]
 pub struct ImmediateConfig {
     /// TTL-Deckel.
     pub max_ttl: Duration,
-    /// Neue Sofortsperren pro `rate_period`.
+    /// New immediate blocks per `rate_period`.
     pub rate_limit: u32,
-    /// Länge des Zeitraums.
+    /// Length of the period.
     pub rate_period: Duration,
-    /// Maximal gleichzeitig aktive Sofortsperren.
+    /// Maximum number of immediate blocks active at the same time.
     pub max_active: usize,
 }
 
-/// Konfiguration des Kerns.
+/// Configuration of the core.
 #[derive(Debug, Clone)]
 pub struct CoreConfig {
     /// Zone.
     pub zone_id: String,
-    /// Eigene Client-ID.
+    /// Own client ID.
     pub client_id: String,
-    /// Validierungsgrenzen für Decisions.
+    /// Validation limits for decisions.
     pub decision_limits: DecisionLimits,
-    /// Maximale Zahl gehaltener Entscheidungen.
+    /// Maximum number of decisions held.
     pub max_decisions: usize,
-    /// Maximale Einträge im Backend-Set.
+    /// Maximum entries in the backend set.
     pub max_set_entries: usize,
-    /// Budget für Teilpräfixe beim Ausschneiden.
+    /// Budget for sub-prefixes when cutting.
     pub max_parts: usize,
-    /// Maximale Zahl breiter Admin-Blocks.
+    /// Maximum number of broad admin blocks.
     pub max_wide_blocks: usize,
-    /// Größenlimit signierter Payloads.
+    /// Size limit of signed payloads.
     pub max_payload_bytes: usize,
     /// Lokale Allowlist.
     pub allowlist: Vec<IpNet>,
-    /// Lokaler Dry-Run-Schalter.
+    /// Local dry-run switch.
     pub local_dry_run: bool,
-    /// Höchstdauer des Dry-Runs ohne Verlängerung.
+    /// Maximum duration of the dry run without extension.
     pub dry_run_max: Option<Duration>,
-    /// Intervall des Alarm-Logs im Dry-Run.
+    /// Interval of the alarm log in dry run.
     pub dry_run_alarm_interval: Duration,
-    /// Zeit ohne Master-Nachricht, nach der er als unerreichbar gilt.
+    /// Time without a master message after which it counts as unreachable.
     pub master_silence: Duration,
-    /// Spätestens nach dieser Zeit wird erneut abgeglichen.
+    /// At the latest after this time, reconciliation happens again.
     pub resync_interval: Duration,
     /// Sofortsperren.
     pub immediate: ImmediateConfig,
@@ -175,7 +191,7 @@ struct DryState {
     sources: Vec<DryRunSource>,
 }
 
-/// Kernlogik des Enforcers.
+/// Core logic of the enforcer.
 pub struct EnforcerCore<B: Enforcer> {
     backend: B,
     cfg: CoreConfig,
@@ -183,7 +199,7 @@ pub struct EnforcerCore<B: Enforcer> {
     control: ControlReceiver,
     builtin: ProtectedSet,
     derived: Vec<IpNet>,
-    /// Vom Daemon gemeldete Master-Adressen (nur zusätzlicher Schutz).
+    /// Master addresses reported by the daemon (additional protection only).
     extra: Vec<IpNet>,
     protected: ProtectedSet,
     local: BTreeMap<IpNet, i64>,
@@ -197,10 +213,10 @@ pub struct EnforcerCore<B: Enforcer> {
     applied: Option<Vec<Desired>>,
     last_sync: Option<Instant>,
     would_seen: BTreeSet<IpNet>,
-    /// Zustandsdatei mit der zuletzt akzeptierten Listenversion (Rollback-Schutz
-    /// über Neustarts hinweg).
+    /// State file with the most recently accepted list version (rollback protection
+    /// across restarts).
     state_file: Option<PathBuf>,
-    /// Zuletzt akzeptierte (persistierte) Listenversion.
+    /// Most recently accepted (persisted) list version.
     persisted_version: u64,
 }
 
@@ -216,7 +232,7 @@ fn outcome_for(e: &BlocklistError) -> Outcome {
     }
 }
 
-/// Parst `zone=<id>\nversion=<n>\n`.
+/// Parses `zone=<id>\nversion=<n>\n`.
 fn parse_state(text: &str) -> Option<(String, u64)> {
     let mut lines = text.lines();
     let zone = lines.next()?.strip_prefix("zone=")?.to_owned();
@@ -229,7 +245,7 @@ fn valid_scenario(s: &str) -> bool {
 }
 
 impl<B: Enforcer> EnforcerCore<B> {
-    /// Neuer Kern; `master_key` ist der gepinnte hybride Master-Schlüssel.
+    /// New core; `master_key` is the pinned hybrid master key.
     #[must_use]
     pub fn new(backend: B, cfg: CoreConfig, master_key: HybridPublicKey) -> Self {
         let mut receiver = BlocklistReceiver::new(
@@ -272,12 +288,12 @@ impl<B: Enforcer> EnforcerCore<B> {
         core
     }
 
-    /// Aktiviert die Persistenz des Rollback-Schutzes: lädt die zuletzt
-    /// akzeptierte Listenversion aus `path` (falls vorhanden und für dieselbe
-    /// Zone) und schreibt künftige Versionen atomar (0600) dorthin.
-    /// `swarmblock-core` bietet keinen Weg, den Empfänger vorzubelegen;
-    /// stattdessen werden Snapshots/Deltas mit einer Version unterhalb der
-    /// persistierten schon vor dem Empfänger abgelehnt.
+    /// Enables persistence of the rollback protection: loads the most recently
+    /// accepted list version from `path` (if present and for the same zone)
+    /// and writes future versions atomically (0600) there.
+    /// `swarmblock-core` offers no way to pre-populate the receiver;
+    /// instead, snapshots/deltas with a version below the
+    /// persisted one are rejected before they reach the receiver.
     pub fn set_state_file(&mut self, path: PathBuf) -> Result<()> {
         match std::fs::read_to_string(&path) {
             Ok(text) => {
@@ -305,15 +321,15 @@ impl<B: Enforcer> EnforcerCore<B> {
         Ok(())
     }
 
-    /// Persistierte (zuletzt akzeptierte) Listenversion.
+    /// Persisted (most recently accepted) list version.
     #[must_use]
     pub fn persisted_version(&self) -> u64 {
         self.persisted_version
     }
 
-    /// Version einer (noch ungeprüften) Snapshot-/Delta-Nachricht, falls sie
-    /// unter der persistierten liegt. Nur ein Vorabfilter: akzeptiert wird
-    /// ausschließlich, was der Empfänger nach der Signaturprüfung annimmt.
+    /// Version of a (still unchecked) snapshot/delta message, if it is
+    /// below the persisted one. Only a pre-filter: only what the receiver accepts
+    /// after the signature check is accepted.
     fn below_persisted(&self, kind: ForwardKind, signed: &Signed) -> Option<u64> {
         if self.persisted_version == 0 || signed.payload.len() > self.cfg.max_payload_bytes {
             return None;
@@ -348,12 +364,12 @@ impl<B: Enforcer> EnforcerCore<B> {
         }
     }
 
-    /// Zähler der von der IPC abgewiesenen Peers einbinden.
+    /// Include the counter of the peers rejected by the IPC.
     pub fn set_peer_counter(&mut self, c: Arc<AtomicU64>) {
         self.peers_rejected = Some(c);
     }
 
-    /// Das Backend (z. B. für Tests/Status).
+    /// The backend (e.g. for tests/status).
     #[must_use]
     pub fn backend(&self) -> &B {
         &self.backend
@@ -373,8 +389,8 @@ impl<B: Enforcer> EnforcerCore<B> {
         self.protected = p;
     }
 
-    /// Setzt die aus dem System abgeleitete Never-Block-Menge; gleicht neu ab,
-    /// wenn sie sich geändert hat.
+    /// Sets the never-block set derived from the system; reconciles again
+    /// if it has changed.
     pub async fn set_derived_protected(&mut self, nets: Vec<IpNet>, now: Now) {
         if nets == self.derived {
             return;
@@ -384,9 +400,9 @@ impl<B: Enforcer> EnforcerCore<B> {
         self.reconcile(now).await;
     }
 
-    /// Ersetzt die vom Daemon gemeldeten Master-Adressen. Sie werden nur zur
-    /// geschützten Menge hinzugefügt (nie aus ihr entfernt, nie zu Sperren).
-    /// Ungültige oder zu große Mengen werden ganz abgelehnt.
+    /// Replaces the master addresses reported by the daemon. They are only added to the
+    /// protected set (never removed from it, never turned into blocks).
+    /// Invalid or too large sets are rejected entirely.
     async fn set_extra_protected(&mut self, e: ExtraProtected, now: Now) -> Response {
         if e.addrs.len() > MAX_EXTRA_PROTECTED {
             return Response::simple(
@@ -412,6 +428,14 @@ impl<B: Enforcer> EnforcerCore<B> {
             return Response::simple(Outcome::Applied, "extra protected unchanged");
         }
         let count = nets.len();
+        let (added, removed) = extra_change(&self.extra, &nets);
+        // Every change is logged: the set exempts addresses from blocking.
+        tracing::info!(
+            added = ?added,
+            removed = ?removed,
+            total = count,
+            "extra protected addresses changed (master addresses reported by the daemon)"
+        );
         self.extra = nets;
         self.rebuild_protected();
         self.reconcile(now).await;
@@ -421,7 +445,7 @@ impl<B: Enforcer> EnforcerCore<B> {
         )
     }
 
-    /// Dispatcher für IPC-Anfragen.
+    /// Dispatcher for IPC requests.
     pub async fn handle(&mut self, req: Request, now: Now) -> Response {
         let mut resp = match req.body {
             Some(request::Body::Forward(f)) => self.forward(f, now).await,
@@ -438,7 +462,7 @@ impl<B: Enforcer> EnforcerCore<B> {
         resp
     }
 
-    /// Zähler (inkl. Empfängerstatistik).
+    /// Counters (incl. receiver statistics).
     #[must_use]
     pub fn counters(&self) -> Counters {
         let mut c = self.counters.clone();
@@ -452,7 +476,7 @@ impl<B: Enforcer> EnforcerCore<B> {
         c
     }
 
-    /// Status (Dry-Run-Quelle, Zustand der Liste, Mengen).
+    /// Status (dry-run source, state of the list, sets).
     #[must_use]
     pub fn status(&self, now: Now) -> StatusInfo {
         let sources = self
@@ -482,6 +506,7 @@ impl<B: Enforcer> EnforcerCore<B> {
             local_entries: self.local.len() as u64,
             protected_entries: self.protected.len() as u64,
             fallback_active: self.fallback,
+            extra_protected: self.extra.iter().map(|n| n.addr().to_string()).collect(),
         }
     }
 
@@ -543,7 +568,7 @@ impl<B: Enforcer> EnforcerCore<B> {
         shield
     }
 
-    /// Lokale Sofortsperre (nur Einzeladresse bzw. /64 laut Szenario).
+    /// Local immediate block (only single address, or /64 per scenario).
     pub async fn immediate_block(&mut self, req: &ImmediateBlock, now: Now) -> Response {
         let dry = self.dry.raw && !self.dry.latched;
         macro_rules! reject {
@@ -665,7 +690,7 @@ impl<B: Enforcer> EnforcerCore<B> {
         }
         self.rate.push_back(now.mono);
         self.local.insert(net, expires);
-        // Der Backend-Bestand weicht nun vom zuletzt abgeglichenen ab.
+        // The backend's inventory now differs from the last reconciled one.
         self.applied = None;
         self.counters.immediate_blocked += 1;
         tracing::info!(
@@ -741,7 +766,7 @@ impl<B: Enforcer> EnforcerCore<B> {
 
     // ----------------------------------------------------------- Abgleich
 
-    /// Periodischer Takt: Ablauf, erneuter Abgleich, Dry-Run-Alarm.
+    /// Periodic tick: expiry, renewed reconciliation, dry-run alarm.
     pub async fn tick(&mut self, now: Now) {
         self.reconcile(now).await;
         if self.dry.raw && !self.dry.latched {
@@ -759,7 +784,7 @@ impl<B: Enforcer> EnforcerCore<B> {
         }
     }
 
-    /// Berechnet die Sollmenge und gleicht das Backend ab.
+    /// Computes the target set and reconciles the backend.
     pub async fn reconcile(&mut self, now: Now) {
         self.update_dry_run(now);
         let dry = self.dry.raw && !self.dry.latched;
@@ -960,9 +985,9 @@ impl<B: Enforcer> EnforcerCore<B> {
     }
 }
 
-/// IPC-Handler um einen Kern (serialisiert Zugriffe über einen Mutex).
+/// IPC handler around a core (serializes access via a mutex).
 pub struct CoreHandler<B: Enforcer + 'static> {
-    /// Der Kern.
+    /// The core.
     pub core: tokio::sync::Mutex<EnforcerCore<B>>,
 }
 

@@ -1,10 +1,10 @@
-//! swarmblock Bouncer-Agent: kleiner, nur lesender Hilfsdienst für Zielhosts
-//! ohne Remote-API (BSD pf, Windows-Firewall). Holt die signierte Blockliste
-//! per Pull (mTLS plus hybride Kanalbindung) vom Remote-Bouncer; ein
-//! unprivilegierter Prozess (`run`) ist nur Transport, ein kleiner
-//! privilegierter Prozess (`apply-daemon`) prüft die Listen selbst (hybride
-//! Master-Signatur, Zone, Version, `valid_until`) und gleicht das lokale
-//! Backend ab.
+//! swarmblock bouncer agent: a small, read-only helper service for target hosts
+//! without a remote API (BSD pf, Windows firewall). It fetches the signed blocklist
+//! via pull (mTLS plus hybrid channel binding) from the remote bouncer; an
+//! unprivileged process (`run`) is only transport, a small
+//! privileged process (`apply-daemon`) checks the lists itself (hybrid
+//! master signature, zone, version, `valid_until`) and reconciles the local
+//! backend.
 
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used)]

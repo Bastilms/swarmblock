@@ -1,26 +1,26 @@
-//! Quorum auf Peer-Ebene (TECH_STACK 5.7). Beitraege fremder Decisions werden
-//! je (Zielzone, Ziel-Praefix) gesammelt; ein Beitrag je Stimme (Dedup-Schluessel
-//! `(operator_id bzw. origin_master_id, Ziel, Fenster)` – das Fenster ist hier das
-//! gleitende Zeitfenster der Zonen-Policy, ein neuerer Beitrag derselben Stimme
-//! ersetzt den aelteren). Beitraege mit `single_source` zaehlen nur mit dem
-//! Minimalgewicht und nie auf `k_peer`.
+//! Quorum at peer level (TECH_STACK 5.7). Contributions of foreign decisions are
+//! collected per (target zone, target prefix); one contribution per vote (dedup key
+//! `(operator_id or origin_master_id, target, window)` – the window here is the
+//! sliding time window of the zone policy; a newer contribution of the same vote
+//! replaces the older one). Contributions with `single_source` count only with the
+//! minimum weight and never toward `k_peer`.
 //!
-//! # Unabhaengigkeit
+//! # Independence
 //!
-//! Jeder Beitrag traegt Identitaetsschluessel: die des Ursprungs und die des direkten
-//! Absenders (jeweils `operator_id`, falls bekannt, sonst die Master-ID). Beitraege,
-//! die mindestens einen Schluessel teilen (gleicher bekannter Betreiber als Ursprung
-//! oder Absender, oder derselbe Absender), zaehlen zusammen als **eine** Stimme (mit
-//! dem hoechsten Gewicht der Gruppe). Peers ohne `operator_id` zaehlen deshalb je
-//! eine eigene Stimme; nur manuell als vertrauenswuerdig geprueften Peers darf
-//! `receive_mode = apply` ohne `operator_id` gegeben werden (5.7).
+//! Each contribution carries identity keys: those of the origin and of the direct
+//! sender (each `operator_id` if known, otherwise the master ID). Contributions
+//! that share at least one key (the same known operator as origin or sender, or the same
+//! sender) count together as **one** vote (with the highest weight of the group). Peers without
+//! `operator_id` therefore each count
+//! as their own vote; only peers manually checked as trustworthy may be given
+//! `receive_mode = apply` without `operator_id` (5.7).
 //!
-//! # Speicher
+//! # Memory
 //!
-//! Der Speicher ist je Zone hart begrenzt (`max_entries`) und je Absender sowie je
-//! Stimme ([`QuorumLimits`]). Ueberschreitet ein Absender sein Limit, wird sein
-//! Beitrag abgelehnt; ist die Zone global voll, werden die aeltesten Eintraege des
-//! Absenders mit den meisten Eintraegen verdraengt, damit Beitraege anderer Peers
+//! The memory is hard-limited per zone (`max_entries`) and per sender as well as per
+//! vote ([`QuorumLimits`]). If a sender exceeds its limit, its contribution
+//! is rejected; if the zone is globally full, the oldest entries of the sender with the
+//! most entries are displaced, so that contributions of other peers still get through.
 //! weiter durchkommen.
 
 use std::collections::HashMap;
@@ -31,69 +31,69 @@ use swarmblock_proto::v1::{Decision, DecisionBody};
 
 use crate::store::{CommunityVote, Millis};
 
-/// Ein gesammelter Beitrag einer Stimme.
+/// A collected contribution of a vote.
 #[derive(Debug, Clone)]
 pub(crate) struct Contribution {
-    /// Stimme: `operator_id`, sonst `origin_master_id`.
+    /// Vote: `operator_id`, otherwise `origin_master_id`.
     pub voter: String,
-    /// Identitaetsschluessel fuer die Unabhaengigkeit (Ursprung und Absender, je
-    /// `operator_id` bzw. Master-ID); gemeinsame Schluessel = dieselbe Stimme.
+    /// Identity keys for the independence (origin and sender, each
+    /// `operator_id` or master ID); shared keys = the same vote.
     pub keys: Vec<String>,
-    /// Direkter Absender.
+    /// Direct sender.
     pub sender: String,
-    /// Verifizierter Ursprungs-Master.
+    /// Verified origin master.
     pub origin: String,
-    /// Empfangszeitpunkt.
+    /// Time of receipt.
     pub at: Millis,
-    /// Gewicht (bei `single_source` bereits auf das Minimalgewicht begrenzt).
+    /// Weight (for `single_source` already limited to the minimum weight).
     pub weight: f64,
-    /// Beitrag ohne volles Quorum beim Ursprung.
+    /// Contribution without full quorum at the origin.
     pub single_source: bool,
-    /// Wirksamer Ablauf (nach den Grenzen der Peer-Policy und der Zone).
+    /// Effective expiry (after the limits of the peer policy and the zone).
     pub expires_at: Millis,
-    /// Verifizierte Decision (fuer Uebernahme und Weiterleitung).
+    /// Verified decision (for adoption and forwarding).
     pub decision: Decision,
-    /// Ihre signierte Aussage.
+    /// Its signed statement.
     pub body: DecisionBody,
 }
 
-/// Das Quorum ist erfuellt.
+/// The quorum is met.
 #[derive(Debug, Clone)]
 pub(crate) struct Verdict {
-    /// Beteiligte (Absender und Ursprung aller zaehlenden Beitraege).
+    /// Involved parties (sender and origin of all counting contributions).
     pub contributors: Vec<String>,
-    /// Beitrag, dessen Daten uebernommen werden (staerkstes Gewicht, dann neuester).
+    /// Contribution whose data is adopted (strongest weight, then newest).
     pub lead: Contribution,
-    /// Ablauf: der `k_peer`-groesste Ablauf der Beitraege ohne `single_source`.
+    /// Expiry: the `k_peer`-th largest expiry of the contributions without `single_source`.
     pub expires_at: Millis,
-    /// Stimmen (`operator_id` bzw. Ursprungs-Master) aller zaehlenden Beitraege.
+    /// Votes (`operator_id` or origin master) of all counting contributions.
     pub voters: Vec<String>,
-    /// Summe der Gruppengewichte (ohne lokalen Score).
+    /// Sum of the group weights (without local score).
     pub weight_sum: f64,
-    /// Kleinster Score der Beitraege ohne `single_source` (konservativ; kein
-    /// einzelner Beitrag bestimmt ihn nach oben).
+    /// Smallest score of the contributions without `single_source` (conservative; no
+    /// single contribution determines it upwards).
     pub min_score: f32,
-    /// Schnittmenge der Szenarien aller Beitraege ohne `single_source` (sortiert).
+    /// Intersection of the scenarios of all contributions without `single_source` (sorted).
     pub common_scenarios: Vec<String>,
-    /// Alle zaehlenden Stimmen (je Stimme ein Beitrag).
+    /// All counting votes (one contribution per vote).
     pub votes: Vec<CommunityVote>,
 }
 
-/// Warum ein Beitrag nicht aufgenommen wurde.
+/// Why a contribution was not accepted.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum QuorumError {
-    /// Zu viele gesammelte Beitraege in der Zone (und nichts zu verdraengen).
+    /// Too many collected contributions in the zone (and nothing to displace).
     Full,
-    /// Limit je Absender oder je Stimme erreicht.
+    /// Limit per sender or per vote reached.
     SenderLimit,
 }
 
-/// Limits je Absender und je Stimme (je Zone).
+/// Limits per sender and per vote (per zone).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct QuorumLimits {
-    /// Hoechstzahl Beitraege je direktem Absender.
+    /// Maximum number of contributions per direct sender.
     pub max_per_sender: usize,
-    /// Hoechstzahl Beitraege je Stimme.
+    /// Maximum number of contributions per vote.
     pub max_per_voter: usize,
 }
 
@@ -112,7 +112,7 @@ struct ZoneQuorum {
     entries: usize,
 }
 
-/// Gesammelte Beitraege aller Zonen (nur im Speicher).
+/// Collected contributions of all zones (memory only).
 #[derive(Debug, Default)]
 pub(crate) struct Quorum {
     zones: HashMap<String, ZoneQuorum>,
@@ -123,11 +123,11 @@ fn live(c: &Contribution, now: Millis, window_ms: Millis) -> bool {
 }
 
 impl Quorum {
-    /// Fuegt einen Beitrag hinzu (ersetzt eine fruehere Stimme desselben Ziels, sofern
-    /// sie vom gleichen Absender stammt oder das neue Gewicht nicht niedriger ist;
-    /// sonst bleibt die bestehende und der neue Beitrag wird verworfen).
-    /// Abgelaufene Beitraege der Zone werden vorher verworfen. Liefert den Absender,
-    /// dessen aeltester Eintrag bei globalem Ueberlauf verdraengt wurde.
+    /// Adds a contribution (replaces an earlier vote of the same target if it
+    /// comes from the same sender or the new weight is not lower;
+    /// otherwise the existing one remains and the new contribution is discarded).
+    /// Expired contributions of the zone are discarded beforehand. Returns the sender
+    /// whose oldest entry was displaced on global overflow.
     pub fn add(
         &mut self,
         zone: &str,
@@ -139,9 +139,9 @@ impl Quorum {
     ) -> Result<Option<String>, QuorumError> {
         let window_ms = secs_ms(policy.window_secs);
         let zq = self.zones.entry(zone.to_owned()).or_default();
-        // Eine bestehende Stimme ersetzt nur der gleiche Absender oder ein Beitrag mit
-        // mindestens gleichem Gewicht: ein Relay darf einen Direktbeitrag nicht
-        // verschlechtern (Gewicht senken, Beitrag abschwaechen).
+        // An existing vote is replaced only by the same sender or a contribution with
+        // at least the same weight: a relay must not worsen a direct contribution
+        // (lower the weight, weaken the contribution).
         if let Some(old) = zq.keys.get(&net).and_then(|m| m.get(&c.voter)) {
             if old.sender != c.sender && c.weight < old.weight && live(old, now, window_ms) {
                 return Ok(None);
@@ -178,8 +178,8 @@ impl Quorum {
         Ok(evicted)
     }
 
-    /// Bewertet das Ziel; `local_score` ist der optionale lokale Score desselben Ziels.
-    /// Bei Erfolg werden die Beitraege des Ziels entfernt.
+    /// Evaluates the target; `local_score` is the optional local score of the same target.
+    /// On success the contributions of the target are removed.
     pub fn take_if_satisfied(
         &mut self,
         zone: &str,
@@ -268,7 +268,7 @@ impl Quorum {
         Some(verdict)
     }
 
-    /// Entfernt alle Beitraege des Ziels.
+    /// Removes all contributions of the target.
     pub fn remove_key(&mut self, zone: &str, net: &IpNet) {
         if let Some(zq) = self.zones.get_mut(zone) {
             if let Some(m) = zq.keys.remove(net) {
@@ -277,8 +277,8 @@ impl Quorum {
         }
     }
 
-    /// Entfernt alle Beitraege der Decision `(origin, decision_id, version)`
-    /// (Revocation); liefert die Anzahl.
+    /// Removes all contributions of the decision `(origin, decision_id, version)`
+    /// (revocation); returns the count.
     pub fn remove_decision(&mut self, origin: &str, decision_id: &[u8], version: u64) -> usize {
         let mut removed = 0;
         for zq in self.zones.values_mut() {
@@ -297,7 +297,7 @@ impl Quorum {
         removed
     }
 
-    /// Entfernt alle Beitraege, die ueber `peer_id` kamen oder von ihm stammen.
+    /// Removes all contributions that came via `peer_id` or originate from it.
     pub fn purge_peer(&mut self, peer_id: &str) -> usize {
         let mut removed = 0;
         for zq in self.zones.values_mut() {
@@ -312,7 +312,7 @@ impl Quorum {
         removed
     }
 
-    /// Verwirft abgelaufene Beitraege; `window_ms` je Zone.
+    /// Discards expired contributions; `window_ms` per zone.
     pub fn prune(&mut self, now: Millis, window_ms: impl Fn(&str) -> Millis) {
         for (zone, zq) in &mut self.zones {
             zq.prune(now, window_ms(zone));
@@ -320,8 +320,8 @@ impl Quorum {
         self.zones.retain(|_, zq| zq.entries > 0);
     }
 
-    /// Offene Kandidaten einer Zone: je Ziel Anzahl Stimmen und Summe der Gewichte
-    /// der gueltigen Beitraege (fuer die Anzeige; ohne Identitaeten).
+    /// Open candidates of a zone: per target the number of votes and the sum of the weights
+    /// of the valid contributions (for display; without identities).
     pub fn candidates(
         &self,
         zone: &str,
@@ -346,22 +346,22 @@ impl Quorum {
         out
     }
 
-    /// Gesamtzahl gesammelter Beitraege.
+    /// Total number of collected contributions.
     #[cfg(test)]
     pub fn len(&self) -> usize {
         self.zones.values().map(|z| z.entries).sum()
     }
 }
 
-/// Gruppe von Beitraegen, die als eine Stimme zaehlen.
+/// Group of contributions that count as one vote.
 struct Group {
-    /// Hoechstes Gewicht der Gruppe.
+    /// Highest weight of the group.
     weight: f64,
-    /// Spaetester Ablauf ihrer Beitraege ohne `single_source` (`None`: nur schwache).
+    /// Latest expiry of its contributions without `single_source` (`None`: only weak ones).
     strong_expiry: Option<Millis>,
 }
 
-/// Fasst Beitraege mit gemeinsamem Identitaetsschluessel zu je einer Stimme zusammen.
+/// Merges contributions with a shared identity key into one vote each.
 fn independent_groups(live: &[&Contribution]) -> Vec<Group> {
     fn find(parent: &mut [usize], mut i: usize) -> usize {
         while parent[i] != i {
@@ -398,7 +398,7 @@ fn independent_groups(live: &[&Contribution]) -> Vec<Group> {
 }
 
 impl ZoneQuorum {
-    /// Anzahl Beitraege des Absenders und der Stimme.
+    /// Number of contributions of the sender and of the vote.
     fn counts(&self, sender: &str, voter: &str) -> (usize, usize) {
         let (mut s, mut v) = (0, 0);
         for c in self.keys.values().flat_map(HashMap::values) {
@@ -408,7 +408,7 @@ impl ZoneQuorum {
         (s, v)
     }
 
-    /// Verdraengt den aeltesten Beitrag des Absenders mit den meisten Beitraegen.
+    /// Displaces the oldest contribution of the sender with the most contributions.
     fn evict_from_largest_sender(&mut self) -> Option<String> {
         let mut per_sender: HashMap<&str, usize> = HashMap::new();
         for c in self.keys.values().flat_map(HashMap::values) {
@@ -492,16 +492,16 @@ mod tests {
         q.add("z", net(), contrib("a", 0.6, false, 1000), &p, &L, 1000)
             .unwrap();
         assert!(q.take_if_satisfied("z", &net(), &p, 0.0, 1000).is_none());
-        // Dieselbe Stimme erneut zaehlt nicht doppelt.
+        // The same vote counting again does not count twice.
         q.add("z", net(), contrib("a", 0.6, false, 1100), &p, &L, 1100)
             .unwrap();
         assert_eq!(q.len(), 1);
         assert!(q.take_if_satisfied("z", &net(), &p, 0.0, 1100).is_none());
         q.add("z", net(), contrib("b", 0.3, false, 1200), &p, &L, 1200)
             .unwrap();
-        // k erfuellt, Summe 0.9 < 1.0.
+        // k fulfilled, sum 0.9 < 1.0.
         assert!(q.take_if_satisfied("z", &net(), &p, 0.0, 1200).is_none());
-        // Lokaler Score hebt die Summe, ersetzt aber nie k.
+        // A local score raises the sum but never replaces k.
         assert!(q.take_if_satisfied("z", &net(), &p, 0.2, 1200).is_some());
         assert_eq!(q.len(), 0);
     }
@@ -545,7 +545,7 @@ mod tests {
             .unwrap();
         q.add("z", n3, contrib("c", 1.0, false, 5_000), &p, &L, 5_000)
             .unwrap();
-        // Voll: ein Eintrag wird verdraengt, der neue kommt durch.
+        // Full: one entry is displaced, the new one gets through.
         assert!(q
             .add("z", net(), contrib("d", 1.0, false, 5_000), &p, &L, 5_000)
             .unwrap()
@@ -583,13 +583,13 @@ mod tests {
             q.add("z", nets(4), from_sender("o1", "evil", 1000), &p, &l, 1000),
             Err(QuorumError::SenderLimit)
         );
-        // Ersetzen der eigenen Stimme zaehlt nicht doppelt.
+        // Replacing the own vote does not count twice.
         q.add("z", nets(1), from_sender("o1", "evil", 1100), &p, &l, 1100)
             .unwrap();
-        // Ein anderer Absender kommt weiter durch.
+        // Another sender still gets through.
         q.add("z", nets(4), from_sender("o2", "good", 1000), &p, &l, 1000)
             .unwrap();
-        // Limit je Stimme.
+        // Limit per vote.
         let lv = QuorumLimits {
             max_per_sender: 100,
             max_per_voter: 2,
@@ -628,7 +628,7 @@ mod tests {
             .unwrap();
         assert_eq!(evicted.as_deref(), Some("evil"));
         assert_eq!(q.len(), 4);
-        // Der aelteste Eintrag des Flooders ist weg, die der anderen bleiben.
+        // The oldest entry of the flooder is gone, the others remain.
         assert!(q.take_if_satisfied("z", &nets(1), &p, 0.0, 2000).is_none());
         assert!(q.take_if_satisfied("z", &nets(4), &p, 0.0, 2000).is_some());
         assert!(q.take_if_satisfied("z", &nets(5), &p, 0.0, 2000).is_some());
@@ -643,7 +643,7 @@ mod tests {
             c.keys = keys.iter().map(|k| (*k).to_owned()).collect();
             c
         };
-        // Verschiedene Ursprungs-Betreiber, aber derselbe Absender-Betreiber.
+        // Different origin operators, but the same sender operator.
         let mut q = Quorum::default();
         q.add(
             "z",
@@ -664,7 +664,7 @@ mod tests {
         )
         .unwrap();
         assert!(q.take_if_satisfied("z", &net(), &p, 0.0, 1000).is_none());
-        // Ursprung des einen ist Absender-Betreiber des anderen.
+        // The origin of one is the sender operator of the other.
         let mut q = Quorum::default();
         q.add(
             "z",
@@ -685,7 +685,7 @@ mod tests {
         )
         .unwrap();
         assert!(q.take_if_satisfied("z", &net(), &p, 0.0, 1000).is_none());
-        // Unabhaengig: nichts gemeinsam.
+        // Independent: nothing in common.
         q.add(
             "z",
             net(),
@@ -709,18 +709,18 @@ mod tests {
     fn relay_cannot_downgrade_a_direct_contribution() {
         let mut q = Quorum::default();
         let p = policy(1, 0.1);
-        // Direktbeitrag der Stimme `op` mit Gewicht 0.6.
+        // Direct contribution of the vote `op` with weight 0.6.
         let mut direct = contrib("op", 0.6, false, 1000);
         direct.sender = "direct".into();
         q.add("z", net(), direct, &p, &L, 1000).unwrap();
-        // Ein Relay derselben Stimme mit niedrigerem Gewicht wird verworfen.
+        // A relay of the same vote with lower weight is discarded.
         let mut relay = contrib("op", 0.1, false, 1100);
         relay.sender = "relay".into();
         q.add("z", net(), relay, &p, &L, 1100).unwrap();
         let v = q.take_if_satisfied("z", &net(), &p, 0.0, 1100).unwrap();
         assert!((v.weight_sum - 0.6).abs() < 1e-9);
         assert_eq!(v.lead.sender, "direct");
-        // Gleiches oder hoeheres Gewicht ersetzt; derselbe Absender ersetzt immer.
+        // Same or higher weight replaces; the same sender always replaces.
         let mut q = Quorum::default();
         let mut direct = contrib("op", 0.3, false, 1000);
         direct.sender = "direct".into();
@@ -767,7 +767,7 @@ mod tests {
             1000,
         )
         .unwrap();
-        // Ein single_source-Beitrag mit extremen Werten bestimmt nichts.
+        // A single_source contribution with extreme values determines nothing.
         let mut weak = scored("d", 0.1, 100.0, &["x"]);
         weak.single_source = true;
         q.add("z", net(), weak, &p, &L, 1000).unwrap();
@@ -775,7 +775,7 @@ mod tests {
         assert!((v.min_score - 2.0).abs() < f32::EPSILON);
         assert_eq!(v.common_scenarios, vec!["ssh".to_owned()]);
         assert_eq!(v.votes.len(), 4);
-        // Ohne gemeinsames Szenario ist die Schnittmenge leer.
+        // Without a common scenario the intersection is empty.
         let mut q = Quorum::default();
         let p = policy(2, 0.5);
         q.add("z", net(), scored("a", 0.3, 1.0, &["ssh"]), &p, &L, 1000)

@@ -1,11 +1,11 @@
-//! Kommandozeilen-Argumente.
+//! Command-line arguments.
 
 use std::path::PathBuf;
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
-/// Parst eine Dauer wie `90s`, `15m`, `12h`, `7d`.
+/// Parses a duration such as `90s`, `15m`, `12h`, `7d`.
 pub fn parse_duration(text: &str) -> Result<Duration, String> {
     let text = text.trim();
     let split = text
@@ -31,6 +31,19 @@ pub fn parse_duration(text: &str) -> Result<Duration, String> {
         .ok_or_else(|| format!("duration '{text}' too large"))
 }
 
+/// Parses a starting trust for `client approve --trust`: a finite number greater than 0.
+/// The upper bound (the zone's `max_trust`) is checked by the master.
+pub fn parse_start_trust(text: &str) -> Result<f64, String> {
+    let value: f64 = text
+        .trim()
+        .parse()
+        .map_err(|_| format!("invalid trust '{text}', expected a number"))?;
+    if !value.is_finite() || value <= 0.0 {
+        return Err(format!("trust '{text}' must be finite and greater than 0"));
+    }
+    Ok(value)
+}
+
 /// `swarmblockctl`.
 #[derive(Debug, Parser)]
 #[command(
@@ -39,53 +52,53 @@ pub fn parse_duration(text: &str) -> Result<Duration, String> {
     about = "swarmblock admin CLI (REST admin API)"
 )]
 pub struct Cli {
-    /// URL der Admin-API (https://host:port); sonst `url` aus der Konfigurationsdatei.
+    /// URL of the admin API (https://host:port); otherwise `url` from the configuration file.
     #[arg(long, global = true)]
     pub url: Option<String>,
-    /// CA-Zertifikat (PEM oder DER) des Masters, gegen das gepinnt wird.
+    /// CA certificate (PEM or DER) of the master, against which is pinned.
     #[arg(long, global = true)]
     pub ca: Option<PathBuf>,
-    /// Datei mit dem API-Token (nicht lesbar fuer Gruppe/Andere). Nicht global: nach
-    /// dem Unterbefehl `community join` bezeichnet `--token-file` die Datei mit dem
-    /// Access-Token; das API-Token steht dann vor dem Unterbefehl.
+    /// File with the API token (not readable for group/others). Not global: after
+    /// the subcommand `community join`, `--token-file` denotes the file with the
+    /// access token; the API token then comes before the subcommand.
     #[arg(long)]
     pub token_file: Option<PathBuf>,
-    /// Liest das API-Token von stdin (eine Zeile).
+    /// Reads the API token from stdin (one line).
     #[arg(long, global = true)]
     pub token_stdin: bool,
-    /// Konfigurationsdatei (Standard: ~/.config/swarmblock/ctl.toml).
+    /// Configuration file (default: ~/.config/swarmblock/ctl.toml).
     #[arg(long, global = true)]
     pub config: Option<PathBuf>,
-    /// Ausgabe als JSON statt als Tabelle.
+    /// Output as JSON instead of a table.
     #[arg(long, global = true)]
     pub json: bool,
-    /// Befehl.
+    /// Command.
     #[command(subcommand)]
     pub command: Command,
 }
 
-/// Ein- oder ausschalten.
+/// Switches on or off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum OnOff {
-    /// Einschalten.
+    /// Switch on.
     On,
-    /// Ausschalten.
+    /// Switch off.
     Off,
 }
 
-/// Art eines Teilnehmers.
+/// Kind of a participant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum KindArg {
-    /// Client-Daemon.
+    /// Client daemon.
     Client,
-    /// Remote-Bouncer.
+    /// Remote bouncer.
     Bouncer,
 }
 
-/// Rolle eines API-Tokens.
+/// Role of an API token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum RoleArg {
-    /// Nur lesen.
+    /// Read only.
     Viewer,
     /// Operator.
     Operator,
@@ -93,123 +106,123 @@ pub enum RoleArg {
     Admin,
 }
 
-/// Parameter eines Dry-Run-Schalters.
+/// Parameters of a dry-run switch.
 #[derive(Debug, Args)]
 pub struct DryRunArgs {
-    /// `on` oder `off`.
+    /// `on` or `off`.
     #[arg(value_enum)]
     pub state: OnOff,
-    /// Ablauf beim Einschalten als Dauer ab jetzt (z. B. 2h).
+    /// Expiry when switching on, as a duration from now (e.g. 2h).
     #[arg(long, value_parser = parse_duration)]
     pub until: Option<Duration>,
 }
 
-/// Befehle.
+/// Commands.
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Zonen.
+    /// Zones.
     Zone {
-        /// Unterbefehl.
+        /// Subcommand.
         #[command(subcommand)]
         command: ZoneCmd,
     },
-    /// Clients und Bouncer.
+    /// Clients and bouncers.
     Client {
-        /// Unterbefehl.
+        /// Subcommand.
         #[command(subcommand)]
         command: ClientCmd,
     },
-    /// Enrollment-Tokens.
+    /// Enrollment tokens.
     Token {
-        /// Unterbefehl.
+        /// Subcommand.
         #[command(subcommand)]
         command: TokenCmd,
     },
     /// Decisions.
     Decision {
-        /// Unterbefehl.
+        /// Subcommand.
         #[command(subcommand)]
         command: DecisionCmd,
     },
-    /// Master-Einstellungen.
+    /// Master settings.
     Master {
-        /// Unterbefehl.
+        /// Subcommand.
         #[command(subcommand)]
         command: MasterCmd,
     },
-    /// Allowlists (ohne `--zone`: global).
+    /// Allowlists (without `--zone`: global).
     Allowlist {
-        /// Unterbefehl.
+        /// Subcommand.
         #[command(subcommand)]
         command: AllowlistCmd,
     },
-    /// Statistik einer Zone.
+    /// Statistics of a zone.
     Stats {
         /// Zone.
         #[arg(long)]
         zone: String,
-        /// Zeitraum der Signalzaehler.
+        /// Period of the signal counters.
         #[arg(long, value_parser = parse_duration)]
         since: Option<Duration>,
     },
-    /// Audit-Log (admin).
+    /// Audit log (admin).
     Audit {
-        /// Anzahl Eintraege.
+        /// Number of entries.
         #[arg(long)]
         limit: Option<u32>,
-        /// Nur Eintraege mit kleinerer ID.
+        /// Only entries with a smaller ID.
         #[arg(long)]
         before_id: Option<i64>,
     },
-    /// API-Tokens (admin@master).
+    /// API tokens (admin@master).
     ApiToken {
-        /// Unterbefehl.
+        /// Subcommand.
         #[command(subcommand)]
         command: ApiTokenCmd,
     },
-    /// Panel-Benutzer (admin@master).
+    /// Panel users (admin@master).
     User {
-        /// Unterbefehl.
+        /// Subcommand.
         #[command(subcommand)]
         command: UserCmd,
     },
-    /// Peers (Master-zu-Master); Import und Aenderungen nur admin@master.
+    /// Peers (master to master); import and changes only by admin@master.
     Peer {
-        /// Unterbefehl.
+        /// Subcommand.
         #[command(subcommand)]
         command: PeerCmd,
     },
-    /// Community-Master: Status der Kandidaten, Canary-Decisions und Disputes;
-    /// kleiner Master: Beitritt zu einem Access-Master.
+    /// Community master: status of candidates, canary decisions and disputes;
+    /// small master: joining an access master.
     Community {
-        /// Unterbefehl.
+        /// Subcommand.
         #[command(subcommand)]
         command: CommunityCmd,
     },
-    /// Access-Master: Accounts, Tokens, Schluessel (Schreiben nur admin@master).
+    /// Access master: accounts, tokens, keys (writing only by admin@master).
     Access {
-        /// Unterbefehl.
+        /// Subcommand.
         #[command(subcommand)]
         command: AccessCmd,
     },
 }
 
-/// Rolle eines Peers.
+/// Role of a peer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum PeerRoleArg {
-    /// Gleichberechtigter Peer.
+    /// Equal-ranking peer.
     #[value(name = "peer")]
     Peer,
-    /// Community-Master oberhalb.
+    /// Community master above.
     #[value(name = "upstream_community")]
     UpstreamCommunity,
-    /// Sub-Master unterhalb.
+    /// Sub-master below.
     #[value(name = "downstream_submaster")]
     DownstreamSubmaster,
 }
 
 impl PeerRoleArg {
-    /// Textform der API.
+    /// Text form of the API.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -220,21 +233,21 @@ impl PeerRoleArg {
     }
 }
 
-/// Vertrauensstufe eines Peers.
+/// Trust level of a peer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum TrustLevelArg {
-    /// Nicht vertraut.
+    /// Not trusted.
     Untrusted,
-    /// Beobachter.
+    /// Observer.
     Observer,
-    /// Vertraut.
+    /// Trusted.
     Trusted,
-    /// Kern.
+    /// Core.
     Core,
 }
 
 impl TrustLevelArg {
-    /// Textform der API.
+    /// Text form of the API.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -246,19 +259,19 @@ impl TrustLevelArg {
     }
 }
 
-/// Empfangsmodus eines Peers.
+/// Receive mode of a peer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum ReceiveModeArg {
-    /// Anwenden.
+    /// Apply.
     Apply,
-    /// Nur speichern/anzeigen.
+    /// Only store/display.
     Observe,
-    /// Nicht abonniert.
+    /// Not subscribed.
     None,
 }
 
 impl ReceiveModeArg {
-    /// Textform der API.
+    /// Text form of the API.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -269,350 +282,354 @@ impl ReceiveModeArg {
     }
 }
 
-/// Einstellungen eines Peers (Import und Aenderung); nicht angegebene bleiben
-/// unveraendert bzw. restriktiv (Import: `peer`, `untrusted`, kein Senden, Empfang `none`).
+/// Settings of a peer (import and change); unspecified ones remain
+/// unchanged or restrictive (import: `peer`, `untrusted`, no sending, receive `none`).
 #[derive(Debug, Args)]
 pub struct PeerOpts {
-    /// Rolle.
+    /// Role.
     #[arg(long, value_enum)]
     pub role: Option<PeerRoleArg>,
-    /// Vertrauensstufe.
+    /// Trust level.
     #[arg(long, value_enum)]
     pub trust_level: Option<TrustLevelArg>,
-    /// Trust-Wert.
+    /// Trust value.
     #[arg(long)]
     pub trust_score: Option<f64>,
-    /// Senden an den Peer (`true`/`false`).
+    /// Sending to the peer (`true`/`false`).
     #[arg(long)]
     pub send_enabled: Option<bool>,
-    /// Empfangsmodus.
+    /// Receive mode.
     #[arg(long, value_enum)]
     pub receive_mode: Option<ReceiveModeArg>,
-    /// Betreiber-ID (leer loescht sie beim Update).
+    /// Operator ID (empty clears it on update).
     #[arg(long)]
     pub operator_id: Option<String>,
-    /// Freiwillige Canary-Teilmenge (nur `downstream_submaster`; `true`/`false`):
-    /// erhaelt neue Community-Decisions zuerst mit `action = observe`.
+    /// Voluntary canary subset (only `downstream_submaster`; `true`/`false`):
+    /// receives new community decisions first with `action = observe`.
     #[arg(long)]
     pub canary: Option<bool>,
-    /// Annahme-Policy (JSON-Datei, Objekt).
+    /// Acceptance policy (JSON file, object).
     #[arg(long)]
     pub accept_policy: Option<PathBuf>,
-    /// Weiterleitungs-Policy (JSON-Datei, Objekt).
+    /// Forwarding policy (JSON file, object).
     #[arg(long)]
     pub forward_policy: Option<PathBuf>,
-    /// Rate-Limits (JSON-Datei, Objekt).
+    /// Rate limits (JSON file, object).
     #[arg(long)]
     pub rate_limits: Option<PathBuf>,
 }
 
-/// Peer-Befehle.
+/// Peer commands.
 #[derive(Debug, Subcommand)]
 pub enum PeerCmd {
-    /// Listet die Peers.
+    /// Lists the peers.
     List,
-    /// Importiert ein Peer-Angebot (`swarmblock-master peer export` des anderen
-    /// Masters). Gleicht die angezeigten Fingerprints out-of-band mit dem
-    /// Betreiber des Peers ab.
+    /// Imports a peer offer (`swarmblock-master peer export` of the other
+    /// master). Compare the displayed fingerprints out-of-band with the
+    /// operator of the peer.
     Add {
-        /// Datei mit dem Peer-Angebot (`-` = stdin).
+        /// File with the peer offer (`-` = stdin).
         file: PathBuf,
-        /// Einstellungen.
+        /// Settings.
         #[command(flatten)]
         opts: PeerOpts,
-        /// Peer nicht aktivieren.
+        /// Do not activate the peer.
         #[arg(long)]
         disabled: bool,
     },
-    /// Zeigt einen Peer.
+    /// Shows a peer.
     Show {
-        /// Peer-ID.
+        /// Peer ID.
         id: String,
     },
-    /// Aendert Einstellungen eines Peers.
+    /// Changes the settings of a peer.
     Update {
-        /// Peer-ID.
+        /// Peer ID.
         id: String,
-        /// Neuer Endpoint `host:port`.
+        /// New endpoint `host:port`.
         #[arg(long)]
         endpoint: Option<String>,
-        /// Neuer TLS-Servername.
+        /// New TLS server name.
         #[arg(long)]
         tls_server_name: Option<String>,
-        /// Einstellungen.
+        /// Settings.
         #[command(flatten)]
         opts: PeerOpts,
     },
-    /// Entfernt einen Peer (der Schluessel kommt auf die Sperrliste).
+    /// Removes a peer (the key goes onto the revocation list).
     Remove {
-        /// Peer-ID.
+        /// Peer ID.
         id: String,
-        /// Schluessel nicht sperren (vorlaeufige Trennung; danach ist ein erneuter Import
-        /// desselben Peers moeglich).
+        /// Do not revoke the key (provisional disconnection; afterwards a renewed import
+        /// of the same peer is possible).
         #[arg(long)]
         keep_key: bool,
     },
-    /// Deaktiviert einen Peer und trennt laufende Streams.
+    /// Deactivates a peer and disconnects running streams.
     Disable {
-        /// Peer-ID.
+        /// Peer ID.
         id: String,
     },
-    /// Not-Aus: zieht alle von diesem Peer uebernommenen Decisions zurueck.
+    /// Emergency stop: withdraws all decisions adopted from this peer.
     Withdraw {
-        /// Peer-ID.
+        /// Peer ID.
         id: String,
     },
-    /// Aktiviert einen Peer.
+    /// Activates a peer.
     Enable {
-        /// Peer-ID.
+        /// Peer ID.
         id: String,
     },
-    /// Sendet einen Einspruch (`dispute`) gegen eine Community-Decision an einen
-    /// `upstream_community`-Peer (admin@master).
+    /// Sends a dispute (`dispute`) against a community decision to an
+    /// `upstream_community` peer (admin@master).
     Dispute {
-        /// Peer-ID des Community-Masters.
+        /// Peer ID of the community master.
         id: String,
-        /// Betroffene IP oder CIDR (im Ziel der Community-Decision).
+        /// Affected IP or CIDR (within the target of the community decision).
         target: String,
-        /// `decision_id` der Community-Decision (32 Hex-Zeichen).
+        /// `decision_id` of the community decision (32 hex characters).
         decision_id: String,
-        /// Grund (hoechstens 256 Zeichen).
+        /// Reason (at most 256 characters).
         #[arg(long)]
         reason: Option<String>,
     },
 }
 
-/// Community-Befehle.
+/// Community commands.
 #[derive(Debug, Subcommand)]
 pub enum CommunityCmd {
-    /// Zeigt offene Kandidaten, Canary-/verteilte Decisions und Disputes.
+    /// Shows open candidates, canary/distributed decisions and disputes.
     Status,
-    /// Tritt einem Access-Master bei (kleiner Master, admin@master). Das Token wird nie
-    /// als Argument uebergeben: Datei (nicht lesbar fuer Gruppe/Andere) oder `-` (stdin).
+    /// Joins an access master (small master, admin@master). The token is never
+    /// passed as an argument: a file (not readable for group/others) or `-` (stdin).
     Join {
-        /// Datei mit dem Access-Token oder `-` fuer stdin.
+        /// File with the access token, or `-` for stdin.
         #[arg(long = "token-file", value_name = "PFAD|-")]
         join_token_file: PathBuf,
-        /// Decisions an den Access-Master senden (Standard: nein).
+        /// Send decisions to the access master (default: no).
         #[arg(long)]
         send: bool,
-        /// Empfangsmodus fuer Community-Vorschlaege (Standard: none).
+        /// Receive mode for community proposals (default: none).
         #[arg(long, value_enum)]
         receive: Option<ReceiveModeArg>,
-        /// JSON-Datei mit der Annahme-Policy der durchgereichten Vorschlaege.
+        /// JSON file with the acceptance policy for the relayed proposals.
         #[arg(long)]
         accept_policy: Option<PathBuf>,
     },
-    /// Verlaesst den Access-Master (Verbindung und Zugangsdaten loeschen).
+    /// Leaves the access master (deletes the connection and credentials).
     Leave,
 }
 
-/// Access-Master-Befehle (Rolle `access`).
+/// Access master commands (role `access`).
 #[derive(Debug, Subcommand)]
 pub enum AccessCmd {
-    /// Listet die Accounts (Identitaet maskiert).
+    /// Lists the accounts (identity masked).
     List,
-    /// Legt einen Account an (admin@master).
+    /// Creates an account (admin@master).
     Create {
-        /// Optional: Datei mit der E-Mail-Adresse oder `-` fuer stdin (wird nur als Hash
-        /// gespeichert). Die Adresse steht nie als Argument.
+        /// Optional: file with the e-mail address or `-` for stdin (stored only as a hash;
+        /// the address never appears as an argument).
         #[arg(long)]
         identity_file: Option<PathBuf>,
-        /// Neuanlage trotz Sperreintrag freigeben.
+        /// Allow creation despite a block entry.
         #[arg(long)]
         approve_banned: bool,
     },
-    /// Zeigt einen Account mit Schluesseln und Zaehlern.
+    /// Shows an account with keys and counters.
     Show {
-        /// Account-ID.
+        /// Account ID.
         id: String,
     },
-    /// Zeigt die Zaehler eines Accounts.
+    /// Shows the counters of an account.
     Stats {
-        /// Account-ID.
+        /// Account ID.
         id: String,
     },
-    /// Sperrt einen Account (admin@master).
+    /// Suspends an account (admin@master).
     Suspend {
-        /// Account-ID.
+        /// Account ID.
         id: String,
     },
-    /// Gibt einen gesperrten Account wieder frei (admin@master).
+    /// Lifts the suspension of an account (admin@master).
     Resume {
-        /// Account-ID.
+        /// Account ID.
         id: String,
     },
-    /// Entfernt einen Account (admin@master); Zertifikate und Schluessel kommen auf die
-    /// Sperrliste.
+    /// Removes an account (admin@master); certificates and keys go onto the
+    /// revocation list.
     Remove {
-        /// Account-ID.
+        /// Account ID.
         id: String,
-        /// Zusaetzlich Sperreintrag aus dem Identitaets-Hash anlegen.
+        /// Additionally create a block entry from the identity hash.
         #[arg(long)]
         ban: bool,
-        /// Mit `--ban`: Datei mit der E-Mail-Adresse (`-` = stdin), aus der der Sperrhash
-        /// berechnet wird; noetig bei Altaccounts ohne Identitaets-Hash. Die Adresse steht nie
-        /// als Argument.
+        /// With `--ban`: file with the e-mail address (`-` = stdin), from which the block
+        /// hash is computed; needed for legacy accounts without an identity hash. The
+        /// address never appears as an argument.
         #[arg(long, requires = "ban")]
         identity_file: Option<PathBuf>,
     },
-    /// Traegt die Identitaet eines Altaccounts nach (admin@master). Die Adresse kommt aus
-    /// einer Datei oder von stdin (`-`), nie aus einem Argument.
+    /// Backfills the identity of a legacy account (admin@master). The address comes from
+    /// a file or from stdin (`-`), never from an argument.
     SetIdentity {
-        /// Account-ID.
+        /// Account ID.
         id: String,
-        /// Datei mit der E-Mail-Adresse oder `-` fuer stdin.
+        /// File with the e-mail address or `-` for stdin.
         identity_file: PathBuf,
     },
-    /// Hebt den Sperreintrag einer Adresse samt ihrer OIDC-Zuordnungen auf (admin@master).
-    /// Die Adresse kommt aus einer Datei oder von stdin (`-`), nie aus einem Argument.
+    /// Lifts the block entry of an address including its OIDC assignments (admin@master).
+    /// The address comes from a file or from stdin (`-`), never from an argument.
     Unban {
-        /// Datei mit der E-Mail-Adresse oder `-` fuer stdin.
+        /// File with the e-mail address or `-` for stdin.
         identity_file: PathBuf,
     },
-    /// Widerruft einen Schluessel eines Accounts (admin@master).
+    /// Revokes a key of an account (admin@master).
     RevokeKey {
-        /// Account-ID.
+        /// Account ID.
         id: String,
-        /// Key-ID (64 Hex-Zeichen).
+        /// Key ID (64 hex characters).
         key_id: String,
     },
-    /// Enrollment-Tokens eines Accounts.
+    /// Enrollment tokens of an account.
     Token {
-        /// Unterbefehl.
+        /// Subcommand.
         #[command(subcommand)]
         command: AccessTokenCmd,
     },
 }
 
-/// Token-Befehle eines Accounts.
+/// Token commands of an account.
 #[derive(Debug, Subcommand)]
 pub enum AccessTokenCmd {
-    /// Stellt ein Token aus (admin@master); einmalig, kurzlebig.
+    /// Issues a token (admin@master); single use, short-lived.
     Create {
-        /// Account-ID.
+        /// Account ID.
         id: String,
     },
-    /// Invalidiert alle offenen Tokens des Accounts (admin@master).
+    /// Invalidates all open tokens of the account (admin@master).
     Invalidate {
-        /// Account-ID.
+        /// Account ID.
         id: String,
     },
 }
 
-/// Zonen-Befehle.
+/// Zone commands.
 #[derive(Debug, Subcommand)]
 pub enum ZoneCmd {
-    /// Listet die Zonen.
+    /// Lists the zones.
     List,
-    /// Legt eine Zone an (admin@master).
+    /// Creates a zone (admin@master).
     Create {
-        /// Zone-ID.
+        /// Zone ID.
         zone: String,
-        /// Policy-Datei (JSON); sonst Standard-Policy.
+        /// Policy file (JSON); otherwise the default policy.
         #[arg(long)]
         policy: Option<PathBuf>,
     },
-    /// Policy lesen oder setzen.
+    /// Reads or sets the policy.
     Policy {
-        /// Unterbefehl.
+        /// Subcommand.
         #[command(subcommand)]
         command: PolicyCmd,
     },
-    /// Zonen-Dry-Run.
+    /// Zone dry run.
     DryRun {
         /// Zone.
         zone: String,
-        /// Zustand.
+        /// State.
         #[command(flatten)]
         args: DryRunArgs,
     },
 }
 
-/// Policy-Befehle.
+/// Policy commands.
 #[derive(Debug, Subcommand)]
 pub enum PolicyCmd {
-    /// Gibt die Policy als JSON aus.
+    /// Outputs the policy as JSON.
     Get {
         /// Zone.
         zone: String,
     },
-    /// Setzt die Policy aus einer JSON-Datei.
+    /// Sets the policy from a JSON file.
     Set {
         /// Zone.
         zone: String,
-        /// Policy-Datei (JSON).
+        /// Policy file (JSON).
         file: PathBuf,
     },
 }
 
-/// Client-Befehle.
+/// Client commands.
 #[derive(Debug, Subcommand)]
 pub enum ClientCmd {
-    /// Listet Clients einer Zone.
+    /// Lists the clients of a zone.
     List {
         /// Zone.
         #[arg(long)]
         zone: String,
     },
-    /// Gibt einen wartenden Client frei.
+    /// Approves a waiting client.
     Approve {
         /// Zone.
         #[arg(long)]
         zone: String,
-        /// Client-ID.
+        /// Starting trust: greater than 0 and at most the zone's `max_trust`. Replaces the
+        /// current trust. Requires the admin role; without it the zone default applies.
+        #[arg(long, value_parser = parse_start_trust)]
+        trust: Option<f64>,
+        /// Client ID.
         id: String,
     },
-    /// Sperrt einen Client.
+    /// Suspends a client.
     Suspend {
         /// Zone.
         #[arg(long)]
         zone: String,
-        /// Client-ID.
+        /// Client ID.
         id: String,
     },
-    /// Entfernt einen Client.
+    /// Removes a client.
     Remove {
         /// Zone.
         #[arg(long)]
         zone: String,
-        /// Client-ID.
+        /// Client ID.
         id: String,
     },
-    /// Client-Dry-Run.
+    /// Client dry run.
     DryRun {
         /// Zone.
         #[arg(long)]
         zone: String,
-        /// Client-ID.
+        /// Client ID.
         id: String,
-        /// Zustand.
+        /// State.
         #[command(flatten)]
         args: DryRunArgs,
     },
 }
 
-/// Enrollment-Token-Befehle.
+/// Enrollment token commands.
 #[derive(Debug, Subcommand)]
 pub enum TokenCmd {
-    /// Erzeugt ein Enrollment-Token (Ausgabe: nur das Token auf stdout).
+    /// Creates an enrollment token (output: only the token on stdout).
     Create {
         /// Zone.
         #[arg(long)]
         zone: String,
-        /// Art.
+        /// Kind.
         #[arg(long, value_enum)]
         kind: KindArg,
-        /// Gueltigkeit.
+        /// Validity.
         #[arg(long, value_parser = parse_duration)]
         ttl: Duration,
     },
 }
 
-/// Decision-Befehle.
+/// Decision commands.
 #[derive(Debug, Subcommand)]
 pub enum DecisionCmd {
-    /// Listet aktive Decisions.
+    /// Lists active decisions.
     List {
         /// Zone.
         #[arg(long)]
@@ -623,145 +640,145 @@ pub enum DecisionCmd {
         /// Filter: local, peer, community, manual.
         #[arg(long)]
         source: Option<String>,
-        /// Filter: Adresse oder CIDR.
+        /// Filter: address or CIDR.
         #[arg(long)]
         target: Option<String>,
-        /// Seitengroesse.
+        /// Page size.
         #[arg(long)]
         limit: Option<usize>,
-        /// Cursor (Version).
+        /// Cursor (version).
         #[arg(long)]
         after_version: Option<u64>,
     },
-    /// Manueller Block.
+    /// Manual block.
     Block {
         /// Zone.
         #[arg(long)]
         zone: String,
-        /// Adresse oder CIDR.
+        /// Address or CIDR.
         target: String,
-        /// Gueltigkeit.
+        /// Validity.
         #[arg(long, value_parser = parse_duration)]
         ttl: Duration,
-        /// Begruendung (Pflicht bei breiten Blocks).
+        /// Reason (mandatory for broad blocks).
         #[arg(long, default_value = "")]
         reason: String,
     },
-    /// Manueller Allow.
+    /// Manual allow.
     Allow {
         /// Zone.
         #[arg(long)]
         zone: String,
-        /// Adresse oder CIDR.
+        /// Address or CIDR.
         target: String,
-        /// Gueltigkeit.
+        /// Validity.
         #[arg(long, value_parser = parse_duration)]
         ttl: Duration,
-        /// Begruendung.
+        /// Reason.
         #[arg(long, default_value = "")]
         reason: String,
     },
-    /// Entfernt eine Decision.
+    /// Removes a decision.
     Remove {
         /// Zone.
         #[arg(long)]
         zone: String,
-        /// Decision-ID (hex).
+        /// Decision ID (hex).
         id: String,
     },
 }
 
-/// Master-Befehle.
+/// Master commands.
 #[derive(Debug, Subcommand)]
 pub enum MasterCmd {
-    /// Master-Dry-Run (admin@master).
+    /// Master dry run (admin@master).
     DryRun {
-        /// Zustand.
+        /// State.
         #[command(flatten)]
         args: DryRunArgs,
     },
 }
 
-/// Allowlist-Befehle.
+/// Allowlist commands.
 #[derive(Debug, Subcommand)]
 pub enum AllowlistCmd {
-    /// Zeigt die Liste.
+    /// Shows the list.
     Get {
-        /// Zone (ohne Angabe: global).
+        /// Zone (without specification: global).
         #[arg(long)]
         zone: Option<String>,
     },
-    /// Ersetzt die Liste durch die Eintraege der Datei (eine Adresse/CIDR je Zeile; `-` = stdin).
+    /// Replaces the list with the entries of the file (one address/CIDR per line; `-` = stdin).
     Set {
-        /// Zone (ohne Angabe: global).
+        /// Zone (without specification: global).
         #[arg(long)]
         zone: Option<String>,
-        /// Datei mit Eintraegen.
+        /// File with entries.
         file: PathBuf,
     },
 }
 
-/// API-Token-Befehle.
+/// API token commands.
 #[derive(Debug, Subcommand)]
 pub enum ApiTokenCmd {
-    /// Listet API-Tokens.
+    /// Lists API tokens.
     List,
-    /// Erzeugt ein API-Token (Ausgabe: nur das Token auf stdout).
+    /// Creates an API token (output: only the token on stdout).
     Create {
-        /// Name (Audit-Akteur).
+        /// Name (audit actor).
         #[arg(long)]
         name: String,
-        /// Rolle.
+        /// Role.
         #[arg(long, value_enum)]
         role: RoleArg,
-        /// `master` oder `zone:<id>`.
+        /// `master` or `zone:<id>`.
         #[arg(long)]
         scope: String,
-        /// Gueltigkeit.
+        /// Validity.
         #[arg(long, value_parser = parse_duration)]
         ttl: Duration,
     },
-    /// Widerruft ein API-Token.
+    /// Revokes an API token.
     Revoke {
-        /// Token-ID.
+        /// Token ID.
         token_id: String,
     },
 }
 
-/// Benutzer-Befehle.
+/// User commands.
 #[derive(Debug, Subcommand)]
 pub enum UserCmd {
-    /// Listet Panel-Benutzer.
+    /// Lists panel users.
     List,
-    /// Legt einen Benutzer an. Das Passwort steht nie in den Argumenten: Datei oder `-` (stdin).
-    /// Das TOTP-Geheimnis wird einmalig ausgegeben.
+    /// Creates a user. The password never appears in the arguments: file or `-` (stdin).
+    /// The TOTP secret is output once.
     Create {
-        /// Benutzername, `[a-z0-9._-]{1,64}`.
+        /// User name, `[a-z0-9._-]{1,64}`.
         #[arg(long)]
         name: String,
-        /// Rolle.
+        /// Role.
         #[arg(long, value_enum)]
         role: RoleArg,
-        /// `master` oder `zone:<id>`.
+        /// `master` or `zone:<id>`.
         #[arg(long)]
         scope: String,
-        /// Datei mit dem Passwort (eine Zeile, mindestens 12 Zeichen); `-` liest von stdin.
+        /// File with the password (one line, at least 12 characters); `-` reads from stdin.
         #[arg(long)]
         password_file: PathBuf,
     },
-    /// Loescht einen Benutzer samt Sessions.
+    /// Deletes a user including sessions.
     Delete {
-        /// Benutzername.
+        /// User name.
         name: String,
     },
-    /// Sperrt einen Benutzer (beendet seine Sessions).
+    /// Disables a user (ends their sessions).
     Disable {
-        /// Benutzername.
+        /// User name.
         name: String,
     },
-    /// Entsperrt einen Benutzer.
+    /// Enables a disabled user again.
     Enable {
-        /// Benutzername.
+        /// User name.
         name: String,
     },
 }
@@ -780,6 +797,42 @@ mod tests {
         assert_eq!(parse_duration("2h").unwrap(), Duration::from_secs(7200));
         assert!(parse_duration("5").is_err());
         assert!(parse_duration("5w").is_err());
+    }
+
+    #[test]
+    fn approve_trust_is_optional_and_validated() {
+        let approve = |args: &[&str]| -> Result<Option<f64>, clap::Error> {
+            let mut full = vec!["client", "approve", "--zone", "z1"];
+            full.extend_from_slice(args);
+            match parse(&full)?.command {
+                Command::Client {
+                    command: ClientCmd::Approve { trust, id, .. },
+                } => {
+                    assert_eq!(id, "c1");
+                    Ok(trust)
+                }
+                _ => panic!("expected client approve"),
+            }
+        };
+        assert_eq!(approve(&["c1"]).unwrap(), None);
+        assert_eq!(approve(&["--trust", "0.5", "c1"]).unwrap(), Some(0.5));
+        assert_eq!(approve(&["--trust", "0.9", "c1"]).unwrap(), Some(0.9));
+        for bad in ["0", "-0.1", "NaN", "inf", "abc", ""] {
+            assert!(
+                approve(&["--trust", bad, "c1"]).is_err(),
+                "accepted {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn start_trust_parser_accepts_only_finite_positive_numbers() {
+        assert_eq!(parse_start_trust(" 0.25 ").unwrap(), 0.25);
+        assert!(parse_start_trust("0").is_err());
+        assert!(parse_start_trust("-1").is_err());
+        assert!(parse_start_trust("NaN").is_err());
+        assert!(parse_start_trust("infinity").is_err());
+        assert!(parse_start_trust("x").is_err());
     }
 
     #[test]
@@ -989,7 +1042,7 @@ mod tests {
                 }
             }
         ));
-        // Ohne Identitaet bleibt der Account anlegbar.
+        // The account can still be created without an identity.
         let c = parse(&["access", "create"]).unwrap();
         assert!(matches!(
             c.command,
@@ -1000,7 +1053,7 @@ mod tests {
                 }
             }
         ));
-        // Keine Adresse als Argument-Flag mehr.
+        // No address as an argument flag any more.
         assert!(parse(&["access", "create", "--login-identity", "x@y.example"]).is_err());
     }
 
@@ -1026,7 +1079,7 @@ mod tests {
                 }
             }
         ));
-        // Ohne --ban ist die Datei sinnlos.
+        // Without --ban the file is pointless.
         assert!(Cli::try_parse_from([
             "swarmblockctl",
             "access",
@@ -1044,7 +1097,7 @@ mod tests {
                 command: AccessCmd::SetIdentity { .. }
             }
         ));
-        // Keine Adresse als Argument-Flag.
+        // No address as an argument flag.
         assert!(Cli::try_parse_from([
             "swarmblockctl",
             "access",
@@ -1072,7 +1125,7 @@ mod tests {
                 command: AccessCmd::Unban { .. }
             }
         ));
-        // Die Datei ist Pflicht; ein Adressfeld als Flag gibt es nicht.
+        // The file is mandatory; there is no address flag.
         assert!(Cli::try_parse_from(["swarmblockctl", "access", "unban"]).is_err());
         assert!(Cli::try_parse_from([
             "swarmblockctl",
@@ -1116,7 +1169,7 @@ mod tests {
             }
             other => panic!("unexpected {other:?}"),
         }
-        // Kein Argument fuer das Token selbst.
+        // No argument for the token itself.
         assert!(Cli::try_parse_from(["swarmblockctl", "community", "join", "swba1.abc"]).is_err());
         assert!(Cli::try_parse_from(["swarmblockctl", "community", "join"]).is_err());
         let c = Cli::try_parse_from(["swarmblockctl", "access", "remove", "a-1", "--ban"]).unwrap();

@@ -1,19 +1,19 @@
-//! Registrierung der Bouncer-Agents am Pull-Endpunkt (TECH_STACK 2.10, 5.11).
+//! Registration of bouncer agents at the pull endpoint (TECH_STACK 2.10, 5.11).
 //!
-//! * [`AgentPki`]: kleine, eigene CA des Remote-Bouncers (Ed25519), der hybride
-//!   Identitätsschlüssel des Pull-Endpunkts (für die Kanalbindung) und das
-//!   Serverzertifikat des Agent-Listeners. Alles liegt in
-//!   `<state_dir>/agents/pki.json` (0600) und wird beim ersten Bedarf angelegt
-//!   (CLI `agent token create` oder Daemon-Start, atomar, ohne Überschreiben).
-//! * [`Registry`]: registrierte Agents und Einmal-Enrollment-Tokens in
-//!   `<state_dir>/agents/agents.json` (0600, atomar ersetzt, Änderungen unter
-//!   `flock`). Der Daemon prüft die Datei bei jeder Anfrage per `stat`;
-//!   Widerruf per CLI wirkt daher sofort, auch auf offene Verbindungen.
+//! * [`AgentPki`]: small, own CA of the remote bouncer (Ed25519), the hybrid
+//!   identity key of the pull endpoint (for the channel binding) and the
+//!   server certificate of the agent listener. Everything lives in
+//!   `<state_dir>/agents/pki.json` (0600) and is created on first need
+//!   (CLI `agent token create` or daemon start, atomically, without overwriting).
+//! * [`Registry`]: registered agents and one-time enrollment tokens in
+//!   `<state_dir>/agents/agents.json` (0600, atomically replaced, changes under
+//!   `flock`). The daemon checks the file on every request via `stat`;
+//!   revocation via the CLI therefore takes effect immediately, also on open connections.
 //!
-//! Das Zertifikat eines Agents trägt die Identität
-//! `urn:swarmblock:bouncer:<zone>:<agent-id>` und gilt nur gegenüber dem
-//! Agent-Listener (nur dessen CA vertraut ihm). Es ist kurzlebig und wird vom
-//! Agent per `POST /v1/agent/renew` erneuert.
+//! An agent's certificate carries the identity
+//! `urn:swarmblock:bouncer:<zone>:<agent-id>` and is valid only towards the agent
+//! listener (only its CA trusts it). It is short-lived and is renewed by the agent
+//! via `POST /v1/agent/renew`.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -32,11 +32,11 @@ use swarmblock_core::tls::ReloadableServerCert;
 use crate::error::{BouncerError, Result};
 use crate::fsutil::{ensure_private_dir, file_signature, with_lock, write_atomic};
 
-/// Gültigkeit des Serverzertifikats des Agent-Listeners.
+/// Validity of the server certificate of the agent listener.
 const SERVER_CERT_VALIDITY: Duration = Duration::from_secs(90 * 86_400);
-/// Höchstzahl Einträge (Agents bzw. Tokens) im Register.
+/// Maximum number of entries (agents or tokens) in the register.
 pub const MAX_ENTRIES: usize = 4096;
-/// Abgelaufene bzw. benutzte Enrollment-Tokens werden nach dieser Zeit entfernt.
+/// Expired or used enrollment tokens are removed after this time.
 const TOKEN_RETENTION_MS: i64 = 7 * 86_400_000;
 
 fn b64(b: &[u8]) -> String {
@@ -83,7 +83,7 @@ struct PkiFile {
     server_names: Vec<String>,
 }
 
-/// CA, hybrider Schlüssel und Serverzertifikat des Agent-Listeners.
+/// CA, hybrid key and server certificate of the agent listener.
 pub struct AgentPki {
     dir: PathBuf,
     ca: CertificateAuthority,
@@ -125,7 +125,7 @@ impl AgentPki {
         dir.join("pki.json")
     }
 
-    /// Verzeichnis der Agent-Zustände (`<state_dir>/agents`).
+    /// Directory of the agent states (`<state_dir>/agents`).
     #[must_use]
     pub fn dir_of(state_dir: &Path) -> PathBuf {
         state_dir.join("agents")
@@ -147,8 +147,8 @@ impl AgentPki {
             server_names: names.to_vec(),
         };
         let data = serde_json::to_vec_pretty(&file).map_err(|e| cfg_err("encoding", e))?;
-        // Atomar und ohne Überschreiben: temporäre Datei, dann `link` (schlägt
-        // fehl, wenn die Datei schon existiert).
+        // Atomic and without overwriting: temporary file, then `link` (fails
+        // if the file already exists).
         let target = Self::pki_path(dir);
         let tmp = dir.join(format!(".pki.json.new-{}", uuid::Uuid::now_v7()));
         write_atomic(&tmp, &data, 0o600)?;
@@ -169,9 +169,9 @@ impl AgentPki {
             .map_err(|e| BouncerError::Config(format!("{} is corrupt: {e}", path.display())))
     }
 
-    /// Lädt die PKI oder legt sie an. `server_names`: DNS-Namen und
-    /// IP-Literale, unter denen die Agents den Listener erreichen; ändern sie
-    /// sich, wird das Serverzertifikat neu ausgestellt (CA und Schlüssel
+    /// Loads the PKI or creates it. `server_names`: DNS names and
+    /// IP literals under which the agents reach the listener; if they change,
+    /// the server certificate is re-issued (CA and key remain).
     /// bleiben).
     pub fn load_or_create(state_dir: &Path, server_names: &[String]) -> Result<Self> {
         if server_names.is_empty() {
@@ -220,38 +220,38 @@ impl AgentPki {
         })
     }
 
-    /// CA-Zertifikat (DER).
+    /// CA certificate (DER).
     #[must_use]
     pub fn ca_der(&self) -> &[u8] {
         self.ca.cert_der()
     }
 
-    /// Fingerprint der CA (steht im Enrollment-Token).
+    /// Fingerprint of the CA (contained in the enrollment token).
     #[must_use]
     pub fn ca_fingerprint(&self) -> [u8; 32] {
         swarmblock_core::channel_binding::cert_fingerprint(self.ca.cert_der())
     }
 
-    /// Hybrider Schlüssel des Pull-Endpunkts.
+    /// Hybrid key of the pull endpoint.
     #[must_use]
     pub fn hybrid(&self) -> Arc<HybridKeyPair> {
         self.hybrid.clone()
     }
 
-    /// Key-ID des Pull-Endpunkts (steht im Enrollment-Token).
+    /// Key ID of the pull endpoint (contained in the enrollment token).
     #[must_use]
     pub fn key_id(&self) -> KeyId {
         self.hybrid.key_id()
     }
 
-    /// Serverzertifikat des Listeners (austauschbar).
+    /// Server certificate of the listener (replaceable).
     #[must_use]
     pub fn server_cert(&self) -> Arc<ReloadableServerCert> {
         self.server_cert.clone()
     }
 
-    /// Stellt das Serverzertifikat neu aus, wenn weniger als ein Drittel seiner
-    /// Laufzeit übrig ist. Liefert, ob erneuert wurde.
+    /// Re-issues the server certificate if less than a third of its
+    /// lifetime remains. Returns whether it was renewed.
     pub fn renew_server_cert_if_due(&self, now_ms: i64) -> Result<bool> {
         let leaf = self.server_cert.leaf_der();
         let due = cert_validity(&leaf).map_or(true, |v| v.remaining_ms(now_ms) < v.total_ms() / 3);
@@ -272,8 +272,8 @@ impl AgentPki {
         Ok(true)
     }
 
-    /// Stellt aus einem CSR ein Agent-Zertifikat aus (Identität
-    /// `bouncer:<zone>:<agent>`, Ablauf nach `validity`).
+    /// Issues an agent certificate from a CSR (identity
+    /// `bouncer:<zone>:<agent>`, expiry after `validity`).
     pub fn issue_agent_cert(
         &self,
         csr_der: &[u8],
@@ -294,7 +294,7 @@ impl AgentPki {
     }
 }
 
-/// Aktuelle Zeit (Unix-Millisekunden).
+/// Current time (Unix milliseconds).
 #[must_use]
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -306,49 +306,49 @@ pub fn now_ms() -> i64 {
 // Register
 // ---------------------------------------------------------------------------
 
-/// Einmal-Token für das Enrollment eines Agents.
+/// One-time token for the enrollment of an agent.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct EnrollTokenRecord {
-    /// Öffentliche ID.
+    /// Public ID.
     pub id: String,
-    /// Name, den der Agent erhält.
+    /// Name that the agent receives.
     pub name: String,
-    /// Hash des Geheimnisses (Hex).
+    /// Hash of the secret (hex).
     pub hash: String,
     /// Zone.
     pub zone_id: String,
-    /// Anlage.
+    /// Creation.
     pub created_ms: i64,
-    /// Ablauf.
+    /// Expiry.
     pub expires_ms: i64,
-    /// Zeitpunkt der Einlösung.
+    /// Time of redemption.
     #[serde(default)]
     pub used_ms: Option<i64>,
-    /// Agent, der das Token eingelöst hat.
+    /// Agent that redeemed the token.
     #[serde(default)]
     pub used_by: Option<String>,
 }
 
-/// Registrierter Agent.
+/// Registered agent.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentRecord {
-    /// Agent-ID.
+    /// Agent ID.
     pub id: String,
     /// Name.
     pub name: String,
-    /// Hybrider öffentlicher Schlüssel (Base64).
+    /// Hybrid public key (Base64).
     pub public_key: String,
-    /// Key-ID (Hex).
+    /// Key ID (hex).
     pub key_id: String,
     /// Zone.
     pub zone_id: String,
-    /// Registrierung.
+    /// Registration.
     pub enrolled_ms: i64,
-    /// Seriennummer des zuletzt ausgestellten Zertifikats (Hex).
+    /// Serial number of the most recently issued certificate (hex).
     pub cert_serial: String,
-    /// Ablauf des zuletzt ausgestellten Zertifikats.
+    /// Expiry of the most recently issued certificate.
     pub cert_not_after_ms: i64,
-    /// Widerruf.
+    /// Revocation.
     #[serde(default)]
     pub revoked_ms: Option<i64>,
 }
@@ -362,18 +362,18 @@ struct RegistryFile {
     agents: Vec<AgentRecord>,
 }
 
-/// Aktiver (nicht widerrufener) Agent.
+/// Active (non-revoked) agent.
 #[derive(Debug, Clone)]
 pub struct ActiveAgent {
-    /// Agent-ID.
+    /// Agent ID.
     pub id: String,
     /// Name.
     pub name: String,
-    /// Registrierter hybrider Schlüssel.
+    /// Registered hybrid key.
     pub key: HybridPublicKey,
 }
 
-/// Änderungsstempel einer Datei (`file_signature`).
+/// Change stamp of a file (`file_signature`).
 pub type FileSig = (i64, i64, u64, u64);
 
 #[derive(Default)]
@@ -381,18 +381,18 @@ struct Cache {
     sig: Option<FileSig>,
     loaded: bool,
     active: HashMap<String, ActiveAgent>,
-    /// Hashes der noch nicht eingelösten Enrollment-Tokens (Vorprüfung ohne
-    /// Sperre).
+    /// Hashes of the enrollment tokens not yet redeemed (pre-check without
+    /// lock).
     open_tokens: Vec<[u8; 32]>,
 }
 
-/// Fehler beim Einlösen eines Enrollment-Tokens.
+/// Error when redeeming an enrollment token.
 #[derive(Debug)]
 pub enum EnrollError {
-    /// Token unbekannt, benutzt, abgelaufen oder für eine andere Zone; Schlüssel
-    /// schon registriert.
+    /// Token unknown, used, expired, or for another zone; key already
+    /// registered.
     Rejected,
-    /// Interner Fehler.
+    /// Internal error.
     Internal(BouncerError),
 }
 
@@ -402,16 +402,16 @@ impl From<BouncerError> for EnrollError {
     }
 }
 
-/// Ergebnis einer Registrierung.
+/// Result of a registration.
 #[derive(Debug, Clone)]
 pub struct Enrolled {
-    /// Vergebene Agent-ID.
+    /// Assigned agent ID.
     pub agent_id: String,
-    /// Ausgestelltes Zertifikat (DER).
+    /// Issued certificate (DER).
     pub cert_der: Vec<u8>,
 }
 
-/// Register der Agents und ihrer Enrollment-Tokens.
+/// Register of the agents and their enrollment tokens.
 pub struct Registry {
     path: PathBuf,
     lock_path: PathBuf,
@@ -419,7 +419,7 @@ pub struct Registry {
 }
 
 impl Registry {
-    /// Register unter `<state_dir>/agents/agents.json`.
+    /// Register under `<state_dir>/agents/agents.json`.
     pub fn open(state_dir: &Path) -> Result<Self> {
         let dir = AgentPki::dir_of(state_dir);
         ensure_private_dir(&dir)?;
@@ -446,7 +446,7 @@ impl Registry {
         write_atomic(&self.path, &data, 0o600)
     }
 
-    /// Legt ein Einmal-Enrollment-Token an und liefert das Geheimnis.
+    /// Creates a one-time enrollment token and returns the secret.
     pub fn create_enroll_token(
         &self,
         name: &str,
@@ -480,8 +480,8 @@ impl Registry {
             let mut f = self.read_file()?;
             f.tokens
                 .retain(|t| t.used_ms.unwrap_or(t.expires_ms) + TOKEN_RETENTION_MS > now_ms);
-            // Aktive Namen sind eindeutig: `revoke <name>` darf nicht mehrdeutig
-            // sein.
+            // Active names are unique: `revoke <name>` must not be
+            // ambiguous.
             if f.agents
                 .iter()
                 .any(|a| a.revoked_ms.is_none() && a.name == name)
@@ -507,8 +507,8 @@ impl Registry {
         Ok(secret)
     }
 
-    /// Löst ein Enrollment-Token ein und registriert den Agent. `issue`
-    /// stellt das Zertifikat aus (Argument: vergebene Agent-ID).
+    /// Redeems an enrollment token and registers the agent. `issue`
+    /// issues the certificate (argument: assigned agent ID).
     pub fn enroll(
         &self,
         token_secret: &[u8],
@@ -521,15 +521,15 @@ impl Registry {
             return Err(EnrollError::Rejected);
         };
         let h = token_hash(&secret);
-        // Vorprüfung gegen den (stat-geladenen) Cache ohne Sperre und ohne
-        // Dateizugriff: falsche Tokens kosten weder `flock` noch Lesen. Der
-        // Treffer wird unter der Sperre noch einmal maßgeblich geprüft.
+        // Pre-check against the (stat-loaded) cache without lock and without file
+        // access: wrong tokens cost neither `flock` nor reading. The hit is again
+        // checked authoritatively under the lock.
         if !self.is_open_token(&h) {
             return Err(EnrollError::Rejected);
         }
         with_lock(&self.lock_path, || {
             let mut f = self.read_file()?;
-            // Konstante Zeit gegen alle Hashes; das letzte Treffer-Token zählt.
+            // Constant time against all hashes; the last matching token counts.
             let mut idx = None;
             for (i, t) in f.tokens.iter().enumerate() {
                 let stored = hex_to_32(&t.hash);
@@ -590,8 +590,8 @@ impl Registry {
         .map_err(EnrollError::Internal)?
     }
 
-    /// Erneuert das Zertifikat eines aktiven Agents (`issue` stellt es aus).
-    /// `None`: Agent unbekannt oder widerrufen.
+    /// Renews the certificate of an active agent (`issue` issues it).
+    /// `None`: agent unknown or revoked.
     pub fn renew(
         &self,
         agent_id: &str,
@@ -615,10 +615,10 @@ impl Registry {
         })
     }
 
-    /// Widerruft einen Agent: per ID genau diesen, per Name alle aktiven
-    /// Treffer (Namen sind bei Neuanlage eindeutig; ältere Register können
-    /// Doppelte enthalten). Liefert die widerrufenen Einträge (mindestens
-    /// einen).
+    /// Revokes an agent: by ID exactly that one, by name all active matches
+    /// (names are unique on creation; older registers may contain
+    /// duplicates). Returns the revoked entries (at least
+    /// one).
     pub fn revoke(&self, id_or_name: &str, now_ms: i64) -> Result<Vec<AgentRecord>> {
         with_lock(&self.lock_path, || {
             let mut f = self.read_file()?;
@@ -643,7 +643,7 @@ impl Registry {
         })
     }
 
-    /// Agents und offene Enrollment-Tokens.
+    /// Agents and open enrollment tokens.
     pub fn list(&self) -> Result<(Vec<AgentRecord>, Vec<EnrollTokenRecord>)> {
         let f = self.read_file()?;
         Ok((f.agents, f.tokens))
@@ -656,7 +656,7 @@ impl Registry {
                 return;
             }
         }
-        // Defekte Datei: kein Agent gilt als aktiv, kein Token als offen (fail
+        // Defective file: no agent counts as active, no token as open (fail
         // closed).
         let file = self.read_file().ok();
         let open_tokens = file
@@ -698,8 +698,8 @@ impl Registry {
         }
     }
 
-    /// Ist `hash` der Hash eines noch nicht eingelösten Tokens (Cache,
-    /// konstante Zeit über alle Hashes)?
+    /// Is `hash` the hash of a not-yet-redeemed token (cache,
+    /// constant time over all hashes)?
     fn is_open_token(&self, hash: &[u8; 32]) -> bool {
         self.refresh();
         let Ok(c) = self.cache.read() else {
@@ -712,22 +712,22 @@ impl Registry {
         hit
     }
 
-    /// Änderungsstempel der Registerdatei (`stat`); ändert sich bei jeder
-    /// Änderung von Agents oder Tokens.
+    /// Change stamp of the register file (`stat`); changes with every
+    /// change of agents or tokens.
     #[must_use]
     pub fn signature(&self) -> Option<FileSig> {
         self.refresh();
         self.cache.read().ok().and_then(|c| c.sig)
     }
 
-    /// Der aktive Agent mit dieser ID (prüft die Datei auf Änderungen).
+    /// The active agent with this ID (checks the file for changes).
     #[must_use]
     pub fn active(&self, agent_id: &str) -> Option<ActiveAgent> {
         self.refresh();
         self.cache.read().ok()?.active.get(agent_id).cloned()
     }
 
-    /// Alle aktiven Agents.
+    /// All active agents.
     #[must_use]
     pub fn active_all(&self) -> Vec<ActiveAgent> {
         self.refresh();
@@ -788,7 +788,7 @@ mod tests {
             std::fs::metadata(p).unwrap().permissions().mode() & 0o777,
             0o600
         );
-        // Namensänderung: neues Serverzertifikat, gleiche CA und Schlüssel.
+        // Name change: new server certificate, same CA and key.
         let c = AgentPki::load_or_create(d.path(), &["10.0.0.1".into()]).unwrap();
         assert_eq!(a.ca_der(), c.ca_der());
         assert_ne!(a.server_cert().leaf_der(), c.server_cert().leaf_der());
@@ -804,7 +804,7 @@ mod tests {
         let issue = |id: &str| pki.issue_agent_cert(&csr(), "z1", id, H);
         let secret = reg.create_enroll_token("web-1", "z1", H, NOW).unwrap();
         let key = new_key();
-        // falsche Zone, abgelaufen, falsches Geheimnis
+        // wrong zone, expired, wrong secret
         assert!(matches!(
             reg.enroll(&secret, "z2", &key, NOW, issue),
             Err(EnrollError::Rejected)
@@ -826,12 +826,12 @@ mod tests {
         let active = reg.active(&done.agent_id).unwrap();
         assert_eq!(active.name, "web-1");
         assert_eq!(active.key, key);
-        // Einmal-Token
+        // One-time token
         assert!(matches!(
             reg.enroll(&secret, "z1", &new_key(), NOW, issue),
             Err(EnrollError::Rejected)
         ));
-        // derselbe Schlüssel nicht doppelt registrierbar
+        // the same key cannot be registered twice
         let s2 = reg.create_enroll_token("web-2", "z1", H, NOW).unwrap();
         assert!(matches!(
             reg.enroll(&s2, "z1", &key, NOW, issue),
@@ -885,18 +885,18 @@ mod tests {
         let reg = Registry::open(d.path()).unwrap();
         let issue = |id: &str| pki.issue_agent_cert(&csr(), "z1", id, H);
         let s1 = reg.create_enroll_token("web", "z1", H, NOW).unwrap();
-        // offenes Token gleichen Namens: Fehler
+        // open token of the same name: error
         assert!(reg.create_enroll_token("web", "z1", H, NOW).is_err());
         let a1 = reg.enroll(&s1, "z1", &new_key(), NOW, issue).unwrap();
-        // aktiver Agent gleichen Namens: Fehler
+        // active agent of the same name: error
         assert!(reg.create_enroll_token("web", "z1", H, NOW + 1).is_err());
-        // ein abgelaufenes offenes Token blockiert den Namen nicht
+        // an expired open token does not block the name
         let _old = reg
             .create_enroll_token("exp", "z1", Duration::from_secs(1), NOW)
             .unwrap();
         reg.create_enroll_token("exp", "z1", H, NOW + 5_000)
             .unwrap();
-        // älteres Register mit Doppelten: zwei aktive Agents gleichen Namens
+        // older register with duplicates: two active agents of the same name
         let path = d.path().join("agents/agents.json");
         let mut f: RegistryFile = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         let mut dup = f.agents[0].clone();
@@ -908,9 +908,9 @@ mod tests {
         assert_eq!(revoked.len(), 2);
         assert!(reg.active(&a1.agent_id).is_none());
         assert!(reg.revoke("web", NOW + 11).is_err());
-        // nach dem Widerruf ist der Name wieder frei
+        // after revocation the name is free again
         reg.create_enroll_token("web", "z1", H, NOW + 12).unwrap();
-        // per ID genau ein Agent
+        // exactly one agent by ID
         let s2 = reg.create_enroll_token("other", "z1", H, NOW).unwrap();
         let a2 = reg.enroll(&s2, "z1", &new_key(), NOW, issue).unwrap();
         let one = reg.revoke(&a2.agent_id, NOW + 20).unwrap();
@@ -925,8 +925,8 @@ mod tests {
         let issue = |id: &str| pki.issue_agent_cert(&csr(), "z1", id, H);
         let s1 = reg.create_enroll_token("n", "z1", H, NOW).unwrap();
         reg.enroll(&s1, "z1", &new_key(), NOW, issue).unwrap();
-        // Token gleichen Namens per Dateiänderung eingeschleust (am
-        // Anlage-Check vorbei): der Einlöse-Check greift trotzdem.
+        // Token of the same name injected via file change (past the creation
+        // check): the redemption check still applies.
         let path = d.path().join("agents/agents.json");
         let mut f: RegistryFile = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         let mut t = f.tokens[0].clone();
@@ -951,8 +951,8 @@ mod tests {
         let reg = Registry::open(d.path()).unwrap();
         let issue = |id: &str| pki.issue_agent_cert(&csr(), "z1", id, H);
         let secret = reg.create_enroll_token("a", "z1", H, NOW).unwrap();
-        // Die Sperre ist von einer anderen Instanz gehalten: ein falsches
-        // Token wird trotzdem sofort abgelehnt (kein Warten auf `flock`).
+        // The lock is held by another instance: a wrong token is still
+        // rejected immediately (no waiting for `flock`).
         let guard = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -969,7 +969,7 @@ mod tests {
         }
         assert!(started.elapsed() < Duration::from_secs(2));
         drop(guard);
-        // das richtige Token funktioniert weiterhin
+        // the correct token still works
         reg.enroll(&secret, "z1", &new_key(), NOW, issue).unwrap();
     }
 

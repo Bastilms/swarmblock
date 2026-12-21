@@ -1,17 +1,17 @@
-//! Ausgang (TECH_STACK 5.3, 5.7 "Verteilung", 5.10): eigene lokale Decisions und
-//! (nach `forward_policy`) uebernommene fremde Decisions werden an Peers mit
-//! `send_enabled` gesendet.
+//! Outbound (TECH_STACK 5.3, 5.7 "Distribution", 5.10): own local decisions and
+//! (after `forward_policy`) adopted foreign decisions are sent to peers with
+//! `send_enabled`.
 //!
-//! * `action = block`, `shareable = true`, `override_class = none`: eigene lokale
-//!   Decisions sowie manuelle Blocks bis /24 bzw. /64. Breite Admin-Blocks
-//!   (`admin_wide`) und `shareable = false` verlassen den Master nie.
-//! * Manuelle Blocks gehen als `source = local` mit `single_source = true` hinaus
-//!   (TECH_STACK 5.3, Entscheidung 45): sie haben kein Diversitaets-Quorum. Fuer
-//!   lokale Decisions stammt `single_source` aus der Quorum-Berechnung.
-//! * Datenumfang: nur Ziel, Szenarien, Score/Konfidenz, Zeiten, Flags; Zone,
-//!   Version, Strike und Audit-Verweis werden nicht uebertragen.
-//! * Weiterleitung: `add_hop`, Hop-Limit, nie an Peers der Kette oder an die
-//!   beteiligten Absender.
+//! * `action = block`, `shareable = true`, `override_class = none`: own local
+//!   decisions as well as manual blocks up to /24 or /64. Broad admin blocks
+//!   (`admin_wide`) and `shareable = false` never leave the master.
+//! * Manual blocks go out as `source = local` with `single_source = true`
+//!   (TECH_STACK 5.3, decision 45): they have no diversity quorum. For
+//!   local decisions `single_source` comes from the quorum computation.
+//! * Data scope: only target, scenarios, score/confidence, times, flags; zone,
+//!   version, strike and audit reference are not transmitted.
+//! * Forwarding: `add_hop`, hop limit, never to peers of the chain or to the
+//!   involved senders.
 
 use std::collections::{HashMap, HashSet};
 
@@ -33,10 +33,10 @@ fn local_key(id: &[u8]) -> String {
     format!("l:{}", hex(id))
 }
 
-/// Form, in der eine eigene teilbare Block-Decision an Peers geht. Ausgang und
-/// Revocation (`revocation.rs`) verwenden dieselbe Funktion, damit ein Peer die
-/// Revocation genau der gesendeten Decision zuordnen kann (`decision_id`, Version 0,
-/// Ursprung). Manuelle Blocks haben kein Quorum und gehen immer als `single_source`.
+/// Form in which an own shareable block decision goes to peers. Outbound and
+/// revocation (`revocation.rs`) use the same function, so that a peer can assign the
+/// revocation exactly to the sent decision (`decision_id`, version 0,
+/// origin). Manual blocks have no quorum and always go as `single_source`.
 pub(super) fn wire_body(d: &DecisionBody, origin_master_id: &str) -> DecisionBody {
     DecisionBody {
         decision_id: d.decision_id.clone(),
@@ -61,8 +61,8 @@ pub(super) fn wire_body(d: &DecisionBody, origin_master_id: &str) -> DecisionBod
 }
 
 impl<S: MasterStore> MasterState<S> {
-    /// Gleicht die ausgehenden Decisions mit allen verbundenen, sendeberechtigten
-    /// Peers ab. Liefert die Zahl gesendeter Nachrichten.
+    /// Reconciles the outgoing decisions with all connected, send-authorized
+    /// peers. Returns the number of messages sent.
     pub async fn run_peer_forward(&self) -> Result<usize, MasterError> {
         let hub = &self.peers;
         if let Err(e) = self.withdraw_disabled_peers().await {
@@ -76,7 +76,7 @@ impl<S: MasterStore> MasterState<S> {
             .all()
             .into_iter()
             .filter(|p| p.enabled && p.send_enabled && hub.is_connected(&p.peer_id))
-            // Kleine Master mit `receive_mode = none` haben den Downstream abbestellt.
+            // Small masters with `receive_mode = none` have unsubscribed from downstream.
             .filter(|p| {
                 !(p.role == crate::store::PeerRole::SmallSetup
                     && self.access.downstream_declined(&p.peer_id))
@@ -118,8 +118,8 @@ impl<S: MasterStore> MasterState<S> {
                     continue;
                 }
             };
-            // Kleine Master erhalten nur durchgereichte Community-Vorschlaege, nie die
-            // eigenen Decisions des Access-Masters.
+            // Small masters receive only forwarded community proposals, never
+            // the own decisions of the access master.
             let small = peer.role == crate::store::PeerRole::SmallSetup;
             for d in locals.iter().filter(|_| !small) {
                 if !policy.permits(d.score, &d.scenarios) {
@@ -159,7 +159,7 @@ impl<S: MasterStore> MasterState<S> {
                 {
                     continue;
                 }
-                // Die signierte Ursprungs-TTL laesst sich nicht kuerzen.
+                // The signed origin TTL cannot be shortened.
                 let origin_body = dec
                     .origin
                     .as_ref()
@@ -219,8 +219,8 @@ impl<S: MasterStore> MasterState<S> {
         Ok(sent)
     }
 
-    /// Sendet das (ggf. neu ausgestellte) Schluesselverzeichnis an die verbundenen
-    /// Sub-Master (nur bei `[community] enabled`).
+    /// Sends the (possibly newly issued) key directory to the connected
+    /// sub-masters (only with `[community] enabled`).
     async fn forward_key_directory(
         &self,
         peers: &[std::sync::Arc<crate::store::PeerRecord>],
@@ -258,8 +258,8 @@ impl<S: MasterStore> MasterState<S> {
         Ok((sent, Some(key)))
     }
 
-    /// Access-Master: reicht das hybrid signierte Schluesselverzeichnis des Community-
-    /// Masters unveraendert an die verbundenen kleinen Master durch (2.12).
+    /// Access master: passes the hybrid-signed key directory of the community
+    /// master unchanged to the connected small masters (2.12).
     async fn forward_community_directory(
         &self,
         peers: &[std::sync::Arc<crate::store::PeerRecord>],
@@ -317,8 +317,8 @@ impl<S: MasterStore> MasterState<S> {
         Ok((sent, keys))
     }
 
-    /// Sendet periodisch eigene Aggregate (aus den ScoreBoards der Zonen) an Peers
-    /// mit `forward_policy.send_aggregates`.
+    /// Periodically sends own aggregates (from the score boards of the zones) to peers
+    /// with `forward_policy.send_aggregates`.
     async fn forward_aggregates(
         &self,
         peers: &[std::sync::Arc<crate::store::PeerRecord>],
@@ -358,7 +358,7 @@ impl<S: MasterStore> MasterState<S> {
                 .await?,
             );
         }
-        // Gleiches (Ziel, Szenario) aus mehreren Zonen nur einmal: staerkstes zuerst.
+        // The same (target, scenario) from several zones only once: strongest first.
         all.sort_by(|a, b| b.score.total_cmp(&a.score));
         let mut seen = std::collections::HashSet::new();
         all.retain(|a| seen.insert((a.key, a.scenario.clone())));
@@ -413,7 +413,7 @@ impl<S: MasterStore> MasterState<S> {
                 1
             }
             Err(e) => {
-                // Wird beim naechsten Abgleich wiederholt (ausser bei dauerhaften Fehlern).
+                // Repeated at the next reconciliation (except for permanent errors).
                 if !matches!(e, SendError::TooLarge) {
                     self.peers.unmark_sent(peer_id, key);
                 }

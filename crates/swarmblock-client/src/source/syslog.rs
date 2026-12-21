@@ -1,20 +1,20 @@
-//! Syslog-Empfänger: nur TCP, nur von konfigurierten Absender-IPs.
+//! Syslog receiver: TCP only, only from configured sender IPs.
 //!
-//! * Nicht gelistete Absender werden vor jedem Lesen/Handshake getrennt.
-//! * TLS nur 1.3. Mit Client-CA (mTLS, Pflicht-Client-Zertifikat) gilt
-//!   [`SourceTrust::SyslogTls`]; TLS ohne Client-CA und Klartext gelten als
-//!   [`SourceTrust::SyslogPlain`] (keine lokale Sofortsperre). Schlüsselaustausch
-//!   standardmäßig X25519MLKEM768 und X25519, mit `pq_only` nur X25519MLKEM768.
-//! * Framing nach RFC 6587: octet-counting (`<len> <msg>`) und LF-getrennt, je
-//!   Nachricht automatisch erkannt (erstes Zeichen eine Ziffer = octet-counting).
-//!   Verletzungen (ungültige/zu große Längenangabe) beenden die Verbindung;
-//!   überlange LF-Zeilen werden verworfen.
-//! * Rate-Limit pro Absender-IP (Token-Bucket, `governor`); Überschreitung
-//!   verwirft einzelne Nachrichten.
-//! * UDP wird nicht unterstützt.
-//! * `source_id` ist `syslog:<programm>` (Programmname aus der Nachricht, auf
-//!   `[A-Za-z0-9._-]{1,48}` geprüft, sonst `unknown`). Er ist vom Absender
-//!   frei wählbar; deshalb hat Syslog nie mehr Vertrauen als `SyslogTls`.
+//! * Senders not on the list are disconnected before every read/handshake.
+//! * TLS 1.3 only. With a client CA (mTLS, mandatory client certificate)
+//!   [`SourceTrust::SyslogTls`] applies; TLS without a client CA and plaintext count as
+//!   [`SourceTrust::SyslogPlain`] (no local immediate block). Key exchange
+//!   by default X25519MLKEM768 and X25519; with `pq_only` only X25519MLKEM768.
+//! * Framing per RFC 6587: octet-counting (`<len> <msg>`) and LF-separated, each
+//!   message automatically detected (first character a digit = octet-counting).
+//!   Violations (invalid/too large length specification) end the connection;
+//!   overlong LF lines are discarded.
+//! * Rate limit per sender IP (token bucket, `governor`); exceeding it
+//!   discards individual messages.
+//! * UDP is not supported.
+//! * `source_id` is `syslog:<program>` (program name from the message, checked against
+//!   `[A-Za-z0-9._-]{1,48}`, otherwise `unknown`). It is freely selectable by the sender;
+//!   therefore syslog never has more trust than `SyslogTls`.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -45,29 +45,29 @@ use crate::scenario::valid_app_name;
 
 const MAX_LEN_DIGITS: usize = 7;
 
-/// Konfiguration des Syslog-Empfängers.
+/// Configuration of the syslog receiver.
 #[derive(Clone)]
 pub struct SyslogConfig {
     /// Lauschadresse (TCP).
     pub listen: SocketAddr,
-    /// Erlaubte Absender-IPs (Pflicht, nicht leer).
+    /// Permitted sender IPs (mandatory, not empty).
     pub allowed_senders: Vec<IpAddr>,
     /// TLS-Konfiguration (siehe [`build_tls_config`]); `None`: Klartext.
     pub tls: Option<SyslogTls>,
-    /// Maximale Nachrichtenlänge in Bytes.
+    /// Maximum message length in bytes.
     pub max_message_len: usize,
-    /// Nachrichten pro Sekunde und Absender.
+    /// Messages per second and sender.
     pub rate_per_sec: u32,
-    /// Gleichzeitige Verbindungen insgesamt.
+    /// Simultaneous connections in total.
     pub max_connections: usize,
-    /// Leerlauf-Timeout je Verbindung.
+    /// Idle timeout per connection.
     pub idle_timeout: Duration,
-    /// Timeout für den TLS-Handshake.
+    /// Timeout for the TLS handshake.
     pub handshake_timeout: Duration,
 }
 
 impl SyslogConfig {
-    /// Standardwerte: 8 KiB, 500 Nachrichten/s, 64 Verbindungen, 5 min Leerlauf.
+    /// Default values: 8 KiB, 500 messages/s, 64 connections, 5 min idle.
     #[must_use]
     pub fn new(listen: SocketAddr, allowed_senders: Vec<IpAddr>) -> Self {
         Self {
@@ -83,19 +83,19 @@ impl SyslogConfig {
     }
 }
 
-/// TLS-Konfiguration des Empfängers.
+/// TLS configuration of the receiver.
 #[derive(Clone)]
 pub struct SyslogTls {
     /// rustls-Serverkonfiguration.
     pub server: Arc<ServerConfig>,
-    /// Ob Absender ein Client-Zertifikat vorzeigen müssen (mTLS).
+    /// Whether senders must present a client certificate (mTLS).
     pub client_auth: bool,
 }
 
-/// Baut eine TLS-1.3-Server-Konfiguration. Mit nicht leerer `client_ca_der`
-/// ist ein Client-Zertifikat Pflicht (mTLS), sonst gibt es keine
-/// Client-Authentisierung. Schlüsselaustausch: X25519MLKEM768 und X25519,
-/// mit `pq_only` nur X25519MLKEM768.
+/// Builds a TLS 1.3 server configuration. With a non-empty `client_ca_der`
+/// a client certificate is mandatory (mTLS), otherwise there is no
+/// client authentication. Key exchange: X25519MLKEM768 and X25519,
+/// with `pq_only` only X25519MLKEM768.
 pub fn build_tls_config(
     cert_chain_der: &[Vec<u8>],
     key: PrivateKeyDer<'static>,
@@ -158,8 +158,8 @@ fn read_pem_certs(path: &std::path::Path, what: &str) -> Result<Vec<Vec<u8>>> {
     Ok(certs)
 }
 
-/// Lädt die TLS-Dateien aus der Konfiguration (`None` ohne `tls_cert_file`).
-/// Der Schlüssel durchläuft die Rechteprüfung von `read_private_key`.
+/// Loads the TLS files from the configuration (`None` without `tls_cert_file`).
+/// The key goes through the permission check of `read_private_key`.
 pub fn load_tls(sys: &SyslogSection) -> Result<Option<SyslogTls>> {
     let (Some(cert), Some(key)) = (&sys.tls_cert_file, &sys.tls_key_file) else {
         return Ok(None);
@@ -175,20 +175,20 @@ pub fn load_tls(sys: &SyslogSection) -> Result<Option<SyslogTls>> {
     build_tls_config(&chain, key, &ca, sys.tls_pq_only).map(Some)
 }
 
-/// Ergebnis von [`read_frame`].
+/// Result of [`read_frame`].
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Frame {
-    /// Eine Nachricht.
+    /// A message.
     Message(Vec<u8>),
-    /// Leere/überlange Zeile, nichts auszuliefern.
+    /// Empty/overlong line, nothing to deliver.
     Skipped,
-    /// Ende des Stroms.
+    /// End of the stream.
     Eof,
-    /// Framing-Verletzung: Verbindung schließen.
+    /// Framing violation: close the connection.
     Violation,
 }
 
-/// Liest einen Frame (octet-counting oder LF).
+/// Reads a frame (octet-counting or LF).
 pub(crate) async fn read_frame<R>(r: &mut R, max: usize) -> io::Result<Frame>
 where
     R: AsyncBufRead + AsyncRead + Unpin,
@@ -247,7 +247,7 @@ where
     })
 }
 
-/// Wandelt eine rohe Syslog-Nachricht (RFC 3164/5424) in eine [`LogLine`].
+/// Converts a raw syslog message (RFC 3164/5424) into a [`LogLine`].
 #[must_use]
 pub fn parse_syslog_message(
     raw: &[u8],
@@ -279,7 +279,7 @@ struct Shared {
     handshake_timeout: Duration,
 }
 
-/// Gebundener Syslog-Empfänger.
+/// Bound syslog receiver.
 pub struct SyslogReceiver {
     listener: TcpListener,
     shared: Arc<Shared>,
@@ -287,7 +287,7 @@ pub struct SyslogReceiver {
 }
 
 impl SyslogReceiver {
-    /// Bindet den Listener.
+    /// Binds the listener.
     pub async fn bind(cfg: SyslogConfig) -> Result<Self> {
         if cfg.allowed_senders.is_empty() {
             return Err(ClientError::Config(
@@ -328,7 +328,7 @@ impl SyslogReceiver {
         Ok(self.listener.local_addr()?)
     }
 
-    /// Nimmt Verbindungen an, bis `shutdown` gesetzt wird.
+    /// Accepts connections until `shutdown` is set.
     pub async fn run(self, tx: mpsc::Sender<LogLine>, mut shutdown: watch::Receiver<bool>) {
         loop {
             let (stream, peer) = tokio::select! {
@@ -461,7 +461,7 @@ mod tests {
                 Frame::Message(b"abc".to_vec()),
                 Frame::Skipped,
                 Frame::Message(b"xyz".to_vec()),
-                Frame::Skipped, // zu lang
+                Frame::Skipped, // too long
                 Frame::Message(b"last".to_vec()),
                 Frame::Eof
             ]
@@ -476,7 +476,7 @@ mod tests {
             [
                 Frame::Message(b"hello".to_vec()),
                 Frame::Message(b"abc".to_vec()),
-                Frame::Skipped, // Zeilenende nach der Nachricht
+                Frame::Skipped, // line end after the message
                 Frame::Message(b"world!".to_vec()),
                 Frame::Eof
             ]
@@ -505,7 +505,7 @@ mod tests {
         assert_eq!(l.source_id, "syslog:evntslog");
         assert_eq!(l.text, "An application event");
         assert_eq!(l.trust, SourceTrust::SyslogTls);
-        // Ungültiger Programmname wird nicht übernommen.
+        // Invalid program name is not adopted.
         let l = parse_syslog_message(
             b"<34>Oct 11 22:14:15 h a/b[1]: x",
             ip,
@@ -554,7 +554,7 @@ mod tests {
         let mut c = TcpStream::connect(addr).await.unwrap();
         let _ = c.write_all(format!("{SSH_MSG}\n").as_bytes()).await;
         let mut buf = [0u8; 1];
-        // Server schließt sofort: Lesen liefert EOF oder Reset.
+        // Server closes immediately: reading yields EOF or reset.
         let r = tokio::time::timeout(Duration::from_secs(5), c.read(&mut buf))
             .await
             .unwrap();
@@ -635,7 +635,7 @@ mod tests {
         (addr, rx, sd_tx)
     }
 
-    /// TLS-1.3-Client mit den angegebenen Schlüsselaustausch-Gruppen.
+    /// TLS 1.3 client with the specified key exchange groups.
     fn client_cfg(
         p: &Pki,
         groups: Vec<&'static dyn rustls::crypto::SupportedKxGroup>,
@@ -664,8 +664,8 @@ mod tests {
         })
     }
 
-    /// Verbindet, sendet eine Nachricht und liefert, ob der Empfänger sie
-    /// geliefert hat (und mit welcher Vertrauensstufe).
+    /// Connects, sends a message and returns whether the receiver
+    /// delivered it (and with which trust level).
     async fn send_tls(
         addr: SocketAddr,
         rx: &mut mpsc::Receiver<LogLine>,
@@ -699,7 +699,7 @@ mod tests {
         let t = send_tls(addr, &mut rx, client_cfg(&p, hybrid_and_x25519(), true)).await;
         assert_eq!(t, Some(SourceTrust::SyslogTls));
         assert!(SourceTrust::SyslogTls.allows_immediate_block());
-        // Ohne Client-Zertifikat: nichts wird geliefert.
+        // Without client certificate: nothing is delivered.
         let t = send_tls(addr, &mut rx, client_cfg(&p, hybrid_and_x25519(), false)).await;
         assert_eq!(t, None);
     }
@@ -724,7 +724,7 @@ mod tests {
         );
         let (addr, mut rx, _sd) = start_tls(&p, true, true).await;
         assert_eq!(send_tls(addr, &mut rx, classic()).await, None);
-        // Hybrid-Clients funktionieren auch im pq_only-Modus.
+        // Hybrid clients also work in pq_only mode.
         let pq = client_cfg(&p, vec![kx_group::X25519MLKEM768], true);
         assert_eq!(
             send_tls(addr, &mut rx, pq).await,
@@ -770,22 +770,22 @@ mod tests {
         assert!(!load_tls(&s).unwrap().unwrap().client_auth);
         s.tls_client_ca_file = Some(t.path().join("ca.pem"));
         assert!(load_tls(&s).unwrap().unwrap().client_auth);
-        // Klartext ohne Zertifikat.
+        // Plaintext without certificate.
         let mut plain = s.clone();
         plain.tls_cert_file = None;
         plain.tls_key_file = None;
         assert!(load_tls(&plain).unwrap().is_none());
-        // Schlüssel mit zu weiten Rechten wird abgelehnt.
+        // Key with overly broad permissions is rejected.
         let k = t.path().join("k.pem");
         std::fs::set_permissions(&k, std::fs::Permissions::from_mode(0o640)).unwrap();
         assert!(load_tls(&s).is_err());
         std::fs::set_permissions(&k, std::fs::Permissions::from_mode(0o600)).unwrap();
-        // Symlink als Schlüssel.
+        // Symlink as key.
         let link = t.path().join("kl.pem");
         std::os::unix::fs::symlink(&k, &link).unwrap();
         s.tls_key_file = Some(link);
         assert!(load_tls(&s).is_err());
-        // Kein PEM.
+        // Not PEM.
         s.tls_key_file = Some(k.clone());
         std::fs::write(&k, b"nope").unwrap();
         assert!(load_tls(&s).is_err());

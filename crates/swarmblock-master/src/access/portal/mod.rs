@@ -1,24 +1,24 @@
-//! Oeffentliches Access-Portal (TECH_STACK 2.12, 5.9, 5.10, 5.11), Meilenstein 7c3b Teil 1:
-//! Selbstregistrierung und Token-Ausgabe fuer kleine Setups, ohne OIDC.
+//! Public access portal (TECH_STACK 2.12, 5.9, 5.10, 5.11), milestone 7c3b part 1:
+//! self-registration and token issuance for small setups, without OIDC.
 //!
 //! # Aufbau
 //!
-//! * [`listener`]: eigener oeffentlicher HTTPS-Listener (TLS 1.3, `X25519MLKEM768`
-//!   bevorzugt mit klassischem Fallback, Zertifikat der Web-PKI aus Dateien mit
-//!   Neuladen), eigene Router-Instanz ohne Admin-Routen.
-//! * [`http`] und [`html`]: serverseitig gerendertes HTML ohne JavaScript (Formulare +
-//!   POST), strikte CSP, alle Ausgaben escaped.
-//! * [`service`]: die Abfolgen Anmelde-Link -> Bestaetigung -> Session, Self-Service
-//!   (nur der eigene Account), Benachrichtigung des Inhabers. Account-, Token- und
-//!   Schluesselaktionen nutzen die Logik der Admin-Verwaltung (`access/accounts.rs`).
-//! * [`mail`]: Mail-Abstraktion, SMTP-Relay (lettre + rustls/aws-lc-rs), Warteschlange.
-//! * [`disposable`]: pflegbare Wegwerf-Domain-Liste.
+//! * [`listener`]: own public HTTPS listener (TLS 1.3, `X25519MLKEM768`
+//!   preferred with classic fallback, Web PKI certificate from files with
+//!   reload), own router instance without admin routes.
+//! * [`http`] and [`html`]: server-rendered HTML without JavaScript (forms +
+//!   POST), strict CSP, all output escaped.
+//! * [`service`]: the sequences sign-in link -> confirmation -> session, self-service
+//!   (only one's own account), notification of the owner. Account, token and
+//!   key actions use the logic of the admin management (`access/accounts.rs`).
+//! * [`mail`]: mail abstraction, SMTP relay (lettre + rustls/aws-lc-rs), queue.
+//! * [`disposable`]: maintainable throwaway-domain list.
 //!
-//! Die Identitaet ist die E-Mail-Adresse. Es gibt zwei Datenhaltungen davon: den
-//! geheimen Hash der kanonisierten Adresse (Login, Eindeutigkeit, Sperrliste) und die
-//! verschluesselte Zustelladresse (nur fuer Benachrichtigungen). Beide Wege sind so
-//! angelegt, dass `login_identity` spaeter auch Issuer + Subject aus OIDC aufnehmen kann:
-//! Konten haengen nur an einem undurchsichtigen Hash.
+//! The identity is the email address. There are two stores of it: the
+//! secret hash of the canonicalized address (sign-in, uniqueness, block list) and the
+//! encrypted delivery address (only for notifications). Both paths are
+//! designed so that `login_identity` can later also take issuer + subject from OIDC:
+//! accounts only hang on an opaque hash.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -48,38 +48,39 @@ pub mod oidc;
 pub mod service;
 
 use super::identity;
+use super::CanonRules;
 use disposable::DisposableDomains;
 use mail::MailQueue;
 
-/// Name des Session-Cookies (`__Host-`: nur `Secure`, `Path=/`, ohne `Domain`).
+/// Name of the session cookie (`__Host-`: only `Secure`, `Path=/`, without `Domain`).
 pub const SESSION_COOKIE: &str = "__Host-swb_portal";
-/// Anzahl der je Account gehaltenen Ereignisse.
+/// Number of events kept per account.
 pub(crate) const EVENTS_KEPT: u32 = 50;
-/// Hoechstzahl gleichzeitig offener Anmelde-Links. Ist die Tabelle voll, werden zuerst
-/// abgelaufene Links geloescht, dann die aeltesten verdraengt (Metrik + Alarm), nie die
+/// Maximum number of simultaneously open sign-in links. If the table is full, first
+/// expired links are deleted, then the oldest are displaced (metric + alarm), never the
 /// Anmeldung blockiert.
 pub(crate) const MAX_OPEN_LINKS: u32 = 100_000;
-/// Hoechstzahl gleichzeitig offener Anmelde-Links je Adresse (der aelteste weicht). Alte
-/// Links bleiben bis zum Ablauf gueltig, damit ein Dritter den Link des Inhabers nicht mit
-/// eigenen Anfragen fuer dessen Adresse verdraengen kann; das Adress-Limit haelt die Zahl
+/// Maximum number of simultaneously open sign-in links per address (the oldest gives way). Old
+/// links remain valid until expiry, so that a third party cannot displace the owner's link with
+/// own requests for its address; the address limit keeps the number
 /// ohnehin klein.
 pub(crate) const MAX_LINKS_PER_ADDRESS: u32 = 3;
-/// Hoechstzahl gleichzeitiger Sessions je Account (die aelteste weicht).
+/// Maximum number of simultaneous sessions per account (the oldest gives way).
 const MAX_SESSIONS_PER_ACCOUNT: usize = 5;
-/// Harte Obergrenze getrackter Schluessel je Limiter. Ist sie erreicht und auch ein
-/// Aufraeumen schafft keinen Platz, werden neue Schluessel abgelehnt (das Limit greift;
-/// der Speicher waechst nicht weiter). Ein Angreifer mit sehr vielen Quelladressen kann so
-/// die Anmeldung verlangsamen, aber nicht den Speicher fuellen; Metrik und Alarm zeigen es.
+/// Hard upper limit of tracked keys per limiter. When it is reached and even a
+/// cleanup creates no room, new keys are rejected (the limit applies;
+/// memory does not grow further). An attacker with very many source addresses can thus
+/// slow down sign-in, but not fill the memory; metric and alarm show it.
 const LIMITER_MAX_KEYS: usize = 100_000;
-/// Kleinster Abstand zweier Aufraeumlaeufe eines Limiters, die wegen erreichter Obergrenze
-/// ausgeloest werden (begrenzt die CPU-Last an der Grenze).
+/// Smallest interval between two cleanup runs of a limiter that are triggered because the
+/// upper limit is reached (limits the CPU load at the limit).
 const LIMITER_SWEEP_MIN_INTERVAL_MS: Millis = 1_000;
-/// Kleinster Abstand zweier Alarm-Logzeilen je Art.
+/// Smallest interval between two alarm log lines per kind.
 const ALARM_INTERVAL_MS: Millis = 60_000;
 
 type KeyedLimiter = RateLimiter<String, DefaultKeyedStateStore<String>, DefaultClock>;
 
-/// Gedrosselter Alarm: hoechstens eine Logzeile je Intervall (die Metrik zaehlt jedes
+/// Throttled alarm: at most one log line per interval (the metric counts every
 /// Ereignis).
 pub(crate) struct AlarmThrottle {
     interval_ms: Millis,
@@ -94,7 +95,7 @@ impl AlarmThrottle {
         }
     }
 
-    /// `true`, wenn jetzt alarmiert werden darf (und merkt sich den Zeitpunkt).
+    /// `true` if alarming may happen now (and notes the time).
     pub(crate) fn fire(&self, now: Millis) -> bool {
         let last = self.last.load(Ordering::Relaxed);
         (last == i64::MIN || now.saturating_sub(last) >= self.interval_ms)
@@ -105,8 +106,8 @@ impl AlarmThrottle {
     }
 }
 
-/// Zaehlt das Ereignis in der Metrik und schreibt gedrosselt eine Alarm-Logzeile.
-/// Nie personenbezogene Angaben.
+/// Counts the event in the metric and writes a throttled alarm log line.
+/// Never personal details.
 pub(crate) fn raise_alarm(throttle: &AlarmThrottle, kind: &'static str, what: &'static str) {
     crate::metrics::portal_alarm(kind);
     if throttle.fire(crate::util::now_millis()) {
@@ -120,20 +121,20 @@ fn per_hour(n: u32) -> Result<Quota, MasterError> {
         .ok_or_else(|| MasterError::Invalid("access.portal rate limit is 0".into()))
 }
 
-/// Ein Limiter mit harter Schluesselgrenze.
+/// A limiter with a hard key limit.
 struct Guarded {
     inner: KeyedLimiter,
     max_keys: usize,
     last_sweep: AtomicI64,
 }
 
-/// Ergebnis einer Pruefung.
+/// Result of a check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Check {
     Allowed,
-    /// Das Limit des Schluessels ist erreicht.
+    /// The limit of the key has been reached.
     Limited,
-    /// Die Schluesselgrenze des Limiters ist erreicht (Schluessel abgelehnt).
+    /// The key limit of the limiter has been reached (key rejected).
     Full,
 }
 
@@ -146,7 +147,7 @@ impl Guarded {
         }
     }
 
-    /// Aufgeraeumt wird hoechstens alle [`LIMITER_SWEEP_MIN_INTERVAL_MS`] und nur an der
+    /// Cleans up at most every [`LIMITER_SWEEP_MIN_INTERVAL_MS`] and only at the
     /// Grenze; sonst (periodisch) in [`Self::cleanup`].
     fn check(&self, key: &str, now: Millis) -> Check {
         if self.inner.len() >= self.max_keys {
@@ -181,12 +182,12 @@ impl Guarded {
     }
 }
 
-/// Rate-Limits des Portals (je echter Client-IP, Client-Netz, Adresse, Domain und Account).
+/// Rate limits of the portal (per real client IP, client network, address, domain and account).
 pub(crate) struct Limits {
     link_ip: Guarded,
     link_net: Guarded,
     link_address: Guarded,
-    /// Nur Alarmschwelle je Domain (sperrt nie); `None` = aus.
+    /// Only alarm threshold per domain (never blocks); `None` = off.
     link_domain: Option<Guarded>,
     token_account: Guarded,
     token_ip: Guarded,
@@ -195,7 +196,7 @@ pub(crate) struct Limits {
     domain_alarm: AlarmThrottle,
 }
 
-/// Welches Limit hat angeschlagen (fuer Metrik-Labels; nie personenbezogen).
+/// Which limit has triggered (for metric labels; never personal).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LimitKind {
     LinkIp,
@@ -242,9 +243,9 @@ impl Limits {
         })
     }
 
-    /// Prueft und verbraucht ein Limit; ein Treffer wird gezaehlt. Ist die Schluesselgrenze
-    /// des Limiters erreicht, wird abgelehnt (Metrik + Alarm), nur bei [`LimitKind::LinkAddress`]
-    /// wird durchgelassen (siehe dort).
+    /// Checks and consumes a limit; a hit is counted. If the key limit of the limiter
+    /// is reached, it is rejected (metric + alarm); only with [`LimitKind::LinkAddress`]
+    /// is it let through (see there).
     pub(crate) fn allow(&self, kind: LimitKind, key: &str) -> bool {
         let l = match kind {
             LimitKind::LinkIp => &self.link_ip,
@@ -267,18 +268,19 @@ impl Limits {
                     "limiter_full",
                     "a rate limiter reached its key limit; new keys are rejected",
                 );
-                // Die Adress-Tabelle sperrt nie: Die Limits je IP und je Netz begrenzen einen
-                // Angreifer bereits, und eine volle Adress-Tabelle (durch viele Adressen
-                // aus wenigen Quellen) darf nicht alle Anmelde-Links verhindern.
+                // The address table never blocks: the limits per IP and per network already limit
+                // an
+                // attacker already, and a full address table (through many addresses
+                // from few sources) must not prevent all sign-in links.
                 kind == LimitKind::LinkAddress
             }
         }
     }
 
-    /// Zaehlt einen Anmelde-Link fuer die Ziel-Domain. Sperrt nie: ueberschreitet eine Domain
-    /// die Schwelle (`link_domain_per_hour`), gibt es nur Metrik und einen gedrosselten
-    /// Alarm. Ein hartes Limit je Domain sperrte bei grossen Anbietern alle ihre Nutzer.
-    /// Liefert `true`, wenn die Schwelle ueberschritten ist.
+    /// Counts a sign-in link for the target domain. Never blocks: if a domain exceeds
+    /// the threshold (`link_domain_per_hour`), there is only a metric and a throttled
+    /// alarm. A hard limit per domain would block all users of large providers.
+    /// Returns `true` if the threshold is exceeded.
     pub(crate) fn observe_domain(&self, domain: &str) -> bool {
         let Some(l) = &self.link_domain else {
             return false;
@@ -313,7 +315,7 @@ impl Limits {
     }
 }
 
-/// Schluessel einer Quelladresse fuer Limits: IPv4 exakt, IPv6 als /64.
+/// Key of a source address for limits: IPv4 exact, IPv6 as /64.
 #[must_use]
 pub(crate) fn ip_key(ip: IpAddr) -> IpAddr {
     match swarmblock_core::net::normalize_ip(ip) {
@@ -326,15 +328,15 @@ pub(crate) fn ip_key(ip: IpAddr) -> IpAddr {
     }
 }
 
-/// Schluessel eines Client-Netzes fuer das Netz-Limit: IPv4 /24, IPv6 /48 (wie die
-/// Quorum-Subnetze). `ip_key` allein (IPv6 /64) liesse sich mit einem /48 oder /32 des
-/// Angreifers beliebig vervielfachen.
+/// Key of a client network for the network limit: IPv4 /24, IPv6 /48 (like the
+/// quorum subnets). `ip_key` alone (IPv6 /64) could be multiplied arbitrarily by an
+/// attacker's /48 or /32.
 #[must_use]
 pub(crate) fn net_key(ip: IpAddr) -> String {
     crate::access::subnet_of(ip).to_string()
 }
 
-/// Eine Portal-Sitzung (nur im Speicher; ein Neustart meldet alle ab).
+/// A portal session (in memory only; a restart signs everyone out).
 #[derive(Debug, Clone)]
 pub(crate) struct Session {
     pub account_id: String,
@@ -343,7 +345,7 @@ pub(crate) struct Session {
     pub last_seen: Millis,
 }
 
-/// Serverseitige Sessions, getrennt von den Panel-Sessions der Admin-API.
+/// Server-side sessions, separate from the panel sessions of the admin API.
 pub(crate) struct Sessions {
     map: Mutex<HashMap<[u8; 32], Session>>,
     max: usize,
@@ -378,8 +380,8 @@ impl Sessions {
             && now.saturating_sub(s.last_seen) < self.idle_ms
     }
 
-    /// Legt eine NEUE Session an (frische ID, nie die einer vorhandenen) und liefert
-    /// Cookie-Wert und CSRF-Token.
+    /// Creates a NEW session (fresh ID, never that of an existing one) and returns
+    /// cookie value and CSRF token.
     pub(crate) fn create(
         &self,
         account_id: &str,
@@ -428,7 +430,7 @@ impl Sessions {
         Ok((cookie, csrf))
     }
 
-    /// Sucht die Session zum Cookie-Wert und verlaengert den Leerlauf.
+    /// Looks up the session for the cookie value and extends the idle time.
     pub(crate) fn get(&self, cookie: &str, now: Millis) -> Option<Session> {
         let raw = (cookie.len() <= 64)
             .then(|| URL_SAFE_NO_PAD.decode(cookie).ok())
@@ -447,7 +449,7 @@ impl Sessions {
         Some(s.clone())
     }
 
-    /// Beendet die Session zum Cookie-Wert.
+    /// Ends the session for the cookie value.
     pub(crate) fn delete(&self, cookie: &str) {
         if let Some(raw) = URL_SAFE_NO_PAD
             .decode(cookie)
@@ -461,7 +463,7 @@ impl Sessions {
         }
     }
 
-    /// Beendet alle Sessions des Accounts.
+    /// Ends all sessions of the account.
     pub(crate) fn delete_account(&self, account_id: &str) {
         self.map
             .lock()
@@ -485,30 +487,30 @@ impl Sessions {
     }
 }
 
-/// Zustand des Portals (hinter dem Router und dem Listener).
+/// State of the portal (behind the router and the listener).
 pub struct PortalState {
-    /// Gemeinsamer Master-Zustand.
+    /// Shared master state.
     pub master: Arc<MasterState<SqliteStore>>,
-    /// Konfiguration `[access.portal]`.
+    /// Configuration `[access.portal]`.
     pub cfg: PortalConfig,
     pub(crate) trusted_proxies: Vec<IpNet>,
     pub(crate) disposable: DisposableDomains,
     pub(crate) mail: MailQueue,
     pub(crate) limits: Limits,
     pub(crate) sessions: Arc<Sessions>,
-    /// Gedrosselter Alarm bei verdraengten Anmelde-Links.
+    /// Throttled alarm for displaced sign-in links.
     pub(crate) links_alarm: AlarmThrottle,
-    /// Letzter Audit-Eintrag je gesperrter Identitaet (Drosselung).
+    /// Last audit entry per blocked identity (throttling).
     pub(crate) banned_audit: Mutex<HashMap<[u8; 32], Millis>>,
-    /// OIDC-Anbieter des Logins (`[[access.portal.oidc]]`; leer = aus).
+    /// OIDC providers of the login (`[[access.portal.oidc]]`; empty = off).
     pub(crate) oidc: oidc::OidcRuntime,
 }
 
-/// Darf das Portal starten? `false`, wenn der Stand der E-Mail-Kanonisierung nicht zum
-/// gespeicherten passt oder nicht geprueft werden kann. Dann startet nur das Portal nicht
-/// (Fehler im Log und Audit); der Master laeuft weiter.
-pub async fn portal_may_start(master: &MasterState<SqliteStore>) -> bool {
-    match identity::check_canonical_email_state(master.store.as_ref()).await {
+/// May the portal start? `false` if the state of the email canonicalization does not match the
+/// stored one (implementation or configured `rules`) or cannot be checked. Then only the portal
+/// does not start (error in the log and audit); the master continues to run.
+pub async fn portal_may_start(master: &MasterState<SqliteStore>, rules: &CanonRules) -> bool {
+    match identity::check_canonical_email_state(master.store.as_ref(), rules).await {
         Ok(()) => true,
         Err(e) => {
             tracing::error!(
@@ -541,10 +543,10 @@ impl std::fmt::Debug for PortalState {
 }
 
 impl PortalState {
-    /// Baut den Zustand. Die Mail-Warteschlange `mail` wird zugleich beim Master
-    /// registriert, damit auch Ereignisse ausserhalb des Portals (Admin-API, Join)
-    /// den Inhaber benachrichtigen. Eine konfigurierte, aber fehlende oder ungueltige
-    /// Wegwerf-Domain-Datei ist ein Fehler.
+    /// Builds the state. The mail queue `mail` is registered with the master
+    /// at the same time so that events outside the portal (admin API, join)
+    /// also notify the owner. A configured but missing or invalid
+    /// throwaway-domain file is an error.
     pub fn new(
         master: Arc<MasterState<SqliteStore>>,
         cfg: &PortalConfig,
@@ -553,10 +555,10 @@ impl PortalState {
         Self::build(master, cfg, mail, &[], false)
     }
 
-    /// Wie [`Self::new`], mit zusaetzlichen Vertrauensankern fuer die OIDC-Anbieter. Nur fuer
-    /// Tests (eine Test-CA fuer den Anbieter); im Betrieb gelten die Web-PKI-Wurzeln. Dieser
-    /// Hook erlaubt zusaetzlich Loopback-Ziele der Anbieter (Test-Anbieter auf 127.0.0.1);
-    /// Link-Local bleibt immer gesperrt. Die Konfiguration kennt dafuer kein Feld.
+    /// As [`Self::new`], with additional trust anchors for the OIDC providers. Only for
+    /// tests (a test CA for the provider); in operation the Web PKI roots apply. This
+    /// hook additionally allows loopback targets of the providers (test provider on 127.0.0.1);
+    /// link-local always remains blocked. The configuration has no field for this.
     #[doc(hidden)]
     pub fn new_with_oidc_roots(
         master: Arc<MasterState<SqliteStore>>,
@@ -580,7 +582,7 @@ impl PortalState {
         };
         master.access.set_mail(mail.clone());
         let sessions = Arc::new(Sessions::new(cfg));
-        // Admin-Aktionen (Sperre, Entfernung, Schluesselwiderruf) beenden die Sessions.
+        // Admin actions (block, removal, key revocation) end the sessions.
         master.access.set_portal_sessions(sessions.clone());
         Ok(Arc::new(Self {
             trusted_proxies: cfg
@@ -624,10 +626,10 @@ mod tests {
         let (c2, _) = s.create("a-1", 0).unwrap();
         assert_ne!(c1, c2, "every login gets a fresh id");
         assert_eq!(s.get(&c1, 1_000).unwrap().csrf, csrf1);
-        // Leerlauf: 2 s ohne Zugriff.
+        // Idle: 2 s without access.
         assert!(s.get(&c1, 2_999).is_some());
         assert!(s.get(&c1, 5_000).is_none());
-        // Absolute Dauer trotz Aktivitaet.
+        // Absolute duration despite activity.
         let (c3, _) = s.create("a-2", 0).unwrap();
         for t in (1_500..=9_000).step_by(1_500) {
             assert!(s.get(&c3, t).is_some(), "{t}");
@@ -677,14 +679,14 @@ mod tests {
             Check::Limited,
             "below the cap: normal limit"
         );
-        // An der Grenze werden neue Schluessel abgelehnt (Speicher waechst nicht).
-        // Am Rand ist auch ein bekannter Schluessel abgelehnt (der Limiter kann sie nicht
-        // unterscheiden): das Limit greift.
+        // At the limit new keys are rejected (memory does not grow).
+        // At the edge even a known key is rejected (the limiter cannot
+        // distinguish them): the limit applies.
         assert_eq!(g.check("a", 5), Check::Full);
         assert_eq!(g.check("d", 10), Check::Full);
         assert_eq!(g.check("e", 20), Check::Full);
         assert_eq!(g.len(), 3);
-        // Nach Ablauf der Sperrzeit raeumt der naechste Lauf an der Grenze auf.
+        // After the block time has expired, the next run at the limit cleans up.
         std::thread::sleep(std::time::Duration::from_millis(300));
         assert_eq!(g.check("d", 5_000), Check::Allowed);
         assert!(g.len() <= 3);
@@ -698,7 +700,7 @@ mod tests {
         assert_eq!(g.check("c", 5_000), Check::Full);
         let first = g.last_sweep.load(Ordering::Relaxed);
         assert_eq!(first, 5_000);
-        // Innerhalb des Mindestabstands bleibt der Zeitpunkt des letzten Laufs unveraendert.
+        // Within the minimum interval the time of the last run stays unchanged.
         assert_eq!(g.check("c", 5_500), Check::Full);
         assert_eq!(g.last_sweep.load(Ordering::Relaxed), first);
         assert_eq!(g.check("c", 6_100), Check::Full);

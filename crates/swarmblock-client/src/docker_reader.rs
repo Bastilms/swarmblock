@@ -1,43 +1,43 @@
-//! Docker-Reader: der einzige Prozess mit Zugriff auf den Docker-Socket.
+//! Docker reader: the only process with access to the Docker socket.
 //!
-//! Der Zugriff auf den Docker-Socket ist faktisch root-Zugriff. Deshalb läuft
-//! das Lesen der Container-Logs in diesem eigenen, minimal berechtigten
-//! Prozess (`swarmblock-client docker-reader`, Benutzer in der Gruppe
-//! `docker`), der nichts anderes tut als:
+//! Access to the Docker socket is effectively root access. Therefore reading the
+//! container logs runs in this own, minimally privileged process
+//! (`swarmblock-client docker-reader`, user in the group
+//! `docker`), which does nothing other than:
 //!
-//! 1. regelmäßig die laufenden Container aufzulisten (`GET /containers/json`)
-//!    und davon nur die zu verfolgen, auf die ein konfigurierter Selektor
-//!    passt (exakter Name oder exaktes Label `schlüssel=wert`; kein „alle“);
-//!    Die Liste wird je Selektor mit einem serverseitigen Filter (`name`/`label`)
-//!    und Obergrenze angefordert, damit nicht alle Container des Hosts
-//!    geholt werden; die Auswahl wird danach clientseitig exakt geprüft.
-//!    **Label-Selektoren sind von jedem fälschbar, der auf diesem Docker-Host
-//!    Container anlegen darf** (ein Container mit dem Label wird mitgelesen);
-//!    exakte Containernamen sind vorzuziehen.
-//! 2. deren Logs (`stdout`/`stderr`, mit Zeitstempeln) zu folgen. Ein neu
-//!    angelegter Container mit gleichem Namen hat eine neue ID und wird als
-//!    neuer Container verfolgt (ab dem letzten Durchlauf); ein neu gestarteter
-//!    Container (gleiche ID) wird ab dem letzten gesehenen Zeitstempel
-//!    fortgesetzt, ohne Zeilen doppelt zu liefern. Der Docker-Zeitstempel
-//!    einer Zeile wird mitgegeben (`ts_ms`). Je Container gilt ein
-//!    Token-Bucket (`max_lines_per_sec_per_container`): der Überschuss wird
-//!    verworfen und gezählt, damit ein lauter Container die gemeinsame
-//!    Warteschlange nicht füllt. Container mit TTY liefern einen Roh-Strom
-//!    ohne Multiplex-Rahmen (bollard: `LogOutput::Console`); er wird hier
-//!    zeilenweise (`\n`) zusammengesetzt, jede Zeile beginnt wie sonst mit dem
-//!    Zeitstempel. Eine in mehrere Teile gesplittete Langzeile lässt sich im
-//!    Roh-Strom nicht erkennen: ein mittendrin stehender Zeitstempel bleibt
-//!    Text (unkritisch: der Containerinhalt ist ohnehin nicht vertrauenswürdig);
-//! 3. die Zeilen als Rahmen (`u32` Länge + JSON, siehe
-//!    [`crate::source::docker::WireLine`]) über einen Unix-Socket an den
-//!    Daemon weiterzureichen. Der Socket nimmt nur Verbindungen des
-//!    Dienstbenutzers an (`SO_PEERCRED`), jeweils nur eine zugleich. Die
-//!    Warteschlange ist beschränkt: nimmt der Daemon nicht ab (oder ist er
-//!    nicht verbunden), werden die Docker-Log-Ströme angehalten statt Zeilen
-//!    zu puffern oder zu verwerfen.
+//! 1. regularly list the running containers (`GET /containers/json`)
+//!    and follow only those that match a configured selector
+//!    (exact name or exact label `key=value`; no "all");
+//!    the list is requested per selector with a server-side filter (`name`/`label`)
+//!    and a cap, so that not all containers of the host are
+//!    fetched; the selection is then checked exactly on the client side.
+//!    **Label selectors can be forged by anyone who may create containers on this Docker
+//!    host** (a container with the label is read as well);
+//!    exact container names are preferable.
+//! 2. follow their logs (`stdout`/`stderr`, with timestamps). A new
+//!    container with the same name gets a new ID and is followed as a
+//!    new container (from the last pass); a restarted container
+//!    (same ID) is resumed from the last seen timestamp
+//!    without delivering lines twice. The Docker timestamp
+//!    of a line is passed on (`ts_ms`). Each container is subject to a
+//!    token bucket (`max_lines_per_sec_per_container`): the excess is
+//!    discarded and counted, so that a noisy container does not fill the
+//!    shared queue. Containers with a TTY deliver a raw stream
+//!    without multiplex framing (bollard: `LogOutput::Console`); it is
+//!    assembled line by line here (`\n`), each line starting, as usual, with the
+//!    timestamp. A long line split into several parts cannot be recognised in the
+//!    raw stream: a timestamp in the middle remains
+//!    text (harmless: the container content is untrusted anyway);
+//! 3. pass the lines on as frames (`u32` length + JSON, see
+//!    [`crate::source::docker::WireLine`]) over a Unix socket to the
+//!    daemon. The socket only accepts connections from the service user
+//!    (`SO_PEERCRED`), only one at a time. The queue is bounded.
+//!    If the daemon does not consume (or is not connected), the Docker log
+//!    streams are paused instead of buffering lines
+//!    or discarding them.
 //!
-//! Der Reader gibt dem Daemon keinen Zugriff auf irgendeine Docker-Funktion;
-//! es gibt keine Anfragen vom Daemon an den Reader.
+//! The reader gives the daemon no access to any Docker function;
+//! there are no requests from the daemon to the reader.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -65,26 +65,26 @@ use crate::ipc::{write_frame, PeerPolicy};
 use crate::source::docker::{WireLine, MAX_LINE_LEN};
 
 const SCAN_INTERVAL: Duration = Duration::from_secs(5);
-/// Fest gewählte API-Version (Docker 20.10 und neuer); die verwendeten
-/// Endpunkte (`/containers/json`, `/containers/{id}/logs`) sind seitdem stabil.
+/// Fixed API version (Docker 20.10 and newer); the endpoints used
+/// (`/containers/json`, `/containers/{id}/logs`) have been stable since then.
 const API_VERSION: ClientVersion = ClientVersion {
     major_version: 1,
     minor_version: 41,
 };
 const DOCKER_TIMEOUT_SECS: u64 = 30;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
-/// Warteschlange zwischen Docker-Strömen und Daemon-Verbindung (Zeilen).
+/// Queue between Docker streams and the daemon connection (lines).
 const QUEUE: usize = 1024;
-/// Höchstzahl gleichzeitig verfolgter Container.
+/// Maximum number of containers followed at the same time.
 const MAX_FOLLOWERS: usize = 256;
-/// Obergrenze der Antwort je Listenanfrage (neueste passende Container).
+/// Cap on the response per list request (newest matching containers).
 const LIST_LIMIT: i32 = 256;
-/// Platz für den Zeitstempel-Kopf einer Roh-Zeile (TTY).
+/// Space for the timestamp header of a raw line (TTY).
 const RAW_HEAD_MAX: usize = 48;
-/// Ab so vielen gemerkten Containern werden beendete verworfen.
+/// Once this many containers are remembered, terminated ones are discarded.
 const MAX_REMEMBERED: usize = 1024;
 
-/// Auswahl eines Containers.
+/// Selection of a container.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Match {
     /// Exakter Containername.
@@ -93,7 +93,7 @@ pub enum Match {
     Label(String, String),
 }
 
-/// Ein Selektor mit logischem Quellnamen.
+/// A selector with a logical source name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Selector {
     /// Auswahl.
@@ -103,7 +103,7 @@ pub struct Selector {
 }
 
 impl Selector {
-    /// Aus dem Konfigurationseintrag (bereits validiert).
+    /// From the configuration entry (already validated).
     #[must_use]
     pub fn from_config(c: &DockerContainer) -> Option<Self> {
         let source_name = c.effective_source_name()?.to_owned();
@@ -118,8 +118,8 @@ impl Selector {
         Some(Self { kind, source_name })
     }
 
-    /// Serverseitiger Filter für `GET /containers/json` (grobe Vorauswahl;
-    /// die exakte Prüfung macht [`Selector::matches`]).
+    /// Server-side filter for `GET /containers/json` (coarse pre-selection;
+    /// the exact check is done by [`Selector::matches`]).
     #[must_use]
     pub fn api_filters(&self) -> HashMap<String, Vec<String>> {
         let (key, value) = match &self.kind {
@@ -131,7 +131,7 @@ impl Selector {
 
     fn matches(&self, names: &[String], labels: Option<&HashMap<String, String>>) -> bool {
         match &self.kind {
-            // Nur der eigene Name (`/name`), nicht Link-Aliase (`/a/name`).
+            // Only the own name (`/name`), not link aliases (`/a/name`).
             Match::Name(n) => names
                 .iter()
                 .any(|x| x.strip_prefix('/') == Some(n.as_str())),
@@ -140,8 +140,8 @@ impl Selector {
     }
 }
 
-/// Maskiert Zeichen mit Bedeutung in einem regulären Ausdruck (Docker-Filter
-/// `name` ist ein Regex).
+/// Escapes characters with a meaning in a regular expression (Docker filter
+/// `name` is a regex).
 fn regex_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -153,25 +153,25 @@ fn regex_escape(s: &str) -> String {
     out
 }
 
-/// Konfiguration des Readers.
+/// Configuration of the reader.
 #[derive(Debug, Clone)]
 pub struct ReaderConfig {
-    /// Socket des Docker-Daemons.
+    /// Socket of the Docker daemon.
     pub docker_socket: PathBuf,
-    /// Socket, auf dem der Reader lauscht.
+    /// Socket on which the reader listens.
     pub reader_socket: PathBuf,
-    /// UID des Daemons (einziger erlaubter Peer).
+    /// UID of the daemon (the only permitted peer).
     pub peer_uid: u32,
     /// Selektoren.
     pub selectors: Vec<Selector>,
-    /// Abstand der Container-Listen.
+    /// Interval of the container lists.
     pub scan_interval: Duration,
-    /// Höchstzahl Zeilen pro Sekunde und Container (Überschuss verworfen).
+    /// Maximum number of lines per second and container (excess discarded).
     pub max_lines_per_sec_per_container: u32,
 }
 
 impl ReaderConfig {
-    /// Leitet die Konfiguration aus dem Abschnitt `sources.docker` ab.
+    /// Derives the configuration from the `sources.docker` section.
     pub fn from_section(d: &DockerSection, peer_uid: u32) -> Result<Self> {
         let selectors = d
             .containers
@@ -193,28 +193,28 @@ impl ReaderConfig {
 }
 
 // ---------------------------------------------------------------------
-// Zeilen aus Docker-Rahmen
+// Lines from Docker frames
 // ---------------------------------------------------------------------
 
-/// Setzt den Inhalt der Docker-Log-Rahmen eines Stroms zu Zeilen zusammen.
+/// Assembles the content of the Docker log frames of a stream into lines.
 ///
-/// Mit `timestamps=1` beginnt jeder Rahmen mit `<RFC3339Nano> `. Ein Rahmen
-/// endet mit `\n`, außer er ist der Teil einer sehr langen Zeile; der nächste
-/// Rahmen setzt sie dann fort (mit eigenem Zeitstempel, der entfernt wird).
-/// Rahmen ohne gültigen Zeitstempel werden verworfen.
+/// With `timestamps=1` each frame begins with `<RFC3339Nano> `. A frame
+/// ends with `\n`, unless it is part of a very long line; the next
+/// frame then continues it (with its own timestamp, which is removed).
+/// Frames without a valid timestamp are discarded.
 #[derive(Debug)]
 pub struct FrameAssembler {
     max_len: usize,
     buf: Vec<u8>,
     discarding: bool,
-    /// Wegen Überlänge verworfene Zeilen.
+    /// Lines discarded because they are too long.
     pub dropped_too_long: u64,
-    /// Rahmen ohne gültigen Zeitstempel.
+    /// Frames without a valid timestamp.
     pub dropped_malformed: u64,
 }
 
 impl FrameAssembler {
-    /// Neuer Assembler (Limit in Bytes je Zeile).
+    /// New assembler (limit in bytes per line).
     #[must_use]
     pub fn new(max_len: usize) -> Self {
         Self {
@@ -250,8 +250,8 @@ impl FrameAssembler {
         }
     }
 
-    /// Verarbeitet einen Rahmen; liefert `(Zeitstempel in ns, Zeile)` für jede
-    /// abgeschlossene, nicht leere Zeile.
+    /// Processes a frame; returns `(timestamp in ns, line)` for each
+    /// completed, non-empty line.
     pub fn push(&mut self, frame: &[u8]) -> Vec<(i64, Vec<u8>)> {
         let Some((ts, content)) = Self::split_timestamp(frame) else {
             self.dropped_malformed += 1;
@@ -281,13 +281,13 @@ impl FrameAssembler {
     }
 }
 
-/// Setzt den Roh-Strom eines TTY-Containers zu Zeilen (mit `\n`) zusammen.
+/// Assembles the raw stream of a TTY container into lines (with `\n`).
 #[derive(Debug)]
 struct RawLines {
     max_len: usize,
     buf: Vec<u8>,
     discarding: bool,
-    /// Wegen Überlänge verworfene Zeilen.
+    /// Lines discarded because they are too long.
     dropped_too_long: u64,
 }
 
@@ -301,7 +301,7 @@ impl RawLines {
         }
     }
 
-    /// Liefert die in `chunk` abgeschlossenen Zeilen (jeweils mit `\n`).
+    /// Returns the lines completed in `chunk` (each with `\n`).
     fn push(&mut self, chunk: &[u8]) -> Vec<Vec<u8>> {
         let mut out = Vec::new();
         let mut rest = chunk;
@@ -331,7 +331,7 @@ impl RawLines {
     }
 }
 
-/// Token-Bucket je Container: `rate` Zeilen pro Sekunde, Burst eine Sekunde.
+/// Token bucket per container: `rate` lines per second, burst of one second.
 #[derive(Debug)]
 struct TokenBucket {
     rate: f64,
@@ -364,16 +364,16 @@ impl TokenBucket {
     }
 }
 
-/// Wandelt eine Zeile in den Text der Leitung; `None`, wenn sie nach der
-/// Umwandlung (`from_utf8_lossy` bläht ungültige Bytes auf je 3 Bytes auf) das
-/// Längenlimit des Daemons überschreitet (der Daemon würde sonst still
+/// Converts a line into the text of the wire line; `None` if, after the
+/// conversion (`from_utf8_lossy` inflates invalid bytes to 3 bytes each), it
+/// exceeds the daemon's length limit (the daemon would otherwise silently
 /// verwerfen).
 fn wire_text(line: &[u8]) -> Option<String> {
     let s = String::from_utf8_lossy(line);
     (s.len() <= MAX_LINE_LEN).then(|| s.into_owned())
 }
 
-/// Zählt Verwürfe und warnt bei Zweierpotenzen (gedrosselt).
+/// Counts discards and warns at powers of two (throttled).
 fn note_drop(counter: &mut u64, container: &str, what: &str) {
     *counter += 1;
     if counter.is_power_of_two() {
@@ -382,7 +382,7 @@ fn note_drop(counter: &mut u64, container: &str, what: &str) {
 }
 
 // ---------------------------------------------------------------------
-// Folgen eines Containers
+// Following a container
 // ---------------------------------------------------------------------
 
 struct Follower {
@@ -416,7 +416,7 @@ async fn follow(ctx: FollowCtx) {
         FrameAssembler::new(MAX_LINE_LEN),
         FrameAssembler::new(MAX_LINE_LEN),
     ];
-    // Roh-Strom von TTY-Containern: Zeilen mit Zeitstempel-Kopf.
+    // Raw stream of TTY containers: lines with timestamp header.
     let mut raw = RawLines::new(MAX_LINE_LEN + RAW_HEAD_MAX);
     let mut tty_warned = false;
     let mut bucket = TokenBucket::new(ctx.max_lines_per_sec, Instant::now());
@@ -477,7 +477,7 @@ async fn follow(ctx: FollowCtx) {
             let Ok(frame) = serde_json::to_vec(&wire) else {
                 continue;
             };
-            // Backpressure: blockiert, solange der Daemon nicht abnimmt.
+            // Backpressure: blocks as long as the daemon does not consume.
             if ctx.tx.send(frame).await.is_err() {
                 return;
             }
@@ -497,7 +497,7 @@ fn connect(path: &std::path::Path) -> Result<Docker> {
         .map_err(|e| ClientError::Config(format!("cannot use docker socket {p}: {e}")))
 }
 
-/// Listet die Container, folgt neue und beendet Verwaiste.
+/// Lists the containers, follows new ones and ends orphaned ones.
 async fn scan(
     cfg: &ReaderConfig,
     docker: &Docker,
@@ -506,7 +506,7 @@ async fn scan(
     tx: &mpsc::Sender<Vec<u8>>,
 ) -> std::result::Result<(), bollard::errors::Error> {
     let scan_started = now_ns();
-    // Je Selektor mit serverseitigem Filter und Obergrenze, dann vereinigt.
+    // Per selector with a server-side filter and cap, then merged.
     let mut list = Vec::new();
     let mut listed = HashSet::new();
     for sel in &cfg.selectors {
@@ -541,10 +541,10 @@ async fn scan(
             .to_owned();
         let last_ns = match followers.get(id) {
             Some(f) if !f.handle.is_finished() => continue,
-            // Neu gestarteter Container: ab dem letzten gesehenen Zeitstempel.
+            // Newly started container: from the last seen timestamp.
             Some(f) => f.last_ns.clone(),
-            // Neu aufgetauchter Container: ab dem letzten Durchlauf (alte Logs
-            // früherer Läufe werden nicht wiedergegeben).
+            // Newly appeared container: from the last pass (old logs
+            // from earlier passes are not reproduced).
             None => {
                 if followers
                     .values()
@@ -570,8 +570,8 @@ async fn scan(
         }));
         followers.insert(id.clone(), Follower { last_ns, handle });
     }
-    // Beendete, nicht mehr gelistete Container werden erst bei vielen Einträgen
-    // vergessen: ein schneller Neustart soll am letzten Zeitstempel ansetzen.
+    // Terminated containers that are no longer listed are only forgotten once there are many
+    // entries: a quick restart should resume at the last timestamp.
     if followers.len() > MAX_REMEMBERED {
         followers.retain(|id, f| seen.contains(id) || !f.handle.is_finished());
     }
@@ -580,17 +580,17 @@ async fn scan(
 }
 
 // ---------------------------------------------------------------------
-// Socket zum Daemon
+// Socket to the daemon
 // ---------------------------------------------------------------------
 
 struct Outbound {
     rx: mpsc::Receiver<Vec<u8>>,
-    /// Zuletzt entnommener, noch nicht vollständig geschriebener Rahmen.
+    /// Most recently taken frame, not yet completely written.
     pending: Option<Vec<u8>>,
 }
 
 async fn serve_peer(mut stream: UnixStream, out: &Mutex<Outbound>) {
-    // Immer nur ein Daemon; weitere Verbindungen werden abgewiesen.
+    // Only one daemon at a time; further connections are rejected.
     let Ok(mut out) = out.try_lock() else {
         warn!("second connection to the reader socket rejected");
         return;
@@ -604,7 +604,7 @@ async fn serve_peer(mut stream: UnixStream, out: &Mutex<Outbound>) {
                     Some(f) => f,
                     None => return,
                 },
-                // Der Daemon sendet nichts; Lesen liefert nur das Ende.
+                // The daemon sends nothing; reading yields only the end.
                 _ = stream.read(&mut probe) => return,
             },
         };
@@ -642,7 +642,7 @@ async fn accept_loop(listener: UnixListener, peer: PeerPolicy, out: Arc<Mutex<Ou
     }
 }
 
-/// Startet den Reader und läuft bis `shutdown`.
+/// Starts the reader and runs until `shutdown`.
 pub async fn run(cfg: ReaderConfig, shutdown: impl Future<Output = ()>) -> Result<()> {
     if cfg.selectors.is_empty() {
         return Err(ClientError::Config(
@@ -710,7 +710,7 @@ pub async fn run(cfg: ReaderConfig, shutdown: impl Future<Output = ()>) -> Resul
     Ok(())
 }
 
-/// Einstieg für `swarmblock-client docker-reader`.
+/// Entry point for `swarmblock-client docker-reader`.
 pub async fn run_from_config(cfg: ClientConfig, shutdown: impl Future<Output = ()>) -> Result<()> {
     let section = cfg
         .sources
@@ -783,7 +783,7 @@ mod tests {
             assert!(a.push(bad.as_bytes()).is_empty(), "{bad:?}");
         }
         assert_eq!(a.dropped_malformed, 4);
-        // Ein halb aufgebauter Zustand überlebt einen kaputten Rahmen nicht.
+        // A half-built state does not survive a broken frame.
         assert!(a.push(&frame(T1, "part")).is_empty());
         assert!(a.push(b"garbage\n").is_empty());
         assert_eq!(texts(&a.push(&frame(T1, "x\n"))), ["x"]);
@@ -809,7 +809,7 @@ mod tests {
         );
     }
 
-    /// Direktiven einer Konfigurationsdatei ohne Kommentare.
+    /// Directives of a configuration file without comments.
     fn directives(text: &'static str) -> Vec<&'static str> {
         text.lines()
             .map(str::trim)
@@ -835,7 +835,7 @@ mod tests {
         ] {
             assert!(u.contains(&want), "missing {want}");
         }
-        // Nicht in der Gruppe des Daemons/Enforcers.
+        // Not in the group of the daemon/enforcer.
         assert!(!u.contains(&"Group=swarmblock"));
         assert!(!u
             .iter()
@@ -850,23 +850,31 @@ mod tests {
         fn fields(l: &str) -> Vec<&str> {
             l.split_whitespace().take(3).collect()
         }
-        // Der Daemon ist Mitglied der Reader-Gruppe (Zugriff auf den Socket) ...
+        // The daemon is a member of the reader group (access to the socket) ...
         assert!(conf
             .iter()
             .any(|l| fields(l) == ["m", "swarmblock", "swarmblock-docker"]));
-        // ... der Reader selbst nicht in der Gruppe swarmblock.
+        // ... the reader itself is not in the group swarmblock.
         assert!(!conf
             .iter()
             .any(|l| fields(l) == ["m", "swarmblock-docker", "swarmblock"]));
-        // Die Gruppe docker wird bewusst NICHT in sysusers.d deklariert (der RPM-Builder würde
-        // daraus eine harte Abhängigkeit machen). Die Mitgliedschaft setzt das Post-Install-Skript.
+        // The group docker is deliberately NOT declared in sysusers.d (the RPM builder would
+        // make it a hard dependency). The post-install script does not add it either: the reader
+        // gets the group at runtime through its unit (SupplementaryGroups=docker).
         assert!(!conf
             .iter()
             .any(|l| fields(l) == ["m", "swarmblock-docker", "docker"]));
         let postinst = include_str!("../../../packaging/client/scripts/postinst");
         assert!(
-            postinst.contains("usermod -aG docker swarmblock-docker"),
-            "postinst must add swarmblock-docker to group docker"
+            !postinst
+                .lines()
+                .any(|l| l.contains("usermod") && l.contains("docker")),
+            "postinst must not add swarmblock-docker to group docker"
+        );
+        let unit = include_str!("../packaging/systemd/swarmblock-docker-reader.service");
+        assert!(
+            directives(unit).contains(&"SupplementaryGroups=docker"),
+            "the reader unit must get the group docker at runtime"
         );
     }
 
@@ -876,10 +884,10 @@ mod tests {
         let mut b = TokenBucket::new(10, t0);
         let allowed = (0..50).filter(|_| b.allow(t0)).count();
         assert_eq!(allowed, 10);
-        // Nach 0,5 s sind 5 Tokens nachgewachsen.
+        // After 0.5 s, 5 tokens have regrown.
         let t1 = t0 + Duration::from_millis(500);
         assert_eq!((0..50).filter(|_| b.allow(t1)).count(), 5);
-        // Nach langer Pause höchstens eine Sekunde Burst.
+        // After a long pause, at most one second of burst.
         let t2 = t1 + Duration::from_secs(3600);
         assert_eq!((0..50).filter(|_| b.allow(t2)).count(), 10);
     }
@@ -887,7 +895,7 @@ mod tests {
     #[test]
     fn oversized_text_after_utf8_conversion_is_rejected() {
         assert_eq!(wire_text(b"plain").as_deref(), Some("plain"));
-        // 3000 ungültige Bytes werden zu 9000 Bytes (3 je U+FFFD).
+        // 3000 invalid bytes become 9000 bytes (3 per U+FFFD).
         assert!(wire_text(&[0xFF; 3000]).is_none());
         assert!(wire_text(&[0xFF; 2000]).is_some());
         assert!(wire_text(&vec![b'a'; MAX_LINE_LEN]).is_some());
@@ -901,17 +909,17 @@ mod tests {
         let out = r.push(b"t one\r\n2024 two\n2024 th");
         assert_eq!(out, [b"2024 part one\r\n".to_vec(), b"2024 two\n".to_vec()]);
         assert_eq!(r.push(b"ree\n"), [b"2024 three\n".to_vec()]);
-        // Überlange Zeile (auch über mehrere Stücke) wird bis `\n` verworfen.
+        // Overlong line (also across several pieces) is discarded up to `\n`.
         assert!(r.push(&[b'x'; 30]).is_empty());
         assert!(r.push(&[b'y'; 30]).is_empty());
         assert_eq!(r.push(b"zz\nok\n"), [b"ok\n".to_vec()]);
         assert_eq!(r.dropped_too_long, 1);
-        // Überlange, in einem Stück abgeschlossene Zeile.
+        // Overlong line, completed in one piece.
         let mut long = vec![b'q'; 50];
         long.extend_from_slice(b"\nnext\n");
         assert_eq!(r.push(&long), [b"next\n".to_vec()]);
         assert_eq!(r.dropped_too_long, 2);
-        // Aus Roh-Zeilen werden über den FrameAssembler normale Zeilen.
+        // From raw lines, normal lines are produced via the FrameAssembler.
         let mut a = FrameAssembler::new(100);
         let line = format!("{T1} hello\r\n").into_bytes();
         assert_eq!(texts(&a.push(&line)), ["hello"]);

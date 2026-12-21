@@ -1,22 +1,22 @@
-//! TOTP (RFC 6238, HMAC-SHA1, 6 Stellen, 30 s) und Base32 (RFC 4648, ohne Padding).
+//! TOTP (RFC 6238, HMAC-SHA1, 6 digits, 30 s) and Base32 (RFC 4648, without padding).
 //!
-//! SHA-1 ist hier nur der HMAC-Kern des TOTP-Standards (von Authenticator-Apps
-//! erwartet); es werden keine Signaturen oder Hashes darueber gebildet.
+//! SHA-1 is here only the HMAC core of the TOTP standard (expected by authenticator apps);
+//! no signatures or hashes are formed over it.
 
 use aws_lc_rs::hmac;
 
-/// Laenge des Geheimnisses in Bytes (160 Bit, empfohlene SHA-1-Blockgroesse).
+/// Length of the secret in bytes (160 bits, recommended SHA-1 block size).
 pub const SECRET_LEN: usize = 20;
-/// Dauer eines Zeitschritts in Sekunden.
+/// Duration of a time step in seconds.
 pub const STEP_SECS: i64 = 30;
-/// Stellen des Codes.
+/// Digits of the code.
 pub const DIGITS: usize = 6;
-/// Toleranz in Zeitschritten vor und nach dem aktuellen.
+/// Tolerance in time steps before and after the current one.
 pub const WINDOW: i64 = 1;
 
 const B32: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
-/// Base32 ohne Padding.
+/// Base32 without padding.
 #[must_use]
 pub fn base32_encode(data: &[u8]) -> String {
     let mut out = String::with_capacity((data.len() * 8).div_ceil(5));
@@ -36,13 +36,13 @@ pub fn base32_encode(data: &[u8]) -> String {
     out
 }
 
-/// Zeitschritt zu einer Unix-Zeit in Millisekunden.
+/// Time step for a Unix time in milliseconds.
 #[must_use]
 pub fn step_for(now_ms: i64) -> i64 {
     now_ms.div_euclid(1000).div_euclid(STEP_SECS)
 }
 
-/// Code des Zeitschritts `step` (HOTP-Zaehler = Zeitschritt).
+/// Code of the time step `step` (HOTP counter = time step).
 #[must_use]
 pub fn code_for_step(secret: &[u8], step: i64) -> String {
     let key = hmac::Key::new(hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, secret);
@@ -57,8 +57,8 @@ pub fn code_for_step(secret: &[u8], step: i64) -> String {
     format!("{:0width$}", bin % 1_000_000, width = DIGITS)
 }
 
-/// Prueft `code` gegen die Schritte `now-WINDOW ..= now+WINDOW` (alle werden
-/// konstantzeitig verglichen) und liefert den passenden Zeitschritt.
+/// Checks `code` against the steps `now-WINDOW ..= now+WINDOW` (all are compared
+/// in constant time) and returns the matching time step.
 #[must_use]
 pub fn verify(secret: &[u8], code: &str, now_ms: i64) -> Option<i64> {
     if code.len() != DIGITS || !code.bytes().all(|b| b.is_ascii_digit()) {
@@ -77,8 +77,8 @@ pub fn verify(secret: &[u8], code: &str, now_ms: i64) -> Option<i64> {
     found
 }
 
-/// `otpauth://`-URI fuer Authenticator-Apps (`issuer` und `account` duerfen nur
-/// `[A-Za-z0-9._-]` enthalten).
+/// `otpauth://` URI for authenticator apps (`issuer` and `account` may only contain
+/// `[A-Za-z0-9._-]`).
 #[must_use]
 pub fn otpauth_uri(issuer: &str, account: &str, secret: &[u8]) -> String {
     format!(
@@ -91,8 +91,8 @@ pub fn otpauth_uri(issuer: &str, account: &str, secret: &[u8]) -> String {
 mod tests {
     use super::*;
 
-    // RFC 6238 Anhang B (SHA-1, Geheimnis "12345678901234567890", 8 Stellen);
-    // die letzten 6 Stellen entsprechen dem 6-stelligen Code.
+    // RFC 6238 Appendix B (SHA-1, secret "12345678901234567890", 8 digits);
+    // the last 6 digits correspond to the 6-digit code.
     const RFC_SECRET: &[u8] = b"12345678901234567890";
 
     #[test]

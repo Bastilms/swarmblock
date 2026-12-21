@@ -1,5 +1,5 @@
-# Alle Ziele laufen im Dev-Image (docker/dev.Dockerfile); lokal wird nichts installiert.
-# Einmalig:  make dev-image
+# All targets run in the dev image (docker/dev.Dockerfile); nothing is installed locally.
+# Once:  make dev-image
 DOCKER ?= docker
 DEV_IMAGE ?= swarmblock-dev
 TOOLS_VOLUME ?= swarmblock-tools
@@ -22,7 +22,7 @@ check:
 test:
 	$(RUN) $(DEV_IMAGE) cargo test --workspace --all-features --locked
 
-# Braucht CAP_NET_ADMIN im Container.
+# Requires CAP_NET_ADMIN in the container.
 nft-test:
 	$(RUN) --cap-add NET_ADMIN $(DEV_IMAGE) cargo test -p swarmblock-client --all-features --locked -- --ignored
 
@@ -30,7 +30,7 @@ web:
 	$(DOCKER) run --rm -v "$(CURDIR)/web":/web -w /web node:22-bookworm \
 	  sh -c 'npm ci && npm run typecheck && npm run lint && npm test && npm run build && npm audit --omit=dev'
 
-# cargo-deny/cargo-audit werden einmalig in das Volume $(TOOLS_VOLUME) installiert (nicht auf den Host).
+# cargo-deny/cargo-audit are installed once into the volume $(TOOLS_VOLUME) (not on the host).
 deny:
 	$(RUN) -v $(TOOLS_VOLUME):/tools -e CARGO_INSTALL_ROOT=/tools -e PATH=/tools/bin:/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin $(DEV_IMAGE) \
 	  sh -c 'command -v cargo-deny >/dev/null || cargo install --locked cargo-deny cargo-audit; cargo deny --locked check && cargo audit --deny warnings --ignore RUSTSEC-2023-0071 --ignore RUSTSEC-2026-0543'

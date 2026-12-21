@@ -1,7 +1,7 @@
-//! Bouncer-Agent gegen den echten Agent-Listener des Remote-Bouncers:
-//! Enrollment (Einmal-Token, Proof, Pins), Pull per mTLS plus hybrider
-//! Kanalbindung, fremder Schlüssel, Widerruf, abgelaufenes Zertifikat,
-//! Erneuerung, nur X25519MLKEM768; dazu die Verwaltungs-CLI-Funktionen.
+//! Bouncer agent against the real agent listener of the remote bouncer:
+//! enrollment (one-time token, proof, pins), pull via mTLS plus hybrid
+//! channel binding, foreign key, revocation, expired certificate, renewal,
+//! only X25519MLKEM768; plus the management CLI functions.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::collections::VecDeque;
@@ -148,7 +148,7 @@ async fn start() -> Fx {
 }
 
 impl Fx {
-    /// Enrollment-Token mit dem tatsächlichen Port; Name `name`.
+    /// Enrollment token with the actual port; name `name`.
     fn token(&self, name: &str) -> String {
         let secret = self
             .registry
@@ -206,7 +206,7 @@ async fn enrolls_pulls_over_mtls_with_channel_binding_and_reports_metrics() {
     let fx = start().await;
     let (cfg, id) = fx.enroll_agent("web-1").await;
     assert!(id.agent_id.starts_with("ag-"));
-    // Identität wurde mit 0600 gespeichert und lässt sich laden.
+    // Identity was stored with 0600 and can be loaded.
     use std::os::unix::fs::PermissionsExt;
     let f = cfg.state_dir.join("identity.bin");
     assert_eq!(
@@ -217,7 +217,7 @@ async fn enrolls_pulls_over_mtls_with_channel_binding_and_reports_metrics() {
     assert_eq!(loaded.agent_id, id.agent_id);
 
     let fetcher = Fetcher::new(&cfg).unwrap();
-    // Vor dem ersten gültigen Stand: 503.
+    // Before the first valid state: 503.
     assert!(fetcher.snapshot().await.is_err());
     fx.publisher
         .update(&live(5), &Default::default(), false, true);
@@ -227,7 +227,7 @@ async fn enrolls_pulls_over_mtls_with_channel_binding_and_reports_metrics() {
     assert_eq!(d.len(), 1);
     assert!(fetcher.deltas(6).await.unwrap().is_empty());
 
-    // Metrik je Agent: letzter erfolgreicher Pull.
+    // Metric per agent: last successful pull.
     let text = fx.metrics.render();
     assert!(
         text.contains(&format!(
@@ -250,22 +250,22 @@ async fn enrolls_pulls_over_mtls_with_channel_binding_and_reports_metrics() {
 #[tokio::test(flavor = "multi_thread")]
 async fn enrollment_token_is_single_use_zone_and_pin_bound() {
     let fx = start().await;
-    // Einmal-Token
+    // One-time token
     let tok = fx.token("a");
     let cfg = fx.agent_cfg("a");
     enroll(&cfg.state_dir, ZONE, &tok, None).await.unwrap();
     let cfg2 = fx.agent_cfg("a2");
     assert!(enroll(&cfg2.state_dir, ZONE, &tok, None).await.is_err());
-    // Bereits enrollt
+    // Already enrolled
     assert!(enroll(&cfg.state_dir, ZONE, &fx.token("a-again"), None)
         .await
         .is_err());
-    // Falsche Zone in der Konfiguration
+    // Wrong zone in the configuration
     let cfg3 = fx.agent_cfg("a3");
     assert!(enroll(&cfg3.state_dir, "other-zone", &fx.token("z"), None)
         .await
         .is_err());
-    // Falscher CA-Fingerprint im Token (MITM-Schutz)
+    // Wrong CA fingerprint in the token (MITM protection)
     let secret = fx
         .registry
         .create_enroll_token("p1", ZONE, Duration::from_secs(60), now_ms())
@@ -273,15 +273,15 @@ async fn enrollment_token_is_single_use_zone_and_pin_bound() {
     let bad_ca = fx.token_from(secret, [9; 32], fx.pki.key_id());
     let cfg4 = fx.agent_cfg("a4");
     assert!(enroll(&cfg4.state_dir, ZONE, &bad_ca, None).await.is_err());
-    // Falsche hybride Key-ID im Token
+    // Wrong hybrid key ID in the token
     let other = HybridKeyPair::generate().unwrap();
     let bad_key = fx.token_from(secret, fx.pki.ca_fingerprint(), other.key_id());
     assert!(enroll(&cfg4.state_dir, ZONE, &bad_key, None).await.is_err());
-    // Die Pins waren der Grund, das Token ist unverbraucht und gilt mit den
-    // richtigen Pins.
+    // The pins were the reason: the token is unused and valid with the
+    // correct pins.
     let good = fx.token_from(secret, fx.pki.ca_fingerprint(), fx.pki.key_id());
     enroll(&cfg4.state_dir, ZONE, &good, None).await.unwrap();
-    // Abgelaufen
+    // Expired
     let old = fx
         .registry
         .create_enroll_token("old", ZONE, Duration::from_millis(1), now_ms() - 10_000)
@@ -298,9 +298,9 @@ async fn a_foreign_hybrid_key_fails_the_channel_binding() {
     let (cfg, id) = fx.enroll_agent("web-1").await;
     fx.publisher
         .update(&live(1), &Default::default(), false, true);
-    // Gültiges Zertifikat, aber ein anderer hybrider Schlüssel (z. B. gestohlenes
-    // Zertifikat samt TLS-Schlüssel): die Bindung gegen den registrierten
-    // Schlüssel scheitert, bevor ein HTTP-Byte fließt.
+    // Valid certificate, but a different hybrid key (e.g. a stolen
+    // certificate including the TLS key): the binding against the registered
+    // key fails before any HTTP byte flows.
     let intruder = Arc::new(HybridKeyPair::generate().unwrap());
     let tls = id.tls_config().unwrap();
     let res = connect_pull(
@@ -313,7 +313,7 @@ async fn a_foreign_hybrid_key_fails_the_channel_binding() {
     )
     .await;
     assert!(res.is_err(), "a foreign hybrid key must be refused");
-    // Der echte Schlüssel funktioniert.
+    // The real key works.
     let ok = connect_pull(
         fx.addr,
         "127.0.0.1",
@@ -336,7 +336,7 @@ async fn a_foreign_hybrid_key_fails_the_channel_binding() {
     .await
     .unwrap();
     assert_eq!(status, 200);
-    // Falscher erwarteter Server-Schlüssel (Pinning auf der Agent-Seite).
+    // Wrong expected server key (pinning on the agent side).
     let wrong = HybridKeyPair::generate().unwrap();
     assert!(connect_pull(
         fx.addr,
@@ -359,7 +359,7 @@ async fn a_revoked_agent_is_refused_immediately_including_open_connections() {
         .update(&live(1), &Default::default(), false, true);
     let fetcher = Fetcher::new(&cfg).unwrap();
     fetcher.snapshot().await.unwrap();
-    // Offene (keep-alive) Verbindung vor dem Widerruf.
+    // Open (keep-alive) connection before the revocation.
     let conn = connect_pull(
         fx.addr,
         "127.0.0.1",
@@ -386,12 +386,12 @@ async fn a_revoked_agent_is_refused_immediately_including_open_connections() {
             .unwrap()
     };
     assert_eq!(sender.send_request(get()).await.unwrap().status(), 200);
-    // Widerruf per CLI-Funktion (anderer Registry-Handle als der Daemon).
+    // Revocation via CLI function (different registry handle than the daemon).
     let msg = admin::agent_revoke(&fx.cfg, "web-1").unwrap();
     assert!(msg.contains("revoked"));
-    // Die offene Verbindung wird bei der nächsten Anfrage abgewiesen ...
+    // The open connection is rejected at the next request ...
     assert_eq!(sender.send_request(get()).await.unwrap().status(), 401);
-    // ... neue Verbindungen scheitern schon im Handshake.
+    // ... new connections already fail in the handshake.
     assert!(fetcher.snapshot().await.is_err());
     assert!(connect_pull(
         fx.addr,
@@ -403,9 +403,9 @@ async fn a_revoked_agent_is_refused_immediately_including_open_connections() {
     )
     .await
     .is_err());
-    // Erneuerung ist nicht mehr möglich.
+    // Renewal is no longer possible.
     assert!(fetcher.renew_for_test().await.is_err());
-    // Die Metrik führt den widerrufenen Agent nicht mehr.
+    // The metric no longer lists the revoked agent.
     let text = fx.metrics.render();
     assert!(!text.contains(&id.agent_id), "{text}");
     let list = admin::agent_list(&fx.cfg).unwrap();
@@ -414,27 +414,27 @@ async fn a_revoked_agent_is_refused_immediately_including_open_connections() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_expired_certificate_is_refused_and_renewal_before_expiry_works() {
-    // Kurzlebige Zertifikate: 4 s.
+    // Short-lived certificates: 4 s.
     let fx = start_with(4, 1000).await;
     let (cfg, id) = fx.enroll_agent("web-1").await;
     fx.publisher
         .update(&live(1), &Default::default(), false, true);
     let fetcher = Fetcher::new(&cfg).unwrap();
     fetcher.snapshot().await.unwrap();
-    // Erneuerung vor Ablauf: neues Zertifikat, neuer TLS-Schlüssel, gleicher
-    // hybrider Schlüssel und gleiche Identität.
+    // Renewal before expiry: new certificate, new TLS key, same
+    // hybrid key and identity.
     let before = fetcher.current_identity();
     fetcher.renew_for_test().await.unwrap();
     let after = fetcher.current_identity();
     assert_ne!(before.tls_cert, after.tls_cert);
     assert_eq!(before.agent_id, after.agent_id);
     assert_eq!(before.hybrid.key_id(), after.hybrid.key_id());
-    // Gespeichert: ein Neustart liest das neue Zertifikat.
+    // Stored: a restart reads the new certificate.
     let reloaded = AgentIdentity::load(&cfg.state_dir).unwrap();
     assert_eq!(reloaded.tls_cert, after.tls_cert);
     fetcher.snapshot().await.unwrap();
-    // Nach Ablauf (alle Zertifikate) wird die Verbindung abgewiesen; auch die
-    // Erneuerung braucht ein gültiges Zertifikat.
+    // After expiry (all certificates) the connection is rejected; renewal also
+    // requires a valid certificate.
     tokio::time::sleep(Duration::from_secs(5)).await;
     assert!(fetcher.snapshot().await.is_err());
     assert!(fetcher.renew_for_test().await.is_err());
@@ -447,7 +447,7 @@ async fn renewal_needs_a_valid_proof_and_enrollment_state_cannot_pull() {
     let (_cfg, id) = fx.enroll_agent("web-1").await;
     fx.publisher
         .update(&live(1), &Default::default(), false, true);
-    // Erneuerung mit falschem Proof (falscher Kontext) → 401.
+    // Renewal with wrong proof (wrong context) → 401.
     let conn = connect_pull(
         fx.addr,
         "127.0.0.1",
@@ -487,7 +487,7 @@ async fn renewal_needs_a_valid_proof_and_enrollment_state_cannot_pull() {
     .unwrap();
     assert_eq!(status, 401);
 
-    // Eine Enrollment-Verbindung (ohne Zertifikat) darf nichts abrufen.
+    // An enrollment connection (without certificate) must not fetch anything.
     let key = HybridKeyPair::generate().unwrap();
     let tls = swarmblock_core::tls::pull_enrollment_client_config_pinned(fx.pki.ca_fingerprint())
         .unwrap();
@@ -515,8 +515,8 @@ async fn renewal_needs_a_valid_proof_and_enrollment_state_cannot_pull() {
     assert_eq!(status, 401);
 }
 
-/// `true`, wenn der Server die Verbindung ohne ein Byte zu senden schließt
-/// (kein Handshake).
+/// `true` if the server closes the connection without sending a byte
+/// (no handshake).
 async fn closed_by_server(addr: SocketAddr) -> bool {
     use tokio::io::AsyncReadExt;
     let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
@@ -529,7 +529,7 @@ async fn closed_by_server(addr: SocketAddr) -> bool {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn connections_from_networks_that_are_not_allowed_are_closed_before_the_handshake() {
-    // Loopback ist ausgeschlossen: kein Handshake, kein Enrollment.
+    // Loopback is excluded: no handshake, no enrollment.
     let fx = start_full(3600, 1000, "allowed_networks = [\"192.0.2.0/24\"]").await;
     assert!(closed_by_server(fx.addr).await);
     assert!(
@@ -546,7 +546,7 @@ async fn connections_from_networks_that_are_not_allowed_are_closed_before_the_ha
         0,
         "the handshake must not even start"
     );
-    // Loopback erlaubt: normaler Ablauf.
+    // Loopback allowed: normal flow.
     let ok = start_full(3600, 1000, "allowed_networks = [\"127.0.0.0/8\"]").await;
     assert!(!closed_by_server(ok.addr).await);
     ok.enroll_agent("b").await;
@@ -649,12 +649,12 @@ fn agent_token_cli_creates_a_parseable_one_time_token_with_the_pins() {
     let pki = AgentPki::load_or_create(&cfg.state_dir, &["bouncer.example.org".into()]).unwrap();
     assert_eq!(t.master_ca_fingerprint, pki.ca_fingerprint());
     assert_eq!(t.master_key_id, pki.key_id());
-    // Standard-Gültigkeit und Höchstdauer
+    // Default validity and maximum duration
     assert!(admin::agent_token_create(&cfg, "x", Duration::from_secs(8 * 86_400)).is_err());
     let list = admin::agent_list(&cfg).unwrap();
     assert!(list.contains("web-9"), "{list}");
     assert!(admin::agent_revoke(&cfg, "unknown").is_err());
-    // ohne [agent_pull] gibt es keine Agent-Tokens
+    // without [agent_pull] there are no agent tokens
     let dir2 = TempDir::new();
     let mut cfg2 = cli_config(&dir2);
     cfg2.agent_pull = None;

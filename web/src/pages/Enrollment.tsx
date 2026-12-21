@@ -14,7 +14,7 @@ export function Enrollment() {
   const [unit, setUnit] = useState<TtlUnit>('h');
   const secs = ttlSecs(ttl, unit);
   const tooLong = secs !== null && secs > 7 * 86400;
-  // Das Token liegt nur im Komponentenzustand, nie im Mutation-Cache.
+  // The token only lives in component state, never in the mutation cache.
   const [secret, setSecret] = useState<{ token: string; expires_at_ms: number } | null>(null);
   const m = useMutation({ mutationFn: () => api.enrollmentToken(sel.zone!, kind, secs!), gcTime: 0 });
   const submit = (e: FormEvent) => {

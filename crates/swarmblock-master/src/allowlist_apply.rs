@@ -1,26 +1,34 @@
-//! Anpassung bestehender aktiver Block-Decisions nach einer Allowlist-Aenderung.
+//! Adjustment of existing active block decisions after an allowlist change.
 //!
-//! Nach `PUT /allowlist` (global oder zonal) werden die aktiven Block-Decisions des
-//! geaenderten Geltungsbereichs geprueft, die eine dort eingetragene Range schneiden:
+//! After `PUT /allowlist` (global or zonal), the active block decisions of the
+//! changed scope are checked; those that cut a range entered there:
 //!
-//! - vollstaendig in geschuetzten Netzen: zurueckgezogen (entfernt),
-//! - teilweise: durch die verbleibenden Teilnetze ersetzt (wie beim manuellen Ausschneiden
-//!   mit [`swarmblock_core::net::ProtectedSet::cut_gaps_limited`]); Quelle, Szenario, TTL,
-//!   Ablauf und `override_class` bleiben erhalten,
-//! - wuerde das Ausschneiden mehr als `max_block_parts` Teile ergeben: zurueckgezogen.
-//!   Ausnahme `admin_wide`: solche Blocks werden nie wegen zu vieler Teile zurueckgezogen.
-//!   `PUT /allowlist` lehnt eine Aenderung ab, die so einen Block zerteilen wuerde
-//!   ([`MasterState::admin_block_fragmented_by`]); beim Start bleibt er unveraendert.
+//! - completely inside protected networks: withdrawn (removed),
+//! - partially: replaced by the remaining subnetworks (as with manual cutting
+//!   with [`swarmblock_core::net::ProtectedSet::cut_gaps_limited`]); source, scenario, TTL,
+//!   expiry and `override_class` are kept,
+//! - if cutting would yield more than `max_block_parts` parts, or no part at all:
+//!   withdrawn. Exception `admin_wide`: such blocks are never withdrawn this way.
+//!   `PUT /allowlist` rejects a change that would split or remove such a block
+//!   ([`MasterState::admin_block_fragmented_by`]); at startup it remains unchanged.
 //!
-//! Reihenfolge je geschnittener Decision: zuerst wird das Original entfernt. Nur wenn es
-//! dabei noch aktiv war, werden die Teile gespeichert (ein zwischenzeitlich zurueckgezogener
-//! oder abgelaufener Block taucht so nicht als Teil wieder auf). Scheitert das Speichern
-//! eines Teils, wird es protokolliert, auditiert und im Ergebnis gezaehlt.
+//! Order per affected decision (fail-closed):
 //!
-//! Verteilt wird ueber die bestehenden Wege: Bus-Delta an die Clients und Revocation an
-//! die Peers (`revoke_own_decision`). Decisions aus Peer- oder Community-Quellen werden
-//! vollstaendig zurueckgezogen statt geschnitten, weil fuer ihre Peer-Eintraege
-//! (Eindeutigkeit `zone, origin, remote_decision_id`) kein Ersatzeintrag angelegt werden kann.
+//! 1. The revocation for the peers is persisted first (`revoke_own_decision`). If that
+//!    fails, the decision stays unchanged, it is audited (`allowlist.adjust_decision_failed`)
+//!    and counted in `decisions_failed`.
+//! 2. The original is removed and its parts are stored in ONE store transaction
+//!    ([`crate::store::DecisionStore::replace_decision`]). It does nothing if the original is no
+//!    longer active, so a block withdrawn or expired in the meantime does not reappear as parts.
+//!
+//! A failing decision never stops the others. After a crash between 1 and 2 the decision is
+//! still active, and the startup pass (`restore_runtime`) plans it again: the second revocation
+//! is a no-op (idempotent), and the transaction completes the job.
+//!
+//! Distribution via the existing paths: bus delta to the clients and revocation to
+//! the peers (`revoke_own_decision`). Decisions from peer or community sources are
+//! withdrawn completely instead of cut, because no replacement entry can be created for
+//! their peer entries (uniqueness `zone, origin, remote_decision_id`).
 
 use ipnet::IpNet;
 use swarmblock_core::blocklist::{ip_prefix_to_net, net_to_ip_prefix, validate_decision};
@@ -33,54 +41,57 @@ use crate::state::{MasterState, MasterStore};
 use crate::store::Millis;
 use crate::util::{hex, uuid_v7};
 
-/// Grund fuer Revocation und Peer-Bookkeeping bei Allowlist-Anpassungen.
+/// Reason for revocation and peer bookkeeping in allowlist adjustments.
 pub(crate) const ADJUST_REASON: &str = "allowlist_change";
-/// Hoechstzahl betroffener Decisions im Audit-Detail (Rest: `truncated`).
+/// Maximum number of affected decisions in the audit detail (rest: `truncated`).
 const MAX_AUDIT_ITEMS: usize = 50;
 
-/// Zaehlung einer Allowlist-Anpassung.
+/// Count of an allowlist adjustment. Only decisions that were actually withdrawn or cut
+/// are counted in `revoked` and `cut`; failed ones are in `decisions_failed`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AllowlistAdjustment {
-    /// Zurueckgezogene Decisions (vollstaendig geschuetzt, Peer-/Community-Quelle oder
-    /// zu viele Teile). Enthaelt auch `revoked_too_many_parts`.
+    /// Withdrawn decisions (completely protected, peer/community source or
+    /// too many parts). Also contains `revoked_too_many_parts`.
     pub revoked: u64,
-    /// Durch Teilnetze ersetzte Decisions.
+    /// Decisions replaced by subnetworks.
     pub cut: u64,
-    /// Davon zurueckgezogen, weil das Ausschneiden zu viele Teile ergaebe.
+    /// Of these, withdrawn because cutting would yield too many parts.
     pub revoked_too_many_parts: u64,
-    /// Teile geschnittener Decisions, die nicht gespeichert werden konnten.
-    pub parts_failed: u64,
-    /// `admin_wide`-Blocks, die beim Anwenden unveraendert blieben, weil sie zu viele Teile
-    /// ergaeben (nur ohne Vorabpruefung moeglich, also beim Start).
+    /// Decisions left unchanged because their revocation could not be persisted or their
+    /// replacement could not be stored (audit `allowlist.adjust_decision_failed`).
+    pub decisions_failed: u64,
+    /// `admin_wide` blocks that remained unchanged when applying because they would
+    /// yield too many parts or no part at all (only possible without a pre-check, i.e.
+    /// at startup).
     pub kept_admin_wide: u64,
 }
 
-/// Geplante Aktion fuer eine Decision.
+/// Planned action for a decision.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Planned {
-    /// Ganz entfernen; `too_many_parts` nur fuer die Zaehlung.
+    /// Remove entirely; `too_many_parts` only for the count.
     Revoke { too_many_parts: bool },
-    /// Durch diese Teilnetze ersetzen.
+    /// Replace by these subnetworks.
     Cut(Vec<IpNet>),
-    /// `admin_wide`-Block, der zu viele Teile ergaebe: bleibt unveraendert.
+    /// `admin_wide` block that would yield too many parts or no part: remains unchanged.
     Keep,
 }
 
-/// Eine geplante Aenderung (nur Lesezugriffe bis zur Ausfuehrung).
+/// A planned change (read-only accesses until execution).
 struct Work {
     zone: String,
     body: DecisionBody,
     plan: Planned,
 }
 
-/// Die Decision wird nicht geschnitten, sondern ganz entfernt: Peer-/Community-Quellen
-/// haben Peer-Eintraege, die sich nicht auf Teilnetze uebertragen lassen.
+/// The decision is not cut but removed entirely: peer/community sources
+/// have peer entries that cannot be transferred to subnetworks.
 fn must_revoke_whole(body: &DecisionBody) -> bool {
     body.source == i32::from(DecisionSource::Peer)
         || body.source == i32::from(DecisionSource::Community)
 }
 
-/// Admin-Block (`override_class = admin_wide`).
+/// Admin block (`override_class = admin_wide`).
 fn is_admin_wide(body: &DecisionBody) -> bool {
     body.override_class == i32::from(OverrideClass::AdminWide)
 }
@@ -94,7 +105,6 @@ fn replacement(src: &DecisionBody, part: IpNet, decision_id: [u8; 16]) -> Decisi
 }
 
 /// Effective allowlist of a zone (global plus zonal, without the built-in nets), sorted.
-/// Basis for deciding whether a change needs a new version.
 fn effective_nets(allow: &Allowlists, zone_id: &str) -> Vec<IpNet> {
     let mut nets = allow.global_nets();
     nets.extend(allow.zone_nets(zone_id));
@@ -103,7 +113,8 @@ fn effective_nets(allow: &Allowlists, zone_id: &str) -> Vec<IpNet> {
     nets
 }
 
-/// Fingerprint (BLAKE3, hex) of an effective allowlist, compared at startup.
+/// Fingerprint (BLAKE3, hex) of an effective allowlist. Stored per zone at each version bump;
+/// compared at startup and on every allowlist change.
 fn allowlist_hash(nets: &[IpNet]) -> String {
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"swarmblock allowlist v1\n");
@@ -120,15 +131,16 @@ fn allowlist_hash_key(zone_id: &str) -> String {
 }
 
 impl<S: MasterStore> MasterState<S> {
-    /// Passt nach einer Allowlist-Aenderung die aktiven Block-Decisions des Geltungsbereichs
-    /// an (`zone = None`: global, alle Zonen; sonst nur diese Zone).
+    /// Adjusts the active block decisions of the scope after an allowlist change
+    /// (`zone = None`: global, all zones; otherwise only this zone).
     ///
-    /// Ablauf: zuerst wird nur geplant, dann genau ein Audit-Eintrag mit den Zaehlungen und
-    /// den betroffenen Decisions geschrieben (fail-closed: schlaegt er fehl, wird nichts
-    /// veraendert), dann ausgefuehrt. Ohne betroffene Decisions entsteht kein Audit-Eintrag.
+    /// Procedure: first only planning, then exactly one audit entry with the counts and
+    /// the affected decisions is written (fail-closed: if it fails, nothing is changed),
+    /// then executed decision by decision (see the module documentation). Without affected
+    /// decisions no audit entry is created.
     ///
-    /// Aufrufer, die eine Allowlist-Aenderung speichern, muessen dies unter
-    /// `allowlist_lock` tun.
+    /// Callers that store an allowlist change must do so under
+    /// `allowlist_lock`.
     pub async fn apply_allowlist_change(
         &self,
         zone: Option<&str>,
@@ -136,7 +148,11 @@ impl<S: MasterStore> MasterState<S> {
     ) -> Result<AllowlistAdjustment, MasterError> {
         let allow: Allowlists = (*self.allow()).clone();
         let work = self.plan_adjustments(zone, &allow).await?;
-        let mut adjustment = count(&work);
+        let planned = count(&work);
+        let mut adjustment = AllowlistAdjustment {
+            kept_admin_wide: planned.kept_admin_wide,
+            ..AllowlistAdjustment::default()
+        };
         if work.is_empty() {
             return Ok(adjustment);
         }
@@ -163,10 +179,10 @@ impl<S: MasterStore> MasterState<S> {
             "allowlist.adjust_decisions",
             Some(zone.map_or_else(|| "master".to_owned(), ToOwned::to_owned)),
             serde_json::json!({
-                "revoked": adjustment.revoked,
-                "cut": adjustment.cut,
-                "revoked_too_many_parts": adjustment.revoked_too_many_parts,
-                "kept_admin_wide": adjustment.kept_admin_wide,
+                "revoked": planned.revoked,
+                "cut": planned.cut,
+                "revoked_too_many_parts": planned.revoked_too_many_parts,
+                "kept_admin_wide": planned.kept_admin_wide,
                 "affected": affected,
                 "truncated": total > MAX_AUDIT_ITEMS,
                 "result": "intended",
@@ -176,72 +192,124 @@ impl<S: MasterStore> MasterState<S> {
 
         let now = self.now();
         for w in work {
-            match w.plan {
+            let decision_id = w.body.decision_id.clone();
+            let too_many_parts = match w.plan {
                 Planned::Keep => {
-                    tracing::error!(zone = %w.zone, "admin_wide block would be split into too many parts; left unchanged");
+                    tracing::error!(zone = %w.zone, "admin_wide block would be split into too many parts or removed entirely; left unchanged");
+                    continue;
                 }
-                Planned::Revoke { .. } => {
-                    self.retire_adjusted(&w.zone, &w.body).await?;
-                }
-                Planned::Cut(parts) => {
-                    // Erst das Original entfernen; Teile nur, wenn es noch aktiv war.
-                    if !self.retire_adjusted(&w.zone, &w.body).await? {
+                Planned::Revoke { too_many_parts } => too_many_parts,
+                Planned::Cut(_) => false,
+            };
+            // Parts are prepared (and validated) before anything is persisted.
+            let parts = match &w.plan {
+                Planned::Cut(nets) => match self.prepare_parts(&w.body, nets, now) {
+                    Ok(parts) => parts,
+                    Err(e) => {
+                        self.decision_failed(actor, &w, "prepare", &e.to_string(), &mut adjustment)
+                            .await;
                         continue;
                     }
-                    for part in parts {
-                        if let Err(e) = self.store_cut_part(&w.zone, &w.body, part, now).await {
-                            adjustment.parts_failed += 1;
-                            tracing::error!(error = %e, zone = %w.zone, "storing a part of an adjusted allowlist block failed");
-                            self.audit(
-                                actor,
-                                "allowlist.adjust_part_failed",
-                                Some(hex(&w.body.decision_id)),
-                                serde_json::json!({
-                                    "zone": w.zone,
-                                    "target": part.to_string(),
-                                    "error": e.to_string(),
-                                }),
-                            )
+                },
+                _ => Vec::new(),
+            };
+            // 1. Revocation first (fail-closed).
+            let revoked = match self.revoke_own_decision(&w.body, ADJUST_REASON).await {
+                Ok(created) => created,
+                Err(e) => {
+                    self.decision_failed(actor, &w, "revocation", &e.to_string(), &mut adjustment)
+                        .await;
+                    continue;
+                }
+            };
+            if revoked {
+                self.peers.request_forward();
+            }
+            // 2. Removal and, for cut decisions, the parts: one transaction.
+            let removed = match &w.plan {
+                Planned::Cut(_) => match self
+                    .store
+                    .replace_decision(&w.zone, &decision_id, parts, now)
+                    .await
+                {
+                    Ok(r) => r.map(|r| (r.removed_version, r.stored)),
+                    Err(e) => {
+                        self.decision_failed(actor, &w, "store", &e.to_string(), &mut adjustment)
                             .await;
-                        }
+                        continue;
                     }
+                },
+                _ => match self.store.remove_decision(&w.zone, &decision_id, now).await {
+                    Ok(version) => version.map(|v| (v, Vec::new())),
+                    Err(e) => {
+                        self.decision_failed(actor, &w, "store", &e.to_string(), &mut adjustment)
+                            .await;
+                        continue;
+                    }
+                },
+            };
+            // Not (or no longer) active: withdrawn or expired in the meantime, nothing to do.
+            let Some((version, stored)) = removed else {
+                continue;
+            };
+            self.publish_remove(&w.zone, decision_id.clone(), version)
+                .await;
+            self.peer_decision_removed_locally(&w.zone, &decision_id, ADJUST_REASON)
+                .await;
+            for saved in stored {
+                self.publish_upsert(&w.zone, saved).await;
+            }
+            if matches!(w.plan, Planned::Cut(_)) {
+                adjustment.cut += 1;
+            } else {
+                adjustment.revoked += 1;
+                if too_many_parts {
+                    adjustment.revoked_too_many_parts += 1;
                 }
             }
         }
         Ok(adjustment)
     }
 
-    /// Assigns a new version to every zone whose effective allowlist changed compared to
-    /// `before`, and stores that zone's fingerprint. `zone = None` is a global change and
-    /// affects all zones. Without a real change nothing happens. Returns the zones that
-    /// got a new version.
+    /// Records a decision that the adjustment left unchanged (audit and count).
+    async fn decision_failed(
+        &self,
+        actor: &str,
+        w: &Work,
+        stage: &str,
+        error: &str,
+        adjustment: &mut AllowlistAdjustment,
+    ) {
+        adjustment.decisions_failed += 1;
+        tracing::error!(zone = %w.zone, stage, error, "allowlist adjustment of a decision failed; the decision is left unchanged");
+        self.audit(
+            actor,
+            "allowlist.adjust_decision_failed",
+            Some(hex(&w.body.decision_id)),
+            serde_json::json!({
+                "zone": w.zone,
+                "stage": stage,
+                "target": w.body.target.as_ref().and_then(|t| ip_prefix_to_net(t).ok()).map(|n| n.to_string()),
+                "error": error,
+            }),
+        )
+        .await;
+    }
+
+    /// Assigns a new version to every zone whose stored allowlist fingerprint differs from the
+    /// current effective allowlist, and stores the new fingerprint. `zone = None` covers all
+    /// zones. Compared with the stored fingerprint (not with the list before the change), so
+    /// a version bump that failed earlier is repaired by the next change. Returns the zones
+    /// that got a new version.
     ///
     /// Callers hold `allowlist_lock` (write side) and call this after the new list is
     /// persisted and replaced in memory, before the signal goes to the streams.
     pub async fn bump_allowlist_versions(
         &self,
-        before: &Allowlists,
         zone: Option<&str>,
     ) -> Result<Vec<String>, MasterError> {
-        let after = (*self.allow()).clone();
-        let zones: Vec<String> = match zone {
-            Some(z) => vec![z.to_owned()],
-            None => self
-                .store
-                .list_zones()
-                .await?
-                .into_iter()
-                .map(|z| z.zone_id)
-                .collect(),
-        };
-        let mut bumped = Vec::new();
-        for z in zones {
-            if effective_nets(before, &z) != effective_nets(&after, &z) {
-                self.bump_zone_allowlist(&z).await?;
-                bumped.push(z);
-            }
-        }
-        Ok(bumped)
+        let zones = self.scope_zones(zone).await?;
+        self.bump_stale_zones(zones).await
     }
 
     /// Bumps the version of a zone without a decision and stores the fingerprint of the
@@ -255,30 +323,34 @@ impl<S: MasterStore> MasterState<S> {
         Ok(version)
     }
 
+    /// Bumps each of `zones` whose stored fingerprint differs from the effective allowlist
+    /// (or is missing). Returns the zones that got a new version.
+    async fn bump_stale_zones(&self, zones: Vec<String>) -> Result<Vec<String>, MasterError> {
+        let mut bumped = Vec::new();
+        for z in zones {
+            let hash = allowlist_hash(&effective_nets(&self.allow(), &z));
+            let stored = self.store.get_state(&allowlist_hash_key(&z)).await?;
+            if stored.as_deref() != Some(hash.as_str()) {
+                self.bump_zone_allowlist(&z).await?;
+                bumped.push(z);
+            }
+        }
+        Ok(bumped)
+    }
+
     /// Startup check called from `restore_runtime` (under the write lock): if a zone's
     /// effective allowlist differs from the fingerprint stored at the last start (for
     /// example the config file changed), or no fingerprint exists yet (first start), the
     /// zone's version is bumped. Otherwise it stays unchanged.
     pub(crate) async fn bump_allowlists_changed_since_start(&self) -> Result<(), MasterError> {
-        for zone in self.store.list_zones().await? {
-            let zone_id = zone.zone_id;
-            let hash = allowlist_hash(&effective_nets(&self.allow(), &zone_id));
-            let stored = self.store.get_state(&allowlist_hash_key(&zone_id)).await?;
-            if stored.as_deref() != Some(hash.as_str()) {
-                self.bump_zone_allowlist(&zone_id).await?;
-            }
-        }
+        let zones = self.scope_zones(None).await?;
+        self.bump_stale_zones(zones).await?;
         Ok(())
     }
 
-    /// Plant die Anpassung fuer `zone` (oder global) gegen die angegebene Allowlist, ohne
-    /// etwas zu aendern. `allow` muss nicht die installierte Liste sein.
-    async fn plan_adjustments(
-        &self,
-        zone: Option<&str>,
-        allow: &Allowlists,
-    ) -> Result<Vec<Work>, MasterError> {
-        let zones: Vec<String> = match zone {
+    /// Zones of a scope: the given zone, or all zones for a global change.
+    async fn scope_zones(&self, zone: Option<&str>) -> Result<Vec<String>, MasterError> {
+        Ok(match zone {
             Some(z) => vec![z.to_owned()],
             None => self
                 .store
@@ -287,7 +359,17 @@ impl<S: MasterStore> MasterState<S> {
                 .into_iter()
                 .map(|z| z.zone_id)
                 .collect(),
-        };
+        })
+    }
+
+    /// Plans the adjustment for `zone` (or global) against the given allowlist, without
+    /// changing anything. `allow` need not be the installed list.
+    async fn plan_adjustments(
+        &self,
+        zone: Option<&str>,
+        allow: &Allowlists,
+    ) -> Result<Vec<Work>, MasterError> {
+        let zones = self.scope_zones(zone).await?;
         let now = self.now();
         let mut work = Vec::new();
         for zone_id in &zones {
@@ -309,18 +391,7 @@ impl<S: MasterStore> MasterState<S> {
                 if overlapping_nets(&scope_nets, &net).is_empty() {
                     continue;
                 }
-                let mut plan = plan_for(&body, &net, &protected, self.cfg.max_block_parts)?;
-                // `admin_wide` wird nie wegen zu vieler Teile zurueckgezogen.
-                if is_admin_wide(&body)
-                    && matches!(
-                        plan,
-                        Planned::Revoke {
-                            too_many_parts: true
-                        }
-                    )
-                {
-                    plan = Planned::Keep;
-                }
+                let plan = plan_for(&body, &net, &protected, self.cfg.max_block_parts)?;
                 work.push(Work {
                     zone: zone_id.clone(),
                     body,
@@ -331,8 +402,8 @@ impl<S: MasterStore> MasterState<S> {
         Ok(work)
     }
 
-    /// Liefert die Decision-ID eines `admin_wide`-Blocks, den die Allowlist `allow` (fuer
-    /// `zone`, sonst global) zu stark zerteilen wuerde. Aendert nichts.
+    /// Returns the decision ID of an `admin_wide` block that the allowlist `allow` (for
+    /// `zone`, otherwise global) would split too heavily or remove entirely. Changes nothing.
     pub(crate) async fn admin_block_fragmented_by(
         &self,
         zone: Option<&str>,
@@ -345,42 +416,23 @@ impl<S: MasterStore> MasterState<S> {
             .map(|w| w.body.decision_id))
     }
 
-    /// Entfernt eine Decision, die durch die Allowlist-Aenderung ersetzt oder zurueckgezogen
-    /// wird, und verteilt die Entfernung und die Revocation. Liefert `false`, wenn sie nicht
-    /// (mehr) aktiv war; dann war sie bereits zurueckgezogen oder abgelaufen.
-    async fn retire_adjusted(&self, zone: &str, body: &DecisionBody) -> Result<bool, MasterError> {
-        let Some(version) = self
-            .store
-            .remove_decision(zone, &body.decision_id, self.now())
-            .await?
-        else {
-            return Ok(false);
-        };
-        self.publish_remove(zone, body.decision_id.clone(), version)
-            .await;
-        self.peer_decision_removed_locally(zone, &body.decision_id, ADJUST_REASON)
-            .await;
-        if self.revoke_own_decision(body, ADJUST_REASON).await? {
-            self.peers.request_forward();
-        }
-        Ok(true)
-    }
-
-    /// Speichert ein Teilnetz als neue Decision.
-    async fn store_cut_part(
+    /// Builds the replacement decisions of a cut (validated, not yet stored).
+    fn prepare_parts(
         &self,
-        zone: &str,
         src: &DecisionBody,
-        part: IpNet,
+        nets: &[IpNet],
         now: Millis,
-    ) -> Result<(), MasterError> {
-        let id =
-            uuid_v7(now).ok_or_else(|| MasterError::Invalid("random generator failed".into()))?;
-        let body = replacement(src, part, id);
-        validate_decision(&body, &self.limits).map_err(|e| MasterError::Invalid(e.to_string()))?;
-        let saved = self.store.put_decision(zone, body).await?;
-        self.publish_upsert(zone, saved).await;
-        Ok(())
+    ) -> Result<Vec<DecisionBody>, MasterError> {
+        nets.iter()
+            .map(|part| {
+                let id = uuid_v7(now)
+                    .ok_or_else(|| MasterError::Invalid("random generator failed".into()))?;
+                let body = replacement(src, *part, id);
+                validate_decision(&body, &self.limits)
+                    .map_err(|e| MasterError::Invalid(e.to_string()))?;
+                Ok(body)
+            })
+            .collect()
     }
 }
 
@@ -395,13 +447,24 @@ fn plan_for(
             too_many_parts: false,
         });
     }
+    // `admin_wide` is never withdrawn (neither for too many parts nor because no part
+    // remains): it is kept, and the allowlist change is rejected up front.
+    let admin = is_admin_wide(body);
     match protected.cut_gaps_limited(net, max_parts) {
-        Ok(parts) if parts.is_empty() => Ok(Planned::Revoke {
-            too_many_parts: false,
+        Ok(parts) if parts.is_empty() => Ok(if admin {
+            Planned::Keep
+        } else {
+            Planned::Revoke {
+                too_many_parts: false,
+            }
         }),
         Ok(parts) => Ok(Planned::Cut(parts)),
-        Err(NetError::TooManyParts { .. }) => Ok(Planned::Revoke {
-            too_many_parts: true,
+        Err(NetError::TooManyParts { .. }) => Ok(if admin {
+            Planned::Keep
+        } else {
+            Planned::Revoke {
+                too_many_parts: true,
+            }
         }),
         Err(e) => Err(MasterError::Invalid(e.to_string())),
     }

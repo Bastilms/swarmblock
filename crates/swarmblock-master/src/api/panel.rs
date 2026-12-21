@@ -1,10 +1,10 @@
-//! Auslieferung des Webpanels (`admin_panel_dir`) durch den Admin-Listener.
+//! Serving of the web panel (`admin_panel_dir`) by the admin listener.
 //!
-//! Nur `GET`/`HEAD`; Pfade unter `/api/` gehoeren der API. Existiert eine Datei
-//! nicht und hat der Pfad keine Dateiendung, wird `index.html` geliefert
-//! (SPA-Fallback). Pfad-Traversal ist ausgeschlossen: nur normale Pfadkomponenten
-//! werden akzeptiert (kein Prozent-Dekodieren) und der aufgeloeste Pfad muss unter dem
-//! kanonischen Panel-Verzeichnis liegen (Symlinks nach aussen werden nicht ausgeliefert).
+//! Only `GET`/`HEAD`; paths under `/api/` belong to the API. If a file does not
+//! exist and the path has no file extension, `index.html` is served
+//! (SPA fallback). Path traversal is excluded: only normal path components are
+//! accepted (no percent-decoding), and the resolved path must lie under the
+//! canonical panel directory (symlinks pointing outside are not served).
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -18,7 +18,7 @@ use axum::response::{IntoResponse, Response};
 use super::auth::ApiState;
 use super::error::ApiError;
 
-/// Groesste auszuliefernde Datei.
+/// Largest file to serve.
 const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; \
@@ -72,7 +72,7 @@ fn file_response(method: &Method, path: &Path, data: Vec<u8>, cache: &'static st
     with_security_headers(resp)
 }
 
-/// Relativer Pfad aus der URI; `None` bei allem ausser normalen Komponenten.
+/// Relative path from the URI; `None` for anything except normal components.
 fn relative_path(uri_path: &str) -> Option<PathBuf> {
     if uri_path.contains(['\\', '\0', '%']) {
         return None;
@@ -80,7 +80,7 @@ fn relative_path(uri_path: &str) -> Option<PathBuf> {
     let mut out = PathBuf::new();
     for c in Path::new(uri_path.trim_start_matches('/')).components() {
         match c {
-            // Dotfiles/-verzeichnisse (`.git`, `.env`, ...) werden nie ausgeliefert.
+            // Dotfiles/-directories (`.git`, `.env`, ...) are never served.
             Component::Normal(n) if n.as_encoded_bytes().starts_with(b".") => return None,
             Component::Normal(n) => out.push(n),
             Component::CurDir => {}
@@ -90,8 +90,8 @@ fn relative_path(uri_path: &str) -> Option<PathBuf> {
     Some(out)
 }
 
-/// Liest `rel` unterhalb von `root` (kanonisch); `None`, wenn es keine regulaere Datei
-/// innerhalb von `root` ist.
+/// Reads `rel` below `root` (canonical); `None` if it is not a regular file
+/// within `root`.
 async fn read_inside(root: &Path, rel: &Path) -> Option<(PathBuf, Vec<u8>)> {
     let full = tokio::fs::canonicalize(root.join(rel)).await.ok()?;
     if !full.starts_with(root) {
@@ -105,7 +105,7 @@ async fn read_inside(root: &Path, rel: &Path) -> Option<(PathBuf, Vec<u8>)> {
     Some((full, data))
 }
 
-/// Fallback des Routers: Panel-Dateien, sonst 404 der API.
+/// Fallback of the router: panel files, otherwise 404 from the API.
 pub async fn serve(State(st): State<Arc<ApiState>>, method: Method, uri: Uri) -> Response {
     let Some(root) = st.panel_dir.as_deref() else {
         return ApiError::not_found().into_response();
@@ -127,7 +127,7 @@ pub async fn serve(State(st): State<Arc<ApiState>>, method: Method, uri: Uri) ->
             };
             return file_response(&method, &full, data, cache);
         }
-        // Fehlende Datei mit Endung: kein SPA-Fallback.
+        // Missing file with an extension: no SPA fallback.
         if rel.extension().is_some() {
             return with_security_headers(StatusCode::NOT_FOUND.into_response());
         }

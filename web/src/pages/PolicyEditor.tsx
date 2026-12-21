@@ -157,6 +157,6 @@ export function PolicyEditor({ zone }: { zone: string }) {
   const api = useApi();
   const q = useQuery({ queryKey: ['policy', zone], queryFn: () => api.policy(zone) });
   if (q.isLoading || q.error) return <Loading q={q} />;
-  // key erzwingt frischen Editor-Zustand je Zone und Serverstand.
+  // key forces a fresh editor state per zone and server state.
   return <Editor key={`${zone}:${JSON.stringify(q.data)}`} zone={zone} initial={q.data as Obj} />;
 }

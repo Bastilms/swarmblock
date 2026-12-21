@@ -1,5 +1,5 @@
-//! Integrationstests: Panel-Benutzer, Browser-Sessions (Login, Cookie, CSRF, Ablauf),
-//! `/me`, Master-Dry-Run (GET), Audit-Filter, Benutzerverwaltung und Panel-Auslieferung.
+//! Integration tests: panel users, browser sessions (login, cookie, CSRF, expiry),
+//! `/me`, master dry run (GET), audit filter, user management and panel delivery.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::net::SocketAddr;
@@ -72,7 +72,7 @@ fn base32_decode(text: &str) -> Vec<u8> {
     out
 }
 
-/// Ein Benutzer mit bekanntem TOTP-Geheimnis.
+/// A user with a known TOTP secret.
 struct TestUser {
     name: String,
     secret: Vec<u8>,
@@ -187,7 +187,7 @@ impl Env {
         totp::code_for_step(&u.secret, totp::step_for(self.clock.now_millis()))
     }
 
-    /// Roh-Anfrage mit frei waehlbaren Headern.
+    /// Raw request with freely selectable headers.
     async fn send(
         &self,
         method: Method,
@@ -232,7 +232,7 @@ impl Env {
         .await
     }
 
-    /// Meldet an und liefert die Session.
+    /// Logs in and returns the session.
     async fn login(&self, u: &TestUser) -> Session {
         let (s, h, v) = self
             .login_raw(&u.name, PASSWORD, &self.code(u), Some(ORIGIN))
@@ -325,7 +325,7 @@ async fn login_sets_hardened_cookie_and_me_reports_session() {
         assert!(cookie.split("; ").any(|a| a == attr), "{attr} in {cookie}");
     }
     assert!(!cookie.to_lowercase().contains("domain"));
-    // 256 Bit Zufall = 43 Zeichen Base64url.
+    // 256 bits of randomness = 43 characters of Base64url.
     let id = cookie.split(';').next().unwrap().split('=').nth(1).unwrap();
     assert_eq!(id.len(), 43);
     assert!(!v["csrf_token"].as_str().unwrap().is_empty());
@@ -345,7 +345,7 @@ async fn login_sets_hardened_cookie_and_me_reports_session() {
     assert_eq!(me["idle_timeout_secs"], 1800);
     assert!(me["expires_at"].as_i64().unwrap() > env.clock.now_millis());
 
-    // Nur der Hash der Session-ID liegt in der Datenbank.
+    // Only the hash of the session ID is in the database.
     let hash = blake3::derive_key("swarmblock session v1", &{
         use base64::Engine;
         base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -354,13 +354,13 @@ async fn login_sets_hardened_cookie_and_me_reports_session() {
     });
     assert!(env.store.get_session(&hash).await.unwrap().is_some());
 
-    // Audit-Eintrag fuer den Login.
+    // Audit entry for the login.
     let events = env.store.list(50, None).await.unwrap();
     assert!(events
         .iter()
         .any(|e| e.action == "session.login" && e.actor == "alice"));
 
-    // /me mit Token.
+    // /me with token.
     let t = env.token("ci", ApiRole::Viewer, "master").await;
     let (s, me) = env.tok(&t, Method::GET, "/api/v1/me", None).await;
     assert_eq!(s, StatusCode::OK);
@@ -404,7 +404,7 @@ async fn failed_logins_are_generic_and_replay_is_rejected() {
         assert_eq!(v, &json!({"error": "unauthorized"}));
         assert!(h.get("set-cookie").is_none());
     }
-    // Fehlversuche sind im Audit (mit Grund, nur dort).
+    // Failed attempts are in the audit (with reason, only there).
     let events = env.store.list(50, None).await.unwrap();
     let reasons: Vec<&str> = events
         .iter()
@@ -415,13 +415,13 @@ async fn failed_logins_are_generic_and_replay_is_rejected() {
         assert!(reasons.contains(&r), "{r} in {reasons:?}");
     }
 
-    // Erfolg, dann derselbe Code erneut: Replay.
+    // Success, then the same code again: replay.
     let (s, ..) = env.login_raw("alice", PASSWORD, &good, Some(ORIGIN)).await;
     assert_eq!(s, StatusCode::OK);
     let (s, _, v) = env.login_raw("alice", PASSWORD, &good, Some(ORIGIN)).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     assert_eq!(v, json!({"error": "unauthorized"}));
-    // Naechster Zeitschritt: neuer Code geht.
+    // Next time step: new code works.
     env.clock.advance(30_000);
     let (s, ..) = env
         .login_raw("alice", PASSWORD, &env.code(&u), Some(ORIGIN))
@@ -491,13 +491,13 @@ async fn csrf_and_origin_are_enforced_for_session_writes() {
             "case {i}: {st} {v}"
         );
     }
-    // Lesen braucht kein CSRF.
+    // Reading needs no CSRF.
     let (st, ..) = env
         .send(Method::GET, "/api/v1/zones", &[("cookie", cookie)], None)
         .await;
     assert_eq!(st, StatusCode::OK);
 
-    // Bearer und Cookie zugleich: 400.
+    // Bearer and cookie at the same time: 400.
     let t = env.token("ci", ApiRole::Viewer, "master").await;
     let auth = format!("Bearer {t}");
     let (st, ..) = env
@@ -510,7 +510,7 @@ async fn csrf_and_origin_are_enforced_for_session_writes() {
         .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
-    // Manipulierter/unbekannter Cookie: 401.
+    // Manipulated/unknown cookie: 401.
     for c in [
         "__Host-swb_session=AAAA",
         "__Host-swb_session=",
@@ -540,7 +540,7 @@ async fn sessions_expire_idle_and_absolute() {
         StatusCode::UNAUTHORIZED
     );
 
-    // Aktive Session: absolutes Ende nach 8 h.
+    // Active session: absolute end after 8 h.
     env.clock.advance(30_000);
     let s = env.login(&u).await;
     for _ in 0..23 {
@@ -562,7 +562,7 @@ async fn logout_invalidates_the_session() {
     let env = Env::start().await;
     let u = env.user("alice", ApiRole::Viewer, "master").await;
     let s = env.login(&u).await;
-    // Ohne CSRF-Token: abgelehnt, Session bleibt.
+    // Without CSRF token: rejected, session remains.
     let (st, ..) = env
         .send(
             Method::POST,
@@ -604,7 +604,7 @@ async fn logout_invalidates_the_session() {
         .iter()
         .any(|e| e.action == "session.logout" && e.actor == "alice"));
 
-    // Mit Token ist Logout keine Session-Operation.
+    // With token, logout is not a session operation.
     let t = env.token("ci", ApiRole::Viewer, "master").await;
     assert_eq!(
         env.tok(&t, Method::POST, "/api/v1/session/logout", None)
@@ -630,7 +630,7 @@ async fn roles_and_scopes_apply_to_sessions() {
         )
         .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
-    // viewer@master darf den Master-Dry-Run lesen, aber nicht schalten.
+    // viewer@master may read the master dry run, but not switch it.
     assert_eq!(
         env.with(&sv, Method::GET, "/api/v1/master/dry-run", None)
             .await
@@ -648,7 +648,7 @@ async fn roles_and_scopes_apply_to_sessions() {
         .0,
         StatusCode::FORBIDDEN
     );
-    // Benutzerverwaltung nur admin@master.
+    // User management only admin@master.
     assert_eq!(
         env.with(&sv, Method::GET, "/api/v1/users", None).await.0,
         StatusCode::FORBIDDEN
@@ -679,15 +679,15 @@ async fn roles_and_scopes_apply_to_sessions() {
         )
         .await;
     assert!(st.is_success(), "{st}");
-    // zonengebundene Rolle: kein Master-Dry-Run.
+    // Zone-bound role: no master dry run.
     assert_eq!(
         env.with(&sz, Method::GET, "/api/v1/master/dry-run", None)
             .await
             .0,
         StatusCode::FORBIDDEN
     );
-    // Rollenaenderung wirkt sofort (Rolle wird je Anfrage aus dem Benutzer gelesen);
-    // Sperren beendet die Session.
+    // Role change takes effect immediately (role is read from the user per request);
+    // blocking ends the session.
     env.store
         .set_user_disabled("zop", true, false)
         .await
@@ -799,7 +799,7 @@ async fn audit_filters_are_applied_server_side() {
         events(&v),
         vec![("alice".to_owned(), "decision.allow".to_owned())]
     );
-    // Zone: die Zone selbst und alles darunter, nicht `zone-ab`.
+    // Zone: the zone itself and everything below, not `zone-ab`.
     let (_, v) = env.tok(&admin, Method::GET, &q("zone=zone-a"), None).await;
     assert_eq!(events(&v).len(), 2);
     let (_, v) = env
@@ -811,7 +811,7 @@ async fn audit_filters_are_applied_server_side() {
         )
         .await;
     assert_eq!(events(&v).len(), 3);
-    // Zonengebundener Admin: nur die eigene Zone, fremde Zone 404, kein Filter = eigene Zone.
+    // Zone-bound admin: only its own zone, foreign zone 404, no filter = own zone.
     let (s, v) = env.tok(&zone_admin, Method::GET, &q(""), None).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(events(&v).len(), 2);
@@ -902,7 +902,7 @@ async fn user_management_api() {
     assert_eq!(list.as_array().unwrap().len(), 1);
     assert!(!list.to_string().contains("secret"));
 
-    // Der neue Benutzer kann sich mit dem ausgegebenen Geheimnis anmelden.
+    // The new user can log in with the issued secret.
     let carol = TestUser {
         name: "carol".into(),
         secret: base32_decode(v["totp_secret"].as_str().unwrap()),
@@ -921,7 +921,7 @@ async fn user_management_api() {
         .last_login
         .is_some());
 
-    // Sperren beendet die Session und verhindert neue Logins.
+    // Blocking ends the session and prevents new logins.
     let (st, _) = env
         .tok(
             &admin,
@@ -952,7 +952,7 @@ async fn user_management_api() {
     env.clock.advance(30_000);
     let s2 = env.login(&carol).await;
 
-    // Ein admin@master-Benutzer verwaltet per Session; Loeschen beendet Sessions.
+    // An admin@master user manages via session; deletion ends sessions.
     let (st, _) = env.with(&s2, Method::GET, "/api/v1/users", None).await;
     assert_eq!(st, StatusCode::FORBIDDEN);
     assert_eq!(
@@ -985,7 +985,7 @@ async fn user_management_api() {
             "{a}"
         );
     }
-    // TOTP-Geheimnis liegt nicht im Klartext in der Datenbank.
+    // TOTP secret is not in plain text in the database.
     let admin_session_user = env.user("adm", ApiRole::Admin, "master").await;
     let rec = env.store.get_user("adm").await.unwrap().unwrap();
     assert_ne!(rec.totp_secret, admin_session_user.secret);
@@ -1031,7 +1031,7 @@ async fn cli_functions_create_reset_and_disable_users() {
     );
     let s = env.login(&dave).await;
 
-    // Reset: altes Geheimnis ungueltig, Sessions beendet, neues Geheimnis gilt.
+    // Reset: old secret invalid, sessions ended, new secret applies.
     let e2 = reset_totp_cli(&env.cfg, "dave").await.unwrap();
     assert_ne!(e.secret_base32, e2.secret_base32);
     assert_eq!(
@@ -1116,7 +1116,7 @@ async fn master_binary_creates_user_with_password_from_stdin() {
         .find_map(|l| l.strip_prefix("totp_secret: "))
         .unwrap();
     assert!(stdout.contains("otpauth_uri: otpauth://totp/swarmblock-m1:frank?secret="));
-    // Das Passwort taucht nirgends in der Ausgabe auf.
+    // The password appears nowhere in the output.
     assert!(!stdout.contains(PASSWORD) && !String::from_utf8_lossy(&out.stderr).contains(PASSWORD));
     let frank = TestUser {
         name: "frank".into(),
@@ -1149,9 +1149,9 @@ async fn master_binary_creates_user_with_password_from_stdin() {
         .contains("totp_secret: "));
 }
 
-// ------------------------------------------------------------ Panel-Auslieferung
+// ------------------------------------------------------------ Panel delivery
 
-/// Rohes HTTP/1.1 ueber TLS (damit der Pfad unveraendert uebertragen wird).
+/// Raw HTTP/1.1 over TLS (so that the path is transmitted unchanged).
 async fn raw_get(env: &Env, request_target: &str) -> (u16, String, String) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName};
@@ -1241,7 +1241,7 @@ async fn panel_is_served_with_security_headers_and_spa_fallback() {
     assert_eq!(s, 200);
     assert!(head.contains("cache-control: no-store"));
 
-    // Fehlende Datei mit Endung: 404, kein SPA-Fallback; API-Pfade bleiben API.
+    // Missing file with extension: 404, no SPA fallback; API paths remain API.
     assert_eq!(raw_get(&env, "/assets/missing.js").await.0, 404);
     let (s, head, body) = raw_get(&env, "/api/v1/nope").await;
     assert_eq!(s, 404);
@@ -1249,13 +1249,13 @@ async fn panel_is_served_with_security_headers_and_spa_fallback() {
         head.contains("application/json") && body.contains("not_found"),
         "{head}"
     );
-    // API unveraendert erreichbar.
+    // API still reachable unchanged.
     let (s, _, v) = env
         .send(Method::GET, "/api/v1/openapi.json", &[], None)
         .await;
     assert_eq!(s, StatusCode::OK);
     assert!(v["paths"]["/api/v1/session/login"].is_object());
-    // Schreibende Methoden auf Panel-Pfaden: 404.
+    // Write methods on panel paths: 404.
     assert_eq!(
         env.send(Method::POST, "/", &[], None).await.0,
         StatusCode::NOT_FOUND
@@ -1284,7 +1284,7 @@ async fn panel_rejects_path_traversal_and_symlink_escape() {
             "{path}: {s} {head}"
         );
     }
-    // Ohne Panel-Verzeichnis liefert der Listener nichts aus.
+    // Without panel directory the listener serves nothing.
     let plain = Env::start().await;
     assert_eq!(
         plain.send(Method::GET, "/", &[], None).await.0,
@@ -1310,12 +1310,12 @@ async fn panel_dir_must_exist() {
     assert!(ApiState::new(state, &cfg).is_err());
 }
 
-// ------------------------------------------------- Haertung (Benutzer/Sessions)
+// ------------------------------------------------- Hardening (users/sessions)
 
 const ATTACKER: &str = "203.0.113.9";
 const LEGIT: &str = "198.51.100.7";
 
-/// Env mit vertrauenswuerdigem Loopback-Proxy: `X-Forwarded-For` waehlt die Quell-IP.
+/// Env with trusted loopback proxy: `X-Forwarded-For` selects the source IP.
 async fn proxy_env(f: impl FnOnce(&mut MasterConfig)) -> Env {
     Env::start_with(|c| {
         c.admin_trusted_proxies = vec!["127.0.0.1/32".into()];
@@ -1364,12 +1364,12 @@ async fn attacker_cannot_lock_out_a_user_from_another_address() {
     }
     assert_eq!(statuses[0], StatusCode::UNAUTHORIZED);
     assert_eq!(statuses[3], StatusCode::TOO_MANY_REQUESTS, "{statuses:?}");
-    // Der Angreifer ist auch mit korrekten Zugangsdaten gesperrt.
+    // The attacker is blocked even with correct credentials.
     let (s, ..) = env
         .login_from(ATTACKER, "admin", PASSWORD, &env.code(&u))
         .await;
     assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
-    // Der Benutzer von einer anderen Adresse nicht.
+    // The user from another address is not.
     let (s, h, v) = env
         .login_from(LEGIT, "admin", PASSWORD, &env.code(&u))
         .await;
@@ -1385,13 +1385,13 @@ async fn name_brake_applies_to_new_addresses_only() {
     })
     .await;
     let u = env.user("admin", ApiRole::Admin, "master").await;
-    // Bekannte Adresse durch erfolgreichen Login.
+    // Known address through successful login.
     let (s, ..) = env
         .login_from(LEGIT, "admin", PASSWORD, &env.code(&u))
         .await;
     assert_eq!(s, StatusCode::OK);
     env.clock.advance(31_000);
-    // Verteilter Angriff von neuen Adressen.
+    // Distributed attack from new addresses.
     for i in 1..=3 {
         let (s, ..) = env
             .login_from(
@@ -1407,17 +1407,17 @@ async fn name_brake_applies_to_new_addresses_only() {
         .login_from("203.0.113.4", "admin", "wrong password here", "000000")
         .await;
     assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
-    // Neue Adresse: auch mit korrekten Daten gebremst.
+    // New address: throttled even with correct data.
     let (s, ..) = env
         .login_from("203.0.113.5", "admin", PASSWORD, &env.code(&u))
         .await;
     assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
-    // Bekannte Adresse: weiter moeglich.
+    // Known address: still possible.
     let (s, _, v) = env
         .login_from(LEGIT, "admin", PASSWORD, &env.code(&u))
         .await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    // Andere Benutzernamen sind nicht betroffen (nur IP-/Paar-Budget).
+    // Other user names are not affected (only IP/pair budget).
     let (s, ..) = env
         .login_from(
             "203.0.113.6",
@@ -1437,14 +1437,14 @@ async fn anonymous_and_expired_requests_do_not_count_as_failures() {
     })
     .await;
     let admin = env.token("root", ApiRole::Admin, "master").await;
-    // Panel-Start ohne Credentials, mehrfach: immer 401, nie 429.
+    // Panel start without credentials, repeatedly: always 401, never 429.
     for _ in 0..10 {
         assert_eq!(
             env.send(Method::GET, "/api/v1/me", &[], None).await.0,
             StatusCode::UNAUTHORIZED
         );
     }
-    // Abgelaufene Session (formal gueltiger Cookie).
+    // Expired session (formally valid cookie).
     let u = env.user("alice", ApiRole::Viewer, "master").await;
     let sess = env.login(&u).await;
     env.clock.advance(SESSION_IDLE_PLUS);
@@ -1454,7 +1454,7 @@ async fn anonymous_and_expired_requests_do_not_count_as_failures() {
             StatusCode::UNAUTHORIZED
         );
     }
-    // Unbekannte, formal gueltige Session-ID (32 Byte base64url).
+    // Unknown, formally valid session ID (32 bytes base64url).
     let unknown = format!("__Host-swb_session={}", "A".repeat(43));
     for _ in 0..5 {
         assert_eq!(
@@ -1464,12 +1464,12 @@ async fn anonymous_and_expired_requests_do_not_count_as_failures() {
             StatusCode::UNAUTHORIZED
         );
     }
-    // Die IP ist weiterhin nutzbar.
+    // The IP is still usable.
     assert_eq!(
         env.tok(&admin, Method::GET, "/api/v1/me", None).await.0,
         StatusCode::OK
     );
-    // Formal kaputte Cookies und falsche Token zaehlen weiterhin.
+    // Formally broken cookies and wrong tokens still count.
     let broken = "__Host-swb_session=not-a-session";
     let mut last = StatusCode::OK;
     for _ in 0..3 {
@@ -1522,7 +1522,7 @@ async fn own_account_and_last_admin_are_protected() {
     let sess = env.login(&boss).await;
     let token = env.token("root", ApiRole::Admin, "master").await;
 
-    // Eigener Benutzer: weder loeschen noch sperren.
+    // Own user: neither delete nor block.
     let (s, v) = env
         .with(&sess, Method::DELETE, "/api/v1/users/boss", None)
         .await;
@@ -1537,7 +1537,7 @@ async fn own_account_and_last_admin_are_protected() {
         )
         .await;
     assert_eq!(s, StatusCode::CONFLICT);
-    // Letzter aktiver admin@master (auch fuer Tokens).
+    // Last active admin@master (also for tokens).
     let (s, v) = env
         .tok(&token, Method::DELETE, "/api/v1/users/boss", None)
         .await;
@@ -1553,12 +1553,12 @@ async fn own_account_and_last_admin_are_protected() {
         .await;
     assert_eq!(s, StatusCode::CONFLICT);
     assert!(!env.store.get_user("boss").await.unwrap().unwrap().disabled);
-    // Andere Benutzer lassen sich verwalten.
+    // Other users can be managed.
     let (s, _) = env
         .tok(&token, Method::DELETE, "/api/v1/users/viewer1", None)
         .await;
     assert_eq!(s, StatusCode::NO_CONTENT);
-    // Mit einem zweiten Admin ist Sperren/Loeschen des ersten moeglich, nicht beider.
+    // With a second admin, blocking/deleting the first is possible, not both.
     env.user("boss2", ApiRole::Admin, "master").await;
     let (s, _) = env
         .tok(
@@ -1573,7 +1573,7 @@ async fn own_account_and_last_admin_are_protected() {
         .tok(&token, Method::DELETE, "/api/v1/users/boss2", None)
         .await;
     assert_eq!(s, StatusCode::CONFLICT);
-    // Entsperren ist immer erlaubt.
+    // Unblocking is always allowed.
     let (s, _) = env
         .tok(
             &token,
@@ -1598,7 +1598,7 @@ async fn cli_disable_protects_the_last_admin_unless_forced() {
     let err = disable_user_cli(&env.cfg, "boss", false).await.unwrap_err();
     assert!(err.to_string().contains("--force"), "{err}");
     assert!(!env.store.get_user("boss").await.unwrap().unwrap().disabled);
-    // Ein zonengebundener Admin zaehlt nicht als admin@master und ist sperrbar.
+    // A zone-bound admin does not count as admin@master and can be blocked.
     disable_user_cli(&env.cfg, "zoner", false).await.unwrap();
     disable_user_cli(&env.cfg, "boss", true).await.unwrap();
     assert!(env.store.get_user("boss").await.unwrap().unwrap().disabled);
@@ -1632,13 +1632,13 @@ async fn user_events_use_their_own_target_namespace_and_stay_out_of_zone_audit()
     let env = Env::start().await;
     let master = env.token("root", ApiRole::Admin, "master").await;
     let zone_admin = env.token("za", ApiRole::Admin, "zone:zone-a").await;
-    // Benutzer mit einem Zonen-ID-Namen; Fehlversuch und Erfolg erzeugen Events.
+    // User with a zone-ID name; failed attempt and success create events.
     let u = env.user("zone-a", ApiRole::Viewer, "master").await;
     env.login_raw("zone-a", "wrong password here", "000000", Some(ORIGIN))
         .await;
     env.clock.advance(31_000);
     env.login(&u).await;
-    // Altes Format (ohne Praefix) wie in Bestandsdaten.
+    // Old format (without prefix) as in existing data.
     env.store
         .append(&NewAuditEvent {
             at: env.clock.now_millis(),
@@ -1698,7 +1698,7 @@ async fn user_events_use_their_own_target_namespace_and_stay_out_of_zone_audit()
             );
         }
     }
-    // Master-Filter nach Zone schliesst Benutzerereignisse ebenfalls aus (SQL-Ebene).
+    // Master filter by zone also excludes user events (SQL level).
     let (_, v) = env
         .tok(
             &master,

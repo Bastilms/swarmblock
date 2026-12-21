@@ -7,7 +7,7 @@ import { useMe } from '../lib/queries';
 import { canMaster } from '../lib/permissions';
 import type { CommunityDecisionView } from '../api/types';
 
-/** Anzeige-Status: canary, block (verteilt), paused oder withdrawn. */
+/** Display status: canary, block (distributed), paused or withdrawn. */
 export function communityStatus(d: CommunityDecisionView, now = Date.now()): 'canary' | 'block' | 'paused' | 'withdrawn' {
   if (d.state === 'withdrawn') return 'withdrawn';
   if (d.paused_until > now) return 'paused';

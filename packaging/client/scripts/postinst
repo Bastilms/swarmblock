@@ -35,17 +35,8 @@ else
     warn "systemd-sysusers not found: the users swarmblock, swarmblock-enforcer and swarmblock-docker are not created."
 fi
 
-# The docker reader needs the group docker (Docker socket). It is not declared in sysusers.d (see there),
-# so the membership is added here when the group exists.
-if getent group docker >/dev/null 2>&1; then
-    if command -v usermod >/dev/null 2>&1 && getent passwd swarmblock-docker >/dev/null 2>&1; then
-        if ! id -nG swarmblock-docker 2>/dev/null | tr ' ' '\n' | grep -qx docker; then
-            usermod -aG docker swarmblock-docker || warn "could not add swarmblock-docker to group docker"
-        fi
-    fi
-else
-    warn "group docker not found: swarmblock-docker cannot read the Docker socket yet. After installing Docker run: usermod -aG docker swarmblock-docker"
-fi
+# The docker reader gets the group docker at runtime (SupplementaryGroups=docker in its unit), not by a
+# permanent membership here: the Docker socket is root-equivalent, so only the running reader holds it.
 
 if command -v systemd-tmpfiles >/dev/null 2>&1; then
     if ! systemd-tmpfiles --create "$TMPFILES_CONF"; then

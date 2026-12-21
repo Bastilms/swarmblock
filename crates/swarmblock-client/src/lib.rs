@@ -1,13 +1,13 @@
 //! Client-Daemon (Meilenstein 5a): Erkennungspipeline.
 //!
-//! Log-Quellen (`source`) liefern `LogLine`s, der `detect::Detector` ordnet sie
-//! signierten bzw. lokal freigegebenen Szenarien (`scenario`) zu und erzeugt
-//! `detect::Detection`s; `state` hält Offsets, Outbox und lokale Sperren in
-//! SQLite. Meilenstein 5b: privilegierter Enforcer-Prozess (`enforcer`
-//! Backends, `enforce` Kernlogik, `ipc` Unix-Socket-Protokoll). Meilenstein
-//! 5c: `config`, `enroll` (Enrollment) und `daemon` (Netzwerk-Daemon zum
-//! Master). Container-Logs: `docker_reader` (eigener Prozess mit Docker-Socket)
-//! und `source::{docker, kubernetes}`.
+//! Log sources (`source`) deliver `LogLine`s; the `detect::Detector` assigns them
+//! to signed or locally approved scenarios (`scenario`) and produces
+//! `detect::Detection`s; `state` holds offsets, outbox and local blocks in
+//! SQLite. Milestone 5b: privileged enforcer process (`enforcer`
+//! backends, `enforce` core logic, `ipc` Unix-socket protocol). Milestone
+//! 5c: `config`, `enroll` (enrollment) and `daemon` (network daemon for the
+//! master). Container logs: `docker_reader` (own process with the Docker socket)
+//! and `source::{docker, kubernetes}`.
 
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used)]
@@ -27,6 +27,7 @@ pub mod scenario;
 pub mod scenario_reload;
 pub mod source;
 pub mod state;
+pub mod status;
 
 pub use error::{ClientError, Result};
 

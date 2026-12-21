@@ -1,21 +1,21 @@
-//! Enrollment (TECH_STACK 5.2 "Enrollment") und Laden der Zugangsdaten.
+//! Enrollment (TECH_STACK 5.2 "Enrollment") and loading of the credentials.
 //!
-//! Ablauf: Token parsen, hybriden Schlüssel und Ed25519-TLS-Schlüssel samt
-//! CSR lokal erzeugen, Enrollment-Verbindung mit CA-Pinning per Fingerprint aus
-//! dem Token und Prüfung des Master-Schlüssels gegen die `master_key_id` des
-//! Tokens, Proof-of-Possession (`CTX_ENROLL`), `Enroll` aufrufen. Die CA aus
-//! der Antwort wird nur übernommen, wenn ihr Fingerprint dem Token entspricht.
-//! Erst danach wird gespeichert (Schlüsseldateien 0600 unter `state_dir/keys`,
-//! Verzeichnis 0700, atomar; gepinnte Werte in der Datenbank). Der Client ist
-//! anschließend `pending`, bis ein Administrator ihn freigibt.
+//! Procedure: parse the token, locally generate the hybrid key and the Ed25519 TLS key with
+//! CSR, enrollment connection with CA pinning via the fingerprint from
+//! the token and check of the master key against the `master_key_id` of the
+//! token, proof of possession (`CTX_ENROLL`), call `Enroll`. The CA from the
+//! response is only accepted if its fingerprint matches the token.
+//! Only then is it stored (key files 0600 under `state_dir/keys`,
+//! directory 0700, atomically; pinned values in the database). The client is
+//! afterwards `pending` until an administrator approves it.
 //!
-//! `enroll` sollte als root ausgeführt werden: der Master-Schlüssel für den
-//! Enforcer (`master_key_file`, Modus 0644) und sein Verzeichnis müssen
-//! root-eigen sein. Der Enforcer lehnt die Datei sonst ab (Eigentümer-,
-//! Rechte- und Symlink-Prüfung), damit ein kompromittierter Daemon-Benutzer
-//! den Vertrauensanker nicht austauschen kann. Als root übergibt
-//! [`hand_over_state`] danach `state_dir` samt Inhalt an den Dienstbenutzer
-//! (Schlüssel 0600, Verzeichnisse 0700); `master.pub` bleibt root-eigen.
+//! `enroll` should be run as root: the master key for the
+//! enforcer (`master_key_file`, mode 0644) and its directory must be
+//! owned by root. Otherwise the enforcer rejects the file (owner,
+//! permission and symlink checks), so that a compromised daemon user
+//! cannot replace the trust anchor. As root, [`hand_over_state`] then hands
+//! `state_dir` including its content over to the service user
+//! (keys 0600, directories 0700); `master.pub` remains owned by root.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -40,30 +40,30 @@ use crate::state::{PinnedItem, Store};
 const HYBRID_SEED_FILE: &str = "hybrid.seed";
 const TLS_KEY_FILE: &str = "tls.key.der";
 const CERT_FILE: &str = "client.crt.der";
-/// Zwischenstand einer Erneuerung (neuer Schlüssel und neues Zertifikat), bis beide
-/// vollständig geschrieben sind.
+/// Interim state of a renewal (new key and new certificate), until both are
+/// completely written.
 const NEXT_SUFFIX: &str = ".next";
 
-/// Ergebnis eines erfolgreichen Enrollments.
+/// Result of a successful enrollment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Enrolled {
-    /// Vom Master vergebene Client-ID.
+    /// Client ID assigned by the master.
     pub client_id: String,
     /// Zone.
     pub zone_id: String,
 }
 
-/// Zugangsdaten eines enrollten Clients.
+/// Credentials of an enrolled client.
 pub struct Credentials {
-    /// Hybrides Schlüsselpaar (Signaturen, Kanalbindung).
+    /// Hybrid key pair (signatures, channel binding).
     pub hybrid: Arc<HybridKeyPair>,
-    /// Client-Zertifikat (DER).
+    /// Client certificate (DER).
     pub cert_der: Vec<u8>,
-    /// Ed25519-TLS-Schlüssel (PKCS#8, DER).
+    /// Ed25519 TLS key (PKCS#8, DER).
     pub tls_key_pkcs8: Vec<u8>,
-    /// Gepinnte Master-CA (DER).
+    /// Pinned master CA (DER).
     pub ca_der: Vec<u8>,
-    /// Gepinnter hybrider Master-Schlüssel.
+    /// Pinned hybrid master key.
     pub master_key: HybridPublicKey,
     /// Zone.
     pub zone_id: String,
@@ -83,12 +83,12 @@ fn next_path(keys_dir: &Path, name: &str) -> std::path::PathBuf {
     keys_dir.join(format!("{name}{NEXT_SUFFIX}"))
 }
 
-/// Legt Schlüssel und Zertifikat einer Erneuerung ab, sodass ein Abbruch an jeder
-/// Stelle ein zusammenpassendes Paar hinterlässt: Erst wird geprüft, dass Zertifikat und
-/// Schlüssel zusammengehören, dann werden beide als `*.next` vollständig geschrieben
-/// (je atomar, 0600), dann Schlüssel und Zertifikat umbenannt (jeweils mit `fsync` des
-/// Verzeichnisses). [`recover_pending_renewal`] schließt einen unterbrochenen Austausch
-/// beim nächsten Laden ab.
+/// Stores the key and certificate of a renewal so that an abort at any point
+/// leaves a matching pair behind: first it is checked that certificate and
+/// key belong together, then both are written completely as `*.next`
+/// (each atomically, 0600), then key and certificate are renamed (each with an `fsync` of the
+/// directory). [`recover_pending_renewal`] completes an interrupted exchange
+/// on the next load.
 pub(crate) fn install_renewed(keys_dir: &Path, cert_der: &[u8], key_pkcs8: &[u8]) -> Result<()> {
     if !cert_matches_key(cert_der, key_pkcs8) {
         return Err(ClientError::Config(
@@ -122,17 +122,17 @@ fn remove_synced(path: &Path, dir: &Path) -> Result<()> {
     sync_dir(dir)
 }
 
-/// Schließt einen unterbrochenen Austausch ab. Übernommen wird nur ein
-/// zusammenpassendes Paar (`cert_matches_key`):
+/// Completes an interrupted exchange. Only a pair
+/// that matches (`cert_matches_key`) is adopted:
 ///
-/// * beide `*.next` vorhanden und passend: Schlüssel, dann Zertifikat übernehmen;
-/// * nur `key.next` (Schreiben unvollständig): verwerfen, wenn das aktive Paar passt;
-/// * nur `cert.next` (Schlüssel schon übernommen): übernehmen, wenn es zum aktiven
-///   Schlüssel passt, sonst (fremdes Zertifikat) verwerfen, wenn das aktive Paar passt;
-/// * `*.next` unpassend: verwerfen, wenn das aktive Paar passt.
+/// * both `*.next` present and matching: adopt key, then certificate;
+/// * only `key.next` (write incomplete): discard if the active pair matches;
+/// * only `cert.next` (key already adopted): adopt if it matches the active
+///   key; otherwise (foreign certificate) discard if the active pair matches;
+/// * `*.next` not matching: discard if the active pair matches.
 ///
-/// Ist weder ein `*.next`-Paar noch das aktive Paar konsistent, ist ein Fehler mit
-/// Hinweis auf erneutes Enrollment die Folge; nichts wird gelöscht.
+/// If neither a `*.next` pair nor the active pair is consistent, the result is an error
+/// with a hint to re-enroll; nothing is deleted.
 pub(crate) fn recover_pending_renewal(keys_dir: &Path) -> Result<()> {
     let (key_p, cert_p) = (keys_dir.join(TLS_KEY_FILE), keys_dir.join(CERT_FILE));
     let (key_n, cert_n) = (
@@ -178,16 +178,16 @@ pub(crate) fn recover_pending_renewal(keys_dir: &Path) -> Result<()> {
 }
 
 impl Credentials {
-    /// Zeitpunkt des Ablaufs des Zertifikats (Unix-Millisekunden).
+    /// Point in time of the certificate's expiry (Unix milliseconds).
     pub fn not_after_ms(&self) -> Result<i64> {
         Ok(cert_validity(&self.cert_der)
             .map_err(|e| ClientError::Config(format!("unreadable client certificate: {e}")))?
             .not_after_ms)
     }
 
-    /// Fehler mit klarem Hinweis, wenn das Zertifikat zum Zeitpunkt `now_ms` abgelaufen
-    /// ist: Eine Erneuerung ist dann nicht mehr möglich (sie braucht ein gültiges
-    /// Zertifikat), der Client muss neu enrollt werden.
+    /// Error with a clear hint if the certificate has expired at time `now_ms`
+    /// is: renewal is then no longer possible (it requires a valid certificate),
+    /// the client must be re-enrolled.
     pub fn ensure_not_expired(&self, now_ms: i64) -> Result<()> {
         let not_after = self.not_after_ms()?;
         if now_ms >= not_after {
@@ -201,7 +201,7 @@ impl Credentials {
         Ok(())
     }
 
-    /// Lädt die Zugangsdaten aus `state_dir/keys` und der Datenbank.
+    /// Loads the credentials from `state_dir/keys` and the database.
     pub async fn load(cfg: &ClientConfig, store: &Store) -> Result<Self> {
         let master_key =
             HybridPublicKey::from_bytes(&pinned(store, PinnedItem::MasterKey, "master key").await?)
@@ -238,8 +238,8 @@ fn enroll_err(what: &str) -> ClientError {
     ClientError::Network(format!("enrollment failed: {what}"))
 }
 
-/// Führt das Enrollment durch. `endpoint_override` (`host:port`) ersetzt den
-/// Endpunkt aus dem Token (für Tests).
+/// Performs the enrollment. `endpoint_override` (`host:port`) replaces the
+/// endpoint from the token (for tests).
 pub async fn enroll(
     cfg: &ClientConfig,
     token_text: &str,
@@ -248,7 +248,7 @@ pub async fn enroll(
     let token = EnrollmentToken::parse(token_text.trim())
         .map_err(|e| ClientError::Config(format!("invalid enrollment token: {e}")))?;
 
-    // Vorbereiten, bevor das Token verbraucht wird.
+    // Prepare before the token is consumed.
     ensure_private_dir(&cfg.state_dir)?;
     let keys_dir = cfg.keys_dir();
     ensure_private_dir(&keys_dir)?;
@@ -307,7 +307,7 @@ pub async fn enroll(
         return Err(enroll_err("master key does not match the token"));
     }
 
-    // Proof-of-Possession wie `enroll.rs` des Masters.
+    // Proof of possession as in `enroll.rs` of the master.
     let pk = key.public_key().to_bytes();
     let mut msg = Vec::with_capacity(64 + pk.len() + exporter.len());
     msg.extend_from_slice(blake3::hash(&*token.secret).as_bytes());
@@ -329,7 +329,7 @@ pub async fn enroll(
         .map_err(|s| ClientError::Network(format!("enrollment rejected: {}", s.code())))?
         .into_inner();
 
-    // Antwort prüfen: CA nur bei passendem Fingerprint, Master-Schlüssel wie im Handshake.
+    // Check the response: CA only if the fingerprint matches, master key as in the handshake.
     let ca_der = resp
         .ca_chain_der
         .iter()
@@ -348,7 +348,7 @@ pub async fn enroll(
     if zone_id != token.zone_id {
         return Err(enroll_err("certificate zone differs from the token"));
     }
-    // Zertifikat und Schlüssel müssen zusammenpassen und zur CA führen.
+    // Certificate and key must match and lead to the CA.
     tls::client_config(
         &ca_der,
         std::slice::from_ref(&resp.client_cert_der),
@@ -356,8 +356,8 @@ pub async fn enroll(
     )
     .map_err(|e| enroll_err(&format!("certificate/key check: {e}")))?;
 
-    // Speichern: Schlüsseldateien, Master-Schlüssel für den Enforcer, zuletzt
-    // der Datenbankzustand (erst damit gilt der Client als enrollt).
+    // Store: key files, master key for the enforcer, and last
+    // the database state (only then the client counts as enrolled).
     let seed = key
         .to_seed()
         .map_err(|e| ClientError::Config(format!("exporting the hybrid key: {e}")))?;
@@ -379,12 +379,12 @@ pub async fn enroll(
     Ok(Enrolled { client_id, zone_id })
 }
 
-/// Benutzer, dem der Zustand nach dem Enrollment gehört.
+/// User who owns the state after enrollment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Owner {
     /// UID.
     pub uid: u32,
-    /// Primäre GID.
+    /// Primary GID.
     pub gid: u32,
 }
 
@@ -401,7 +401,7 @@ fn lookup_passwd(text: &str, name: &str) -> Option<Owner> {
     })
 }
 
-/// Löst einen Benutzernamen über `/etc/passwd` auf.
+/// Resolves a user name via `/etc/passwd`.
 pub fn resolve_owner(name: &str) -> Result<Owner> {
     let text = std::fs::read_to_string("/etc/passwd")
         .map_err(|e| ClientError::Config(format!("cannot read /etc/passwd: {e}")))?;
@@ -426,14 +426,14 @@ fn chown_tree(dir: &Path, owner: &Owner) -> Result<()> {
         } else if meta.is_file() {
             chown_path(&path, owner, 0o600)?;
         }
-        // Symlinks und Sonderdateien werden nicht angefasst.
+        // Symlinks and special files are not touched.
     }
     Ok(())
 }
 
-/// Übergibt `state_dir` samt Inhalt an `owner` (Verzeichnisse 0700, Dateien
-/// 0600). `master_key_file` bleibt unverändert (root-eigen, 0644). Nur als
-/// root möglich.
+/// Hands `state_dir` including its content to `owner` (directories 0700, files
+/// 0600). `master_key_file` remains unchanged (owned by root, 0644). Only possible as
+/// root.
 pub fn hand_over_state(cfg: &ClientConfig, owner: &Owner) -> Result<()> {
     if process_euid() != 0 {
         return Err(ClientError::Config(
@@ -449,7 +449,7 @@ mod tests {
     use crate::testutil::TempDir;
     use std::os::unix::fs::MetadataExt;
 
-    /// Passendes (Zertifikat, Schlüssel)-Paar.
+    /// Matching (certificate, key) pair.
     fn pair() -> (Vec<u8>, Vec<u8>) {
         let ca = swarmblock_core::pki::CertificateAuthority::generate("m1").unwrap();
         let id = Identity::Client {
@@ -532,7 +532,7 @@ mod tests {
     fn crash_after_first_rename_completes_with_new_pair() {
         let (_t, keys, _c, _k) = setup();
         let (cert2, key2) = pair();
-        // Schlüssel schon übernommen, neues Zertifikat noch als .next.
+        // Key already adopted, new certificate still as .next.
         std::fs::write(keys.join(TLS_KEY_FILE), &key2).unwrap();
         put_next(&keys, Some(&cert2), None);
         recover_pending_renewal(&keys).unwrap();
@@ -573,8 +573,8 @@ mod tests {
     #[test]
     fn inconsistent_state_is_an_error_and_deletes_nothing() {
         let (_t, keys, _c, _k) = setup();
-        // Aktiver Schlüssel gehört nicht mehr zum aktiven Zertifikat (z. B. Schlüssel
-        // übernommen, aber .next-Zertifikat ist fremd).
+        // Active key no longer belongs to the active certificate (e.g. key
+        // adopted, but the .next certificate is foreign).
         let (_c2, key2) = pair();
         let (foreign, _) = pair();
         std::fs::write(keys.join(TLS_KEY_FILE), &key2).unwrap();
@@ -582,7 +582,7 @@ mod tests {
         let e = recover_pending_renewal(&keys).unwrap_err().to_string();
         assert!(e.contains("re-enrollment is required"), "{e}");
         assert!(next_path(&keys, CERT_FILE).exists());
-        // Nur .next-Schlüssel bei kaputtem aktiven Paar: ebenfalls Fehler.
+        // Only .next key with a broken active pair: likewise an error.
         std::fs::remove_file(next_path(&keys, CERT_FILE)).unwrap();
         put_next(&keys, None, Some(&key2));
         assert!(recover_pending_renewal(&keys).is_err());
@@ -634,7 +634,7 @@ mod tests {
             assert!(hand_over_state(&cfg, &me).is_err());
             return;
         }
-        // Als root: echtes chown auf einen unprivilegierten Benutzer.
+        // As root: real chown to an unprivileged user.
         let Ok(nobody) = resolve_owner("nobody") else {
             return;
         };
@@ -650,7 +650,7 @@ mod tests {
             assert_eq!((m.uid(), m.gid()), (nobody.uid, nobody.gid), "{p:?}");
             assert_eq!(m.mode() & 0o777, mode, "{p:?}");
         }
-        // Symlink-Ziel und master.pub bleiben unberührt.
+        // Symlink target and master.pub remain untouched.
         assert_eq!(std::fs::metadata("/etc/passwd").unwrap().uid(), 0);
         assert_eq!(std::fs::metadata(&mk).unwrap().uid(), before);
     }

@@ -1,4 +1,4 @@
-//! Ausfuehrung der Befehle gegen die Admin-API.
+//! Execution of the commands against the admin API.
 
 use std::io::Read;
 use std::path::Path;
@@ -59,7 +59,7 @@ fn read_entries(path: &Path) -> anyhow::Result<Vec<String>> {
         .collect())
 }
 
-/// Peer-Einstellungen als JSON-Felder der API (nur gesetzte Optionen).
+/// Peer settings as JSON fields of the API (only options that are set).
 fn peer_opts_body(opts: &PeerOpts) -> anyhow::Result<serde_json::Map<String, Value>> {
     let mut m = serde_json::Map::new();
     if let Some(v) = opts.role {
@@ -95,7 +95,7 @@ fn peer_opts_body(opts: &PeerOpts) -> anyhow::Result<serde_json::Map<String, Val
     Ok(m)
 }
 
-/// Maskierte Identitaet; bei Altaccounts ohne Hash der Hinweis `(legacy)`.
+/// Masked identity; for legacy accounts without a hash, the note `(legacy)`.
 fn legacy_identity(a: &Value) -> String {
     if a.get("identity_hash_legacy").and_then(Value::as_bool) == Some(true) {
         format!("{} (legacy)", field(a, "login_identity"))
@@ -114,11 +114,11 @@ fn read_text(path: &Path) -> anyhow::Result<String> {
     }
 }
 
-/// Obergrenze fuer Identitaetsdateien; eine E-Mail-Adresse hat hoechstens 254 Bytes.
+/// Upper limit for identity files; an e-mail address has at most 254 bytes.
 const MAX_IDENTITY_BYTES: u64 = 4096;
 
-/// Liest eine Login-Identitaet aus `path` (`-` = stdin), hoechstens
-/// [`MAX_IDENTITY_BYTES`] Bytes, auch von stdin.
+/// Reads a login identity from `path` (`-` = stdin), at most
+/// [`MAX_IDENTITY_BYTES`] bytes, also from stdin.
 fn read_identity(path: &Path) -> anyhow::Result<String> {
     if path == Path::new("-") {
         read_capped_identity(std::io::stdin().lock(), "stdin")
@@ -131,7 +131,7 @@ fn read_identity(path: &Path) -> anyhow::Result<String> {
 
 fn read_capped_identity(reader: impl Read, what: &str) -> anyhow::Result<String> {
     let mut buf = Vec::new();
-    // Ein Byte mehr lesen als erlaubt, um Ueberlaengen zu erkennen, ohne alles einzulesen.
+    // Read one byte more than permitted, to detect overlength without reading everything.
     reader
         .take(MAX_IDENTITY_BYTES + 1)
         .read_to_end(&mut buf)
@@ -142,8 +142,8 @@ fn read_capped_identity(reader: impl Read, what: &str) -> anyhow::Result<String>
     String::from_utf8(buf).with_context(|| format!("{what} is not valid UTF-8"))
 }
 
-/// Liest ein Geheimnis aus `path` (`-` = stdin). Dateien mit Rechten fuer Gruppe oder
-/// Andere werden abgelehnt (stdin ausgenommen).
+/// Reads a secret from `path` (`-` = stdin). Files with permissions for group or
+/// others are rejected (stdin excepted).
 fn read_secret_text(path: &Path) -> anyhow::Result<Zeroizing<String>> {
     let mut text = Zeroizing::new(String::new());
     if path == Path::new("-") {
@@ -179,13 +179,13 @@ fn check_private_file(_file: &std::fs::File, _path: &Path) -> anyhow::Result<()>
     Ok(())
 }
 
-/// Erste Zeile ohne Zeilenende; der Eingabepuffer wird beim Verwerfen genullt.
+/// First line without line ending; the input buffer is zeroed when it is discarded.
 fn first_line(text: Zeroizing<String>) -> Zeroizing<String> {
     Zeroizing::new(text.lines().next().unwrap_or("").to_owned())
 }
 
-/// Benutzername nach der Regel des Masters (`[a-z0-9._-]{1,64}`); zusaetzlich nicht
-/// `.`/`..`, weil der Name als Pfadsegment der URL dient.
+/// User name according to the master's rule (`[a-z0-9._-]{1,64}`); additionally not
+/// `.`/`..`, because the name serves as a path segment of the URL.
 fn checked_user_name(name: &str) -> anyhow::Result<&str> {
     let ok = (1..=64).contains(&name.len())
         && name.bytes().all(|b| {
@@ -270,13 +270,13 @@ fn encode(s: &str) -> String {
         .collect()
 }
 
-/// Fuehrt den Befehl aus.
+/// Executes the command.
 pub async fn run(cli: Cli) -> anyhow::Result<()> {
     let api = ApiClient::from_cli(&cli)?;
     execute(&api, &cli.command, cli.json).await
 }
 
-/// Fuehrt einen Befehl mit vorhandenem Client aus.
+/// Executes a command with an existing client.
 #[allow(clippy::too_many_lines)]
 pub async fn execute(api: &ApiClient, command: &Command, json_out: bool) -> anyhow::Result<()> {
     let mut v = match command {
@@ -325,11 +325,15 @@ pub async fn execute(api: &ApiClient, command: &Command, json_out: bool) -> anyh
                 api.call(Method::GET, &format!("/zones/{zone}/clients"), None)
                     .await?
             }
-            ClientCmd::Approve { zone, id } => {
+            ClientCmd::Approve { zone, trust, id } => {
+                let body = match trust {
+                    Some(value) => json!({ "trust": value }),
+                    None => json!({}),
+                };
                 api.call(
                     Method::POST,
                     &format!("/zones/{zone}/clients/{id}/approve"),
-                    Some(json!({})),
+                    Some(body),
                 )
                 .await?;
                 eprintln!("client '{id}' approved");

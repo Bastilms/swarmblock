@@ -1,7 +1,7 @@
-//! Integrationstests der Community-Master-Logik (Meilenstein 7c2, TECH_STACK 5.8):
-//! Unabhaengigkeits-Quorum `k_c`, Allowlist, Canary-Stufe, Disputes. Echte Master
-//! (Community `com-c`, Sub-Master `com-s1` ...) mit PQ-TLS-Peer-Verbindungen. Die
-//! Betreiber: `com-s1` und `com-s4` teilen `op-a`, alle anderen haben eigene.
+//! Integration tests of the community master logic (milestone 7c2, TECH_STACK 5.8):
+//! independence quorum `k_c`, allowlist, canary stage, disputes. Real masters
+//! (community `com-c`, sub-master `com-s1` ...) with PQ-TLS peer connections. The
+//! operators: `com-s1` and `com-s4` share `op-a`, all others have their own.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::future::Future;
@@ -117,7 +117,7 @@ impl Node {
         self.state.import_peer(&offer, p).await.unwrap();
     }
 
-    /// Zone `z` uebernimmt Community-Decisions bereits mit einer Stimme.
+    /// Zone `z` already adopts community decisions with one vote.
     async fn accept_single_community(&self) {
         let mut p = ZonePolicy::default();
         p.peer.k_peer = 1;
@@ -152,7 +152,7 @@ impl Node {
         self.store.list_community_decisions(100).await.unwrap()
     }
 
-    /// Eigene Beobachtung (lokale Decision in Zone `y`), die an die Community geht.
+    /// Own observation (local decision in zone `y`) that goes to the community.
     async fn contribute(&self, n: u8, ip: [u8; 4], single_source: bool) {
         self.contribute_full(n, ip, single_source, 3.0, "ssh-bruteforce")
             .await;
@@ -211,7 +211,7 @@ fn net(ip: [u8; 4]) -> ipnet::IpNet {
 
 const IP: [u8; 4] = [45, 67, 89, 9];
 
-/// Beschreibung eines Sub-Masters.
+/// Description of a sub-master.
 #[derive(Clone)]
 struct Sub {
     id: &'static str,
@@ -239,8 +239,8 @@ impl World {
         self.subs.iter().find(|n| n.id() == id).unwrap()
     }
 
-    /// Anzahl Beitraege, die ein Quorum vervollstaendigt haben (die Reihenfolge des
-    /// Eintreffens ueber die Streams ist nicht festgelegt).
+    /// Number of contributions that completed a quorum (the order of
+    /// arrival via the streams is not fixed).
     fn quorums(&self) -> u64 {
         self.subs
             .iter()
@@ -248,7 +248,7 @@ impl World {
             .sum()
     }
 
-    /// Pumpt den Abgleich des Community-Masters, bis `f` gilt.
+    /// Pumps the reconciliation of the community master until `f` holds.
     async fn wait<F, Fut>(&self, what: &str, f: F)
     where
         F: Fn() -> Fut,
@@ -277,7 +277,7 @@ impl World {
         }
     }
 
-    /// Wartet `ms`, waehrenddessen laeuft der Abgleich des Community-Masters weiter.
+    /// Waits `ms`, during which the reconciliation of the community master continues.
     async fn pump_for(&self, ms: u64) {
         let end = tokio::time::Instant::now() + Duration::from_millis(ms);
         while tokio::time::Instant::now() < end {
@@ -291,7 +291,7 @@ fn accept_json() -> String {
     r#"{"scenarios":["ssh-bruteforce","http-scan"],"target_zones":["z"]}"#.into()
 }
 
-/// Community `com-c` mit den Sub-Mastern `specs`; jeder Sub-Master kennt nur die Community.
+/// Community `com-c` with the sub-masters `specs`; each sub-master knows only the community.
 async fn world(
     specs: &[Sub],
     tune_c: impl FnOnce(&mut CommunityConfig),
@@ -299,7 +299,7 @@ async fn world(
 ) -> World {
     let c = Node::start("com-c", |cfg| {
         cfg.community.enabled = true;
-        // Nur Tests verkuerzen die Mindest-Beobachtungszeit.
+        // Only tests shorten the minimum observation time.
         cfg.community.canary_period_min = Duration::from_secs(1);
         tune_c(&mut cfg.community);
     })
@@ -381,7 +381,7 @@ async fn k_c_needs_three_independent_operators_and_duplicates_count_once() {
     let mut specs = three();
     specs.push(sub("com-s4", Some("op-a")));
     let w = world(&specs, plain, plain_sub).await;
-    // Drei Beitraege, aber nur zwei Betreiber (s1 und s4 teilen `op-a`).
+    // Three contributions, but only two operators (s1 and s4 share `op-a`).
     w.s("com-s1").contribute(1, IP, false).await;
     w.s("com-s4").contribute(2, IP, false).await;
     w.s("com-s2").contribute(3, IP, false).await;
@@ -396,7 +396,7 @@ async fn k_c_needs_three_independent_operators_and_duplicates_count_once() {
     let status = w.c.state.community_status(10).await.unwrap();
     assert_eq!(status.candidates.len(), 1);
     assert_eq!(status.candidates[0].voters, 2);
-    // Der dritte unabhaengige Betreiber vervollstaendigt das Quorum.
+    // The third independent operator completes the quorum.
     w.s("com-s3").contribute(4, IP, false).await;
     w.wait("quorum", || async { w.quorums() == 1 }).await;
     let d = only_decision(&w.c).await;
@@ -404,7 +404,7 @@ async fn k_c_needs_three_independent_operators_and_duplicates_count_once() {
     assert_eq!(d.target, "45.67.89.9/32");
     assert_eq!(d.contributors, vec!["op-a", "op-b", "op-c"]);
     assert!(d.confidence > 0.5 && d.confidence <= 1.0);
-    // Die Kandidatensammlung des Ziels ist nach dem Quorum leer.
+    // The candidate collection of the target is empty after the quorum.
     assert!(w
         .c
         .state
@@ -420,7 +420,7 @@ async fn contributions_without_operator_id_and_single_source_never_count() {
     let mut specs = three();
     specs.push(sub("com-s5", None));
     let w = world(&specs, plain, plain_sub).await;
-    // Ohne operator_id zaehlt der Beitrag nie: s5 ersetzt keinen dritten Betreiber.
+    // Without operator_id the contribution never counts: s5 does not replace a third operator.
     w.s("com-s1").contribute(1, IP, false).await;
     w.s("com-s2").contribute(2, IP, false).await;
     w.s("com-s5").contribute(3, IP, false).await;
@@ -431,7 +431,7 @@ async fn contributions_without_operator_id_and_single_source_never_count() {
     })
     .await;
     assert!(w.c.decisions().await.is_empty());
-    // single_source: drei Beitraege, aber nur zwei ohne single_source (< k_c).
+    // single_source: three contributions, but only two without single_source (< k_c).
     let ip2 = [45, 67, 89, 10];
     w.s("com-s1").contribute(4, ip2, false).await;
     w.s("com-s2").contribute(5, ip2, false).await;
@@ -443,7 +443,7 @@ async fn contributions_without_operator_id_and_single_source_never_count() {
     })
     .await;
     assert!(w.c.decisions().await.is_empty());
-    // Auch viele Einzelquellen allein bilden nie ein Quorum.
+    // Even many single sources alone never form a quorum.
     let ip3 = [45, 67, 89, 11];
     for (n, id) in [(7u8, "com-s1"), (8, "com-s2"), (9, "com-s3")] {
         w.s(id).contribute(n, ip3, true).await;
@@ -457,7 +457,7 @@ async fn contributions_without_operator_id_and_single_source_never_count() {
 
 #[tokio::test]
 async fn a_single_vote_cannot_form_a_quorum_alone() {
-    // k_c = 2: ohne Gewichtsdeckel genuegte s1 (Trust 5.0) mit s2 allein.
+    // k_c = 2: without the weight cap, s1 (trust 5.0) with s2 alone would have sufficed.
     let specs = vec![
         Sub {
             trust: 5.0,
@@ -484,11 +484,11 @@ async fn a_single_vote_cannot_form_a_quorum_alone() {
         w.c.results("com-s1", "pending") == 1 && w.c.results("com-s2", "pending") == 1
     })
     .await;
-    // 0.6 (gedeckelt) + 0.1 < t_c = 1.0.
+    // 0.6 (capped) + 0.1 < t_c = 1.0.
     assert!(w.c.decisions().await.is_empty());
     let status = w.c.state.community_status(10).await.unwrap();
     assert!((status.candidates[0].weight - 0.7).abs() < 1e-9);
-    // Ein weiterer unabhaengiger Betreiber mit normalem Trust erreicht die Schwelle.
+    // Another independent operator with normal trust reaches the threshold.
     w.s("com-s3").contribute(3, IP, false).await;
     w.wait("quorum", || async { w.quorums() == 1 }).await;
     assert_eq!(w.c.decisions().await.len(), 1);
@@ -524,14 +524,14 @@ async fn allowlisted_ips_are_never_collected_or_distributed() {
         .unwrap()
         .candidates
         .is_empty());
-    // Dieselben Betreiber erzeugen fuer eine nicht geschuetzte Adresse ein Decision.
+    // The same operators produce a decision for an unprotected address.
     for (n, id) in [(4u8, "com-s1"), (5, "com-s2"), (6, "com-s3")] {
         w.s(id).contribute(n, [45, 67, 90, 9], false).await;
     }
     w.wait("control decision", || async { w.quorums() == 1 })
         .await;
     assert_eq!(only_decision(&w.c).await.target, "45.67.90.9/32");
-    // Die eingebaute Schutzliste (private Netze) gilt ebenfalls.
+    // The built-in protection list (private networks) applies as well.
     w.s("com-s1").contribute(7, [10, 1, 2, 3], false).await;
     w.wait("builtin", || async {
         w.c.results("com-s1", "allowlisted") == 2
@@ -543,7 +543,7 @@ async fn allowlisted_ips_are_never_collected_or_distributed() {
 #[tokio::test]
 async fn community_decision_on_own_active_client_ip_is_not_applied() {
     let w = world(&three(), plain, plain_sub).await;
-    // Aktiver eigener Client des Community-Masters (Zone "z") mit Adresse IP.
+    // Active own client of the community master (zone "z") with address IP.
     let now = now_ms();
     w.c.store
         .add_client(&NewClient {
@@ -598,7 +598,7 @@ async fn canary_peers_get_observe_first_then_block_goes_to_everyone() {
         plain_sub,
     )
     .await;
-    // Ein weiterer Peer `com-x` haengt nur an s1 (Standard-Weiterleitung).
+    // Another peer `com-x` hangs only on s1 (standard forwarding).
     let x = Node::start("com-x", |_| {}).await;
     x.accept_single_community().await;
     let relay = |role| ImportParams {
@@ -616,7 +616,7 @@ async fn canary_peers_get_observe_first_then_block_goes_to_everyone() {
     for (n, id) in [(1u8, "com-s1"), (2, "com-s2"), (3, "com-s3")] {
         w.s(id).contribute(n, IP, false).await;
     }
-    // Canary-Stufe: nur s1 erhaelt die Decision, und zwar als observe.
+    // Canary stage: only s1 receives the decision, namely as observe.
     w.wait("s1 observed", || async {
         w.s("com-s1").results("com-c", "observed") == 1
     })
@@ -627,7 +627,7 @@ async fn canary_peers_get_observe_first_then_block_goes_to_everyone() {
         assert_eq!(w.s(id).results("com-c", "observed"), 0, "{id}");
         assert_eq!(w.s(id).results("com-c", "applied"), 0, "{id}");
     }
-    // observe wird auch bei receive_mode = apply nie durchgesetzt.
+    // observe is never enforced, even with receive_mode = apply.
     let s1 = w.s("com-s1");
     assert!(s1.active().await.is_empty());
     let observed = s1.state.observed_decisions("z").await.unwrap();
@@ -635,7 +635,7 @@ async fn canary_peers_get_observe_first_then_block_goes_to_everyone() {
     assert_eq!(observed[0].1.action, i32::from(Action::Observe));
     assert_eq!(observed[0].1.source, i32::from(DecisionSource::Community));
     assert!(!observed[0].0.enforced);
-    // Nie weitergegeben: auch ein observe-Eintrag erreicht `com-x` nicht.
+    // Never passed on: even an observe entry does not reach `com-x`.
     s1.state.run_peer_forward().await.unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(x
@@ -645,7 +645,7 @@ async fn canary_peers_get_observe_first_then_block_goes_to_everyone() {
         .all(|b| b.origin_master_id != "com-c"));
     assert_eq!(x.state.observed_decisions("z").await.unwrap().len(), 0);
 
-    // Nach der Beobachtungszeit geht block an alle.
+    // After the observation period block goes to all.
     w.wait("block everywhere", || async {
         w.s("com-s1").results("com-c", "applied") == 1
             && w.s("com-s2").results("com-c", "applied") == 1
@@ -660,8 +660,8 @@ async fn canary_peers_get_observe_first_then_block_goes_to_everyone() {
         assert_eq!(active[0].source, i32::from(DecisionSource::Peer));
     }
 
-    // Verteilungsregel: Community-Decisions werden nicht weitergeleitet, solange
-    // `only_local` gilt ...
+    // Distribution rule: community decisions are not forwarded as long as
+    // `only_local` applies ...
     s1.state.run_peer_forward().await.unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(x
@@ -669,8 +669,8 @@ async fn canary_peers_get_observe_first_then_block_goes_to_everyone() {
         .await
         .iter()
         .all(|b| b.origin_master_id != "com-c"));
-    // ... und selbst bei `only_local = false` nimmt ein Peer ohne Community-Pin
-    // `source = community` nicht an.
+    // ... and even with `only_local = false` a peer without community pin
+    // does not accept `source = community`.
     s1.state
         .update_peer(
             "com-x",
@@ -682,7 +682,9 @@ async fn canary_peers_get_observe_first_then_block_goes_to_everyone() {
         .await
         .unwrap();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-    while x.results("com-s1", "invalid") == 0 {
+    // The forwarded body is checked against the origin rules (not a pinned community master):
+    // x does not know the origin's key, so the failed check is `unknown_origin` and is not counted.
+    while x.results("com-s1", "unknown_origin") == 0 {
         s1.state.run_peer_forward().await.unwrap();
         assert!(tokio::time::Instant::now() < deadline, "no forward seen");
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -705,7 +707,7 @@ fn all_canary() -> Vec<Sub> {
     specs
 }
 
-/// Wartet, bis alle drei Sub-Master die Canary-Fassung erhalten haben.
+/// Waits until all three sub-masters have received the canary version.
 async fn wait_all_observed(w: &World) {
     w.wait("all observed", || async {
         ["com-s1", "com-s2", "com-s3"]
@@ -715,7 +717,7 @@ async fn wait_all_observed(w: &World) {
     .await;
 }
 
-/// Wartet, bis `world` eine Community-Decision hat; liefert sie.
+/// Waits until `world` has a community decision; returns it.
 async fn await_decision(w: &World) -> CommunityDecisionRecord {
     for (n, id) in [(1u8, "com-s1"), (2, "com-s2"), (3, "com-s3")] {
         w.s(id).contribute(n, IP, false).await;
@@ -749,27 +751,27 @@ async fn single_dispute_pauses_and_dispute_quorum_withdraws() {
     .await;
     let d = await_decision(&w).await;
     wait_all_observed(&w).await;
-    // Ein einzelner Dispute markiert und pausiert.
+    // A single dispute marks and pauses.
     dispute(&w, "com-s2", &d, &d.observe_id).await;
     w.wait("paused", || async { w.c.results("com-s2", "paused") == 1 })
         .await;
     let rec = only_decision(&w.c).await;
     assert!(rec.disputed_at.is_some());
     assert!(rec.paused_until > now_ms() + 60_000);
-    // Die Beobachtungszeit verstreicht, trotzdem keine Hochstufung und kein block.
+    // The observation period elapses, yet no promotion and no block.
     w.pump_for(3_000).await;
     let rec = only_decision(&w.c).await;
     assert_eq!(rec.state, CommunityState::Canary);
     assert_eq!(w.s("com-s3").results("com-c", "applied"), 0);
     assert!(w.s("com-s1").active().await.is_empty());
-    // Zwei Betreiber bilden noch kein Dispute-Quorum (`k_dispute` = `k_c` = 3).
+    // Two operators do not yet form a dispute quorum (`k_dispute` = `k_c` = 3).
     dispute(&w, "com-s3", &d, &d.observe_id).await;
     w.wait("second dispute", || async {
         w.c.results("com-s3", "paused") == 1
     })
     .await;
     assert_eq!(only_decision(&w.c).await.state, CommunityState::Canary);
-    // Der dritte unabhaengige Betreiber bildet das Dispute-Quorum: Rueckzug.
+    // The third independent operator forms the dispute quorum: withdrawal.
     dispute(&w, "com-s1", &d, &d.observe_id).await;
     w.wait("withdrawn", || async {
         w.c.results("com-s1", "withdrawn") == 1
@@ -778,10 +780,10 @@ async fn single_dispute_pauses_and_dispute_quorum_withdraws() {
     let rec = only_decision(&w.c).await;
     assert_eq!(rec.state, CommunityState::Withdrawn);
     assert_eq!(rec.withdrawn_reason.as_deref(), Some("dispute_quorum"));
-    // Berechtigte Disputes erhoehen den Trust nicht automatisch.
+    // Eligible disputes do not increase trust automatically.
     assert!((w.c.trust("com-s2").await - 0.5).abs() < 1e-9);
     assert!((w.c.trust("com-s3").await - 0.5).abs() < 1e-9);
-    // Nach dem Rueckzug wird nichts mehr hochgestuft oder verteilt.
+    // After the withdrawal nothing is promoted or distributed any more.
     w.pump_for(1_000).await;
     assert!(w.s("com-s2").active().await.is_empty());
     assert_eq!(w.s("com-s2").results("com-c", "applied"), 0);
@@ -814,7 +816,7 @@ async fn dispute_quorum_revokes_the_observe_entry_of_canary_peers() {
         only_decision(&w.c).await.state == CommunityState::Withdrawn
     })
     .await;
-    // Die Revocation erreicht den Canary-Peer; der observe-Eintrag verschwindet.
+    // The revocation reaches the canary peer; the observe entry disappears.
     w.wait("revocation arrives", || async {
         w.s("com-s1").results("com-c", "revoked") == 1
     })
@@ -879,7 +881,7 @@ async fn disputes_are_rate_limited_per_operator_but_duplicates_do_not_count() {
         w.s("com-s1").results("com-c", "observed") == 1
     })
     .await;
-    // Drei Wiederholungen derselben Decision: nur der erste Versuch zaehlt.
+    // Three repetitions of the same decision: only the first attempt counts.
     for _ in 0..4 {
         dispute(&w, "com-s1", &d1, &d1.observe_id).await;
     }
@@ -887,7 +889,7 @@ async fn disputes_are_rate_limited_per_operator_but_duplicates_do_not_count() {
         w.c.results("com-s1", "paused") == 1 && w.c.results("com-s1", "duplicate") == 3
     })
     .await;
-    // Ein zweiter Versuch (andere, unbekannte Decision) zaehlt, der dritte wird begrenzt.
+    // A second attempt (other, unknown decision) counts, the third is limited.
     for _ in 0..2 {
         w.s("com-s1")
             .state
@@ -933,7 +935,7 @@ async fn false_dispute_lowers_trust_once_independent_reports_confirm() {
         w.s("com-s3").results("com-c", "observed") == 1
     })
     .await;
-    // Ein Dispute von s3, danach bestaetigen zwei weitere Betreiber die Meldung.
+    // A dispute from s3, after which two more operators confirm the report.
     dispute(&w, "com-s3", &d, &d.observe_id).await;
     w.wait("paused", || async { w.c.results("com-s3", "paused") == 1 })
         .await;
@@ -950,11 +952,11 @@ async fn false_dispute_lowers_trust_once_independent_reports_confirm() {
         only_decision(&w.c).await.confirmed_at.is_some()
     })
     .await;
-    // Der falsche Dispute senkt den Trust genau einmal; Bestaetiger bleiben unberuehrt.
+    // The false dispute lowers the trust exactly once; confirmers remain untouched.
     assert!((w.c.trust("com-s3").await - 0.4).abs() < 1e-9);
     assert!((w.c.trust("com-s4").await - 0.5).abs() < 1e-9);
     assert!((w.c.trust("com-s1").await - 0.5).abs() < 1e-9);
-    // Beitraege der Ursprungs-Betreiber zaehlen nicht als spaete Bestaetigung.
+    // Contributions of the origin operators do not count as late confirmation.
     let status = w.c.state.community_status(10).await.unwrap();
     assert_eq!(status.decisions[0].confirmations, 2);
     assert_eq!(status.decisions[0].disputes.len(), 1);
@@ -979,13 +981,13 @@ async fn sub_master_disputes_automatically_on_local_allowlist_hit() {
     )
     .await;
     let _ = await_decision(&w).await;
-    // s1 (Canary) hat die Adresse auf der eigenen Allowlist: automatischer Dispute ohne
-    // Zutun. Er ist nur ein Hinweis: keine Pause, kein Quorum.
+    // s1 (canary) has the address on its own allowlist: automatic dispute without
+    // any action. It is only a hint: no pause, no quorum.
     w.wait("auto dispute", || async {
         w.c.results("com-s1", "hint") == 1
     })
     .await;
-    // Der Zaehler steigt erst nach der Bewertung, der Dispute geht schon waehrend dieser hinaus.
+    // The counter rises only after the evaluation; the dispute goes out already during it.
     w.wait("allowlisted counted", || async {
         w.s("com-s1").results("com-c", "allowlisted") == 1
     })
@@ -1017,8 +1019,8 @@ async fn audit_count(n: &Node, action: &str) -> usize {
         .len()
 }
 
-/// Erstes Ziel bildet eine Decision; ein weiterer Beitrag fuer ein zweites Ziel
-/// scheitert am Limit.
+/// The first target forms a decision; a further contribution for a second target
+/// fails on the limit.
 async fn limit_case(tune: impl FnOnce(&mut CommunityConfig)) {
     let w = world(&three(), tune, plain_sub).await;
     for (n, id) in [(1u8, "com-s1"), (2, "com-s2"), (3, "com-s3")] {
@@ -1071,7 +1073,7 @@ async fn api_global_allowlist_and_reloaded_file_protect_targets() {
             }
         }
     };
-    // Die API-gepflegte globale Allowlist des Masters gilt auch fuer die Community.
+    // The API-maintained global allowlist of the master applies to the community as well.
     w.c.state
         .replace_allowlist(None, vec!["45.67.89.0/24".parse().unwrap()]);
     round(1, IP).await;
@@ -1083,7 +1085,7 @@ async fn api_global_allowlist_and_reloaded_file_protect_targets() {
     .await;
     assert!(w.c.decisions().await.is_empty());
     w.c.state.replace_allowlist(None, Vec::new());
-    // Die Datei wird neu gelesen.
+    // The file is re-read.
     std::fs::write(&file, "45.67.90.0/24\n").unwrap();
     assert!(w.c.state.reload_community_allowlist().await.unwrap() > 1);
     round(4, [45, 67, 90, 9]).await;
@@ -1093,7 +1095,7 @@ async fn api_global_allowlist_and_reloaded_file_protect_targets() {
             .all(|id| w.c.results(id, "allowlisted") == 2)
     })
     .await;
-    // Ein Fehler beim Neuladen behaelt den alten Stand und alarmiert.
+    // An error when reloading keeps the old state and raises an alarm.
     std::fs::remove_file(&file).unwrap();
     assert!(w.c.state.reload_community_allowlist().await.is_err());
     w.s("com-s1").contribute(7, [45, 67, 90, 10], false).await;
@@ -1117,7 +1119,7 @@ async fn only_apply_sub_masters_count_and_losing_a_voter_withdraws_the_decision(
         let w = &w;
         async move { w.c.state.update_peer(id, upd).await.unwrap() }
     };
-    // receive_mode = observe: der Beitrag zaehlt nicht zum Quorum.
+    // receive_mode = observe: the contribution does not count toward the quorum.
     set(
         "com-s3",
         PeerUpdate {
@@ -1147,7 +1149,7 @@ async fn only_apply_sub_masters_count_and_losing_a_voter_withdraws_the_decision(
     w.s("com-s3").contribute(4, IP, false).await;
     w.wait("quorum", || async { w.quorums() == 1 }).await;
     assert_eq!(only_decision(&w.c).await.state, CommunityState::Canary);
-    // Ein Sub-Master ohne Stimme faellt weg: die Decision bleibt.
+    // A sub-master without vote drops out: the decision remains.
     set(
         "com-s4",
         PeerUpdate {
@@ -1158,7 +1160,7 @@ async fn only_apply_sub_masters_count_and_losing_a_voter_withdraws_the_decision(
     .await;
     w.pump_for(300).await;
     assert_eq!(only_decision(&w.c).await.state, CommunityState::Canary);
-    // Ein Beitragender faellt weg (Not-Aus): das Quorum ist nicht mehr erfuellt.
+    // A contributor drops out (emergency stop): the quorum is no longer met.
     set(
         "com-s3",
         PeerUpdate {
@@ -1192,14 +1194,14 @@ async fn disputes_need_delivery_and_trust_and_the_pause_is_capped() {
             && w.s("com-s2").results("com-c", "observed") == 1
     })
     .await;
-    // s3 hat die Decision nie erhalten.
+    // s3 never received the decision.
     dispute(&w, "com-s3", &d, &d.observe_id).await;
     w.wait("not delivered", || async {
         w.c.results("com-s3", "not_delivered") == 1
     })
     .await;
     assert!(only_decision(&w.c).await.disputed_at.is_none());
-    // Zu wenig Trust: kein Dispute.
+    // Too little trust: no dispute.
     let set_trust = |t: f64| {
         let w = &w;
         async move {
@@ -1230,7 +1232,7 @@ async fn disputes_need_delivery_and_trust_and_the_pause_is_capped() {
     .await;
     let first = only_decision(&w.c).await.paused_until;
     tokio::time::sleep(Duration::from_millis(100)).await;
-    // Ein weiterer Dispute verlaengert die Pause nicht ueber `dispute_pause_max` hinaus.
+    // A further dispute does not extend the pause beyond `dispute_pause_max`.
     dispute(&w, "com-s2", &d, &d.observe_id).await;
     w.wait("second dispute", || async {
         w.c.results("com-s2", "paused") == 1
@@ -1276,6 +1278,108 @@ async fn automatic_dispute_is_sent_once_per_decision_not_per_zone() {
     assert_eq!(w.c.results("com-s1", "duplicate"), 0);
 }
 
+/// Second target (other address of the /24 of `IP`), for a second community decision.
+const IP_SECOND: [u8; 4] = [45, 67, 89, 20];
+
+/// Waits until the community master has `count` decisions; returns them.
+async fn await_decisions(w: &World, count: usize) -> Vec<CommunityDecisionRecord> {
+    w.wait("decisions", || async {
+        w.c.decisions().await.len() == count
+    })
+    .await;
+    w.c.decisions().await
+}
+
+#[tokio::test]
+async fn exhausted_hint_budget_leaves_manual_disputes_accepted() {
+    // Limit 1 per hour: the sub-master's second automatic hint is limited. A manual dispute
+    // of the same operator is still accepted (separate budget).
+    let mut specs = three();
+    specs[0].canary = true;
+    let w = world(
+        &specs,
+        |c| {
+            c.dispute_max_per_hour = 1;
+            c.dispute_pause = Duration::from_secs(120);
+        },
+        |id, cfg| {
+            if id == "com-s1" {
+                cfg.allowlist.global = vec!["45.67.89.0/24".into()];
+            }
+        },
+    )
+    .await;
+    let first = await_decision(&w).await;
+    for (n, id) in [(4u8, "com-s1"), (5, "com-s2"), (6, "com-s3")] {
+        w.s(id).contribute(n, IP_SECOND, false).await;
+    }
+    await_decisions(&w, 2).await;
+    // Hint for the first decision uses the hint budget; the second is limited.
+    w.wait("hint budget used", || async {
+        w.c.results("com-s1", "hint") == 1 && w.c.results("com-s1", "dispute_rate_limited") == 1
+    })
+    .await;
+    assert_eq!(w.c.results("com-s1", "hint"), 1);
+    // The manual budget is untouched: a manual dispute is accepted.
+    dispute(&w, "com-s1", &first, &first.observe_id).await;
+    w.wait("manual accepted", || async {
+        w.c.results("com-s1", "paused") == 1
+    })
+    .await;
+    assert_eq!(w.c.results("com-s1", "dispute_rate_limited"), 1);
+}
+
+#[tokio::test]
+async fn exhausted_manual_budget_leaves_automatic_hints_accepted() {
+    // Limit 1 per hour: one manual dispute exhausts the manual budget. An automatic hint
+    // that arrives afterwards is still accepted (separate budget).
+    let mut specs = three();
+    specs[0].canary = true;
+    let w = world(
+        &specs,
+        |c| {
+            c.dispute_max_per_hour = 1;
+            c.dispute_pause = Duration::from_secs(120);
+        },
+        |id, cfg| {
+            if id == "com-s1" {
+                cfg.allowlist.global = vec!["45.67.90.0/24".into()];
+            }
+        },
+    )
+    .await;
+    let first = await_decision(&w).await;
+    w.wait("s1 observed first", || async {
+        w.s("com-s1").results("com-c", "observed") == 1
+    })
+    .await;
+    dispute(&w, "com-s1", &first, &first.observe_id).await;
+    w.wait("manual paused", || async {
+        w.c.results("com-s1", "paused") == 1
+    })
+    .await;
+    // Manual budget exhausted: another manual attempt is limited.
+    w.s("com-s1")
+        .state
+        .send_dispute("com-c", net(IP), vec![9u8; 16], "x")
+        .await
+        .unwrap();
+    w.wait("manual limited", || async {
+        w.c.results("com-s1", "dispute_rate_limited") == 1
+    })
+    .await;
+    // Now a decision inside the sub-master's allowlist arrives: its hint is accepted.
+    let ip_in_allowlist = [45, 67, 90, 20];
+    for (n, id) in [(4u8, "com-s1"), (5, "com-s2"), (6, "com-s3")] {
+        w.s(id).contribute(n, ip_in_allowlist, false).await;
+    }
+    w.wait("hint accepted", || async {
+        w.c.results("com-s1", "hint") == 1
+    })
+    .await;
+    assert_eq!(w.c.results("com-s1", "dispute_rate_limited"), 1);
+}
+
 #[tokio::test]
 async fn promotion_waits_for_a_delivered_canary_observation() {
     let w = world(
@@ -1285,11 +1389,11 @@ async fn promotion_waits_for_a_delivered_canary_observation() {
     )
     .await;
     let _ = await_decision(&w).await;
-    // Ohne Canary-Peer bleibt die Decision in der Beobachtung (und alarmiert).
+    // Without canary peer the decision stays in observation (and raises an alarm).
     w.pump_for(2_500).await;
     assert_eq!(only_decision(&w.c).await.state, CommunityState::Canary);
     assert!(audit_count(&w.c, "peer.community_no_canary_peers").await >= 1);
-    // Ein Canary-Peer erhaelt die Observe-Fassung; danach laeuft die Beobachtungszeit.
+    // A canary peer receives the observe version; then the observation period runs.
     w.c.state
         .update_peer(
             "com-s1",
@@ -1332,7 +1436,7 @@ async fn community_decision_takes_minimum_score_and_scenario_intersection() {
     let d = only_decision(&w.c).await;
     assert!((d.score - 3.0).abs() < f32::EPSILON);
     assert_eq!(d.scenarios, vec!["ssh-bruteforce".to_owned()]);
-    // Ohne gemeinsames Szenario entsteht keine Decision.
+    // Without a common scenario no decision arises.
     let ip2 = [45, 67, 90, 9];
     for (n, id, scenario) in [
         (4u8, "com-s1", "ssh-bruteforce"),
@@ -1352,8 +1456,8 @@ async fn community_decision_takes_minimum_score_and_scenario_intersection() {
     assert_eq!(w.c.decisions().await.len(), 1);
 }
 
-/// Sub-Master `s1`/`s2` (Beitragende), `s3`/`s4` (Canary, Disputer), `s5`/`s6`
-/// (spaete Bestaetiger) mit den angegebenen Trust-Werten.
+/// Sub-master `s1`/`s2` (contributors), `s3`/`s4` (canary, disputers), `s5`/`s6`
+/// (late confirmers) with the given trust values.
 fn dispute_specs(confirmer_trust: [f64; 3]) -> Vec<Sub> {
     let mut specs = vec![
         sub("com-s1", Some("op-a")),
@@ -1380,7 +1484,7 @@ fn small_quorum(c: &mut CommunityConfig) {
 
 #[tokio::test]
 async fn confirmations_need_weight_and_zero_trust_confirmers_do_not_count() {
-    // s4 ist Canary mit Trust 0.5 (Disputer); s5/s6 sind schwache Bestaetiger.
+    // s4 is canary with trust 0.5 (disputer); s5/s6 are weak confirmers.
     let mut specs = dispute_specs([0.5, 0.05, 0.0]);
     specs[3].canary = false;
     let w = world(&specs, small_quorum, plain_sub).await;
@@ -1396,8 +1500,8 @@ async fn confirmations_need_weight_and_zero_trust_confirmers_do_not_count() {
     dispute(&w, "com-s3", &d, &d.observe_id).await;
     w.wait("paused", || async { w.c.results("com-s3", "paused") == 1 })
         .await;
-    // s4 (Trust 0.5) und s5 (0.05) bestaetigen: zwei Bestaetigungen, aber Gewichtssumme
-    // 0.55 < t_dispute 0.8. s6 (Trust 0) zaehlt nicht.
+    // s4 (trust 0.5) and s5 (0.05) confirm: two confirmations, but weight sum
+    // 0.55 < t_dispute 0.8. s6 (trust 0) does not count.
     w.s("com-s4").contribute(3, IP, false).await;
     w.s("com-s5").contribute(4, IP, false).await;
     w.s("com-s6").contribute(5, IP, false).await;
@@ -1426,7 +1530,7 @@ async fn automatic_hint_costs_no_trust_while_a_manual_false_dispute_is_penalized
     w.wait("decision", || async { !w.c.decisions().await.is_empty() })
         .await;
     let d = only_decision(&w.c).await;
-    // s3 (Canary) disputet automatisch (Hinweis); s4 (Canary) disputet manuell.
+    // s3 (canary) disputes automatically (hint); s4 (canary) disputes manually.
     w.wait("auto hint", || async { w.c.results("com-s3", "hint") == 1 })
         .await;
     w.wait("s4 observed", || async {
@@ -1438,7 +1542,7 @@ async fn automatic_hint_costs_no_trust_while_a_manual_false_dispute_is_penalized
         w.c.results("com-s4", "paused") == 1
     })
     .await;
-    // Zwei unabhaengige Bestaetiger machen den manuellen Dispute falsch.
+    // Two independent confirmers make the manual dispute false.
     w.s("com-s5").contribute(3, IP, false).await;
     w.s("com-s6").contribute(4, IP, false).await;
     w.wait("confirmed", || async {
@@ -1449,7 +1553,7 @@ async fn automatic_hint_costs_no_trust_while_a_manual_false_dispute_is_penalized
         (w.c.trust("com-s4").await - 0.4).abs() < 1e-9
     })
     .await;
-    // Der Hinweis kostet nichts, der manuelle Dispute genau einmal.
+    // The hint costs nothing, the manual dispute exactly once.
     assert!((w.c.trust("com-s3").await - 0.5).abs() < 1e-9);
     let status = w.c.state.community_status(10).await.unwrap();
     let auto = status.decisions[0]
@@ -1487,7 +1591,7 @@ async fn withdrawn_target_is_locked_and_contributors_lose_trust() {
         only_decision(&w.c).await.state == CommunityState::Withdrawn
     })
     .await;
-    // Die Beitragenden verlieren (gedrosselt) Trust, die Disputer nicht.
+    // The contributors lose trust (throttled), the disputers do not.
     w.wait("penalty", || async {
         (w.c.trust("com-s1").await - 0.4).abs() < 1e-9
             && (w.c.trust("com-s2").await - 0.4).abs() < 1e-9
@@ -1495,7 +1599,7 @@ async fn withdrawn_target_is_locked_and_contributors_lose_trust() {
     .await;
     assert!((w.c.trust("com-s3").await - 0.5).abs() < 1e-9);
     assert!((w.c.trust("com-s4").await - 0.5).abs() < 1e-9);
-    // Neue Kandidaten fuer das Ziel werden waehrend der Sperrzeit abgelehnt.
+    // New candidates for the target are rejected during the block period.
     w.s("com-s1").contribute(3, IP, false).await;
     w.s("com-s2").contribute(4, IP, false).await;
     w.wait("cooldown", || async {
@@ -1528,7 +1632,7 @@ async fn three_automatic_hints_from_high_trust_operators_do_not_withdraw() {
     w.s("com-s2").contribute(2, IP, false).await;
     w.wait("decision", || async { !w.c.decisions().await.is_empty() })
         .await;
-    // Drei unabhaengige Betreiber mit hohem Trust melden lokale Allowlist-Treffer.
+    // Three independent operators with high trust report local allowlist hits.
     w.wait("three hints", || async {
         ["com-s3", "com-s4", "com-s5"]
             .iter()
@@ -1559,7 +1663,7 @@ async fn manual_dispute_with_an_automatic_reason_text_counts_as_manual() {
         w.s("com-s3").results("com-c", "observed") == 1
     })
     .await;
-    // Manuell (automatic = false), aber mit dem Grund eines automatischen Disputes.
+    // Manual (automatic = false), but with the reason of an automatic dispute.
     w.s("com-s3")
         .state
         .send_dispute("com-c", net(IP), d.observe_id.clone(), "allowlisted")
@@ -1570,7 +1674,7 @@ async fn manual_dispute_with_an_automatic_reason_text_counts_as_manual() {
     })
     .await;
     assert!(only_decision(&w.c).await.disputed_at.is_some());
-    // Unabhaengige Bestaetiger machen den Dispute falsch: Trust-Abzug.
+    // Independent confirmers make the dispute false: trust deduction.
     w.s("com-s5").contribute(3, IP, false).await;
     w.s("com-s6").contribute(4, IP, false).await;
     w.wait("confirmed", || async {
@@ -1612,7 +1716,7 @@ async fn manual_quorum_on_a_confirmed_decision_marks_review_and_admin_withdraw_p
             .all(|id| w.s(id).results("com-c", "observed") == 1)
     })
     .await;
-    // Ein manueller Dispute, danach bestaetigen zwei unabhaengige Betreiber.
+    // A manual dispute, after which two independent operators confirm.
     dispute(&w, "com-s3", &d, &d.observe_id).await;
     w.wait("first paused", || async {
         w.c.results("com-s3", "paused") == 1
@@ -1624,7 +1728,7 @@ async fn manual_quorum_on_a_confirmed_decision_marks_review_and_admin_withdraw_p
         only_decision(&w.c).await.confirmed_at.is_some()
     })
     .await;
-    // Zweiter manueller Dispute erreicht das Quorum auf einer bestaetigten Decision.
+    // Second manual dispute reaches the quorum on a confirmed decision.
     dispute(&w, "com-s4", &d, &d.observe_id).await;
     w.wait("review", || async {
         w.c.results("com-s4", "review_needed") == 1
@@ -1635,7 +1739,7 @@ async fn manual_quorum_on_a_confirmed_decision_marks_review_and_admin_withdraw_p
     assert!(rec.review_needed);
     assert!(rec.withdrawn_at.is_none());
     assert_eq!(audit_count(&w.c, "community.dispute_review").await, 1);
-    // Ein dritter Dispute bleibt ohne zweiten Alarm oder Audit-Eintrag.
+    // A third dispute stays without a second alarm or audit entry.
     dispute(&w, "com-s5", &d, &d.observe_id).await;
     w.wait("second quorum dispute", || async {
         w.c.results("com-s5", "review_needed") == 1
@@ -1644,7 +1748,7 @@ async fn manual_quorum_on_a_confirmed_decision_marks_review_and_admin_withdraw_p
     assert_eq!(audit_count(&w.c, "community.dispute_review").await, 1);
     assert_eq!(audit_count(&w.c, "peer.community_dispute_review").await, 1);
     assert_eq!(audit_count(&w.c, "community.decision_withdrawn").await, 0);
-    // Der Admin zieht zurueck: ohne Trust-Abzug fuer die Beitragenden.
+    // The admin withdraws: without trust deduction for the contributors.
     let trust_before = w.c.trust("com-s1").await;
     assert!(w.c.state.withdraw_community_by_admin(rec.id).await.unwrap());
     let rec = only_decision(&w.c).await;
@@ -1702,7 +1806,7 @@ async fn dispute_reason_is_sanitized_in_the_audit_log() {
     assert_eq!(events[0].details["reason"], "bad[31mreason");
 }
 
-// ------------------------------------------------------------ Konfiguration
+// ------------------------------------------------------------ Configuration
 
 #[test]
 fn shipped_example_allowlist_parses_and_protects_resolvers() {
@@ -1732,7 +1836,7 @@ fn migration_sql(name: &str) -> String {
 /// disputes) keep all columns and values, `automatic` is 0, and the decision gets
 /// `review_needed = 0`.
 #[tokio::test]
-async fn migration_0019_preserves_community_rows_and_marks_them_manual() {
+async fn migration_0019_preserves_community_rows_and_marks_only_automatic_disputes() {
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
     use sqlx::AssertSqlSafe;
 
@@ -1797,7 +1901,9 @@ async fn migration_0019_preserves_community_rows_and_marks_them_manual() {
         "INSERT INTO community_events (decision_id, kind, operator_id, peer_id, at, reason, weight, penalized) \
          VALUES (1, 'confirm', 'op-a', 'peer-a', 1500, '', 1.0, 0), \
          (1, 'dispute', 'op-b', 'peer-b', 3000, 'false positive', 0.5, 1), \
-         (1, 'dispute', 'op-c', 'peer-c', 3100, '', 0.5, 0)",
+         (1, 'dispute', 'op-c', 'peer-c', 3100, '', 0.5, 0), \
+         (1, 'dispute', 'op-d', 'peer-d', 3200, 'local_allow', 0.5, 0), \
+         (1, 'confirm', 'op-e', 'peer-e', 3300, 'own_client', 1.0, 0)",
     )
     .execute(&pool)
     .await
@@ -1815,7 +1921,7 @@ async fn migration_0019_preserves_community_rows_and_marks_them_manual() {
         .fetch_all(&pool)
         .await
         .unwrap();
-    assert_eq!(events_before.len(), 3);
+    assert_eq!(events_before.len(), 5);
     assert_eq!(a_before.len(), 1);
 
     // Apply 0019.
@@ -1841,13 +1947,23 @@ async fn migration_0019_preserves_community_rows_and_marks_them_manual() {
     assert_eq!(a_after, a_before, "community_decisions rows changed");
     assert_eq!(b_after, b_before, "community_decisions rows changed");
 
-    // New columns: existing events are manual, the decision is not flagged.
-    let automatic_all_zero: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM community_events WHERE automatic = 0")
-            .fetch_one(&pool)
+    // Disputes with an automatic reason text are marked automatic; all other rows stay manual
+    // (confirmations with such a reason included).
+    let automatic_by_operator: Vec<(String, i64)> =
+        sqlx::query_as("SELECT operator_id, automatic FROM community_events ORDER BY id")
+            .fetch_all(&pool)
             .await
             .unwrap();
-    assert_eq!(automatic_all_zero, 3);
+    assert_eq!(
+        automatic_by_operator,
+        vec![
+            ("op-a".to_owned(), 0),
+            ("op-b".to_owned(), 0),
+            ("op-c".to_owned(), 0),
+            ("op-d".to_owned(), 1),
+            ("op-e".to_owned(), 0),
+        ]
+    );
     let review: i64 =
         sqlx::query_scalar("SELECT review_needed FROM community_decisions WHERE id = 1")
             .fetch_one(&pool)

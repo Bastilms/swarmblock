@@ -1,18 +1,18 @@
-//! Lokale IPC zwischen unprivilegiertem Parser-/Netzwerkprozess und dem
-//! privilegierten Enforcer-Prozess (TECH_STACK.md 2.2, "Privilegientrennung").
+//! Local IPC between the unprivileged parser/network process and the
+//! privileged enforcer process (TECH_STACK.md 2.2, "Privilege separation").
 //!
 //! # Format
 //!
-//! Unix-Socket (Modus 0660, Verzeichnis 0750), Peer-Prüfung über
-//! `SO_PEERCRED`. Jeder Rahmen ist `u32` (Big-Endian, Länge) gefolgt von der
-//! prost-Kodierung einer [`Request`] (Client → Enforcer) bzw. [`Response`]
-//! (Enforcer → Client). Eine Verbindung darf mehrere Anfragen nacheinander
-//! stellen. Rahmen über `max_frame_bytes` werden abgelehnt; Leerlauf und
-//! Teilübertragungen laufen in Timeouts.
+//! Unix socket (mode 0660, directory 0750), peer check via
+//! `SO_PEERCRED`. Each frame is a `u32` (big-endian, length) followed by the
+//! prost encoding of a [`Request`] (client -> enforcer) or [`Response`]
+//! (enforcer -> client). A connection may issue several requests one after another.
+//! Frames above `max_frame_bytes` are rejected; idle time and partial
+//! transfers run under timeouts.
 //!
-//! Der Parser reicht die vom Master empfangenen signierten Nachrichten
-//! unverändert durch ([`ForwardSigned`]); die Prüfung erfolgt im Enforcer.
-//! Es gibt kein Feld, das Prüfungen abschwächt.
+//! The parser passes the signed messages received from the master through
+//! unchanged ([`ForwardSigned`]); the check happens in the enforcer.
+//! There is no field that weakens checks.
 
 use std::future::Future;
 use std::io;
@@ -32,18 +32,18 @@ use tokio::sync::Semaphore;
 
 use crate::error::{ClientError, Result};
 
-/// Standard-Rahmenlimit (32 MiB, für Snapshots).
+/// Standard frame limit (32 MiB, for snapshots).
 pub const DEFAULT_MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
 
 // ---------------------------------------------------------------------
-// Nachrichten
+// Messages
 // ---------------------------------------------------------------------
 
-/// Art der durchgereichten signierten Nachricht.
+/// Kind of the forwarded signed message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)]
 #[repr(i32)]
 pub enum ForwardKind {
-    /// Ungültig.
+    /// Invalid.
     Unspecified = 0,
     /// `BlocklistSnapshot`.
     Snapshot = 1,
@@ -53,57 +53,57 @@ pub enum ForwardKind {
     Control = 3,
 }
 
-/// Signierte Master-Nachricht, unverändert durchgereicht.
+/// Signed master message, forwarded unchanged.
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct ForwardSigned {
-    /// Art der Nachricht ([`ForwardKind`]).
+    /// Kind of message ([`ForwardKind`]).
     #[prost(enumeration = "ForwardKind", tag = "1")]
     pub kind: i32,
-    /// Signierter Umschlag des Masters.
+    /// Signed envelope of the master.
     #[prost(message, optional, tag = "2")]
     pub signed: Option<Signed>,
 }
 
-/// Breite einer lokalen Sofortsperre.
+/// Width of a local immediate block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)]
 #[repr(i32)]
 pub enum BlockScope {
-    /// Einzeladresse (/32 bzw. /128).
+    /// Single address (/32 or /128).
     Address = 0,
-    /// IPv6: das /64 der Adresse (nur wenn das Szenario es verlangt).
+    /// IPv6: the /64 of the address (only if the scenario requires it).
     V6Slash64 = 1,
 }
 
 /// Lokale Sofortsperre.
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct ImmediateBlock {
-    /// Adresse: 4 (IPv4) oder 16 (IPv6) Byte.
+    /// Address: 4 (IPv4) or 16 (IPv6) bytes.
     #[prost(bytes = "vec", tag = "1")]
     pub ip: Vec<u8>,
     /// Breite ([`BlockScope`]).
     #[prost(enumeration = "BlockScope", tag = "2")]
     pub scope: i32,
-    /// Name des auslösenden Szenarios (nur für Log/Status).
+    /// Name of the triggering scenario (only for log/status).
     #[prost(string, tag = "3")]
     pub scenario: String,
-    /// Gewünschte Lebensdauer in Sekunden (wird gedeckelt).
+    /// Requested lifetime in seconds (will be capped).
     #[prost(uint32, tag = "4")]
     pub ttl_secs: u32,
 }
 
-/// Eine vom unprivilegierten Daemon aufgelöste, zusätzlich zu schützende Adresse.
+/// An address resolved by the unprivileged daemon, to be protected additionally.
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct ProtectedAddr {
-    /// Adresse: 4 (IPv4) oder 16 (IPv6) Byte.
+    /// Address: 4 (IPv4) or 16 (IPv6) bytes.
     #[prost(bytes = "vec", tag = "1")]
     pub ip: Vec<u8>,
-    /// Präfixlänge; muss 32 (IPv4) bzw. 128 (IPv6) sein.
+    /// Prefix length; must be 32 (IPv4) or 128 (IPv6).
     #[prost(uint32, tag = "2")]
     pub prefix_len: u32,
 }
 
 impl ProtectedAddr {
-    /// Einzelne Host-Adresse (`/32` bzw. `/128`).
+    /// Single host address (`/32` or `/128`).
     #[must_use]
     pub fn host(ip: IpAddr) -> Self {
         let (bytes, prefix_len) = match ip {
@@ -117,11 +117,11 @@ impl ProtectedAddr {
     }
 }
 
-/// Vom Daemon aufgelöste Master-Adressen. Der Enforcer nimmt sie nur additiv
-/// in die geschützte Menge auf; jede Nachricht ersetzt die vorherige Menge.
+/// Master addresses resolved by the daemon. The enforcer only adds them additively
+/// to the protected set; each message replaces the previous set.
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct ExtraProtected {
-    /// Geschützte Adressen (höchstens 64, nur Host-Präfixe).
+    /// Protected addresses (at most 64, host prefixes only).
     #[prost(message, repeated, tag = "1")]
     pub addrs: Vec<ProtectedAddr>,
 }
@@ -130,7 +130,7 @@ pub struct ExtraProtected {
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct StatusRequest {}
 
-/// Anfrage an den Enforcer.
+/// Request to the enforcer.
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct Request {
     /// Inhalt.
@@ -138,14 +138,14 @@ pub struct Request {
     pub body: Option<request::Body>,
 }
 
-/// Varianten von [`Request`].
+/// Variants of [`Request`].
 pub mod request {
     use super::{ExtraProtected, ForwardSigned, ImmediateBlock, StatusRequest};
 
-    /// Inhalt einer Anfrage.
+    /// Content of a request.
     #[derive(Clone, PartialEq, prost::Oneof)]
     pub enum Body {
-        /// Signierte Blockliste/Steuerinformation.
+        /// Signed blocklist/control information.
         #[prost(message, tag = "1")]
         Forward(ForwardSigned),
         /// Lokale Sofortsperre.
@@ -154,14 +154,14 @@ pub mod request {
         /// Statusabfrage.
         #[prost(message, tag = "3")]
         Status(StatusRequest),
-        /// Vom Daemon aufgelöste Master-Adressen (nur zusätzlicher Schutz).
+        /// Master addresses resolved by the daemon (additional protection only).
         #[prost(message, tag = "4")]
         ExtraProtected(ExtraProtected),
     }
 }
 
 impl Request {
-    /// Signierte Nachricht weiterreichen.
+    /// Forward a signed message.
     #[must_use]
     pub fn forward(kind: ForwardKind, signed: Signed) -> Self {
         Self {
@@ -172,7 +172,7 @@ impl Request {
         }
     }
 
-    /// Lokale Sofortsperre anfordern.
+    /// Request a local immediate block.
     #[must_use]
     pub fn immediate(b: ImmediateBlock) -> Self {
         Self {
@@ -180,7 +180,7 @@ impl Request {
         }
     }
 
-    /// Vom Daemon aufgelöste Master-Adressen melden.
+    /// Report the master addresses resolved by the daemon.
     #[must_use]
     pub fn extra_protected(e: ExtraProtected) -> Self {
         Self {
@@ -197,102 +197,103 @@ impl Request {
     }
 }
 
-/// Ergebnis einer Anfrage.
+/// Result of a request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)]
 #[repr(i32)]
 pub enum Outcome {
-    /// Nicht gesetzt.
+    /// Not set.
     Unspecified = 0,
-    /// Angewendet (Forward) bzw. beantwortet (Status).
+    /// Applied (forward) or answered (status).
     Applied = 1,
-    /// Sperre gesetzt.
+    /// Block set.
     Blocked = 2,
-    /// Dry-Run: Sperre wäre erfolgt.
+    /// Dry run: the block would have been set.
     WouldBlock = 3,
-    /// Bereits gesperrt.
+    /// Already blocked.
     AlreadyBlocked = 4,
-    /// Anfrage/Adresse/Nachricht ungültig.
+    /// Request/address/message invalid.
     RejectedInvalid = 10,
-    /// Präfix zu breit.
+    /// Prefix too broad.
     RejectedTooWide = 11,
-    /// Adresse ist durch Never-Block/Allowlist/Allow-Override geschützt.
+    /// Address is protected by never-block/allowlist/allow override.
     RejectedProtected = 12,
     /// Ratenbegrenzung.
     RejectedRateLimit = 13,
     /// Mengenbegrenzung.
     RejectedLimit = 14,
-    /// Signatur-/Schlüsselprüfung fehlgeschlagen.
+    /// Signature/key check failed.
     RejectedSignature = 15,
-    /// Delta passt nicht: Snapshot nötig.
+    /// Delta does not match: snapshot required.
     NeedSnapshot = 16,
-    /// Interner Fehler (z. B. Backend).
+    /// Internal error (e.g. backend).
     Error = 20,
 }
 
-/// Zähler des Enforcers (kumulativ bzw. Momentwerte, siehe Feldnamen).
+/// Counters of the enforcer (cumulative or current values, see field names).
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct Counters {
-    /// Gesetzte lokale Sofortsperren (kumulativ).
+    /// Local immediate blocks set (cumulative).
     #[prost(uint64, tag = "1")]
     pub immediate_blocked: u64,
-    /// Abgelehnte Sofortsperren, ungültig/zu breit (kumulativ).
+    /// Rejected immediate blocks, invalid/too broad (cumulative).
     #[prost(uint64, tag = "2")]
     pub immediate_rejected_invalid: u64,
-    /// Abgelehnte Sofortsperren, geschützt (kumulativ).
+    /// Rejected immediate blocks, protected (cumulative).
     #[prost(uint64, tag = "3")]
     pub immediate_rejected_protected: u64,
-    /// Abgelehnte Sofortsperren, Rate/Menge (kumulativ).
+    /// Rejected immediate blocks, rate/volume (cumulative).
     #[prost(uint64, tag = "4")]
     pub immediate_rejected_limit: u64,
-    /// Im Dry-Run "würde sperren" (kumulativ, neu aufgetretene Einträge und Sofortsperren).
+    /// In dry run "would block" (cumulative, newly appeared entries and immediate blocks).
     #[prost(uint64, tag = "5")]
     pub would_block_total: u64,
-    /// Im Dry-Run aktuell ausstehende "würde sperren"-Einträge (Momentwert).
+    /// In dry run, currently pending "would block" entries (current value).
     #[prost(uint64, tag = "6")]
     pub would_block_current: u64,
-    /// Im Dry-Run "würde abgelehnt" (kumulativ).
+    /// In dry run "would reject" (cumulative).
     #[prost(uint64, tag = "7")]
     pub would_reject_total: u64,
-    /// Beim letzten Abgleich ausgeschnittene Einträge (Momentwert).
+    /// Entries cut out at the last reconciliation (current value).
     #[prost(uint64, tag = "8")]
     pub cut_entries: u64,
-    /// Beim letzten Abgleich abgelehnte Einträge (Teilpräfix-Budget, Momentwert).
+    /// Entries rejected at the last reconciliation (sub-prefix budget, current value).
     #[prost(uint64, tag = "9")]
     pub rejected_entries: u64,
-    /// Beim letzten Abgleich wegen der Grenze für breite Blocks abgelehnte Einträge (Momentwert).
+    /// Entries rejected at the last reconciliation because of the limit for broad blocks (current
+    /// value).
     #[prost(uint64, tag = "10")]
     pub rejected_wide_blocks: u64,
-    /// Beim letzten Abgleich wegen der Set-Obergrenze verdrängte Einträge (Momentwert).
+    /// Entries evicted at the last reconciliation because of the set cap (current value).
     #[prost(uint64, tag = "11")]
     pub evicted_set_entries: u64,
-    /// Einträge im Backend nach dem letzten Abgleich (Momentwert).
+    /// Entries in the backend after the last reconciliation (current value).
     #[prost(uint64, tag = "12")]
     pub set_entries: u64,
-    /// Angenommene signierte Nachrichten (kumulativ).
+    /// Accepted signed messages (cumulative).
     #[prost(uint64, tag = "13")]
     pub forwards_accepted: u64,
-    /// Abgelehnte signierte Nachrichten (kumulativ).
+    /// Rejected signed messages (cumulative).
     #[prost(uint64, tag = "14")]
     pub forwards_rejected: u64,
-    /// Einzeln verworfene ungültige Einträge in signierten Listen (kumulativ).
+    /// Individually discarded invalid entries in signed lists (cumulative).
     #[prost(uint64, tag = "15")]
     pub discarded_entries: u64,
-    /// Vom Empfänger wegen `max_entries` verdrängte Entscheidungen (kumulativ).
+    /// Decisions evicted by the receiver because of `max_entries` (cumulative).
     #[prost(uint64, tag = "16")]
     pub receiver_evicted: u64,
-    /// Fehlgeschlagene Backend-Abgleiche (kumulativ).
+    /// Failed backend reconciliations (cumulative).
     #[prost(uint64, tag = "17")]
     pub sync_errors: u64,
-    /// Von der IPC abgewiesene Peers (kumulativ).
+    /// Peers rejected by the IPC (cumulative).
     #[prost(uint64, tag = "18")]
     pub peers_rejected: u64,
 }
 
-/// Quelle eines wirksamen Dry-Runs.
+/// Source of an effective dry run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)]
 #[repr(i32)]
 pub enum DryRunSourceKind {
-    /// Nicht gesetzt.
+    /// Not set.
     Unspecified = 0,
     /// Lokaler Schalter.
     Local = 1,
@@ -300,78 +301,81 @@ pub enum DryRunSourceKind {
     MasterGlobal = 2,
     /// Zone.
     Zone = 3,
-    /// Master-Schalter für diesen Client.
+    /// Master switch for this client.
     Target = 4,
-    /// Noch kein gültiges Control-Frame empfangen (fail-safe Dry-Run).
+    /// No valid control frame received yet (fail-safe dry run).
     AwaitingControl = 5,
 }
 
-/// Zustand der Blockliste.
+/// State of the blocklist.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)]
 #[repr(i32)]
 pub enum ListState {
-    /// Nie ein gültiger Stand empfangen.
+    /// Never received a valid state.
     Empty = 0,
-    /// Gültig.
+    /// Valid.
     Valid = 1,
-    /// `valid_until` abgelaufen.
+    /// `valid_until` expired.
     Expired = 2,
 }
 
-/// Status des Enforcers.
+/// Status of the enforcer.
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct StatusInfo {
-    /// Name des Backends.
+    /// Name of the backend.
     #[prost(string, tag = "1")]
     pub backend: String,
-    /// Dry-Run wirksam.
+    /// Dry run in effect.
     #[prost(bool, tag = "2")]
     pub dry_run_active: bool,
-    /// Quellen des Dry-Runs ([`DryRunSourceKind`]).
+    /// Sources of the dry run ([`DryRunSourceKind`]).
     #[prost(enumeration = "DryRunSourceKind", repeated, packed = "true", tag = "3")]
     pub dry_run_sources: Vec<i32>,
-    /// Alarm: signierte Dry-Run-Information abgelaufen, Master unerreichbar.
+    /// Alarm: signed dry-run information expired, master unreachable.
     #[prost(bool, tag = "4")]
     pub dry_run_control_expired: bool,
-    /// Dry-Run wurde durch die konfigurierte Höchstdauer beendet.
+    /// Dry run was ended by the configured maximum duration.
     #[prost(bool, tag = "5")]
     pub dry_run_max_duration_reached: bool,
-    /// Zustand der Blockliste ([`ListState`]).
+    /// State of the blocklist ([`ListState`]).
     #[prost(enumeration = "ListState", tag = "6")]
     pub list_state: i32,
-    /// Version der Blockliste (0 = keine).
+    /// Version of the blocklist (0 = none).
     #[prost(uint64, tag = "7")]
     pub list_version: u64,
-    /// Lokale Sofortsperren (aktiv).
+    /// Local immediate blocks (active).
     #[prost(uint64, tag = "8")]
     pub local_entries: u64,
-    /// Größe der geschützten Menge.
+    /// Size of the protected set.
     #[prost(uint64, tag = "9")]
     pub protected_entries: u64,
-    /// Es wird der zuletzt gültige Stand durchgesetzt (nach Dry-Run-Ende ohne gültigen Snapshot).
+    /// The most recently valid state is enforced (after a dry run ended without a valid snapshot).
     #[prost(bool, tag = "10")]
     pub fallback_active: bool,
+    /// Extra protected addresses (master addresses reported by the daemon), as text.
+    #[prost(string, repeated, tag = "11")]
+    pub extra_protected: Vec<String>,
 }
 
-/// Antwort des Enforcers.
+/// Response from the enforcer.
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct Response {
-    /// Ergebnis ([`Outcome`]).
+    /// Result ([`Outcome`]).
     #[prost(enumeration = "Outcome", tag = "1")]
     pub outcome: i32,
-    /// Erläuterung (nur Diagnose).
+    /// Explanation (diagnostics only).
     #[prost(string, tag = "2")]
     pub detail: String,
-    /// Zähler.
+    /// Counters.
     #[prost(message, optional, tag = "3")]
     pub counters: Option<Counters>,
-    /// Status (nur bei Statusabfragen).
+    /// Status (only for status queries).
     #[prost(message, optional, tag = "4")]
     pub status: Option<StatusInfo>,
 }
 
 impl Response {
-    /// Antwort ohne Zähler.
+    /// Response without counters.
     #[must_use]
     pub fn simple(outcome: Outcome, detail: impl Into<String>) -> Self {
         Self {
@@ -387,21 +391,21 @@ impl Response {
 // Rahmen
 // ---------------------------------------------------------------------
 
-/// Fehler beim Lesen/Schreiben eines Rahmens.
+/// Error reading or writing a frame.
 #[derive(Debug, Error)]
 pub enum FrameError {
-    /// Rahmen größer als erlaubt.
+    /// Frame larger than allowed.
     #[error("frame of {len} bytes exceeds limit of {max} bytes")]
     TooLarge {
-        /// Angekündigte Länge.
+        /// Announced length.
         len: usize,
         /// Limit.
         max: usize,
     },
-    /// Verbindung mitten im Rahmen beendet.
+    /// Connection ended in the middle of a frame.
     #[error("connection closed inside a frame")]
     Truncated,
-    /// E/A-Fehler.
+    /// I/O error.
     #[error("io error: {0}")]
     Io(#[from] io::Error),
 }
@@ -412,7 +416,7 @@ impl From<FrameError> for ClientError {
     }
 }
 
-/// Schreibt einen Rahmen (Länge + Nutzdaten) und leert den Puffer.
+/// Writes a frame (length + payload) and flushes the buffer.
 pub async fn write_frame<W: AsyncWrite + Unpin>(
     w: &mut W,
     payload: &[u8],
@@ -429,7 +433,7 @@ pub async fn write_frame<W: AsyncWrite + Unpin>(
     Ok(())
 }
 
-/// Liest die Rahmenlänge; `None` bei sauberem Ende vor dem Rahmen.
+/// Reads the frame length; `None` on a clean end before the frame.
 pub async fn read_frame_len<R: AsyncRead + Unpin>(
     r: &mut R,
 ) -> std::result::Result<Option<usize>, FrameError> {
@@ -449,7 +453,7 @@ pub async fn read_frame_len<R: AsyncRead + Unpin>(
     Ok(Some(u32::from_be_bytes(hdr) as usize))
 }
 
-/// Liest `len` Byte Nutzdaten.
+/// Reads `len` bytes of payload.
 pub async fn read_frame_body<R: AsyncRead + Unpin>(
     r: &mut R,
     len: usize,
@@ -465,7 +469,7 @@ pub async fn read_frame_body<R: AsyncRead + Unpin>(
     Ok(body)
 }
 
-/// Liest einen kompletten Rahmen mit Größenlimit; `None` bei sauberem Ende.
+/// Reads a complete frame with a size limit; `None` on a clean end.
 pub async fn read_frame<R: AsyncRead + Unpin>(
     r: &mut R,
     max: usize,
@@ -480,20 +484,20 @@ pub async fn read_frame<R: AsyncRead + Unpin>(
 }
 
 // ---------------------------------------------------------------------
-// Peer-Prüfung
+// Peer check
 // ---------------------------------------------------------------------
 
 /// Erlaubter Peer (`SO_PEERCRED`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PeerPolicy {
-    /// Erlaubte UID des Parser-Prozesses.
+    /// Permitted UID of the parser process.
     pub uid: u32,
-    /// Erlaubte (effektive) GID; `None` = nicht prüfen.
+    /// Permitted (effective) GID; `None` = do not check.
     pub gid: Option<u32>,
 }
 
 impl PeerPolicy {
-    /// Ob ein Peer mit den Credentials zugelassen ist.
+    /// Whether a peer with these credentials is admitted.
     #[must_use]
     pub fn allows(&self, uid: u32, gid: u32) -> bool {
         uid == self.uid && self.gid.is_none_or(|g| g == gid)
@@ -504,30 +508,30 @@ impl PeerPolicy {
 // Server
 // ---------------------------------------------------------------------
 
-/// Konfiguration des IPC-Servers.
+/// Configuration of the IPC server.
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
-    /// Pfad des Unix-Sockets.
+    /// Path of the Unix socket.
     pub socket_path: PathBuf,
     /// Erlaubter Peer.
     pub peer: PeerPolicy,
     /// Rahmenlimit.
     pub max_frame_bytes: usize,
-    /// Zeitlimit für Lesen/Schreiben eines Rahmens.
+    /// Timeout for reading/writing a frame.
     pub io_timeout: Duration,
-    /// Zeitlimit für Leerlauf zwischen zwei Anfragen.
+    /// Timeout for idle time between two requests.
     pub idle_timeout: Duration,
-    /// Maximale gleichzeitige Verbindungen.
+    /// Maximum simultaneous connections.
     pub max_connections: usize,
 }
 
 /// Verarbeitet Anfragen.
 pub trait Handler: Send + Sync + 'static {
-    /// Bearbeitet eine Anfrage.
+    /// Processes a request.
     fn handle(&self, req: Request) -> impl Future<Output = Response> + Send;
 }
 
-/// Gebundener IPC-Server.
+/// Bound IPC server.
 pub struct Server {
     listener: UnixListener,
     cfg: ServerConfig,
@@ -567,7 +571,7 @@ pub(crate) fn prepare_socket(path: &Path) -> Result<()> {
 }
 
 impl Server {
-    /// Bindet den Socket (Verzeichnis 0750 falls neu angelegt, Socket 0660).
+    /// Binds the socket (directory 0750 if newly created, socket 0660).
     pub fn bind(cfg: ServerConfig) -> Result<Self> {
         prepare_socket(&cfg.socket_path)?;
         let listener = UnixListener::bind(&cfg.socket_path)?;
@@ -579,13 +583,13 @@ impl Server {
         })
     }
 
-    /// Zähler der abgewiesenen Peers (geteilt mit dem Server).
+    /// Counter of the rejected peers (shared with the server).
     #[must_use]
     pub fn rejected_peers(&self) -> Arc<AtomicU64> {
         self.rejected_peers.clone()
     }
 
-    /// Nimmt Verbindungen an (kehrt nur bei einem Fehler zurück).
+    /// Accepts connections (returns only on an error).
     pub async fn run<H: Handler>(self, handler: Arc<H>) -> Result<()> {
         let sem = Arc::new(Semaphore::new(self.cfg.max_connections.max(1)));
         loop {
@@ -668,7 +672,7 @@ async fn serve_connection<H: Handler>(mut stream: UnixStream, handler: Arc<H>, c
 // Client
 // ---------------------------------------------------------------------
 
-/// Sendet eine Anfrage über eine neue Verbindung und wartet auf die Antwort.
+/// Sends a request over a new connection and waits for the response.
 pub async fn request(
     socket: &Path,
     req: &Request,
@@ -780,7 +784,7 @@ mod tests {
             read_frame(&mut b, 100).await,
             Err(FrameError::TooLarge { len: 200, max: 100 })
         ));
-        // Nach TooLarge ist der Rahmenkörper noch ungelesen (Server schließt dann).
+        // After TooLarge the frame body is still unread (the server then closes).
         assert_eq!(read_frame_body(&mut b, 200).await.unwrap().len(), 200);
         drop(a);
         assert!(matches!(
@@ -841,7 +845,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(r.outcome(), Outcome::Applied);
-        // mehrere Anfragen über eine Verbindung
+        // several requests over one connection
         let mut s = UnixStream::connect(&path).await.unwrap();
         for i in 0..3 {
             let req = Request::immediate(ImmediateBlock {
@@ -894,7 +898,7 @@ mod tests {
         );
         let path = c.socket_path.clone();
         let task = tokio::spawn(Server::bind(c).unwrap().run(Arc::new(Echo)));
-        // zu groß
+        // too large
         let mut s = UnixStream::connect(&path).await.unwrap();
         s.write_all(&1000u32.to_be_bytes()).await.unwrap();
         let body = read_frame(&mut s, 1024).await.unwrap().unwrap();
@@ -902,7 +906,7 @@ mod tests {
             Response::decode(body.as_slice()).unwrap().outcome(),
             Outcome::RejectedInvalid
         );
-        // Müll
+        // garbage
         let mut s = UnixStream::connect(&path).await.unwrap();
         write_frame(&mut s, &[0xff, 0xff, 0xff, 0xff])
             .await
@@ -920,7 +924,7 @@ mod tests {
             Response::decode(body.as_slice()).unwrap().outcome(),
             Outcome::RejectedInvalid
         );
-        // Teilrahmen: Timeout schließt die Verbindung
+        // Partial frame: timeout closes the connection
         let mut s = UnixStream::connect(&path).await.unwrap();
         s.write_all(&[0, 0, 0, 8, 1]).await.unwrap();
         let r = tokio::time::timeout(Duration::from_secs(3), read_frame(&mut s, 1024)).await;

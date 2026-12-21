@@ -1,4 +1,4 @@
-//! Tests der Kernlogik mit Mock-Backend und echten (Test-)Signaturen.
+//! Tests of the core logic with mock backend and real (test) signatures.
 
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
@@ -55,7 +55,7 @@ struct Fx {
     now: Now,
 }
 
-/// Core, der noch nie ein Control-Frame akzeptiert hat (fail-safe Dry-Run).
+/// Core that has never accepted a control frame (fail-safe dry run).
 fn fx_awaiting_control_with(c: CoreConfig) -> Fx {
     let key = HybridKeyPair::generate().unwrap();
     let mock = MockEnforcer::new();
@@ -68,7 +68,7 @@ fn fx_awaiting_control_with(c: CoreConfig) -> Fx {
     }
 }
 
-/// Core, der bereits ein gültiges Control-Frame ohne Dry-Run akzeptiert hat.
+/// Core that has already accepted a valid control frame without dry run.
 fn fx_with(c: CoreConfig) -> Fx {
     let mut f = fx_awaiting_control_with(c);
     arm(&mut f.core, &f.key, f.now);
@@ -214,7 +214,7 @@ async fn tampered_or_foreign_signed_data_changes_nothing() {
         vec![body(1, "192.0.2.10/32", Action::Block, 5.0, f.now)],
         f.now,
     );
-    // manipuliert: Payload nach dem Signieren geändert
+    // tampered: payload changed after signing
     let mut signed = sign_snapshot(&f.key, &s).unwrap();
     let mut other = s.clone();
     other.decisions[0].target = Some(net_to_ip_prefix(&net("192.0.2.99/32")));
@@ -226,11 +226,11 @@ async fn tampered_or_foreign_signed_data_changes_nothing() {
     let signed = sign_snapshot(&foreign, &s).unwrap();
     let r = f.send(ForwardKind::Snapshot, signed).await;
     assert_eq!(r.outcome(), Outcome::RejectedSignature);
-    // richtiger Schlüssel, aber falsche Nachrichtenart (Kontext)
+    // correct key, but wrong message type (context)
     let signed = sign_snapshot(&f.key, &s).unwrap();
     let r = f.send(ForwardKind::Delta, signed).await;
     assert_eq!(r.outcome(), Outcome::RejectedSignature);
-    // fehlender Umschlag / unbekannte Art
+    // missing envelope / unknown kind
     let r = f
         .core
         .handle(
@@ -247,7 +247,7 @@ async fn tampered_or_foreign_signed_data_changes_nothing() {
     assert!(f.mock.entries().is_empty());
     assert_eq!(counters(&r).forwards_accepted, 0);
     assert_eq!(counters(&r).forwards_rejected, 3);
-    // Zonen-Fehler
+    // zone error
     let mut z = s.clone();
     z.zone_id = "other".into();
     let r = f.send_snapshot(&z).await;
@@ -300,7 +300,7 @@ async fn local_allowlist_and_own_addresses_are_cut_out() {
     assert!(idx.covers(&net("192.0.2.8/32")));
     assert!(!idx.covers(&net("198.51.100.40/32")));
     assert!(idx.covers(&net("198.51.100.31/32")));
-    // Never-Block eingebaut: private Netze werden nie gesperrt
+    // never-block built in: private networks are never blocked
     let s2 = snapshot(
         2,
         vec![body(9, "10.0.0.0/24", Action::Block, 5.0, f.now)],
@@ -328,14 +328,14 @@ async fn master_allowlist_is_cut_out_of_blocks_and_immediate_blocks() {
         !idx.covers(&net("192.0.2.200/32")),
         "master allowlist must not be blocked"
     );
-    // Sofortsperre innerhalb der Master-Allowlist wird abgelehnt
+    // immediate block within the master allowlist is rejected
     let r = f.immediate("192.0.2.200", BlockScope::Address, 120).await;
     assert_eq!(r.outcome(), Outcome::RejectedProtected, "{}", r.detail);
-    // Sofortsperre außerhalb wird gesetzt
+    // immediate block outside it is set
     let r = f.immediate("198.51.100.5", BlockScope::Address, 120).await;
     assert_eq!(r.outcome(), Outcome::Blocked, "{}", r.detail);
     assert!(f.entries().covers(&net("198.51.100.5/32")));
-    // Neue Master-Allowlist (Snapshot, gleiche Version) entfernt die Sofortsperre sofort
+    // new master allowlist (snapshot, same version) removes the immediate block at once
     let s2 = BlocklistSnapshot {
         allowlist: vec![net_to_ip_prefix(&net("198.51.100.0/24"))],
         ..snapshot(
@@ -356,26 +356,26 @@ async fn admin_wide_only_via_signed_snapshot() {
     wide.override_class = OverrideClass::AdminWide as i32;
     wide.source = DecisionSource::Manual as i32;
     wide.audit_id = "audit-1".into();
-    // zu breit ohne admin_wide: einzeln verworfen
+    // too broad without admin_wide: discarded individually
     let plain = body(2, "198.18.0.0/16", Action::Block, 5.0, f.now);
-    // admin_wide mit Untergrenze verletzt (/8)
+    // admin_wide violating the lower bound (/8)
     let mut too_wide = body(3, "203.0.0.0/8", Action::Block, 5.0, f.now);
     too_wide.override_class = OverrideClass::AdminWide as i32;
     too_wide.source = DecisionSource::Manual as i32;
     too_wide.audit_id = "audit-2".into();
     let s = snapshot(1, vec![wide.clone(), plain, too_wide], f.now);
-    // ohne gültige Signatur: nichts
+    // without a valid signature: nothing
     let mut signed = sign_snapshot(&f.key, &s).unwrap();
     signed.signature[0] ^= 0xff;
     let r = f.send(ForwardKind::Snapshot, signed).await;
     assert_eq!(r.outcome(), Outcome::RejectedSignature);
     assert!(f.mock.entries().is_empty());
-    // gültig signiert: nur der zulässige breite Eintrag
+    // validly signed: only the permissible broad entry
     let r = f.send_snapshot(&s).await;
     assert_eq!(r.outcome(), Outcome::Applied);
     assert_eq!(f.nets(), vec!["203.0.0.0/16"]);
     assert_eq!(counters(&r).discarded_entries, 2);
-    // Sofortsperre kann nie breit sein: /64-Scope für IPv4, Adresslänge
+    // an immediate block can never be broad: /64 scope for IPv4, address length
     let r = f.immediate("203.1.1.1", BlockScope::V6Slash64, 60).await;
     assert_eq!(r.outcome(), Outcome::RejectedInvalid);
     let req = ImmediateBlock {
@@ -431,7 +431,7 @@ async fn hard_limits_evict_lowest_score_and_budget_rejects() {
     assert_eq!(f.nets(), vec!["192.0.2.2/32", "192.0.2.3/32"]);
     assert_eq!(counters(&r).evicted_set_entries, 1);
 
-    // Teilpräfix-Budget
+    // sub-prefix budget
     let mut c = cfg();
     c.max_parts = 1;
     let mut f = fx_with(c);
@@ -456,14 +456,14 @@ async fn immediate_block_checks() {
     f.core
         .set_derived_protected(vec![net("203.0.113.10/32")], f.now)
         .await;
-    // Einzeladresse: gesetzt
+    // single address: set
     let r = f.immediate("192.0.2.1", BlockScope::Address, 120).await;
     assert_eq!(r.outcome(), Outcome::Blocked, "{}", r.detail);
     assert!(f.mock.entries().contains_key(&net("192.0.2.1/32")));
-    // dieselbe Adresse erneut: bereits gesperrt, kein Rate-Verbrauch
+    // same address again: already blocked, no rate consumption
     let r = f.immediate("192.0.2.1", BlockScope::Address, 120).await;
     assert_eq!(r.outcome(), Outcome::AlreadyBlocked);
-    // Never-Block (eingebaut, abgeleitet), mapped-IPv6
+    // Never-block (built in, derived), mapped IPv6
     for ip in [
         "10.1.2.3",
         "127.0.0.1",
@@ -475,17 +475,17 @@ async fn immediate_block_checks() {
         assert_eq!(r.outcome(), Outcome::RejectedProtected, "{ip}");
     }
     assert!(!f.entries().covers(&net("203.0.113.10/32")));
-    // IPv6: Einzeladresse und /64 laut Szenario
+    // IPv6: single address and /64 per scenario
     let r = f
         .immediate("2001:db8:5::9", BlockScope::V6Slash64, 60)
         .await;
     assert_eq!(r.outcome(), Outcome::Blocked);
     assert!(f.mock.entries().contains_key(&net("2001:db8:5::/64")));
-    // Rate-Limit (2 pro Periode)
+    // Rate limit (2 per period)
     let r = f.immediate("192.0.2.2", BlockScope::Address, 60).await;
     assert_eq!(r.outcome(), Outcome::RejectedLimit);
     assert_eq!(counters(&r).immediate_rejected_limit, 1);
-    // nach der Periode wieder möglich
+    // possible again after the period
     f.now = f.now.after(Duration::from_secs(61));
     assert_eq!(
         f.immediate("192.0.2.2", BlockScope::Address, 60)
@@ -505,7 +505,7 @@ async fn immediate_block_checks() {
             .outcome(),
         Outcome::RejectedLimit
     );
-    // ttl 0 ungültig
+    // ttl 0 invalid
     assert_eq!(
         f.immediate("192.0.2.9", BlockScope::Address, 0)
             .await
@@ -528,7 +528,7 @@ async fn immediate_quantity_limit() {
     let r = f.immediate("192.0.2.3", BlockScope::Address, 600).await;
     assert_eq!(r.outcome(), Outcome::RejectedLimit);
     assert_eq!(counters(&r).immediate_rejected_limit, 1);
-    // Verlängerung einer bestehenden Sperre zählt nicht als neue
+    // extension of an existing block does not count as a new one
     let r = f.immediate("192.0.2.1", BlockScope::Address, 1200).await;
     assert_eq!(r.outcome(), Outcome::Blocked);
     assert_eq!(f.mock.entries().len(), 2);
@@ -544,7 +544,7 @@ async fn immediate_ttl_is_capped_and_width_follows_limits() {
         exp <= unix_now_ms() + 3_600_000 + 5_000,
         "ttl must be capped to 3600s"
     );
-    // /64 nur, wenn die konfigurierte Breite es zulässt
+    // /64 only if the configured width permits it
     let mut c = cfg();
     c.decision_limits.prefix = PrefixLimits::new(32, 128, 28, 100).unwrap();
     let mut f = fx_with(c);
@@ -567,7 +567,7 @@ async fn backend_failure_is_reported() {
     );
     let r = f.send_snapshot(&s).await;
     assert_eq!(counters(&r).sync_errors, 1);
-    // nach Wiederherstellung holt der nächste Takt den Abgleich nach
+    // after recovery the next cycle catches up the reconciliation
     f.mock.set_failing(false);
     f.core.tick(f.now).await;
     assert_eq!(f.nets(), vec!["192.0.2.1/32"]);
@@ -602,7 +602,7 @@ async fn allow_override_removes_local_immediate_block() {
         f.mock.entries().is_empty(),
         "allow override must remove the local block"
     );
-    // und neue Sofortsperren für diese Adresse werden abgelehnt
+    // and new immediate blocks for this address are rejected
     let r = f.immediate("192.0.2.3", BlockScope::Address, 60).await;
     assert_eq!(r.outcome(), Outcome::RejectedProtected);
 }
@@ -625,17 +625,17 @@ async fn local_dry_run_sets_nothing_but_counts() {
     assert!(f.mock.entries().is_empty());
     assert_eq!(counters(&r).would_block_current, 2);
     assert_eq!(counters(&r).would_block_total, 2);
-    // erneuter Abgleich zählt nicht doppelt
+    // repeated reconciliation does not count twice
     f.core.tick(f.now).await;
     let r = f.immediate("192.0.2.50", BlockScope::Address, 60).await;
     assert_eq!(r.outcome(), Outcome::WouldBlock);
     assert_eq!(counters(&r).would_block_total, 3);
     assert!(f.mock.entries().is_empty());
-    // Ablehnungen werden als "würde abgelehnt" gezählt
+    // rejections are counted as "would reject"
     let r = f.immediate("10.0.0.1", BlockScope::Address, 60).await;
     assert_eq!(r.outcome(), Outcome::RejectedProtected);
     assert_eq!(counters(&r).would_reject_total, 1);
-    // Status nennt die Quelle
+    // status names the source
     let r = f.core.handle(Request::status(), f.now).await;
     let st = r.status.unwrap();
     assert!(st.dry_run_active);
@@ -657,7 +657,7 @@ async fn master_dry_run_keeps_existing_removes_and_leaving_reconciles() {
     ))
     .await;
     assert_eq!(f.mock.entries().len(), 2);
-    // Eintritt in den Dry-Run per signierter Steuerinformation
+    // entry into the dry run via a signed control message
     let r = f.send_control(&control(1, true, f.now)).await;
     assert_eq!(r.outcome(), Outcome::Applied);
     let st = f
@@ -671,7 +671,7 @@ async fn master_dry_run_keeps_existing_removes_and_leaving_reconciles() {
         vec![DryRunSourceKind::MasterGlobal as i32]
     );
     assert_eq!(f.mock.entries().len(), 2, "existing blocks stay");
-    // Delta: neuer Block (nicht gesetzt) + Entfernung (wirkt)
+    // delta: new block (not set) + removal (takes effect)
     let d = BlocklistDelta {
         zone_id: ZONE.into(),
         from_version: 1,
@@ -700,7 +700,7 @@ async fn master_dry_run_keeps_existing_removes_and_leaving_reconciles() {
     assert_eq!(f.nets(), vec!["192.0.2.2/32"]);
     assert_eq!(counters(&r).would_block_current, 1);
     assert_eq!(counters(&r).would_block_total, 1);
-    // Verlassen: Initial-Abgleich
+    // Leaving: initial reconciliation
     f.send_control(&control(2, false, f.now)).await;
     assert_eq!(f.nets(), vec!["192.0.2.2/32", "192.0.2.3/32"]);
     let st = f
@@ -710,7 +710,7 @@ async fn master_dry_run_keeps_existing_removes_and_leaving_reconciles() {
         .status
         .unwrap();
     assert!(!st.dry_run_active);
-    // unsignierte/rollback-Steuerinformation wird ignoriert
+    // unsigned/rollback control message is ignored
     let r = f.send_control(&control(1, true, f.now)).await;
     assert_eq!(r.outcome(), Outcome::RejectedInvalid);
     assert_eq!(f.mock.entries().len(), 2);
@@ -736,7 +736,7 @@ async fn dry_run_max_duration_ends_dry_run_without_extension() {
     let st = f.core.status(f.now.after(Duration::from_secs(11)));
     assert!(st.dry_run_max_duration_reached);
     assert!(!st.dry_run_active);
-    // bleibt beendet (keine Verlängerung)
+    // remains ended (no extension)
     f.core.tick(f.now.after(Duration::from_secs(20))).await;
     assert_eq!(f.mock.entries().len(), 1);
 }
@@ -756,7 +756,7 @@ async fn master_allowlist_removal_still_applies_in_dry_run() {
     assert_eq!(f.mock.entries().len(), 2);
     let r = f.send_control(&control(1, true, f.now)).await;
     assert_eq!(r.outcome(), Outcome::Applied);
-    // Neue Master-Allowlist im Dry-Run: der betroffene Block wird trotzdem entfernt.
+    // new master allowlist in dry run: the affected block is removed nevertheless.
     let s = BlocklistSnapshot {
         allowlist: vec![net_to_ip_prefix(&net("192.0.2.2/32"))],
         ..snapshot(
@@ -782,18 +782,18 @@ async fn leaving_dry_run_without_valid_list_enforces_last_valid_state() {
     ))
     .await;
     f.send_control(&control(1, true, f.now)).await;
-    // Snapshot läuft ab (valid_until = +60s); im Dry-Run werden Einträge entfernt
+    // snapshot expires (valid_until = +60s); in dry run entries are removed
     let later = f.now.after(Duration::from_secs(120));
     f.now = later;
     f.core.tick(later).await;
     assert!(f.mock.entries().is_empty());
-    // Dry-Run wird beendet, aber kein gültiger Snapshot verfügbar
+    // dry run is ended, but no valid snapshot is available
     f.send_control(&control(2, false, later)).await;
     assert_eq!(f.nets(), vec!["192.0.2.1/32"]);
     let st = f.core.status(later);
     assert!(st.fallback_active);
     assert_eq!(st.list_state(), ListState::Expired);
-    // neuer gültiger Snapshot löst den Fallback ab
+    // new valid snapshot replaces the fallback
     f.send_snapshot(&snapshot(
         2,
         vec![body(5, "192.0.2.5/32", Action::Block, 5.0, later)],
@@ -874,7 +874,7 @@ async fn ipc_end_to_end_with_core() {
 }
 
 // ---------------------------------------------------------------------
-// Rollback-Schutz über Neustarts
+// rollback protection across restarts
 // ---------------------------------------------------------------------
 
 #[tokio::test]
@@ -904,7 +904,7 @@ async fn rollback_protection_survives_restart() {
     assert_eq!(mode, 0o600);
     drop(core);
 
-    // Neustart: der Empfänger ist leer, die Version 5 bleibt Untergrenze.
+    // restart: the receiver is empty, version 5 remains the lower bound.
     let mut core = new_core();
     assert_eq!(core.persisted_version(), 5);
     let old = sign_snapshot(&key, &snapshot(4, vec![], now)).unwrap();
@@ -928,7 +928,7 @@ async fn rollback_protection_survives_restart() {
         )
         .await;
     assert_eq!(r.outcome(), Outcome::RejectedInvalid);
-    // Ein Delta ab Version 5 braucht nach dem Neustart einen Snapshot.
+    // a delta from version 5 needs a snapshot after the restart.
     let delta = BlocklistDelta {
         from_version: 5,
         to_version: 6,
@@ -941,7 +941,7 @@ async fn rollback_protection_survives_restart() {
         )
         .await;
     assert_eq!(r.outcome(), Outcome::NeedSnapshot);
-    // Gleiche und neuere Versionen werden angenommen.
+    // same and newer versions are accepted.
     for v in [5, 7] {
         let s = sign_snapshot(&key, &snapshot(v, vec![], now)).unwrap();
         let r = core
@@ -988,7 +988,7 @@ async fn snapshot_without_control_frame_writes_nothing_until_control_arrives() {
         st.dry_run_sources,
         vec![DryRunSourceKind::AwaitingControl as i32]
     );
-    // Control ohne Dry-Run: jetzt wird gesetzt.
+    // control without dry run: now it is set.
     let r = f.send_control(&control(1, false, f.now)).await;
     assert_eq!(r.outcome(), Outcome::Applied);
     assert_eq!(f.nets(), vec!["192.0.2.10/32"]);
@@ -1034,7 +1034,7 @@ async fn extra_protected_addresses_are_cut_out_of_blocks() {
         "master address must not be blocked"
     );
     assert!(idx.covers(&net("198.51.100.8/32")));
-    // Sofortsperre der gemeldeten Master-Adresse wird abgelehnt.
+    // immediate block of the reported master address is rejected.
     let r = f.immediate("198.51.100.9", BlockScope::Address, 120).await;
     assert_eq!(r.outcome(), Outcome::RejectedProtected, "{}", r.detail);
 }
@@ -1044,14 +1044,14 @@ async fn extra_protected_rejects_oversized_and_non_host_sets() {
     let mut f = fx();
     let r = set_extra(&mut f, vec![extra_host("203.0.113.1")]).await;
     assert_eq!(r.outcome(), Outcome::Applied);
-    // Zu viele Einträge.
+    // too many entries.
     let many: Vec<ProtectedAddr> = (0..=MAX_EXTRA_PROTECTED as u32)
         .map(|i| extra_host(&format!("198.51.100.{}", i % 256)))
         .collect();
     assert!(many.len() > MAX_EXTRA_PROTECTED);
     let r = set_extra(&mut f, many).await;
     assert_eq!(r.outcome(), Outcome::RejectedLimit, "{}", r.detail);
-    // Kein Host-Präfix (/24 statt /32) und falsche Länge.
+    // no host prefix (/24 instead of /32) and wrong length.
     let wide = ProtectedAddr {
         ip: vec![198, 51, 100, 0],
         prefix_len: 24,
@@ -1064,7 +1064,7 @@ async fn extra_protected_rejects_oversized_and_non_host_sets() {
     };
     let r = set_extra(&mut f, vec![short]).await;
     assert_eq!(r.outcome(), Outcome::RejectedInvalid, "{}", r.detail);
-    // Abgelehnte Nachrichten lassen die bisherige Menge unverändert.
+    // rejected messages leave the previous set unchanged.
     let s = snapshot(
         1,
         vec![body(1, "203.0.113.0/24", Action::Block, 5.0, f.now)],
@@ -1086,7 +1086,7 @@ async fn new_extra_set_replaces_old_and_keeps_derived_protection() {
         f.now,
     );
     f.send_snapshot(&s).await;
-    // Erste Menge: 198.51.100.9 ist geschützt.
+    // first set: 198.51.100.9 is protected.
     set_extra(&mut f, vec![extra_host("198.51.100.9")]).await;
     let s2 = snapshot(
         1,
@@ -1099,8 +1099,8 @@ async fn new_extra_set_replaces_old_and_keeps_derived_protection() {
     f.send_snapshot(&s2).await;
     assert!(!f.entries().covers(&net("198.51.100.9/32")));
     assert!(!f.entries().covers(&net("192.0.2.7/32")));
-    // Neue Menge ersetzt die alte: 198.51.100.9 ist wieder sperrbar,
-    // 203.0.113.4 geschützt; die abgeleitete Eigen-Adresse bleibt geschützt.
+    // new set replaces the old one: 198.51.100.9 can be blocked again,
+    // 203.0.113.4 protected; the derived own address remains protected.
     let r = set_extra(&mut f, vec![extra_host("203.0.113.4")]).await;
     assert_eq!(r.outcome(), Outcome::Applied, "{}", r.detail);
     let idx = f.entries();
@@ -1112,5 +1112,84 @@ async fn new_extra_set_replaces_old_and_keeps_derived_protection() {
     assert!(
         !idx.covers(&net("192.0.2.7/32")),
         "derived protection must stay"
+    );
+}
+
+#[tokio::test]
+async fn extra_protected_set_is_shown_in_status() {
+    let mut f = fx();
+    let r = set_extra(
+        &mut f,
+        vec![extra_host("198.51.100.9"), extra_host("2001:db8::9")],
+    )
+    .await;
+    assert_eq!(r.outcome(), Outcome::Applied, "{}", r.detail);
+    let mut shown = f
+        .core
+        .handle(Request::status(), f.now)
+        .await
+        .status
+        .unwrap()
+        .extra_protected;
+    shown.sort();
+    assert_eq!(shown, vec!["198.51.100.9", "2001:db8::9"]);
+    // a changed set replaces the shown set
+    set_extra(&mut f, vec![extra_host("203.0.113.4")]).await;
+    let shown = f
+        .core
+        .handle(Request::status(), f.now)
+        .await
+        .status
+        .unwrap()
+        .extra_protected;
+    assert_eq!(shown, vec!["203.0.113.4"]);
+}
+
+#[test]
+fn extra_change_lists_added_and_removed_addresses() {
+    let old = vec![net("198.51.100.9/32"), net("203.0.113.1/32")];
+    let new = vec![net("203.0.113.1/32"), net("203.0.113.4/32")];
+    let (added, removed) = extra_change(&old, &new);
+    assert_eq!(added, vec!["203.0.113.4".parse::<IpAddr>().unwrap()]);
+    assert_eq!(removed, vec!["198.51.100.9".parse::<IpAddr>().unwrap()]);
+    let (added, removed) = extra_change(&old, &old);
+    assert!(added.is_empty() && removed.is_empty());
+}
+
+#[tokio::test]
+async fn sixty_four_extra_addresses_do_not_drop_a_wide_block_under_default_limits() {
+    // Default limits of the enforcer (enforce/config.rs), not the small test fixture.
+    let limits = crate::enforce::config::LimitsSection::default();
+    let mut c = cfg();
+    c.max_parts = limits.max_parts;
+    c.max_wide_blocks = limits.max_wide_blocks;
+    let mut f = fx_with(c);
+    // 64 master addresses inside admin_wide 203.0.0.0/16 whose first six host bits differ:
+    // this is the largest number of sub-prefixes that 64 addresses can carve out of a /16.
+    let addrs: Vec<String> = (0..64u32)
+        .map(|i| format!("203.0.{}.{}", i * 4 + 1, (i * 37) % 256))
+        .collect();
+    let r = set_extra(&mut f, addrs.iter().map(|a| extra_host(a)).collect()).await;
+    assert_eq!(r.outcome(), Outcome::Applied, "{}", r.detail);
+    let mut wide = body(1, "203.0.0.0/16", Action::Block, 5.0, f.now);
+    wide.override_class = OverrideClass::AdminWide as i32;
+    wide.source = DecisionSource::Manual as i32;
+    wide.audit_id = "audit-1".into();
+    let r = f.send_snapshot(&snapshot(1, vec![wide], f.now)).await;
+    assert_eq!(r.outcome(), Outcome::Applied, "{}", r.detail);
+    assert_eq!(
+        counters(&r).rejected_entries,
+        0,
+        "the wide block must not be dropped"
+    );
+    let idx = f.entries();
+    for a in &addrs {
+        assert!(!idx.covers(&net(&format!("{a}/32"))), "{a} must stay open");
+    }
+    assert!(idx.covers(&net("203.0.200.200/32")));
+    assert_eq!(
+        f.nets().len(),
+        640,
+        "parts of the /16 without the 64 addresses"
     );
 }

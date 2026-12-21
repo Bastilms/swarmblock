@@ -1,9 +1,9 @@
--- Community-Disputes (Haertung): automatische Disputes sind reine Hinweise und werden
--- markiert (`automatic`), damit sie weder pausieren noch im Quorum zaehlen oder Trust
--- kosten. Die UNIQUE-Regel umfasst `automatic`, damit ein Hinweis eines Betreibers einen
--- spaeteren manuellen Dispute desselben Betreibers nicht blockiert. Bestaetigte
--- Decisions, die das manuelle Dispute-Quorum erreichen, werden als `review_needed`
--- markiert statt zurueckgezogen (Entscheidung durch einen Admin).
+-- Community disputes (hardening): automatic disputes are pure hints and are marked
+-- (`automatic`), so that they neither pause nor count toward the quorum nor cost trust. The UNIQUE
+-- rule includes `automatic`, so that a hint from an operator does not block a later
+-- manual dispute of the same operator. Confirmed decisions that reach the manual
+-- dispute quorum are marked as `review_needed` instead of withdrawn
+-- (decision by an admin).
 
 ALTER TABLE community_decisions ADD COLUMN review_needed INTEGER NOT NULL DEFAULT 0 CHECK (review_needed IN (0, 1));
 
@@ -21,8 +21,12 @@ CREATE TABLE community_events_new (
     UNIQUE (decision_id, kind, operator_id, automatic)
 ) STRICT;
 
+-- Before this migration the automatic disputes were recognized only by their reason text
+-- (`auto_dispute` reasons); those rows are marked automatic, every other row is manual.
 INSERT INTO community_events_new (id, decision_id, kind, operator_id, peer_id, at, reason, weight, penalized, automatic)
-    SELECT id, decision_id, kind, operator_id, peer_id, at, reason, weight, penalized, 0 FROM community_events;
+    SELECT id, decision_id, kind, operator_id, peer_id, at, reason, weight, penalized,
+        CASE WHEN kind = 'dispute' AND reason IN ('local_allow', 'own_client', 'allowlisted') THEN 1 ELSE 0 END
+    FROM community_events;
 
 DROP TABLE community_events;
 

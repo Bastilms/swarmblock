@@ -1,5 +1,5 @@
-//! `swarmblock-master init`: legt Datenverzeichnis, Datenbank, CA, Signatur-
-//! und TLS-Schluessel sowie die Standardzone an (nur einmal).
+//! `swarmblock-master init`: creates the data directory, database, CA, signature
+//! and TLS keys as well as the default zone (only once).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -17,32 +17,32 @@ use crate::keystore::{FileKeyStore, KeyStore};
 use crate::store::{AuditLog, NewAuditEvent, SqliteOptions, SqliteStore, StateStore, ZoneStore};
 use crate::util::{hex, now_millis};
 
-/// Name der Standardzone.
+/// Name of the default zone.
 pub const DEFAULT_ZONE: &str = "default";
-/// Name der Marker-Datei, die waehrend `init` im Datenverzeichnis liegt.
+/// Name of the marker file that exists in the data directory during `init`.
 pub const INIT_MARKER: &str = ".init-incomplete";
-/// Gueltigkeit des Serverzertifikats.
+/// Validity of the server certificate.
 pub(crate) const SERVER_CERT_VALIDITY: Duration = Duration::from_secs(365 * 86_400);
 
-/// Ergebnis von [`init`].
+/// Result of [`init`].
 #[derive(Debug, Clone)]
 pub struct InitReport {
-    /// Master-ID.
+    /// Master ID.
     pub master_id: String,
-    /// Fingerprint des CA-Zertifikats.
+    /// Fingerprint of the CA certificate.
     pub ca_fingerprint: [u8; 32],
-    /// Key-ID des hybriden Master-Schluessels.
+    /// Key ID of the hybrid master key.
     pub master_key_id: KeyId,
 }
 
-/// Keystore gemaess Konfiguration.
+/// Key store according to the configuration.
 #[must_use]
 pub fn open_keystore(cfg: &MasterConfig) -> FileKeyStore {
     FileKeyStore::new(cfg.keystore_dir(), cfg.passphrase_source())
 }
 
-/// Oeffnet die vorhandene Datenbank (`NotInitialized`, falls es sie nicht gibt)
-/// und prueft die gespeicherte Master-ID gegen die Konfiguration.
+/// Opens the existing database (`NotInitialized` if there is none)
+/// and checks the stored master ID against the configuration.
 pub async fn open_initialized_store(cfg: &MasterConfig) -> Result<SqliteStore, MasterError> {
     if !cfg.db_path().is_file() {
         return Err(MasterError::NotInitialized);
@@ -114,18 +114,17 @@ async fn remove_database_files(cfg: &MasterConfig) -> Result<(), MasterError> {
     .map_err(|_| MasterError::Invalid("cleanup task failed".into()))?
 }
 
-/// Initialisiert den Master (ohne Aufraeumen, siehe [`init_with`]).
+/// Initializes the master (without cleanup, see [`init_with`]).
 pub async fn init(cfg: &MasterConfig) -> Result<InitReport, MasterError> {
     init_with(cfg, false).await
 }
 
-/// Initialisiert den Master. Bricht mit [`MasterError::AlreadyInitialized`]
-/// ab, wenn Datenbank oder Schluesselmaterial schon existieren.
+/// Initializes the master. Aborts with [`MasterError::AlreadyInitialized`]
+/// if the database or key material already exist.
 ///
-/// Waehrend der Einrichtung liegt `data_dir/.init-incomplete`; scheitert
-/// `init`, bleibt die Datei liegen. Mit `force_cleanup` werden Datenbank und
-/// Keystore-Eintraege eines solchen abgebrochenen Laufs entfernt (nur wenn die
-/// Marker-Datei existiert) und die Einrichtung beginnt neu.
+/// During setup `data_dir/.init-incomplete` exists; if `init` fails,
+/// the file remains. With `force_cleanup`, the database and key store entries of such an
+/// aborted run are removed (only if the marker file exists) and setup starts again.
 pub async fn init_with(cfg: &MasterConfig, force_cleanup: bool) -> Result<InitReport, MasterError> {
     cfg.validate()?;
     let keystore = open_keystore(cfg);
@@ -146,7 +145,7 @@ pub async fn init_with(cfg: &MasterConfig, force_cleanup: bool) -> Result<InitRe
     create_private_dir(&cfg.data_dir)?;
     create_marker(&marker)?;
 
-    // Alles Material zuerst erzeugen, dann persistieren.
+    // Generate all material first, then persist it.
     let ca = CertificateAuthority::generate(&cfg.master_id)?;
     let signing_key = HybridKeyPair::generate()?;
     let (dns, ips) = cfg.server_sans();
@@ -195,7 +194,7 @@ pub async fn init_with(cfg: &MasterConfig, force_cleanup: bool) -> Result<InitRe
     })
 }
 
-/// CA-Zertifikat des Masters als PEM (oeffentliche Daten; zum Pinnen durch Clients/CLI).
+/// CA certificate of the master as PEM (public data; for pinning by clients/CLI).
 pub async fn export_ca_pem(cfg: &MasterConfig) -> Result<String, MasterError> {
     let ca = open_keystore(cfg)
         .load_ca()

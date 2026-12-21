@@ -1,5 +1,5 @@
-//! Persistenzschicht des Masters: Traits und gemeinsame Typen.
-//! Die Small-Implementierung (SQLite) liegt in [`sqlite`].
+//! Persistence layer of the master: traits and shared types.
+//! The small implementation (SQLite) lives in [`sqlite`].
 
 use async_trait::async_trait;
 use swarmblock_proto::v1::{DecisionBody, IpPrefix};
@@ -8,54 +8,54 @@ mod sqlite;
 
 pub use sqlite::{SqliteOptions, SqliteStore};
 
-/// Unix-Millisekunden.
+/// Unix milliseconds.
 pub type Millis = i64;
 
-/// Maximale Laenge von IDs (wie in `swarmblock_core::pki`).
+/// Maximum length of IDs (as in `swarmblock_core::pki`).
 pub const MAX_ID_LEN: usize = 64;
 
-/// Fehler der Persistenzschicht.
+/// Errors of the persistence layer.
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
-    /// Datenbankfehler.
+    /// Database error.
     #[error("database error: {0}")]
     Db(#[from] sqlx::Error),
-    /// Migrationsfehler.
+    /// Migration error.
     #[error("migration error: {0}")]
     Migrate(#[from] sqlx::migrate::MigrateError),
-    /// Dateisystemfehler beim Oeffnen der Datenbank.
+    /// File system error when opening the database.
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
-    /// Eingabe ungueltig (Validierung).
+    /// Input invalid (validation).
     #[error("invalid input: {0}")]
     InvalidInput(&'static str),
-    /// Datensatz nicht gefunden.
+    /// Record not found.
     #[error("not found")]
     NotFound,
-    /// Datensatz existiert bereits.
+    /// Record already exists.
     #[error("already exists")]
     AlreadyExists,
-    /// Die Aktion wuerde den letzten aktiven Benutzer mit `admin@master` entfernen.
+    /// The action would remove the last active user with `admin@master`.
     #[error("operation would remove the last active master admin")]
     LastAdmin,
-    /// Token unbekannt, abgelaufen, bereits benutzt, widerrufen oder falsche Zone.
+    /// Token unknown, expired, already used, revoked or wrong zone.
     #[error("token invalid")]
     TokenInvalid,
-    /// Gespeicherte Daten nicht dekodierbar.
+    /// Stored data cannot be decoded.
     #[error("stored data corrupt: {0}")]
     Corrupt(&'static str),
-    /// Eine konfigurierte Obergrenze ist erreicht (z. B. offene Tokens, Schluessel).
+    /// A configured cap has been reached (e.g. open tokens, keys).
     #[error("limit reached: {0}")]
     LimitReached(&'static str),
-    /// Die Login-Identitaet steht auf der Sperrliste und die Anlage ist nicht freigegeben.
+    /// The login identity is on the block list and the creation is not approved.
     #[error("login identity is banned")]
     Banned,
 }
 
-/// Ergebnis der Persistenzschicht.
+/// Result of the persistence layer.
 pub type Result<T> = std::result::Result<T, StoreError>;
 
-/// Prueft eine ID gegen `[a-z0-9-]{1,64}`.
+/// Checks an ID against `[a-z0-9-]{1,64}`.
 pub fn validate_id(id: &str) -> Result<()> {
     let ok = (1..=MAX_ID_LEN).contains(&id.len())
         && id
@@ -68,156 +68,156 @@ pub fn validate_id(id: &str) -> Result<()> {
     }
 }
 
-/// Art eines Teilnehmers.
+/// Kind of participant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClientKind {
-    /// Client-Daemon.
+    /// Client daemon.
     Client,
-    /// Remote-Bouncer.
+    /// Remote bouncer.
     Bouncer,
 }
 
-/// Freigabestatus eines Teilnehmers.
+/// Approval status of a participant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClientStatus {
-    /// Nach Enrollment, noch nicht freigegeben.
+    /// After enrollment, not yet approved.
     Pending,
-    /// Freigegeben.
+    /// Approved.
     Active,
-    /// Gesperrt.
+    /// Blocked.
     Suspended,
 }
 
-/// Ergebnis von [`TokenStore::redeem_token`].
+/// Result of [`TokenStore::redeem_token`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RedeemedToken {
-    /// Zone, an die das Token gebunden ist.
+    /// Zone to which the token is bound.
     pub zone_id: String,
-    /// Art des Teilnehmers.
+    /// Kind of participant.
     pub kind: ClientKind,
 }
 
 /// Zone.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ZoneRecord {
-    /// Zone-ID.
+    /// Zone ID.
     pub zone_id: String,
-    /// Policy als JSON-Text.
+    /// Policy as JSON text.
     pub policy_json: String,
-    /// Dry-Run der Zone.
+    /// Dry run of the zone.
     pub dry_run: bool,
-    /// Ablauf des Dry-Runs.
+    /// Expiry of the dry run.
     pub dry_run_until: Option<Millis>,
-    /// Erstellzeitpunkt.
+    /// Creation time.
     pub created_at: Millis,
-    /// Aktuelle (letzte vergebene) Decision-Version.
+    /// Current (last assigned) decision version.
     pub version: u64,
 }
 
-/// Neuer Teilnehmer (Status wird immer `pending`).
+/// New participant (status is always `pending`).
 #[derive(Debug, Clone)]
 pub struct NewClient {
     /// Zone.
     pub zone_id: String,
-    /// Client-/Bouncer-ID.
+    /// Client/bouncer ID.
     pub client_id: String,
-    /// Art.
+    /// Kind.
     pub kind: ClientKind,
-    /// Serialisierter hybrider Public Key (`HybridPublicKey::to_bytes`).
+    /// Serialized hybrid public key (`HybridPublicKey::to_bytes`).
     pub hybrid_public_key: Vec<u8>,
-    /// Seriennummer des ausgestellten Zertifikats.
+    /// Serial number of the issued certificate.
     pub cert_serial: Option<Vec<u8>>,
-    /// Enrollment-Zeitpunkt.
+    /// Enrollment time.
     pub enrolled_at: Millis,
 }
 
-/// Gespeicherter Teilnehmer.
+/// Stored participant.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClientRecord {
     /// Zone.
     pub zone_id: String,
-    /// Client-/Bouncer-ID.
+    /// Client/bouncer ID.
     pub client_id: String,
-    /// Art.
+    /// Kind.
     pub kind: ClientKind,
-    /// Serialisierter hybrider Public Key.
+    /// Serialized hybrid public key.
     pub hybrid_public_key: Vec<u8>,
-    /// `KeyId` des Public Keys (32 Byte).
+    /// `KeyId` of the public key (32 bytes).
     pub key_id: [u8; 32],
-    /// Zertifikats-Seriennummer.
+    /// Certificate serial number.
     pub cert_serial: Option<Vec<u8>>,
-    /// Seriennummer des Zertifikats vor der letzten Erneuerung; bleibt bis zu dessen
-    /// Ablauf als Uebergang gueltig.
+    /// Serial number of the certificate before the last renewal; valid as a transition
+    /// until its expiry.
     pub prev_cert_serial: Option<Vec<u8>>,
-    /// Zeitpunkt der letzten Zertifikatserneuerung.
+    /// Time of the last certificate renewal.
     pub cert_renewed_at: Option<Millis>,
     /// Status.
     pub status: ClientStatus,
-    /// Trust-Wert.
+    /// Trust value.
     pub trust: f64,
-    /// Dry-Run des Clients.
+    /// Dry run of the client.
     pub dry_run: bool,
-    /// Ablauf des Client-Dry-Runs.
+    /// Expiry of the client dry run.
     pub dry_run_until: Option<Millis>,
-    /// Enrollment-Zeitpunkt.
+    /// Enrollment time.
     pub enrolled_at: Millis,
-    /// Zuletzt gesehen.
+    /// Last seen.
     pub last_seen: Option<Millis>,
-    /// Zuletzt gesehene Remote-Adresse (nur IP, normalisiert).
+    /// Last seen remote address (IP only, normalized).
     pub last_addr: Option<String>,
 }
 
-/// Ergebnis von [`ClientStore::renew_client_cert`].
+/// Result of [`ClientStore::renew_client_cert`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CertRenewal {
-    /// Seriennummer ausgetauscht.
+    /// Serial number exchanged.
     Renewed,
-    /// Die letzte Erneuerung liegt noch keine Mindestzeit zurueck.
+    /// The last renewal is not yet at least the minimum time ago.
     RateLimited,
-    /// Status oder aktuelle Seriennummer passen nicht (parallele Aenderung).
+    /// Status or current serial number do not match (concurrent change).
     Conflict,
 }
 
-/// Art eines Eintrags der Sperrliste.
+/// Kind of an entry on the revocation list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RevocationKind {
-    /// Zertifikats-Seriennummer.
+    /// Certificate serial number.
     CertSerial,
-    /// `KeyId` eines hybriden Public Keys.
+    /// `KeyId` of a hybrid public key.
     KeyId,
-    /// BLAKE3-Hash eines Tokens.
+    /// BLAKE3 hash of a token.
     TokenHash,
 }
 
-/// Eintrag der Sperrliste.
+/// Entry on the revocation list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Revocation {
-    /// Art.
+    /// Kind.
     pub kind: RevocationKind,
-    /// Wert (Seriennummer, Key-ID oder Token-Hash).
+    /// Value (serial number, key ID or token hash).
     pub value: Vec<u8>,
-    /// Grund.
+    /// Reason.
     pub reason: String,
-    /// Zeitpunkt.
+    /// Time.
     pub revoked_at: Millis,
 }
 
-/// Eine Aenderung im Decision-Log.
+/// A change in the decision log.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Change {
-    /// Decision neu oder geaendert (mit vergebener `version`).
+    /// Decision new or changed (with the assigned `version`).
     Upsert(DecisionBody),
-    /// Decision entfernt oder abgelaufen.
+    /// Decision removed or expired.
     Remove {
-        /// Decision-ID (16 Byte).
+        /// Decision ID (16 bytes).
         decision_id: Vec<u8>,
-        /// Version, mit der die Entfernung vergeben wurde.
+        /// Version with which the removal was assigned.
         version: u64,
     },
 }
 
 impl Change {
-    /// Version der Aenderung.
+    /// Version of the change.
     #[must_use]
     pub fn version(&self) -> u64 {
         match self {
@@ -227,131 +227,131 @@ impl Change {
     }
 }
 
-/// Delta ab einem Cursor (je Decision nur die letzte Aenderung, nach Version sortiert).
+/// Delta from a cursor (for each decision only the last change, sorted by version).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Changes {
     /// Zone.
     pub zone_id: String,
-    /// Angefragter Cursor.
+    /// Requested cursor.
     pub from_version: u64,
-    /// Aktuelle Zonenversion (neuer Cursor).
+    /// Current zone version (new cursor).
     pub to_version: u64,
-    /// Aenderungen mit `version > from_version`.
+    /// Changes with `version > from_version`.
     pub entries: Vec<Change>,
 }
 
-/// Ergebnis von [`DecisionStore::changes_since`].
+/// Result of [`DecisionStore::changes_since`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChangesResult {
-    /// Delta verfuegbar.
+    /// Delta available.
     Changes(Changes),
-    /// Cursor zu alt (Log kompaktiert) oder ungueltig: Snapshot holen.
+    /// Cursor too old (log compacted) or invalid: fetch a snapshot.
     NeedSnapshot,
 }
 
-/// Konsistenter Stand einer Zone.
+/// Consistent state of a zone.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Snapshot {
     /// Zone.
     pub zone_id: String,
-    /// Zonenversion zum Zeitpunkt des Snapshots (Cursor).
+    /// Zone version at the time of the snapshot (cursor).
     pub version: u64,
-    /// Aktive Decisions.
+    /// Active decisions.
     pub decisions: Vec<DecisionBody>,
 }
 
-/// Durch [`DecisionStore::expire`] entfernte Decision.
+/// Decision removed by [`DecisionStore::expire`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Expired {
     /// Zone.
     pub zone_id: String,
-    /// Decision-ID.
+    /// Decision ID.
     pub decision_id: Vec<u8>,
-    /// Vergebene Version der Entfernung.
+    /// Assigned version of the removal.
     pub version: u64,
 }
 
-/// Strike-Zustand fuer den Backoff.
+/// Strike state for the backoff.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Strike {
-    /// Stufe (0..=255).
+    /// Level (0..=255).
     pub strike: u8,
-    /// Ablauf der letzten Decision.
+    /// Expiry of the last decision.
     pub last_expires_at: Millis,
 }
 
-/// Audit-Ereignis (zum Anhaengen).
+/// Audit event (to append).
 #[derive(Debug, Clone)]
 pub struct NewAuditEvent {
-    /// Zeitpunkt.
+    /// Time.
     pub at: Millis,
-    /// Handelnder (Admin, Token-ID, `system`).
+    /// Actor (admin, token ID, `system`).
     pub actor: String,
-    /// Aktion.
+    /// Action.
     pub action: String,
-    /// Betroffenes Objekt.
+    /// Affected object.
     pub target: Option<String>,
     /// Details.
     pub details: serde_json::Value,
 }
 
-/// Gespeichertes Audit-Ereignis.
+/// Stored audit event.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AuditEvent {
-    /// Laufende ID.
+    /// Running ID.
     pub id: i64,
-    /// Zeitpunkt.
+    /// Time.
     pub at: Millis,
-    /// Handelnder.
+    /// Actor.
     pub actor: String,
-    /// Aktion.
+    /// Action.
     pub action: String,
-    /// Betroffenes Objekt.
+    /// Affected object.
     pub target: Option<String>,
     /// Details.
     pub details: serde_json::Value,
 }
 
-/// Zonenverwaltung.
+/// Zone management.
 #[async_trait]
 pub trait ZoneStore: Send + Sync {
-    /// Legt eine Zone an (Version 0). `AlreadyExists`, falls vorhanden.
+    /// Creates a zone (version 0). `AlreadyExists` if it exists.
     async fn create_zone(&self, zone_id: &str, policy_json: &str, now: Millis) -> Result<()>;
-    /// Liest eine Zone.
+    /// Reads a zone.
     async fn get_zone(&self, zone_id: &str) -> Result<Option<ZoneRecord>>;
-    /// Alle Zonen.
+    /// All zones.
     async fn list_zones(&self) -> Result<Vec<ZoneRecord>>;
-    /// Setzt den Dry-Run der Zone.
+    /// Sets the dry run of the zone.
     async fn set_zone_dry_run(
         &self,
         zone_id: &str,
         dry_run: bool,
         until: Option<Millis>,
     ) -> Result<()>;
-    /// Ersetzt die Policy (JSON-Text) einer Zone. `NotFound`, falls unbekannt.
+    /// Replaces the policy (JSON text) of a zone. `NotFound` if unknown.
     async fn set_zone_policy(&self, zone_id: &str, policy_json: &str) -> Result<()>;
 }
 
-/// Client-/Bouncer-Verwaltung.
+/// Client/bouncer management.
 #[async_trait]
 pub trait ClientStore: Send + Sync {
-    /// Legt einen Teilnehmer mit Status `pending` an; die Key-ID wird aus dem
-    /// Public Key abgeleitet. `AlreadyExists` bei doppelter ID oder doppeltem Key.
+    /// Creates a participant with status `pending`; the key ID is derived from the
+    /// public key. `AlreadyExists` for a duplicate ID or a duplicate key.
     async fn add_client(&self, new: &NewClient) -> Result<ClientRecord>;
-    /// Liest einen Teilnehmer.
+    /// Reads a participant.
     async fn get_client(&self, zone_id: &str, client_id: &str) -> Result<Option<ClientRecord>>;
-    /// Liest einen Teilnehmer ueber seine Key-ID.
+    /// Reads a participant by its key ID.
     async fn get_client_by_key_id(&self, key_id: &[u8; 32]) -> Result<Option<ClientRecord>>;
-    /// Alle Teilnehmer einer Zone.
+    /// All participants of a zone.
     async fn list_clients(&self, zone_id: &str) -> Result<Vec<ClientRecord>>;
-    /// Setzt den Status. `NotFound`, falls unbekannt.
+    /// Sets the status. `NotFound` if unknown.
     async fn set_client_status(
         &self,
         zone_id: &str,
         client_id: &str,
         status: ClientStatus,
     ) -> Result<()>;
-    /// Setzt den Dry-Run des Teilnehmers.
+    /// Sets the dry run of the participant.
     async fn set_client_dry_run(
         &self,
         zone_id: &str,
@@ -359,17 +359,17 @@ pub trait ClientStore: Send + Sync {
         dry_run: bool,
         until: Option<Millis>,
     ) -> Result<()>;
-    /// Setzt die Zertifikats-Seriennummer.
+    /// Sets the certificate serial number.
     async fn set_client_cert_serial(
         &self,
         zone_id: &str,
         client_id: &str,
         serial: &[u8],
     ) -> Result<()>;
-    /// Erneuert die Zertifikats-Seriennummer atomar: `cert_serial` wird `new_serial`,
-    /// die bisherige wird `prev_cert_serial`. Nur wenn der Teilnehmer `active` ist,
-    /// seine aktuelle Seriennummer `expected_serial` ist und die letzte Erneuerung
-    /// mindestens `min_interval_ms` zurueckliegt. `NotFound`, falls unbekannt.
+    /// Renews the certificate serial number atomically: `cert_serial` becomes `new_serial`,
+    /// the previous one becomes `prev_cert_serial`. Only if the participant is `active`,
+    /// its current serial number is `expected_serial`, and the last renewal
+    /// lies at least `min_interval_ms` back. `NotFound` if unknown.
     async fn renew_client_cert(
         &self,
         zone_id: &str,
@@ -379,29 +379,29 @@ pub trait ClientStore: Send + Sync {
         now: Millis,
         min_interval_ms: Millis,
     ) -> Result<CertRenewal>;
-    /// Loescht `prev_cert_serial`, sofern die aktuelle Seriennummer `current_serial` ist
-    /// (der Teilnehmer hat sich mit dem neuen Zertifikat verbunden). Liefert `true`,
-    /// wenn ein Wert geloescht wurde.
+    /// Deletes `prev_cert_serial`, provided the current serial number is `current_serial`
+    /// (the participant has connected with the new certificate). Returns `true`
+    /// if a value was deleted.
     async fn clear_prev_cert_serial(
         &self,
         zone_id: &str,
         client_id: &str,
         current_serial: &[u8],
     ) -> Result<bool>;
-    /// Setzt den Trust-Wert (muss endlich und >= 0 sein).
+    /// Sets the trust value (must be finite and >= 0).
     async fn set_client_trust(&self, zone_id: &str, client_id: &str, trust: f64) -> Result<()>;
-    /// Speichert die zuletzt gesehene Remote-Adresse (IP-Text).
+    /// Stores the last seen remote address (IP text).
     async fn set_client_last_addr(&self, zone_id: &str, client_id: &str, addr: &str) -> Result<()>;
-    /// Aktualisiert `last_seen`.
+    /// Updates `last_seen`.
     async fn touch_client(&self, zone_id: &str, client_id: &str, now: Millis) -> Result<()>;
-    /// Entfernt einen Teilnehmer (Sperrlisteneintrag setzt der Aufrufer).
+    /// Removes a participant (the caller sets the revocation list entry).
     async fn remove_client(&self, zone_id: &str, client_id: &str) -> Result<()>;
 }
 
-/// Enrollment-Tokens.
+/// Enrollment tokens.
 #[async_trait]
 pub trait TokenStore: Send + Sync {
-    /// Legt ein Token an (nur der BLAKE3-Hash wird gespeichert).
+    /// Creates a token (only the BLAKE3 hash is stored).
     async fn create_token(
         &self,
         token_hash: &[u8; 32],
@@ -410,18 +410,18 @@ pub trait TokenStore: Send + Sync {
         expires_at: Millis,
         created_by: &str,
     ) -> Result<()>;
-    /// Loest ein Token atomar und genau einmal ein; liefert Zone und Art aus
-    /// dem gespeicherten Token-Datensatz (nie aus dem Request).
-    /// `TokenInvalid` bei unbekannt, abgelaufen, benutzt oder widerrufen.
+    /// Redeems a token atomically and exactly once; takes zone and kind from
+    /// the stored token record (never from the request).
+    /// `TokenInvalid` if unknown, expired, used or revoked.
     async fn redeem_token(&self, token_hash: &[u8; 32], now: Millis) -> Result<RedeemedToken>;
-    /// Loescht Tokens, die vor `before` abgelaufen sind. Liefert die Anzahl.
+    /// Deletes tokens that expired before `before`. Returns the count.
     async fn prune_tokens(&self, before: Millis) -> Result<u64>;
 }
 
-/// Sperrliste.
+/// Revocation list.
 #[async_trait]
 pub trait RevocationStore: Send + Sync {
-    /// Traegt einen Wert ein (idempotent).
+    /// Enters a value (idempotent).
     async fn revoke(
         &self,
         kind: RevocationKind,
@@ -429,31 +429,52 @@ pub trait RevocationStore: Send + Sync {
         reason: &str,
         now: Millis,
     ) -> Result<()>;
-    /// Ist der Wert gesperrt?
+    /// Is the value blocked?
     async fn is_revoked(&self, kind: RevocationKind, value: &[u8]) -> Result<bool>;
-    /// Alle Eintraege.
+    /// All entries.
     async fn list_revocations(&self) -> Result<Vec<Revocation>>;
 }
 
-/// Decisions (Trait `DecisionStore`, 4.1).
+/// Result of [`DecisionStore::replace_decision`].
+#[derive(Debug, Clone)]
+pub struct DecisionReplacement {
+    /// Version assigned to the removal of the original decision.
+    pub removed_version: u64,
+    /// The stored parts, with `zone_id` and `version` set.
+    pub stored: Vec<DecisionBody>,
+}
+
+/// Decisions (trait `DecisionStore`, 4.1).
 #[async_trait]
 pub trait DecisionStore: Send + Sync {
-    /// Speichert eine Decision (neu oder Ersatz bei gleicher `decision_id`) und
-    /// vergibt atomar die naechste Version der Zone. `zone_id` und `version`
-    /// der Rueckgabe sind gesetzt.
+    /// Stores a decision (new or replacement for the same `decision_id`) and
+    /// atomically assigns the next version of the zone. `zone_id` and `version`
+    /// of the return value are set.
     async fn put_decision(&self, zone_id: &str, body: DecisionBody) -> Result<DecisionBody>;
-    /// Entfernt eine aktive Decision; liefert die vergebene Version oder `None`.
+    /// Removes an active decision; returns the assigned version or `None`.
     async fn remove_decision(
         &self,
         zone_id: &str,
         decision_id: &[u8],
         now: Millis,
     ) -> Result<Option<u64>>;
-    /// Aktive (nicht entfernte, nicht abgelaufene) Decisions.
+    /// Removes an active (not withdrawn and not expired at `now`) decision and stores `parts`
+    /// as new decisions in ONE transaction; each removal and store takes the next version of the
+    /// zone and writes its log entry, as [`Self::remove_decision`] and [`Self::put_decision`] do.
+    /// If the decision is no longer active, nothing is changed and `None` is returned, so a
+    /// withdrawn or expired decision does not reappear as parts.
+    async fn replace_decision(
+        &self,
+        zone_id: &str,
+        decision_id: &[u8],
+        parts: Vec<DecisionBody>,
+        now: Millis,
+    ) -> Result<Option<DecisionReplacement>>;
+    /// Active (not removed, not expired) decisions.
     async fn active_decisions(&self, zone_id: &str, now: Millis) -> Result<Vec<DecisionBody>>;
-    /// Aktive Decisions, die das Netz `net` ueberlappen (gleich, enthaltend oder
-    /// enthalten), sowie alle aktiven Allow-Decisions der Zone. Es werden nur die
-    /// in Frage kommenden Zeilen dekodiert (kein Vollscan der Bodies).
+    /// Active decisions that overlap the network `net` (equal, containing or
+    /// contained), as well as all active allow decisions of the zone. Only the
+    /// candidate rows are decoded (no full scan of the bodies).
     async fn active_decisions_overlapping(
         &self,
         zone_id: &str,
@@ -464,100 +485,100 @@ pub trait DecisionStore: Send + Sync {
     /// Used for every effective allowlist change, so receivers see the new state at a higher
     /// version (the same version is never reused for different content).
     async fn bump_version(&self, zone_id: &str) -> Result<u64>;
-    /// Konsistenter Snapshot (Version + aktive Decisions).
+    /// Consistent snapshot (version + active decisions).
     async fn snapshot(&self, zone_id: &str, now: Millis) -> Result<Snapshot>;
-    /// Delta ab Cursor; zu alte oder ungueltige Cursor liefern `NeedSnapshot`.
+    /// Delta from cursor; cursors that are too old or invalid return `NeedSnapshot`.
     async fn changes_since(&self, zone_id: &str, from_version: u64) -> Result<ChangesResult>;
-    /// Entfernt abgelaufene Decisions (mit Log-Eintrag je Zone).
+    /// Removes expired decisions (with a log entry per zone).
     async fn expire(&self, now: Millis) -> Result<Vec<Expired>>;
-    /// Kompaktiert das Log aller Zonen gemaess Aufbewahrung; liefert geloeschte Log-Eintraege.
+    /// Compacts the log of all zones according to retention; returns deleted log entries.
     async fn compact_log(&self) -> Result<u64>;
 }
 
-/// Strikes fuer den Backoff.
+/// Strikes for the backoff.
 #[async_trait]
 pub trait StrikeStore: Send + Sync {
-    /// Liest den Strike eines Ziels.
+    /// Reads the strike of a target.
     async fn get_strike(&self, target: &IpPrefix) -> Result<Option<Strike>>;
-    /// Setzt den Strike eines Ziels.
+    /// Sets the strike of a target.
     async fn set_strike(&self, target: &IpPrefix, strike: Strike) -> Result<()>;
-    /// Loescht Strikes, deren `last_expires_at` vor `before` liegt.
+    /// Deletes strikes whose `last_expires_at` lies before `before`.
     async fn prune_strikes(&self, before: Millis) -> Result<u64>;
 }
 
-/// Replay-Schutz fuer Signal-Batches.
+/// Replay protection for signal batches.
 #[async_trait]
 pub trait ReplayStore: Send + Sync {
-    /// Nur lesend: wurde der Batch schon gesehen?
+    /// Read-only: has the batch already been seen?
     async fn has_seen_batch(&self, client_id: &str, batch_id: &[u8]) -> Result<bool>;
-    /// Merkt den Batch (nach erfolgreicher Signaturpruefung); `true`, wenn neu.
+    /// Records the batch (after successful signature verification); `true` if new.
     async fn record_batch(&self, client_id: &str, batch_id: &[u8], now: Millis) -> Result<bool>;
-    /// Entfernt die Markierung eines Batches wieder (nach einem internen Fehler in der
-    /// Verarbeitung, damit eine Wiederholung nicht als Replay abgewiesen wird); `true`,
-    /// wenn ein Eintrag entfernt wurde.
+    /// Removes the marking of a batch again (after an internal error in the
+    /// processing, so that a retry is not rejected as a replay); `true` if an
+    /// entry was removed.
     async fn forget_batch(&self, client_id: &str, batch_id: &[u8]) -> Result<bool>;
-    /// Loescht Eintraege mit `seen_at < before`.
+    /// Deletes entries with `seen_at < before`.
     async fn prune_seen_batches(&self, before: Millis) -> Result<u64>;
 }
 
-/// Serverseitige Filter fuer das Audit-Log (alle gesetzten Filter gelten zugleich).
+/// Server-side filters for the audit log (all set filters apply at the same time).
 #[derive(Debug, Clone, Default)]
 pub struct AuditFilter {
-    /// Genau diese Aktion.
+    /// Exactly this action.
     pub action: Option<String>,
-    /// Genau dieser Handelnde.
+    /// Exactly this actor.
     pub actor: Option<String>,
-    /// Zone: Ziel ist die Zone selbst oder liegt unter `<zone>/...`.
+    /// Zone: the target is the zone itself or lies below `<zone>/...`.
     pub zone: Option<String>,
-    /// Nur Ereignisse mit `at >= since`.
+    /// Only events with `at >= since`.
     pub since: Option<Millis>,
-    /// Nur Ereignisse mit `at <= until`.
+    /// Only events with `at <= until`.
     pub until: Option<Millis>,
 }
 
-/// Append-only Audit-Log.
+/// Append-only audit log.
 #[async_trait]
 pub trait AuditLog: Send + Sync {
-    /// Haengt ein Ereignis an; liefert die ID.
+    /// Appends an event; returns the ID.
     async fn append(&self, event: &NewAuditEvent) -> Result<i64>;
-    /// Neueste zuerst; `before_id` fuer Paginierung.
+    /// Newest first; `before_id` for pagination.
     async fn list(&self, limit: u32, before_id: Option<i64>) -> Result<Vec<AuditEvent>> {
         self.list_filtered(&AuditFilter::default(), limit, before_id)
             .await
     }
-    /// Wie [`Self::list`], mit serverseitigen Filtern.
+    /// As [`Self::list`], with server-side filters.
     async fn list_filtered(
         &self,
         filter: &AuditFilter,
         limit: u32,
         before_id: Option<i64>,
     ) -> Result<Vec<AuditEvent>>;
-    /// Aufbewahrung: loescht Ereignisse mit `at < before`.
+    /// Retention: deletes events with `at < before`.
     async fn prune(&self, before: Millis) -> Result<u64>;
 }
 
-/// Schluessel/Wert-Zustand des Masters (z. B. `master_id`).
+/// Key/value state of the master (e.g. `master_id`).
 #[async_trait]
 pub trait StateStore: Send + Sync {
-    /// Liest einen Wert.
+    /// Reads a value.
     async fn get_state(&self, key: &str) -> Result<Option<String>>;
-    /// Setzt einen Wert.
+    /// Sets a value.
     async fn set_state(&self, key: &str, value: &str) -> Result<()>;
 }
 
-/// Rolle eines API-Tokens.
+/// Role of an API token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ApiRole {
-    /// Nur lesen.
+    /// Read only.
     Viewer,
-    /// Decisions, Overrides, Client-Freigabe.
+    /// Decisions, overrides, client approval.
     Operator,
-    /// Zonen, Konfiguration, Tokens.
+    /// Zones, configuration, tokens.
     Admin,
 }
 
 impl ApiRole {
-    /// Textform (`viewer`, `operator`, `admin`).
+    /// Text form (`viewer`, `operator`, `admin`).
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -582,17 +603,17 @@ impl std::str::FromStr for ApiRole {
     }
 }
 
-/// Geltungsbereich eines API-Tokens.
+/// Scope of an API token.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApiScope {
-    /// Master-weit.
+    /// Master-wide.
     Master,
-    /// Eine Zone.
+    /// One zone.
     Zone(String),
 }
 
 impl ApiScope {
-    /// Textform (`master` oder `zone:<id>`).
+    /// Text form (`master` or `zone:<id>`).
     #[must_use]
     pub fn to_text(&self) -> String {
         match self {
@@ -601,7 +622,7 @@ impl ApiScope {
         }
     }
 
-    /// Darf der Bereich auf `zone_id` zugreifen?
+    /// May the scope access `zone_id`?
     #[must_use]
     pub fn covers_zone(&self, zone_id: &str) -> bool {
         match self {
@@ -629,188 +650,188 @@ impl std::str::FromStr for ApiScope {
     }
 }
 
-/// Neues API-Token (nur der Hash wird gespeichert).
+/// New API token (only the hash is stored).
 #[derive(Debug, Clone)]
 pub struct NewApiToken {
-    /// Oeffentliche Token-ID.
+    /// Public token ID.
     pub token_id: String,
-    /// BLAKE3-`derive_key`-Hash des Geheimnisses.
+    /// BLAKE3 `derive_key` hash of the secret.
     pub hash: [u8; 32],
-    /// Name (Audit-Akteur).
+    /// Name (audit actor).
     pub name: String,
-    /// Rolle.
+    /// Role.
     pub role: ApiRole,
-    /// Geltungsbereich.
+    /// Scope.
     pub scope: ApiScope,
-    /// Ablaufzeitpunkt.
+    /// Expiry time.
     pub expires_at: Millis,
-    /// Erstellzeitpunkt.
+    /// Creation time.
     pub created_at: Millis,
 }
 
-/// Gespeichertes API-Token.
+/// Stored API token.
 #[derive(Debug, Clone)]
 pub struct ApiTokenRecord {
-    /// Token-ID.
+    /// Token ID.
     pub token_id: String,
-    /// Hash des Geheimnisses.
+    /// Hash of the secret.
     pub hash: [u8; 32],
     /// Name.
     pub name: String,
-    /// Rolle.
+    /// Role.
     pub role: ApiRole,
-    /// Geltungsbereich.
+    /// Scope.
     pub scope: ApiScope,
-    /// Ablaufzeitpunkt.
+    /// Expiry time.
     pub expires_at: Millis,
-    /// Erstellzeitpunkt.
+    /// Creation time.
     pub created_at: Millis,
-    /// Letzte Verwendung.
+    /// Last use.
     pub last_used_at: Option<Millis>,
-    /// Widerruf.
+    /// Revocation.
     pub revoked_at: Option<Millis>,
 }
 
-/// API-Tokens der Admin-API.
+/// API tokens of the admin API.
 #[async_trait]
 pub trait ApiTokenStore: Send + Sync {
-    /// Legt ein Token an. `AlreadyExists` bei doppelter ID oder doppeltem aktivem Namen.
+    /// Creates a token. `AlreadyExists` for a duplicate ID or a duplicate active name.
     async fn create_api_token(&self, token: &NewApiToken) -> Result<()>;
-    /// Liest ein Token.
+    /// Reads a token.
     async fn get_api_token(&self, token_id: &str) -> Result<Option<ApiTokenRecord>>;
-    /// Alle Tokens (neueste zuerst).
+    /// All tokens (newest first).
     async fn list_api_tokens(&self) -> Result<Vec<ApiTokenRecord>>;
-    /// Widerruft ein Token; `false`, wenn unbekannt oder schon widerrufen.
+    /// Revokes a token; `false` if unknown or already revoked.
     async fn revoke_api_token(&self, token_id: &str, now: Millis) -> Result<bool>;
-    /// Setzt `last_used_at`.
+    /// Sets `last_used_at`.
     async fn touch_api_token(&self, token_id: &str, now: Millis) -> Result<()>;
 }
 
-/// Neuer Panel-Benutzer.
+/// New panel user.
 #[derive(Debug, Clone)]
 pub struct NewUser {
     /// Name (`[a-z0-9._-]{1,64}`).
     pub name: String,
-    /// Argon2id-Hash des Passworts.
+    /// Argon2id hash of the password.
     pub password_hash: String,
-    /// Rolle.
+    /// Role.
     pub role: ApiRole,
-    /// Geltungsbereich.
+    /// Scope.
     pub scope: ApiScope,
-    /// Verschluesseltes TOTP-Geheimnis.
+    /// Encrypted TOTP secret.
     pub totp_secret: Vec<u8>,
-    /// Erstellzeitpunkt.
+    /// Creation time.
     pub created_at: Millis,
 }
 
-/// Gespeicherter Panel-Benutzer.
+/// Stored panel user.
 #[derive(Debug, Clone)]
 pub struct UserRecord {
     /// Name.
     pub name: String,
-    /// Argon2id-Hash des Passworts.
+    /// Argon2id hash of the password.
     pub password_hash: String,
-    /// Rolle.
+    /// Role.
     pub role: ApiRole,
-    /// Geltungsbereich.
+    /// Scope.
     pub scope: ApiScope,
-    /// Verschluesseltes TOTP-Geheimnis.
+    /// Encrypted TOTP secret.
     pub totp_secret: Vec<u8>,
-    /// Zuletzt akzeptierter TOTP-Zeitschritt.
+    /// Last accepted TOTP time step.
     pub totp_last_step: i64,
-    /// Gesperrt.
+    /// Blocked.
     pub disabled: bool,
-    /// Erstellzeitpunkt.
+    /// Creation time.
     pub created_at: Millis,
-    /// Letzter erfolgreicher Login.
+    /// Last successful login.
     pub last_login: Option<Millis>,
 }
 
-/// Neue Browser-Session (nur der Hash der Session-ID wird gespeichert).
+/// New browser session (only the hash of the session ID is stored).
 #[derive(Debug, Clone)]
 pub struct NewSession {
-    /// BLAKE3-Hash der Session-ID.
+    /// BLAKE3 hash of the session ID.
     pub session_hash: [u8; 32],
-    /// Benutzer.
+    /// User.
     pub user_name: String,
-    /// CSRF-Token.
+    /// CSRF token.
     pub csrf_token: String,
-    /// Beginn.
+    /// Start.
     pub created_at: Millis,
-    /// Absolutes Ablaufdatum.
+    /// Absolute expiry date.
     pub expires_at: Millis,
-    /// Quell-IP beim Login.
+    /// Source IP at login.
     pub ip: String,
-    /// User-Agent beim Login (gekuerzt).
+    /// User agent at login (truncated).
     pub user_agent: String,
 }
 
-/// Session samt Rolle und Status des Benutzers.
+/// Session including the role and status of the user.
 #[derive(Debug, Clone)]
 pub struct SessionRecord {
-    /// BLAKE3-Hash der Session-ID.
+    /// BLAKE3 hash of the session ID.
     pub session_hash: [u8; 32],
-    /// Benutzer.
+    /// User.
     pub user_name: String,
-    /// CSRF-Token.
+    /// CSRF token.
     pub csrf_token: String,
-    /// Beginn.
+    /// Start.
     pub created_at: Millis,
-    /// Letzte Aktivitaet.
+    /// Last activity.
     pub last_seen: Millis,
-    /// Absolutes Ablaufdatum.
+    /// Absolute expiry date.
     pub expires_at: Millis,
-    /// Rolle des Benutzers.
+    /// Role of the user.
     pub role: ApiRole,
-    /// Geltungsbereich des Benutzers.
+    /// Scope of the user.
     pub scope: ApiScope,
-    /// Benutzer gesperrt.
+    /// User blocked.
     pub disabled: bool,
 }
 
-/// Panel-Benutzer und Browser-Sessions.
+/// Panel users and browser sessions.
 #[async_trait]
 pub trait UserStore: Send + Sync {
-    /// Legt einen Benutzer an (`AlreadyExists` bei doppeltem Namen).
+    /// Creates a user (`AlreadyExists` for a duplicate name).
     async fn create_user(&self, user: &NewUser) -> Result<()>;
-    /// Liest einen Benutzer.
+    /// Reads a user.
     async fn get_user(&self, name: &str) -> Result<Option<UserRecord>>;
-    /// Alle Benutzer (nach Name).
+    /// All users (by name).
     async fn list_users(&self) -> Result<Vec<UserRecord>>;
-    /// Loescht einen Benutzer samt Sessions; `false`, wenn unbekannt. Mit `keep_admin`
-    /// wird atomar (eine Transaktion) `LastAdmin` geliefert, wenn danach kein aktiver
-    /// Benutzer mit Rolle `admin` und Scope `master` uebrig bliebe.
+    /// Deletes a user including sessions; `false` if unknown. With `keep_admin`,
+    /// `LastAdmin` is returned atomically (one transaction) if no active user with role `admin`
+    /// and scope `master` would remain afterwards.
     async fn delete_user(&self, name: &str, keep_admin: bool) -> Result<bool>;
-    /// Sperrt/entsperrt einen Benutzer (Sperren beendet alle Sessions); `false`, wenn
-    /// unbekannt. `keep_admin` wie bei [`UserStore::delete_user`] (nur beim Sperren).
+    /// Blocks/unblocks a user (blocking ends all sessions); `false` if
+    /// unknown. `keep_admin` as for [`UserStore::delete_user`] (only when blocking).
     async fn set_user_disabled(&self, name: &str, disabled: bool, keep_admin: bool)
         -> Result<bool>;
-    /// Ersetzt das TOTP-Geheimnis, setzt den Replay-Zaehler zurueck und beendet alle
-    /// Sessions; `false`, wenn unbekannt.
+    /// Replaces the TOTP secret, resets the replay counter and ends all
+    /// sessions; `false` if unknown.
     async fn replace_user_totp(&self, name: &str, secret: &[u8]) -> Result<bool>;
-    /// Merkt den TOTP-Zeitschritt, falls er groesser als der zuletzt akzeptierte ist;
-    /// `false` bei Replay.
+    /// Records the TOTP time step if it is greater than the last accepted one;
+    /// `false` on replay.
     async fn consume_totp_step(&self, name: &str, step: i64) -> Result<bool>;
-    /// Setzt `last_login`.
+    /// Sets `last_login`.
     async fn record_login(&self, name: &str, now: Millis) -> Result<()>;
-    /// Legt eine Session an.
+    /// Creates a session.
     async fn create_session(&self, session: &NewSession) -> Result<()>;
-    /// Liest eine Session samt Benutzerdaten.
+    /// Reads a session including user data.
     async fn get_session(&self, session_hash: &[u8; 32]) -> Result<Option<SessionRecord>>;
-    /// Setzt `last_seen`.
+    /// Sets `last_seen`.
     async fn touch_session(&self, session_hash: &[u8; 32], now: Millis) -> Result<()>;
-    /// Beendet eine Session; `false`, wenn unbekannt.
+    /// Ends a session; `false` if unknown.
     async fn delete_session(&self, session_hash: &[u8; 32]) -> Result<bool>;
-    /// Loescht abgelaufene Sessions (absolut oder `last_seen < idle_before`).
+    /// Deletes expired sessions (absolute or `last_seen < idle_before`).
     async fn prune_sessions(&self, now: Millis, idle_before: Millis) -> Result<u64>;
 }
 
-/// Per API gepflegte Allowlists (`global` oder `zone:<id>`).
+/// Allowlists maintained via the API (`global` or `zone:<id>`).
 #[async_trait]
 pub trait AllowlistStore: Send + Sync {
-    /// Eintraege des Geltungsbereichs; `None`, wenn nie per API gesetzt.
+    /// Entries of the scope; `None` if never set via the API.
     async fn get_allowlist(&self, scope: &str) -> Result<Option<Vec<String>>>;
-    /// Ersetzt die Eintraege eines Geltungsbereichs.
+    /// Replaces the entries of a scope.
     async fn set_allowlist(
         &self,
         scope: &str,
@@ -818,27 +839,27 @@ pub trait AllowlistStore: Send + Sync {
         now: Millis,
         updated_by: &str,
     ) -> Result<()>;
-    /// Alle per API gesetzten Listen.
+    /// All lists set via the API.
     async fn list_allowlists(&self) -> Result<Vec<(String, Vec<String>)>>;
 }
 
-/// Rolle eines Peers (6.4); ausschliesslich aus der lokalen Peer-Tabelle.
+/// Role of a peer (6.4); only from the local peer table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeerRole {
-    /// Gleichberechtigter Peer.
+    /// Peer on an equal footing.
     Peer,
-    /// Community-Master oberhalb dieses Masters.
+    /// Community master above this master.
     UpstreamCommunity,
-    /// Sub-Master unterhalb dieses (Community-)Masters.
+    /// Sub-master below this (community) master.
     DownstreamSubmaster,
-    /// Access-Master (aus Sicht des kleinen Masters, 2.12).
+    /// Access master (from the point of view of the small master, 2.12).
     Access,
-    /// Kleiner Master eines Access-Accounts (aus Sicht des Access-Masters, 2.12).
+    /// Small master of an access account (from the point of view of the access master, 2.12).
     SmallSetup,
 }
 
 impl PeerRole {
-    /// Textform (`peer`, `upstream_community`, `downstream_submaster`).
+    /// Text form (`peer`, `upstream_community`, `downstream_submaster`).
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -867,21 +888,21 @@ impl std::str::FromStr for PeerRole {
     }
 }
 
-/// Vertrauensstufe eines Peers (6.4).
+/// Trust level of a peer (6.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TrustLevel {
-    /// Nicht vertraut.
+    /// Not trusted.
     Untrusted,
-    /// Nur beobachtet.
+    /// Only observed.
     Observer,
-    /// Vertraut.
+    /// Trusted.
     Trusted,
-    /// Kern.
+    /// Core.
     Core,
 }
 
 impl TrustLevel {
-    /// Textform.
+    /// Text form.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -908,19 +929,19 @@ impl std::str::FromStr for TrustLevel {
     }
 }
 
-/// Empfangsmodus eines Peers (5.7).
+/// Receive mode of a peer (5.7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReceiveMode {
-    /// Anwenden (Eingabe fuer die eigene Bewertung).
+    /// Apply (input for the own evaluation).
     Apply,
-    /// Nur speichern/anzeigen.
+    /// Only store/display.
     Observe,
-    /// Nicht abonniert: Eingehendes wird sofort verworfen (Textform `none`).
+    /// Not subscribed: incoming items are discarded immediately (text form `none`).
     Off,
 }
 
 impl ReceiveMode {
-    /// Textform (`apply`, `observe`, `none`).
+    /// Text form (`apply`, `observe`, `none`).
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -945,62 +966,62 @@ impl std::str::FromStr for ReceiveMode {
     }
 }
 
-/// Peer (Zeile der Tabelle `peers`).
+/// Peer (row of the table `peers`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PeerRecord {
-    /// Peer-ID = `master_id` des Peers.
+    /// Peer ID = `master_id` of the peer.
     pub peer_id: String,
-    /// `host:port` des Peer-Listeners.
+    /// `host:port` of the peer listener.
     pub endpoint: String,
-    /// Erwarteter TLS-Servername.
+    /// Expected TLS server name.
     pub tls_server_name: String,
-    /// Gepinnte CA (DER).
+    /// Pinned CA (DER).
     pub ca_cert_der: Vec<u8>,
-    /// Optionaler Fingerprint des Leaf-Zertifikats (informativ).
+    /// Optional fingerprint of the leaf certificate (informational).
     pub cert_fingerprint: Option<[u8; 32]>,
-    /// Gepinnter hybrider Public Key (`HybridPublicKey::to_bytes`).
+    /// Pinned hybrid public key (`HybridPublicKey::to_bytes`).
     pub public_key: Vec<u8>,
-    /// Key-ID des Public Keys.
+    /// Key ID of the public key.
     pub key_id: [u8; 32],
-    /// Betreiber-ID (optional).
+    /// Operator ID (optional).
     pub operator_id: Option<String>,
-    /// Freiwillige Canary-Teilmenge (nur `downstream_submaster`): erhaelt neue
-    /// Community-Decisions zuerst mit `action = observe` (5.8).
+    /// Voluntary canary subset (only `downstream_submaster`): receives new
+    /// community decisions first with `action = observe` (5.8).
     pub canary: bool,
-    /// Rolle.
+    /// Role.
     pub role: PeerRole,
-    /// Vertrauensstufe.
+    /// Trust level.
     pub trust_level: TrustLevel,
-    /// Dynamischer Trust-Wert.
+    /// Dynamic trust value.
     pub trust_score: f64,
-    /// Senden an diesen Peer.
+    /// Send to this peer.
     pub send_enabled: bool,
-    /// Empfangsmodus.
+    /// Receive mode.
     pub receive_mode: ReceiveMode,
-    /// Annahme-Policy (JSON-Objekt; Auswertung in 7b).
+    /// Acceptance policy (JSON object; evaluated in 7b).
     pub accept_policy_json: String,
-    /// Weiterleitungs-Policy (JSON-Objekt; Auswertung in 7b).
+    /// Forwarding policy (JSON object; evaluated in 7b).
     pub forward_policy_json: String,
-    /// Rate-Limits (JSON-Objekt).
+    /// Rate limits (JSON object).
     pub rate_limits_json: String,
-    /// Aktiviert.
+    /// Enabled.
     pub enabled: bool,
-    /// Importzeitpunkt.
+    /// Import time.
     pub created_at: Millis,
-    /// Nur bei `role = small_setup`: Access-Account (6.7).
+    /// Only for `role = small_setup`: access account (6.7).
     pub account_id: Option<String>,
 }
 
-/// Sequenznummern eines Peers.
+/// Sequence numbers of a peer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PeerSeq {
-    /// Zuletzt vergebene eigene ausgehende Sequenznummer.
+    /// Last own outgoing sequence number assigned.
     pub out_seq: u64,
-    /// Hoechste gesehene eingehende Sequenznummer.
+    /// Highest incoming sequence number seen.
     pub in_seq: u64,
 }
 
-/// Art einer Nachricht in der Eingangsablage.
+/// Kind of a message in the incoming queue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InboxKind {
     /// `PeerEnvelope.decision`.
@@ -1010,7 +1031,7 @@ pub enum InboxKind {
 }
 
 impl InboxKind {
-    /// Textform.
+    /// Text form.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -1020,94 +1041,94 @@ impl InboxKind {
     }
 }
 
-/// Neuer Eintrag der Eingangsablage.
+/// New entry of the incoming queue.
 #[derive(Debug, Clone)]
 pub struct NewInboxEntry {
-    /// Absender laut Peer-Tabelle.
+    /// Sender per the peer table.
     pub peer_id: String,
-    /// Empfangszeitpunkt.
+    /// Time of receipt.
     pub received_at: Millis,
-    /// Sequenznummer der Huelle.
+    /// Sequence number of the envelope.
     pub sequence: u64,
-    /// Art.
+    /// Kind.
     pub kind: InboxKind,
-    /// Ungepruefte Ursprungsbehauptung aus der Payload.
+    /// Unchecked origin claim from the payload.
     pub origin_claimed: String,
-    /// Anzahl Hops der Herkunftskette.
+    /// Number of hops of the origin chain.
     pub hops: u32,
-    /// Empfangsmodus des Peers zum Zeitpunkt des Empfangs.
+    /// Receive mode of the peer at the time of receipt.
     pub receive_mode: ReceiveMode,
-    /// Groesse der prost-Kodierung von `Decision` bzw. `AggregateBatch`.
+    /// Size of the prost encoding of `Decision` or `AggregateBatch`.
     pub payload_size: u64,
-    /// BLAKE3-Hash der prost-Kodierung.
+    /// BLAKE3 hash of the prost encoding.
     pub payload_hash: [u8; 32],
-    /// Volle prost-Kodierung; nur fuer uebernommene bzw. beobachtete Decisions,
-    /// sonst `None` (nur Metadaten).
+    /// Full prost encoding; only for adopted or observed decisions,
+    /// otherwise `None` (metadata only).
     pub payload: Option<Vec<u8>>,
 }
 
-/// Gespeicherter Eintrag der Eingangsablage.
+/// Stored entry of the incoming queue.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InboxEntry {
-    /// Laufende ID.
+    /// Running ID.
     pub id: i64,
-    /// Absender laut Peer-Tabelle.
+    /// Sender per the peer table.
     pub peer_id: String,
-    /// Empfangszeitpunkt.
+    /// Time of receipt.
     pub received_at: Millis,
-    /// Sequenznummer.
+    /// Sequence number.
     pub sequence: u64,
-    /// Art (`decision` oder `aggregates`).
+    /// Kind (`decision` or `aggregates`).
     pub kind: String,
-    /// Ungepruefte Ursprungsbehauptung.
+    /// Unchecked origin claim.
     pub origin_claimed: String,
-    /// Anzahl Hops.
+    /// Number of hops.
     pub hops: u32,
-    /// Empfangsmodus beim Empfang.
+    /// Receive mode at receipt.
     pub receive_mode: String,
-    /// prost-Kodierung der Nachricht; leer, wenn nur Metadaten abgelegt wurden.
+    /// prost encoding of the message; empty if only metadata was stored.
     pub payload: Vec<u8>,
-    /// Groesse der Original-Payload in Bytes.
+    /// Size of the original payload in bytes.
     pub payload_size: u64,
-    /// BLAKE3-Hash der Original-Payload (bei Altzeilen `None`).
+    /// BLAKE3 hash of the original payload (`None` for old rows).
     pub payload_hash: Option<Vec<u8>>,
 }
 
-/// Peers, Sequenznummern und Eingangsablage.
+/// Peers, sequence numbers and incoming queue.
 #[async_trait]
 pub trait PeerStore: Send + Sync {
-    /// Legt einen Peer samt Sequenzzeile an. `AlreadyExists` bei doppelter ID oder doppeltem Key.
+    /// Creates a peer with its sequence row. `AlreadyExists` for a duplicate ID or key.
     async fn add_peer(&self, peer: &PeerRecord) -> Result<()>;
-    /// Liest einen Peer.
+    /// Reads a peer.
     async fn get_peer(&self, peer_id: &str) -> Result<Option<PeerRecord>>;
-    /// Alle Peers (nach ID).
+    /// All peers (by ID).
     async fn list_peers(&self) -> Result<Vec<PeerRecord>>;
-    /// Ersetzt die aenderbaren Felder (alle ausser Identitaet/Pins: ID, CA,
-    /// Public Key, Key-ID, Erstellzeit). `NotFound`, falls unbekannt.
+    /// Replaces the changeable fields (all except identity/pins: ID, CA,
+    /// public key, key ID, creation time). `NotFound` if unknown.
     async fn update_peer(&self, peer: &PeerRecord) -> Result<()>;
-    /// Entfernt einen Peer samt Sequenzen (Sperrlisteneintrag setzt der Aufrufer).
+    /// Removes a peer including sequences (the caller sets the revocation list entry).
     async fn remove_peer(&self, peer_id: &str) -> Result<()>;
-    /// Vergibt atomar die naechste ausgehende Sequenznummer (beginnt bei 1).
+    /// Atomically assigns the next outgoing sequence number (starts at 1).
     async fn next_out_seq(&self, peer_id: &str) -> Result<u64>;
-    /// Liest die Sequenznummern eines Peers.
+    /// Reads the sequence numbers of a peer.
     async fn get_peer_seq(&self, peer_id: &str) -> Result<PeerSeq>;
-    /// Hebt die eingehende Sequenznummer atomar an (Compare-and-set). `false`,
-    /// wenn `seq` nicht groesser als der gespeicherte Wert ist.
+    /// Raises the incoming sequence number atomically (compare-and-set). `false`
+    /// if `seq` is not greater than the stored value.
     async fn advance_in_seq(&self, peer_id: &str, seq: u64) -> Result<bool>;
-    /// Legt eine eingehende Nachricht ab; liefert die ID.
+    /// Stores an incoming message; returns the ID.
     async fn add_peer_inbox(&self, entry: &NewInboxEntry) -> Result<i64>;
-    /// Eintraege der Eingangsablage (aelteste zuerst), optional eines Peers.
+    /// Entries of the incoming queue (oldest first), optionally of one peer.
     async fn list_peer_inbox(&self, peer_id: Option<&str>, limit: u32) -> Result<Vec<InboxEntry>>;
-    /// Anzahl der Eintraege eines Peers.
+    /// Number of entries of a peer.
     async fn count_peer_inbox(&self, peer_id: &str) -> Result<u64>;
-    /// Loescht Eintraege mit `received_at < before`.
+    /// Deletes entries with `received_at < before`.
     async fn prune_peer_inbox(&self, before: Millis) -> Result<u64>;
-    /// Behaelt von `peer_id` hoechstens die `keep` neuesten Eintraege; liefert die
-    /// Zahl verdraengter (aeltester zuerst) Zeilen.
+    /// Keeps at most the `keep` newest entries of `peer_id`; returns the
+    /// number of displaced rows (oldest first).
     async fn trim_peer_inbox(&self, peer_id: &str, keep: u64) -> Result<u64>;
-    /// Verschiebt `trust_score` um `delta`, begrenzt auf `[min, max]` (ein Wert
-    /// ausserhalb des Bereichs wird nur in Richtung des Bereichs bewegt, nie
-    /// ueber ihn hinaus). Liefert den neuen Wert; `None`, wenn der Peer fehlt.
+    /// Moves `trust_score` by `delta`, limited to `[min, max]` (a value
+    /// outside the range is only moved in the direction of the range, never
+    /// beyond it). Returns the new value; `None` if the peer is missing.
     async fn adjust_peer_trust(
         &self,
         peer_id: &str,
@@ -1115,21 +1136,21 @@ pub trait PeerStore: Send + Sync {
         min: f64,
         max: f64,
     ) -> Result<Option<f64>>;
-    /// Legt eine Revocation an; `false`, wenn `(origin, decision_id, version)` schon existiert.
+    /// Creates a revocation; `false` if `(origin, decision_id, version)` already exists.
     async fn add_peer_revocation(&self, r: &NewPeerRevocation) -> Result<bool>;
-    /// Revocations, deren Decision noch nicht abgelaufen ist (`expires_at > now`).
+    /// Revocations whose decision has not yet expired (`expires_at > now`).
     async fn active_peer_revocations(&self, now: Millis) -> Result<Vec<PeerRevocationRecord>>;
-    /// Loescht Revocations und Tombstones mit `expires_at < before`.
+    /// Deletes revocations and tombstones with `expires_at < before`.
     async fn prune_peer_revocations(&self, before: Millis) -> Result<u64>;
-    /// Merkt `(origin, decision_id, version)` einer verifizierten Revocation bis
-    /// `expires_at` (Tombstone). Je `source_peer_id` bleiben hoechstens `max_per_source`
-    /// Tombstones; darueber werden die aeltesten verdraengt. Idempotent.
+    /// Remembers `(origin, decision_id, version)` of a verified revocation until
+    /// `expires_at` (tombstone). Per `source_peer_id` at most `max_per_source`
+    /// tombstones remain; beyond that the oldest are displaced. Idempotent.
     async fn add_revocation_tombstone(
         &self,
         t: &NewRevocationTombstone,
         max_per_source: u64,
     ) -> Result<()>;
-    /// Gibt es einen nicht abgelaufenen Tombstone zu `(origin, decision_id, version)`?
+    /// Is there a non-expired tombstone for `(origin, decision_id, version)`?
     async fn has_revocation_tombstone(
         &self,
         origin_master_id: &str,
@@ -1137,245 +1158,245 @@ pub trait PeerStore: Send + Sync {
         version: u64,
         now: Millis,
     ) -> Result<bool>;
-    /// Liest das gespeicherte Verzeichnis eines Ausstellers.
+    /// Reads the stored directory of an issuer.
     async fn get_key_directory(&self, issuer: &str) -> Result<Option<StoredKeyDirectory>>;
-    /// Speichert ein Verzeichnis, wenn `version` groesser als die gespeicherte ist
-    /// oder `issuer_key_id` von der gespeicherten abweicht (Compare-and-set);
-    /// `false` sonst.
+    /// Stores a directory if `version` is greater than the stored one or
+    /// `issuer_key_id` differs from the stored one (compare-and-set);
+    /// `false` otherwise.
     async fn put_key_directory(&self, dir: &StoredKeyDirectory, now: Millis) -> Result<bool>;
-    /// Loescht das gespeicherte Verzeichnis eines Ausstellers (nichts zu tun, wenn es fehlt).
+    /// Deletes the stored directory of an issuer (nothing to do if it is missing).
     async fn delete_key_directory(&self, issuer: &str) -> Result<()>;
 }
 
-/// Neuer Revocation-Tombstone (siehe Tabelle `revocation_tombstones`).
+/// New revocation tombstone (see table `revocation_tombstones`).
 #[derive(Debug, Clone)]
 pub struct NewRevocationTombstone {
-    /// Ursprungs-Master der zurueckgenommenen Decision.
+    /// Origin master of the withdrawn decision.
     pub origin_master_id: String,
-    /// `decision_id` der Ursprungs-Decision (16 Byte).
+    /// `decision_id` of the origin decision (16 bytes).
     pub remote_decision_id: Vec<u8>,
-    /// `DecisionBody.version` der Ursprungs-Decision.
+    /// `DecisionBody.version` of the origin decision.
     pub version: u64,
-    /// Direkter Absender der Revocation.
+    /// Direct sender of the revocation.
     pub source_peer_id: String,
-    /// Zeitpunkt der Ruecknahme (aus der signierten Revocation).
+    /// Time of the withdrawal (from the signed revocation).
     pub revoked_at: Millis,
-    /// Ende der Gueltigkeit des Tombstones.
+    /// End of the validity of the tombstone.
     pub expires_at: Millis,
 }
 
-/// Neue Revocation (siehe Tabelle `peer_revocations`).
+/// New revocation (see table `peer_revocations`).
 #[derive(Debug, Clone)]
 pub struct NewPeerRevocation {
-    /// Ursprungs-Master der zurueckgenommenen Decision.
+    /// Origin master of the withdrawn decision.
     pub origin_master_id: String,
-    /// `decision_id` der Ursprungs-Decision (16 Byte).
+    /// `decision_id` of the origin decision (16 bytes).
     pub remote_decision_id: Vec<u8>,
-    /// `DecisionBody.version` der Ursprungs-Decision.
+    /// `DecisionBody.version` of the origin decision.
     pub version: u64,
-    /// Absender (`None`: eigene Revocation).
+    /// Sender (`None`: own revocation).
     pub received_from: Option<String>,
-    /// Zeitpunkt der Ruecknahme.
+    /// Time of the withdrawal.
     pub revoked_at: Millis,
-    /// Ablauf der zurueckgenommenen Decision (danach nicht mehr gesendet).
+    /// Expiry of the withdrawn decision (not sent afterwards).
     pub expires_at: Millis,
-    /// Kodierte, Origin-signierte `Signed`.
+    /// Encoded, origin-signed `Signed`.
     pub signed: Vec<u8>,
-    /// Kodierte `DecisionBody` (lokal, fuer die Policy-Filter).
+    /// Encoded `DecisionBody` (local, for the policy filters).
     pub body: Vec<u8>,
-    /// Peer-IDs, die die Revocation nie erhalten.
+    /// Peer IDs that must never receive the revocation.
     pub exclude: Vec<String>,
 }
 
-/// Gespeicherte Revocation.
+/// Stored revocation.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PeerRevocationRecord {
-    /// Zeilen-ID.
+    /// Row ID.
     pub id: i64,
-    /// Ursprungs-Master.
+    /// Origin master.
     pub origin_master_id: String,
-    /// `decision_id` der Ursprungs-Decision.
+    /// `decision_id` of the origin decision.
     pub remote_decision_id: Vec<u8>,
-    /// Version der Ursprungs-Decision.
+    /// Version of the origin decision.
     pub version: u64,
-    /// Absender (`None`: eigene).
+    /// Sender (`None`: own).
     pub received_from: Option<String>,
-    /// Zeitpunkt der Ruecknahme.
+    /// Time of the withdrawal.
     pub revoked_at: Millis,
-    /// Ablauf der zurueckgenommenen Decision.
+    /// Expiry of the withdrawn decision.
     pub expires_at: Millis,
-    /// Kodierte `Signed`.
+    /// Encoded `Signed`.
     pub signed: Vec<u8>,
-    /// Kodierte `DecisionBody` (kann leer sein).
+    /// Encoded `DecisionBody` (may be empty).
     pub body: Vec<u8>,
-    /// Peer-IDs, die die Revocation nie erhalten.
+    /// Peer IDs that must never receive the revocation.
     pub exclude: Vec<String>,
 }
 
-/// Gespeichertes Schluesselverzeichnis eines Ausstellers.
+/// Stored key directory of an issuer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StoredKeyDirectory {
-    /// Aussteller (Community-Master).
+    /// Issuer (community master).
     pub issuer_master_id: String,
-    /// Schluessel-ID des Ausstellers, mit der das Verzeichnis geprueft wurde (der
-    /// Rollback-Schutz gilt nur fuer denselben Schluessel); leer beim eigenen
-    /// Verzeichnis.
+    /// Key ID of the issuer with which the directory was checked (the
+    /// rollback protection applies only to the same key); empty for the
+    /// own directory.
     pub issuer_key_id: Vec<u8>,
-    /// Zuletzt akzeptierte Version.
+    /// Last accepted version.
     pub version: u64,
-    /// Ende der Gueltigkeit.
+    /// End of validity.
     pub valid_until: Millis,
-    /// Kodierte `Signed`.
+    /// Encoded `Signed`.
     pub signed: Vec<u8>,
 }
 
-/// Neue fremde Decision (siehe Tabelle `peer_decisions`).
+/// New foreign decision (see table `peer_decisions`).
 #[derive(Debug, Clone)]
 pub struct NewPeerDecision {
-    /// Lokale Zone.
+    /// Local zone.
     pub zone_id: String,
-    /// Ursprungs-Master (verifiziert).
+    /// Origin master (verified).
     pub origin_master_id: String,
-    /// `decision_id` der Ursprungs-Decision.
+    /// `decision_id` of the origin decision.
     pub remote_decision_id: Vec<u8>,
-    /// Absender des ausloesenden Beitrags.
+    /// Sender of the triggering contribution.
     pub peer_id: String,
-    /// Alle beteiligten Peer-/Origin-IDs.
+    /// All involved peer/origin IDs.
     pub contributors: Vec<String>,
-    /// Lokale Decision-ID (nur durchgesetzt).
+    /// Local decision ID (enforced only).
     pub local_decision_id: Option<Vec<u8>>,
-    /// Durchgesetzt (`apply`) oder nur beobachtet (`observe`).
+    /// Enforced (`apply`) or only observed (`observe`).
     pub enforced: bool,
-    /// Ziel als `ip/laenge`.
+    /// Target as `ip/length`.
     pub target: String,
-    /// Abgedeckte Adress-Einheiten.
+    /// Covered address units.
     pub covered: u64,
-    /// Zeitpunkt der Uebernahme.
+    /// Time of adoption.
     pub created_at: Millis,
-    /// Lokaler Ablauf.
+    /// Local expiry.
     pub expires_at: Millis,
-    /// Verifizierte `Decision` (kodiert) fuer die Weiterleitung.
+    /// Verified `Decision` (encoded) for forwarding.
     pub foreign_decision: Vec<u8>,
-    /// Lokal gespeicherte `DecisionBody` (kodiert).
+    /// Locally stored `DecisionBody` (encoded).
     pub body: Vec<u8>,
 }
 
-/// Gespeicherte fremde Decision.
+/// Stored foreign decision.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PeerDecisionRecord {
-    /// Zeilen-ID.
+    /// Row ID.
     pub id: i64,
-    /// Lokale Zone.
+    /// Local zone.
     pub zone_id: String,
-    /// Ursprungs-Master.
+    /// Origin master.
     pub origin_master_id: String,
-    /// `decision_id` der Ursprungs-Decision.
+    /// `decision_id` of the origin decision.
     pub remote_decision_id: Vec<u8>,
-    /// Absender des ausloesenden Beitrags.
+    /// Sender of the triggering contribution.
     pub peer_id: String,
-    /// Alle beteiligten Peer-/Origin-IDs.
+    /// All involved peer/origin IDs.
     pub contributors: Vec<String>,
-    /// Lokale Decision-ID (nur durchgesetzt).
+    /// Local decision ID (enforced only).
     pub local_decision_id: Option<Vec<u8>>,
-    /// Durchgesetzt oder nur beobachtet.
+    /// Enforced or only observed.
     pub enforced: bool,
-    /// Ziel als `ip/laenge`.
+    /// Target as `ip/length`.
     pub target: String,
-    /// Abgedeckte Adress-Einheiten.
+    /// Covered address units.
     pub covered: u64,
-    /// Zeitpunkt der Uebernahme.
+    /// Time of adoption.
     pub created_at: Millis,
-    /// Lokaler Ablauf.
+    /// Local expiry.
     pub expires_at: Millis,
-    /// Zurueckgezogen am.
+    /// Withdrawn on.
     pub removed_at: Option<Millis>,
-    /// Grund des Zurueckziehens.
+    /// Reason for the withdrawal.
     pub removed_reason: Option<String>,
-    /// Zeitpunkt der lokalen Bestaetigung (Trust-Zuwachs).
+    /// Time of the local confirmation (trust increase).
     pub confirmed_at: Option<Millis>,
-    /// Verifizierte `Decision` (kodiert).
+    /// Verified `Decision` (encoded).
     pub foreign_decision: Vec<u8>,
-    /// Lokal gespeicherte `DecisionBody` (kodiert).
+    /// Locally stored `DecisionBody` (encoded).
     pub body: Vec<u8>,
 }
 
-/// Quellen-Nutzung eines Absenders (siehe [`PeerDecisionStore::peer_source_usage`]).
+/// Source usage of a sender (see [`PeerDecisionStore::peer_source_usage`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PeerSourceUsage {
-    /// Seit dem Stichzeitpunkt angelegte Eintraege (auch zurueckgezogene).
+    /// Entries created since the reference time (including withdrawn ones).
     pub new_since: u64,
-    /// Abgedeckte Adress-Einheiten aktiver Eintraege.
+    /// Covered address units of active entries.
     pub active_units: u64,
 }
 
-/// Ablage fremder Decisions (Meilenstein 7b).
+/// Storage of foreign decisions (milestone 7b).
 #[async_trait]
 pub trait PeerDecisionStore: Send + Sync {
-    /// Legt an; `false`, wenn `(zone, origin, remote_decision_id)` schon existiert.
+    /// Creates one; `false` if `(zone, origin, remote_decision_id)` already exists.
     async fn add_peer_decision(&self, d: &NewPeerDecision) -> Result<bool>;
-    /// Eintrag zu `(zone, origin, remote_decision_id)` (auch zurueckgezogene).
+    /// Entry for `(zone, origin, remote_decision_id)` (including withdrawn ones).
     async fn get_peer_decision_by_remote(
         &self,
         zone_id: &str,
         origin_master_id: &str,
         remote_decision_id: &[u8],
     ) -> Result<Option<PeerDecisionRecord>>;
-    /// Aktiver durchgesetzter Eintrag zur lokalen Decision.
+    /// Active enforced entry for the local decision.
     async fn get_peer_decision_by_local(
         &self,
         zone_id: &str,
         local_decision_id: &[u8],
     ) -> Result<Option<PeerDecisionRecord>>;
-    /// Aktive Eintraege (nicht zurueckgezogen, nicht abgelaufen), optional einer Zone.
+    /// Active entries (not withdrawn, not expired), optionally of one zone.
     async fn active_peer_decisions(
         &self,
         now: Millis,
         zone_id: Option<&str>,
     ) -> Result<Vec<PeerDecisionRecord>>;
-    /// Aktive Eintraege (nicht zurueckgezogen, nicht abgelaufen) zu `(origin, decision_id)`
-    /// ueber alle Zonen (indexiert).
+    /// Active entries (not withdrawn, not expired) for `(origin, decision_id)`
+    /// across all zones (indexed).
     async fn active_peer_decisions_by_remote(
         &self,
         origin_master_id: &str,
         remote_decision_id: &[u8],
         now: Millis,
     ) -> Result<Vec<PeerDecisionRecord>>;
-    /// Anzahl der seit `since` fuer `peer_id` angelegten Eintraege (auch zurueckgezogene).
+    /// Number of entries created for `peer_id` since `since` (including withdrawn ones).
     async fn count_peer_decisions_since(&self, peer_id: &str, since: Millis) -> Result<u64>;
-    /// Zieht einen aktiven Eintrag zurueck; `false`, wenn er nicht aktiv war.
+    /// Withdraws an active entry; `false` if it was not active.
     async fn mark_peer_decision_removed(&self, id: i64, now: Millis, reason: &str) -> Result<bool>;
-    /// Markiert die Bestaetigung; `false`, wenn schon bestaetigt.
+    /// Marks the confirmation; `false` if already confirmed.
     async fn mark_peer_decision_confirmed(&self, id: i64, now: Millis) -> Result<bool>;
-    /// Loescht abgelaufene bzw. vor `before` zurueckgezogene Eintraege.
+    /// Deletes expired entries or entries withdrawn before `before`.
     async fn prune_peer_decisions(&self, before: Millis) -> Result<u64>;
-    /// Quellen-Nutzung eines Absenders per SQL-Aggregat (ohne BLOBs zu laden):
-    /// seit `since` angelegte Eintraege und Summe der abgedeckten Adress-Einheiten
-    /// aktiver Eintraege (nicht zurueckgezogen, nicht abgelaufen).
+    /// Source usage of a sender via an SQL aggregate (without loading BLOBs):
+    /// entries created since `since` and the sum of the covered address units of
+    /// active entries (not withdrawn, not expired).
     async fn peer_source_usage(
         &self,
         peer_id: &str,
         since: Millis,
         now: Millis,
     ) -> Result<PeerSourceUsage>;
-    /// Gibt es aktive Eintraege, die `peer_id` als Absender, Ursprung oder
-    /// Beteiligten fuehren?
+    /// Are there active entries that list `peer_id` as sender, origin or
+    /// participant?
     async fn has_active_peer_decisions_involving(&self, peer_id: &str, now: Millis)
         -> Result<bool>;
 }
 
-/// Zustand einer Community-Decision.
+/// State of a community decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommunityState {
-    /// Canary-Stufe: nur an Canary-Peers (`action = observe`).
+    /// Canary stage: only to canary peers (`action = observe`).
     Canary,
-    /// Hochgestuft: `action = block` an alle sendeberechtigten Sub-Master.
+    /// Promoted: `action = block` to all sub-masters allowed to send.
     Distributed,
-    /// Zurueckgezogen (Dispute-Quorum).
+    /// Withdrawn (dispute quorum).
     Withdrawn,
 }
 
 impl CommunityState {
-    /// Textform.
+    /// Text form.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -1398,17 +1419,17 @@ impl std::str::FromStr for CommunityState {
     }
 }
 
-/// Art eines Community-Ereignisses.
+/// Kind of a community event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommunityEventKind {
-    /// Einspruch gegen die Decision.
+    /// Dispute against the decision.
     Dispute,
-    /// Spaete unabhaengige Bestaetigung nach einem Dispute.
+    /// Late independent confirmation after a dispute.
     Confirm,
 }
 
 impl CommunityEventKind {
-    /// Textform.
+    /// Text form.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -1418,197 +1439,197 @@ impl CommunityEventKind {
     }
 }
 
-/// Neue Community-Decision (Tabelle `community_decisions`).
+/// New community decision (table `community_decisions`).
 #[derive(Debug, Clone)]
 pub struct NewCommunityDecision {
-    /// `decision_id` der Canary-Fassung.
+    /// `decision_id` of the canary version.
     pub observe_id: Vec<u8>,
-    /// `decision_id` der hochgestuften Fassung.
+    /// `decision_id` of the promoted version.
     pub block_id: Vec<u8>,
-    /// Ziel als `ip/laenge`.
+    /// Target as `ip/length`.
     pub target: String,
-    /// Zeitpunkt der Entstehung.
+    /// Time of creation.
     pub created_at: Millis,
-    /// Ende der Beobachtungszeit.
+    /// End of the observation period.
     pub canary_until: Millis,
-    /// Ablauf.
+    /// Expiry.
     pub expires_at: Millis,
     /// Score.
     pub score: f32,
-    /// Konfidenz.
+    /// Confidence.
     pub confidence: f32,
-    /// Szenarien.
+    /// Scenarios.
     pub scenarios: Vec<String>,
-    /// `operator_id`s der beteiligten Stimmen.
+    /// `operator_id`s of the participating votes.
     pub contributors: Vec<String>,
-    /// Die zaehlenden Stimmen (Betreiber, Gewicht, Absender, Ursprung).
+    /// The counting votes (operator, weight, sender, origin).
     pub votes: Vec<CommunityVote>,
-    /// Abgedeckte Adress-Einheiten des Ziels (IPv4 /32 = 1, /24 = 256).
+    /// Covered address units of the target (IPv4 /32 = 1, /24 = 256).
     pub covered: u64,
-    /// Kodierte, Origin-signierte Canary-Fassung (`Signed`).
+    /// Encoded, origin-signed canary version (`Signed`).
     pub signed_observe: Vec<u8>,
 }
 
-/// Eine zaehlende Stimme einer Community-Decision (zur Neubewertung, wenn ein
-/// Sub-Master wegfaellt).
+/// A counting vote of a community decision (for re-evaluation when a
+/// sub-master drops out).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CommunityVote {
-    /// `operator_id` der Stimme.
+    /// `operator_id` of the vote.
     pub operator: String,
-    /// Gewicht der Stimme (bereits gedeckelt).
+    /// Weight of the vote (already capped).
     pub weight: f64,
-    /// Beitrag ohne `single_source` (zaehlt auf `k_c`).
+    /// Contribution without `single_source` (counts towards `k_c`).
     pub strong: bool,
-    /// Direkter Absender (Sub-Master).
+    /// Direct sender (sub-master).
     pub sender: String,
-    /// Verifizierter Ursprungs-Master.
+    /// Verified origin master.
     pub origin: String,
 }
 
-/// Nutzung der Community-Limits.
+/// Usage of the community limits.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CommunityUsage {
-    /// Seit `since` entstandene Decisions (auch zurueckgezogene).
+    /// Decisions created since `since` (including withdrawn ones).
     pub new_since: u64,
-    /// Abgedeckte Adress-Einheiten der aktiven Decisions.
+    /// Covered address units of the active decisions.
     pub active_units: u64,
 }
 
-/// Zustellung einer Community-Decision an einen Sub-Master (Versandprotokoll).
+/// Delivery of a community decision to a sub-master (dispatch log).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommunityDelivery {
-    /// Sub-Master.
+    /// Sub-master.
     pub peer_id: String,
-    /// `observe` (Canary-Fassung) oder `block` (hochgestufte Fassung).
+    /// `observe` (canary version) or `block` (promoted version).
     pub kind: String,
-    /// Zeitpunkt der Zustellung.
+    /// Time of delivery.
     pub at: Millis,
 }
 
-/// Gespeicherte Community-Decision.
+/// Stored community decision.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CommunityDecisionRecord {
-    /// Zeilen-ID.
+    /// Row ID.
     pub id: i64,
-    /// `decision_id` der Canary-Fassung.
+    /// `decision_id` of the canary version.
     pub observe_id: Vec<u8>,
-    /// `decision_id` der hochgestuften Fassung.
+    /// `decision_id` of the promoted version.
     pub block_id: Vec<u8>,
-    /// Ziel als `ip/laenge`.
+    /// Target as `ip/length`.
     pub target: String,
-    /// Zustand.
+    /// State.
     pub state: CommunityState,
-    /// Entstehung.
+    /// Creation.
     pub created_at: Millis,
-    /// Ende der Beobachtungszeit.
+    /// End of the observation period.
     pub canary_until: Millis,
-    /// Hochstufung.
+    /// Promotion.
     pub promoted_at: Option<Millis>,
-    /// Ablauf.
+    /// Expiry.
     pub expires_at: Millis,
     /// Score.
     pub score: f32,
-    /// Konfidenz.
+    /// Confidence.
     pub confidence: f32,
-    /// Szenarien.
+    /// Scenarios.
     pub scenarios: Vec<String>,
-    /// `operator_id`s der beteiligten Stimmen.
+    /// `operator_id`s of the participating votes.
     pub contributors: Vec<String>,
-    /// Die zaehlenden Stimmen (leer bei Altbestand).
+    /// The counting votes (empty for legacy data).
     pub votes: Vec<CommunityVote>,
-    /// Abgedeckte Adress-Einheiten.
+    /// Covered address units.
     pub covered: u64,
-    /// Erster Dispute.
+    /// First dispute.
     pub disputed_at: Option<Millis>,
-    /// Verteilung pausiert bis.
+    /// Distribution paused until.
     pub paused_until: Millis,
-    /// Spaete Bestaetigung.
+    /// Late confirmation.
     pub confirmed_at: Option<Millis>,
-    /// Zurueckgezogen am.
+    /// Withdrawn on.
     pub withdrawn_at: Option<Millis>,
-    /// Grund des Zurueckziehens.
+    /// Reason for the withdrawal.
     pub withdrawn_reason: Option<String>,
-    /// Kodierte Canary-Fassung.
+    /// Encoded canary version.
     pub signed_observe: Vec<u8>,
-    /// Kodierte hochgestufte Fassung.
+    /// Encoded promoted version.
     pub signed_block: Option<Vec<u8>>,
-    /// Bestaetigt, aber durch manuelles Dispute-Quorum markiert: Admin-Pruefung noetig
-    /// (nicht zurueckgezogen).
+    /// Confirmed, but marked by a manual dispute quorum: admin review required
+    /// (not withdrawn).
     pub review_needed: bool,
 }
 
-/// Neues Community-Ereignis (Dispute oder Bestaetigung).
+/// New community event (dispute or confirmation).
 #[derive(Debug, Clone)]
 pub struct NewCommunityEvent {
-    /// Zeilen-ID der Community-Decision.
+    /// Row ID of the community decision.
     pub decision_id: i64,
-    /// Art.
+    /// Kind.
     pub kind: CommunityEventKind,
-    /// `operator_id` der Stimme.
+    /// `operator_id` of the vote.
     pub operator_id: String,
-    /// Direkter Absender.
+    /// Direct sender.
     pub peer_id: String,
-    /// Zeitpunkt.
+    /// Time.
     pub at: Millis,
-    /// Grund (nur Dispute).
+    /// Reason (dispute only).
     pub reason: String,
-    /// Gewicht der Stimme zum Zeitpunkt.
+    /// Weight of the vote at that time.
     pub weight: f64,
-    /// Automatischer Dispute (Hinweis; nur bei Disputes).
+    /// Automatic dispute (hint; only for disputes).
     pub automatic: bool,
 }
 
-/// Gespeichertes Community-Ereignis.
+/// Stored community event.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CommunityEventRecord {
-    /// Zeilen-ID.
+    /// Row ID.
     pub id: i64,
-    /// Zeilen-ID der Community-Decision.
+    /// Row ID of the community decision.
     pub decision_id: i64,
-    /// `dispute` oder `confirm`.
+    /// `dispute` or `confirm`.
     pub kind: String,
-    /// `operator_id` der Stimme.
+    /// `operator_id` of the vote.
     pub operator_id: String,
-    /// Direkter Absender.
+    /// Direct sender.
     pub peer_id: String,
-    /// Zeitpunkt.
+    /// Time.
     pub at: Millis,
-    /// Grund.
+    /// Reason.
     pub reason: String,
-    /// Gewicht.
+    /// Weight.
     pub weight: f64,
-    /// Wegen eines falschen Disputes bereits mit Trust-Abzug belegt.
+    /// Already penalized with a trust deduction for a false dispute.
     pub penalized: bool,
-    /// Automatischer Dispute (Hinweis, siehe `NewCommunityEvent::automatic`).
+    /// Automatic dispute (hint, see `NewCommunityEvent::automatic`).
     pub automatic: bool,
 }
 
-/// Ablage der Community-Decisions und ihrer Disputes (Meilenstein 7c2).
+/// Storage of the community decisions and their disputes (milestone 7c2).
 #[async_trait]
 pub trait CommunityStore: Send + Sync {
-    /// Legt eine Decision im Zustand `canary` an; liefert die Zeilen-ID.
+    /// Creates a decision in state `canary`; returns the row ID.
     async fn add_community_decision(&self, d: &NewCommunityDecision) -> Result<i64>;
-    /// Nicht zurueckgezogene, nicht abgelaufene Decisions.
+    /// Decisions that are not withdrawn and not expired.
     async fn active_community_decisions(&self, now: Millis)
         -> Result<Vec<CommunityDecisionRecord>>;
-    /// Neueste Decisions (auch zurueckgezogene und abgelaufene), neueste zuerst.
+    /// Newest decisions (including withdrawn and expired ones), newest first.
     async fn list_community_decisions(&self, limit: u32) -> Result<Vec<CommunityDecisionRecord>>;
-    /// Decision zu einer der beiden Wire-`decision_id`s (nicht abgelaufen).
+    /// Decision for one of the two wire `decision_id`s (not expired).
     async fn get_community_decision_by_wire_id(
         &self,
         wire_id: &[u8],
         now: Millis,
     ) -> Result<Option<CommunityDecisionRecord>>;
-    /// Hochstufung `canary` -> `distributed`; `false`, wenn nicht im Zustand `canary`.
+    /// Promotion `canary` -> `distributed`; `false` if not in state `canary`.
     async fn promote_community_decision(
         &self,
         id: i64,
         now: Millis,
         signed_block: &[u8],
     ) -> Result<bool>;
-    /// Markiert einen Dispute: setzt `disputed_at` (einmalig) und verlaengert die
-    /// Pause bis mindestens `paused_until`.
-    /// Die Pause endet nie spaeter als `max_total` nach dem ersten Dispute.
+    /// Marks a dispute: sets `disputed_at` (once) and extends the
+    /// pause to at least `paused_until`.
+    /// The pause never ends later than `max_total` after the first dispute.
     async fn pause_community_decision(
         &self,
         id: i64,
@@ -1616,32 +1637,32 @@ pub trait CommunityStore: Send + Sync {
         paused_until: Millis,
         max_total: Millis,
     ) -> Result<()>;
-    /// Zieht zurueck; `false`, wenn schon zurueckgezogen.
+    /// Withdraws; `false` if already withdrawn.
     async fn withdraw_community_decision(&self, id: i64, now: Millis, reason: &str)
         -> Result<bool>;
-    /// Markiert die spaete Bestaetigung; `false`, wenn schon bestaetigt.
+    /// Marks the late confirmation; `false` if already confirmed.
     async fn confirm_community_decision(&self, id: i64, now: Millis) -> Result<bool>;
-    /// Markiert eine bestaetigte Decision als `review_needed`; `false`, wenn schon
-    /// markiert oder zurueckgezogen.
+    /// Marks a confirmed decision as `review_needed`; `false` if already
+    /// marked or withdrawn.
     async fn mark_community_review_needed(&self, id: i64) -> Result<bool>;
-    /// Legt ein Ereignis an; `false`, wenn `(decision, kind, operator)` schon existiert.
+    /// Creates an event; `false` if `(decision, kind, operator)` already exists.
     async fn add_community_event(&self, e: &NewCommunityEvent) -> Result<bool>;
-    /// Ereignisse einer Decision.
+    /// Events of a decision.
     async fn community_events(&self, decision_id: i64) -> Result<Vec<CommunityEventRecord>>;
-    /// Markiert ein Ereignis als mit Trust-Abzug belegt; `false`, wenn schon geschehen.
+    /// Marks an event as penalized with a trust deduction; `false` if this already happened.
     async fn mark_community_event_penalized(&self, id: i64) -> Result<bool>;
-    /// Loescht Decisions (samt Ereignissen), die vor `before` abgelaufen oder
-    /// zurueckgezogen wurden.
+    /// Deletes decisions (including events) that expired or were
+    /// withdrawn before `before`.
     async fn prune_community(&self, before: Millis) -> Result<u64>;
-    /// Community-weite Nutzung: seit `since` entstandene Decisions und abgedeckte
-    /// Adress-Einheiten der aktiven Decisions (Stand `now`).
+    /// Community-wide usage: decisions created since `since` and covered
+    /// address units of the active decisions (as of `now`).
     async fn community_usage(&self, since: Millis, now: Millis) -> Result<CommunityUsage>;
-    /// Seit `since` entstandene Decisions, an denen der Betreiber beteiligt war.
+    /// Decisions created since `since` in which the operator was involved.
     async fn community_operator_new_since(&self, operator: &str, since: Millis) -> Result<u64>;
-    /// Ziele der seit `since` mit dem Grund `reason` zurueckgezogenen Decisions.
+    /// Targets of the decisions withdrawn since `since` with the reason `reason`.
     async fn withdrawn_community_targets(&self, since: Millis, reason: &str)
         -> Result<Vec<String>>;
-    /// Vermerkt die Zustellung; `false`, wenn bereits vermerkt.
+    /// Records the delivery; `false` if already recorded.
     async fn record_community_delivery(
         &self,
         decision_id: i64,
@@ -1649,25 +1670,25 @@ pub trait CommunityStore: Send + Sync {
         kind: &str,
         at: Millis,
     ) -> Result<bool>;
-    /// Zustellungen einer Decision.
+    /// Deliveries of a decision.
     async fn community_deliveries(&self, decision_id: i64) -> Result<Vec<CommunityDelivery>>;
 }
 
-// ------------------------------------------------------------ Access-Master
+// ------------------------------------------------------------ Access master
 
-/// Status eines Access-Accounts (6.7).
+/// Status of an access account (6.7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccessStatus {
-    /// Aktiv.
+    /// Active.
     Active,
-    /// Gesperrt: Verbindungen werden abgelehnt.
+    /// Blocked: connections are rejected.
     Suspended,
-    /// Entfernt (nur noch Tombstone ohne Identitaet).
+    /// Removed (only a tombstone without identity).
     Removed,
 }
 
 impl AccessStatus {
-    /// Textform.
+    /// Text form.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -1692,242 +1713,242 @@ impl std::str::FromStr for AccessStatus {
     }
 }
 
-/// Neuer Access-Account.
+/// New access account.
 #[derive(Debug, Clone)]
 pub struct NewAccessAccount {
-    /// Account-ID (`[a-z0-9-]{1,64}`).
+    /// Account ID (`[a-z0-9-]{1,64}`).
     pub account_id: String,
-    /// Hash der kanonisierten `login_identity` (kein Klartext).
+    /// Hash of the canonicalized `login_identity` (no plaintext).
     pub identity_hash: Option<[u8; 32]>,
-    /// Maskierte Anzeige der `login_identity`.
+    /// Masked display of the `login_identity`.
     pub identity_masked: Option<String>,
-    /// Start-Trust.
+    /// Starting trust.
     pub trust: f64,
-    /// Zeitpunkt.
+    /// Time.
     pub created_at: Millis,
-    /// Die Anlage trotz Sperreintrag der Identitaet ist freigegeben.
+    /// Creation despite a block entry of the identity is approved.
     pub approve_banned: bool,
-    /// Hash von Aussteller + Subject eines OIDC-Kontos (nur bei OIDC-Anmeldung).
+    /// Hash of issuer + subject of an OIDC account (only for OIDC login).
     pub oidc_identity_hash: Option<[u8; 32]>,
 }
 
-/// Access-Account (Zeile von `access_accounts`).
+/// Access account (row of `access_accounts`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct AccessAccount {
-    /// Account-ID.
+    /// Account ID.
     pub account_id: String,
-    /// Hash der kanonisierten `login_identity`.
+    /// Hash of the canonicalized `login_identity`.
     pub identity_hash: Option<[u8; 32]>,
-    /// Maskierte Anzeige der `login_identity`.
+    /// Masked display of the `login_identity`.
     pub identity_masked: Option<String>,
-    /// Hash von Aussteller + Subject des gebundenen OIDC-Kontos (`None`: keines gebunden).
+    /// Hash of issuer + subject of the bound OIDC account (`None`: none bound).
     pub oidc_identity_hash: Option<[u8; 32]>,
     /// Trust.
     pub trust: f64,
     /// Status.
     pub status: AccessStatus,
-    /// Registrierungszeitpunkt.
+    /// Registration time.
     pub created_at: Millis,
-    /// Zeitpunkt der Entfernung.
+    /// Time of removal.
     pub removed_at: Option<Millis>,
-    /// Altaccount: sein ungesalzener Identitaets-Hash wurde bei der Umstellung auf den
-    /// geheimen Hash entfernt (Migration 0014); die Identitaet kann nachgetragen werden.
+    /// Legacy account: its unsalted identity hash was removed during the switch to the
+    /// secret hash (migration 0014); the identity can be added later.
     pub identity_hash_legacy: bool,
 }
 
-/// Registrierter hybrider Master-Schluessel eines Accounts.
+/// Registered hybrid master key of an account.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AccessKey {
-    /// Key-ID.
+    /// Key ID.
     pub key_id: [u8; 32],
     /// Account.
     pub account_id: String,
-    /// Hybrider Public Key.
+    /// Hybrid public key.
     pub public_key: Vec<u8>,
-    /// Peer-ID der zugehoerigen Zeile in `peers`.
+    /// Peer ID of the associated row in `peers`.
     pub peer_id: String,
-    /// Aktuelle Zertifikats-Seriennummer.
+    /// Current certificate serial number.
     pub cert_serial: Option<Vec<u8>>,
-    /// Vorherige Seriennummer (Uebergang nach einer Erneuerung).
+    /// Previous serial number (transition after a renewal).
     pub prev_cert_serial: Option<Vec<u8>>,
-    /// Zeitpunkt der letzten Erneuerung.
+    /// Time of the last renewal.
     pub cert_renewed_at: Option<Millis>,
-    /// Registrierungszeitpunkt.
+    /// Registration time.
     pub registered_at: Millis,
-    /// Ende der Karenzzeit (Minimalgewicht davor).
+    /// End of the grace period (minimum weight before it).
     pub grace_until: Millis,
-    /// Zeitpunkt des Widerrufs.
+    /// Time of revocation.
     pub revoked_at: Option<Millis>,
 }
 
-/// Verbindung eines kleinen Masters zum Access-Master (Zugangsdaten).
+/// Connection of a small master to the access master (credentials).
 #[derive(Debug, Clone, PartialEq)]
 pub struct AccessLink {
-    /// Peer-ID des Access-Masters (Zeile in `peers`, Rolle `access`).
+    /// Peer ID of the access master (row in `peers`, role `access`).
     pub peer_id: String,
-    /// Eigener Account.
+    /// Own account.
     pub account_id: String,
-    /// Zertifikat der Access-Master-CA (DER).
+    /// Certificate of the access master CA (DER).
     pub cert_der: Vec<u8>,
-    /// Verschluesselter TLS-Schluessel.
+    /// Encrypted TLS key.
     pub tls_key_sealed: Vec<u8>,
-    /// Master-ID des Community-Masters (Aussteller des durchgereichten Verzeichnisses).
+    /// Master ID of the community master (issuer of the passed-on directory).
     pub community_master_id: String,
-    /// Gepinnter hybrider Public Key des Community-Masters (Verzeichnis-Pin).
+    /// Pinned hybrid public key of the community master (directory pin).
     pub community_public_key: Vec<u8>,
-    /// Ende der Karenzzeit des Schluessels.
+    /// End of the grace period of the key.
     pub grace_until: Millis,
-    /// Zeitpunkt des Beitritts.
+    /// Time of joining.
     pub joined_at: Millis,
 }
 
-/// Ergebnis der Einloesung eines Enrollment-Tokens.
+/// Result of redeeming an enrollment token.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AccessRedeem {
-    /// Account des Tokens.
+    /// Account of the token.
     pub account_id: String,
-    /// Wirksame Schluesselzeile: bei einem Neubeitritt die bestehende (mit dem neuen
-    /// Zertifikat, urspruenglicher Registrierung und Karenzzeit).
+    /// Effective key row: on a re-join, the existing one (with the new
+    /// certificate, original registration and grace period).
     pub key: AccessKey,
-    /// `true`: der Schluessel war schon registriert und tritt erneut bei.
+    /// `true`: the key was already registered and joins again.
     pub rejoined: bool,
 }
 
-/// Eine an einer Access-Decision beteiligte Stimme (nur Account-ID und Gewicht).
+/// A vote involved in an access decision (only account ID and weight).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AccessVote {
-    /// Account der Stimme.
+    /// Account of the vote.
     pub account: String,
-    /// Gewicht der Stimme (bereits gedeckelt).
+    /// Weight of the vote (already capped).
     pub weight: f64,
-    /// Unabhaengiger Beitrag (nicht in der Karenzzeit, Gewicht ueber der Vertrauensschwelle).
+    /// Independent contribution (not in the grace period, weight above the trust threshold).
     pub strong: bool,
 }
 
-/// Die Stimmen hinter einer ausgestellten Access-Decision. Sie werden nur so lange
-/// gehalten, wie die Decision lebt (Datenschutz, TECH_STACK 5.10).
+/// The votes behind an issued access decision. They are only kept as long as
+/// the decision lives (privacy, TECH_STACK 5.10 "Privacy and data minimization").
 #[derive(Debug, Clone, PartialEq)]
 pub struct AccessDecisionVotes {
-    /// Decision-ID.
+    /// Decision ID.
     pub decision_id: Vec<u8>,
-    /// Zone der Decision.
+    /// Zone of the decision.
     pub zone_id: String,
-    /// Ablauf der Decision.
+    /// Expiry of the decision.
     pub expires_at: Millis,
-    /// Die Decision hat nur den Rang `single_source` (kein Quorum).
+    /// The decision only has the rank `single_source` (no quorum).
     pub single_source: bool,
-    /// Beteiligte Stimmen.
+    /// Involved votes.
     pub votes: Vec<AccessVote>,
 }
 
-/// Anmelde-Link des Portals (nur Hashes; die Zustelladresse liegt verschluesselt).
+/// Login link of the portal (only hashes; the delivery address is encrypted).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PortalLink {
-    /// Hash des Link-Tokens.
+    /// Hash of the link token.
     pub token_hash: [u8; 32],
-    /// HMAC der kanonisierten Adresse.
+    /// HMAC of the canonicalized address.
     pub email_hash: [u8; 32],
-    /// Verschluesselte Zustelladresse.
+    /// Encrypted delivery address.
     pub email_sealed: Vec<u8>,
-    /// Ausstellungszeitpunkt.
+    /// Time of issuance.
     pub created_at: Millis,
-    /// Ablaufzeitpunkt.
+    /// Expiry time.
     pub expires_at: Millis,
 }
 
-/// Ereignis eines Accounts (Hinweis im Portal; ohne Adressen, Tokens und IPs).
+/// Event of an account (hint in the portal; without addresses, tokens and IPs).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PortalEvent {
-    /// Zeitpunkt.
+    /// Time.
     pub at: Millis,
-    /// Art (`token_issued`, `token_redeemed`, `key_registered`, ...).
+    /// Kind (`token_issued`, `token_redeemed`, `key_registered`, ...).
     pub kind: String,
-    /// Wer die Aktion ausgeloest hat: `owner`, `admin` oder `system`.
+    /// Who triggered the action: `owner`, `admin` or `system`.
     pub actor_kind: String,
 }
 
-/// Persistenz des Access-Masters (Accounts, Schluessel, Tokens, Sperreintraege) und
-/// der Verbindung kleiner Master (`access_links`).
+/// Persistence of the access master (accounts, keys, tokens, block entries) and
+/// the connection of small masters (`access_links`).
 #[async_trait]
 pub trait AccessStore: Send + Sync {
-    /// Legt einen Account an. Sperrliste (`Banned`, ausser mit `approve_banned`) und
-    /// Eindeutigkeit der Login-Identitaet unter nicht entfernten Accounts
-    /// (`AlreadyExists`) werden in derselben Transaktion wie das Einfuegen geprueft.
+    /// Creates an account. The block list (`Banned`, unless with `approve_banned`) and
+    /// uniqueness of the login identity among non-removed accounts
+    /// (`AlreadyExists`) are checked in the same transaction as the insert.
     async fn create_access_account(&self, a: &NewAccessAccount) -> Result<()>;
-    /// Account lesen.
+    /// Reads an account.
     async fn get_access_account(&self, account_id: &str) -> Result<Option<AccessAccount>>;
-    /// Nicht entfernter Account zu einem Identitaets-Hash (HMAC).
+    /// Non-removed account for an identity hash (HMAC).
     async fn find_access_account_by_identity(
         &self,
         identity_hash: &[u8; 32],
     ) -> Result<Option<AccessAccount>>;
-    /// Nicht entfernter Account mit gebundenem OIDC-Konto (Hash von Aussteller + Subject).
+    /// Non-removed account with a bound OIDC account (hash of issuer + subject).
     async fn find_access_account_by_oidc(
         &self,
         oidc_identity_hash: &[u8; 32],
     ) -> Result<Option<AccessAccount>>;
-    /// Bindet ein OIDC-Konto (Hash von Aussteller + Subject) an einen Account, der noch keines
-    /// hat. `AlreadyExists`, wenn ein anderer nicht entfernter Account den Hash hat,
-    /// `NotFound`, wenn der Account fehlt, entfernt ist oder schon ein OIDC-Konto hat.
+    /// Binds an OIDC account (hash of issuer + subject) to an account that does not yet
+    /// have one. `AlreadyExists` if another non-removed account has the hash;
+    /// `NotFound` if the account is missing, removed, or already has an OIDC account.
     async fn set_access_oidc_identity(
         &self,
         account_id: &str,
         oidc_identity_hash: &[u8; 32],
     ) -> Result<()>;
-    /// Setzt (oder loescht mit `None`) die verschluesselte Kontakt-Adresse des Accounts.
+    /// Sets (or deletes with `None`) the encrypted contact address of the account.
     async fn set_access_contact(&self, account_id: &str, sealed: Option<&[u8]>) -> Result<()>;
-    /// Verschluesselte Kontakt-Adresse des Accounts.
+    /// Encrypted contact address of the account.
     async fn get_access_contact(&self, account_id: &str) -> Result<Option<Vec<u8>>>;
-    /// Legt einen Anmelde-Link an. Offene Links derselben Adresse (`email_hash`) bleiben bis
-    /// zu ihrem Ablauf gueltig, hoechstens aber `max_per_address` (der aelteste weicht), damit
-    /// ein Dritter den Link des Inhabers nicht durch eigene Anfragen verdraengt. Sind
-    /// insgesamt `max_total` Links offen, werden zuerst abgelaufene geloescht, dann die
-    /// aeltesten verdraengt (nie ein Fehler: die Anmeldung blockiert nicht). Liefert die
-    /// Zahl der wegen voller Tabelle verdraengten, noch gueltigen Links.
+    /// Creates a login link. Open links for the same address (`email_hash`) remain valid until
+    /// their expiry, but at most `max_per_address` (the oldest one gives way), so that
+    /// a third party cannot displace the owner's link by their own requests. If
+    /// `max_total` links are open in total, expired ones are deleted first, then the
+    /// oldest are displaced (never an error: sign-in is not blocked). Returns the
+    /// number of still-valid links displaced because the table was full.
     async fn put_portal_link(
         &self,
         link: &PortalLink,
         max_total: u32,
         max_per_address: u32,
     ) -> Result<u64>;
-    /// Verbraucht den Link atomar (er ist danach weg, auch wenn er abgelaufen war);
-    /// `None`, wenn er fehlt, schon verbraucht oder abgelaufen ist.
+    /// Consumes the link atomically (it is gone afterwards, even if it had expired);
+    /// `None` if it is missing, already consumed or expired.
     async fn take_portal_link(
         &self,
         token_hash: &[u8; 32],
         now: Millis,
     ) -> Result<Option<PortalLink>>;
-    /// Loescht alle Links einer Adresse.
+    /// Deletes all links of an address.
     async fn delete_portal_links(&self, email_hash: &[u8; 32]) -> Result<u64>;
-    /// Setzt die Identitaet eines Accounts ohne Identitaet nach (Altaccount): Hash und Maske;
-    /// loescht die Kennzeichnung `identity_hash_legacy`. `AlreadyExists`, wenn ein anderer
-    /// nicht entfernter Account den Hash hat, `NotFound`, wenn der Account fehlt, entfernt
-    /// ist oder schon eine Identitaet hat.
+    /// Adds the identity of an account without identity (legacy account): hash and mask;
+    /// deletes the `identity_hash_legacy` flag. `AlreadyExists` if another non-removed
+    /// account has the hash; `NotFound` if the account is missing, removed,
+    /// or already has an identity.
     async fn set_access_identity(
         &self,
         account_id: &str,
         identity_hash: &[u8; 32],
         masked: &str,
     ) -> Result<()>;
-    /// Haelt die Wartezeit nach einer Selbstloeschung fest (Identitaets-HMAC; kein
-    /// Sperreintrag). Ein vorhandener Eintrag wird ersetzt.
+    /// Records the waiting time after a self-deletion (identity HMAC; not a
+    /// block entry). An existing entry is replaced.
     async fn put_access_cooldown(
         &self,
         identity_hash: &[u8; 32],
         now: Millis,
         until: Millis,
     ) -> Result<()>;
-    /// Ende der laufenden Wartezeit der Identitaet (`None`, wenn keine laeuft).
+    /// End of the running waiting time of the identity (`None` if none is running).
     async fn access_cooldown_until(
         &self,
         identity_hash: &[u8; 32],
         now: Millis,
     ) -> Result<Option<Millis>>;
-    /// Loescht abgelaufene Wartezeiten; liefert die Anzahl.
+    /// Deletes expired waiting times; returns the count.
     async fn prune_access_cooldowns(&self, now: Millis) -> Result<u64>;
-    /// Loescht abgelaufene Links; liefert die Anzahl.
+    /// Deletes expired links; returns the count.
     async fn prune_portal_links(&self, now: Millis) -> Result<u64>;
-    /// Haengt ein Ereignis an und behaelt je Account nur die juengsten `keep`.
+    /// Appends an event and keeps only the newest `keep` per account.
     async fn add_portal_event(
         &self,
         account_id: &str,
@@ -1936,26 +1957,26 @@ pub trait AccessStore: Send + Sync {
         actor_kind: &str,
         keep: u32,
     ) -> Result<()>;
-    /// Juengste Ereignisse eines Accounts (neueste zuerst).
+    /// Newest events of an account (newest first).
     async fn list_portal_events(&self, account_id: &str, limit: u32) -> Result<Vec<PortalEvent>>;
-    /// Loescht Kontakt-Adresse und Ereignisse eines Accounts (Selbstloeschung).
+    /// Deletes the contact address and events of an account (self-deletion).
     async fn purge_access_account_data(&self, account_id: &str) -> Result<()>;
-    /// Alle Accounts.
+    /// All accounts.
     async fn list_access_accounts(&self) -> Result<Vec<AccessAccount>>;
-    /// Anzahl aktiver Accounts.
+    /// Number of active accounts.
     async fn count_active_access_accounts(&self) -> Result<u32>;
-    /// Setzt den Status. Bei `Removed` werden `login_identity_*` geloescht und
-    /// `removed_at` gesetzt. `false`, wenn der Account fehlt.
+    /// Sets the status. For `Removed`, `login_identity_*` are deleted and
+    /// `removed_at` is set. `false` if the account is missing.
     async fn set_access_account_status(
         &self,
         account_id: &str,
         status: AccessStatus,
         now: Millis,
     ) -> Result<bool>;
-    /// Setzt den Trust des Accounts.
+    /// Sets the trust of the account.
     async fn set_access_account_trust(&self, account_id: &str, trust: f64) -> Result<()>;
-    /// Legt einen Token-Hash an, wenn der Account aktiv ist und weniger als
-    /// `max_open` offene Tokens hat (`LimitReached`).
+    /// Creates a token hash if the account is active and has fewer than
+    /// `max_open` open tokens (`LimitReached`).
     async fn create_access_token(
         &self,
         token_hash: &[u8; 32],
@@ -1965,16 +1986,16 @@ pub trait AccessStore: Send + Sync {
         max_open: u32,
         now: Millis,
     ) -> Result<()>;
-    /// Account eines noch einloesbaren Tokens (ohne ihn zu verbrauchen).
+    /// Account of a token that can still be redeemed (without consuming it).
     async fn peek_access_token(&self, token_hash: &[u8; 32], now: Millis)
         -> Result<Option<String>>;
-    /// Loest das Token atomar ein und registriert den Schluessel: Token muss gueltig
-    /// sein, der Account aktiv, die Zahl nicht widerrufener Schluessel unter
-    /// `max_keys` (`LimitReached`; das Token bleibt dann einloesbar). Ein schon
-    /// registrierter, nicht widerrufener Schluessel desselben Accounts tritt erneut bei:
-    /// die bestehende Zeile erhaelt die neue Seriennummer (die bisherigen werden
-    /// ungueltig), Registrierung und Karenzzeit bleiben, das Schluessel-Limit wird nicht
-    /// beruehrt. Ein Schluessel eines anderen Accounts oder ein widerrufener bleibt
+    /// Redeems the token atomically and registers the key: the token must be valid,
+    /// the account active, and the number of non-revoked keys below
+    /// `max_keys` (`LimitReached`; the token then remains redeemable). A key of the same
+    /// account that is already registered and not revoked joins again:
+    /// the existing row gets the new serial number (the previous ones become
+    /// invalid), registration and grace period remain, and the key limit is not
+    /// affected. A key of another account, or a revoked one, stays
     /// `AlreadyExists`.
     async fn redeem_access_token(
         &self,
@@ -1983,22 +2004,22 @@ pub trait AccessStore: Send + Sync {
         key: &AccessKey,
         max_keys: u32,
     ) -> Result<AccessRedeem>;
-    /// Loescht die Zeile eines frisch registrierten Schluessels (Rollback eines
-    /// fehlgeschlagenen Beitritts); nur wenn die Seriennummer noch `cert_serial` ist.
+    /// Deletes the row of a freshly registered key (rollback of a failed join);
+    /// only if the serial number is still `cert_serial`.
     async fn delete_access_key(&self, key_id: &[u8; 32], cert_serial: &[u8]) -> Result<bool>;
-    /// Macht alle offenen Tokens des Accounts unbrauchbar; liefert die Anzahl.
+    /// Makes all open tokens of the account unusable; returns the count.
     async fn invalidate_access_tokens(&self, account_id: &str, now: Millis) -> Result<u64>;
-    /// Anzahl offener (nicht eingeloester, nicht invalidierter, nicht abgelaufener) Tokens.
+    /// Number of open (not redeemed, not invalidated, not expired) tokens.
     async fn count_open_access_tokens(&self, account_id: &str, now: Millis) -> Result<u64>;
-    /// Schluessel anhand der Key-ID.
+    /// Key by key ID.
     async fn get_access_key(&self, key_id: &[u8; 32]) -> Result<Option<AccessKey>>;
-    /// Schluessel, dessen aktuelle oder vorherige Zertifikats-Seriennummer `serial` ist.
+    /// Key whose current or previous certificate serial number is `serial`.
     async fn find_access_key_by_serial(&self, serial: &[u8]) -> Result<Option<AccessKey>>;
-    /// Schluessel eines Accounts (auch widerrufene).
+    /// Keys of an account (including revoked ones).
     async fn list_access_keys(&self, account_id: &str) -> Result<Vec<AccessKey>>;
-    /// Widerruft einen Schluessel; `false`, wenn er fehlt oder schon widerrufen ist.
+    /// Revokes a key; `false` if it is missing or already revoked.
     async fn revoke_access_key(&self, key_id: &[u8; 32], now: Millis) -> Result<bool>;
-    /// Tauscht die Seriennummer (Erneuerung); Semantik wie `renew_client_cert`.
+    /// Replaces the serial number (renewal); semantics as `renew_client_cert`.
     async fn renew_access_key_cert(
         &self,
         key_id: &[u8; 32],
@@ -2007,10 +2028,10 @@ pub trait AccessStore: Send + Sync {
         now: Millis,
         min_interval: Millis,
     ) -> Result<CertRenewal>;
-    /// Loescht die vorherige Seriennummer, wenn die aktuelle `current` ist.
+    /// Deletes the previous serial number if the current one is `current`.
     async fn clear_prev_access_cert_serial(&self, key_id: &[u8; 32], current: &[u8]) -> Result<()>;
-    /// Legt einen Sperreintrag an (Hash der kanonisierten Identitaet, optional zusaetzlich der
-    /// OIDC-Hash von Aussteller + Subject). Ein vorhandener Eintrag desselben Hashs wird ersetzt.
+    /// Creates a block entry (hash of the canonicalized identity, optionally additionally the
+    /// OIDC hash of issuer + subject). An existing entry with the same hash is replaced.
     async fn add_access_ban(
         &self,
         identity_hash: &[u8; 32],
@@ -2019,41 +2040,41 @@ pub trait AccessStore: Send + Sync {
         expires_at: Option<Millis>,
         reason: &str,
     ) -> Result<()>;
-    /// Entfernt einen Sperreintrag samt seinen OIDC-Zuordnungen (einzige Stelle, die eine
-    /// Sperre aufhebt; eine erneute Sperre verkuerzt nie).
+    /// Removes a block entry including its OIDC assignments (the only place that
+    /// lifts a block; a renewed block never shortens one).
     async fn remove_access_ban(&self, identity_hash: &[u8; 32]) -> Result<()>;
-    /// Gibt es einen Sperreintrag zu diesem Hash (auch abgelaufen, bis die Bereinigung ihn
-    /// loescht)? Dient der Pruefung vor dem Aufheben, damit fehlende Eintraege 404 liefern.
+    /// Is there a block entry for this hash (including expired ones, until cleanup
+    /// deletes it)? Used for the check before lifting, so that missing entries return 404.
     async fn access_ban_exists(&self, identity_hash: &[u8; 32]) -> Result<bool>;
-    /// Loescht abgelaufene Sperreintraege; liefert die Anzahl.
+    /// Deletes expired block entries; returns the count.
     async fn prune_access_bans(&self, now: Millis) -> Result<u64>;
-    /// Steht die Identitaet auf der Sperrliste (nicht abgelaufen)?
+    /// Is the identity on the block list (not expired)?
     async fn is_access_banned(&self, identity_hash: &[u8; 32], now: Millis) -> Result<bool>;
-    /// Steht das OIDC-Konto (Hash von Aussteller + Subject) auf der Sperrliste (nicht abgelaufen)?
+    /// Is the OIDC account (hash of issuer + subject) on the block list (not expired)?
     async fn is_access_oidc_banned(
         &self,
         oidc_identity_hash: &[u8; 32],
         now: Millis,
     ) -> Result<bool>;
-    /// Haelt die Stimmen hinter einer Access-Decision fest (ersetzt vorhandene).
+    /// Records the votes behind an access decision (replaces existing ones).
     async fn put_access_decision_votes(&self, v: &AccessDecisionVotes) -> Result<()>;
-    /// Stimmen aller noch aktiven Access-Decisions (nicht entfernt, nicht abgelaufen).
+    /// Votes of all still active access decisions (not removed, not expired).
     async fn list_access_decision_votes(&self, now: Millis) -> Result<Vec<AccessDecisionVotes>>;
-    /// Loescht die Stimmen einer Decision.
+    /// Deletes the votes of a decision.
     async fn delete_access_decision_votes(&self, decision_id: &[u8]) -> Result<()>;
-    /// Loescht die Stimmen aller Decisions, die nicht mehr aktiv sind; liefert die Anzahl.
+    /// Deletes the votes of all decisions that are no longer active; returns the count.
     async fn prune_access_decision_votes(&self, now: Millis) -> Result<u64>;
-    /// Speichert die Verbindung zum Access-Master (kleiner Master).
+    /// Stores the connection to the access master (small master).
     async fn put_access_link(&self, link: &AccessLink) -> Result<()>;
-    /// Alle Verbindungen (kleiner Master).
+    /// All connections (small masters).
     async fn list_access_links(&self) -> Result<Vec<AccessLink>>;
-    /// Ersetzt Zertifikat und Schluessel einer Verbindung (Erneuerung).
+    /// Replaces certificate and key of a connection (renewal).
     async fn update_access_link_cert(
         &self,
         peer_id: &str,
         cert_der: &[u8],
         tls_key_sealed: &[u8],
     ) -> Result<()>;
-    /// Entfernt eine Verbindung.
+    /// Removes a connection.
     async fn remove_access_link(&self, peer_id: &str) -> Result<()>;
 }

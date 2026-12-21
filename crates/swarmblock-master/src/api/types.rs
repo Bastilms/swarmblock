@@ -1,4 +1,4 @@
-//! Anfrage- und Antworttypen der Admin-API (JSON, OpenAPI-Schemas).
+//! Request and response types of the admin API (JSON, OpenAPI schemas).
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{FromRequest, FromRequestParts, Request};
@@ -13,7 +13,7 @@ use crate::store::{
 };
 use crate::util::hex;
 
-/// JSON-Body mit generischer Fehlerantwort.
+/// JSON body with generic error response.
 pub struct ApiJson<T>(pub T);
 
 impl<S: Send + Sync, T: serde::de::DeserializeOwned> FromRequest<S> for ApiJson<T> {
@@ -30,7 +30,7 @@ impl<S: Send + Sync, T: serde::de::DeserializeOwned> FromRequest<S> for ApiJson<
     }
 }
 
-/// Query-Parameter mit generischer Fehlerantwort.
+/// Query parameters with generic error response.
 pub struct ApiQuery<T>(pub T);
 
 impl<S: Send + Sync, T: serde::de::DeserializeOwned> FromRequestParts<S> for ApiQuery<T> {
@@ -44,27 +44,27 @@ impl<S: Send + Sync, T: serde::de::DeserializeOwned> FromRequestParts<S> for Api
     }
 }
 
-/// Antwort von `GET /health`.
+/// Response of `GET /health`.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct Health {
-    /// Immer `ok`, wenn der Master antwortet.
+    /// Always `ok` when the master responds.
     pub status: String,
-    /// Master-ID.
+    /// Master ID.
     pub master_id: String,
 }
 
 /// Zone.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct ZoneView {
-    /// Zone-ID.
+    /// Zone ID.
     pub zone_id: String,
-    /// Zonen-Dry-Run.
+    /// Zone dry run.
     pub dry_run: bool,
-    /// Ablauf des Dry-Runs (Unix-ms).
+    /// Expiry of the dry run (Unix ms).
     pub dry_run_until: Option<i64>,
-    /// Erstellzeitpunkt (Unix-ms).
+    /// Creation time (Unix ms).
     pub created_at: i64,
-    /// Aktuelle Decision-Version.
+    /// Current decision version.
     pub version: u64,
 }
 
@@ -80,47 +80,58 @@ impl From<ZoneRecord> for ZoneView {
     }
 }
 
-/// Anfrage `POST /zones`.
+/// Request `POST /zones`.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct CreateZone {
-    /// Neue Zone-ID (`[a-z0-9-]{1,64}`).
+    /// New zone ID (`[a-z0-9-]{1,64}`).
     pub zone_id: String,
-    /// Policy (Standard-Policy, wenn ausgelassen).
+    /// Policy (default policy if omitted).
     #[serde(default)]
     #[schema(value_type = Option<Object>)]
     pub policy: Option<serde_json::Value>,
 }
 
-/// Anfrage der Dry-Run-Endpunkte.
+/// Optional body of `POST .../clients/{client}/approve`. An empty body approves with the
+/// zone's default starting trust.
+#[derive(Debug, Default, Serialize, Deserialize, ToSchema)]
+pub struct ApproveClientRequest {
+    /// Starting trust: a number greater than 0 and at most the zone's `max_trust`.
+    /// Replaces the current trust. Requires the `admin` role; `operator` gets 403.
+    #[serde(default)]
+    #[schema(value_type = Option<f64>, example = 0.5)]
+    pub trust: Option<serde_json::Value>,
+}
+
+/// Request of the dry-run endpoints.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct DryRunRequest {
-    /// Ein- oder ausschalten.
+    /// Switch on or off.
     pub enabled: bool,
-    /// Ablaufzeitpunkt beim Einschalten (Unix-ms, in der Zukunft).
+    /// Expiry time when switching on (Unix ms, in the future).
     #[serde(default)]
     pub until_ms: Option<i64>,
 }
 
-/// Client oder Bouncer.
+/// Client or bouncer.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct ClientView {
     /// ID.
     pub client_id: String,
-    /// `client` oder `bouncer`.
+    /// `client` or `bouncer`.
     pub kind: String,
-    /// `pending`, `active` oder `suspended`.
+    /// `pending`, `active` or `suspended`.
     pub status: String,
-    /// Trust-Wert.
+    /// Trust value.
     pub trust: f64,
-    /// Dry-Run des Clients.
+    /// Dry run of the client.
     pub dry_run: bool,
-    /// Ablauf des Client-Dry-Runs (Unix-ms).
+    /// Expiry of the client dry run (Unix ms).
     pub dry_run_until: Option<i64>,
-    /// Enrollment-Zeitpunkt (Unix-ms).
+    /// Enrollment time (Unix ms).
     pub enrolled_at: i64,
-    /// Zuletzt gesehen (Unix-ms).
+    /// Last seen (Unix ms).
     pub last_seen: Option<i64>,
-    /// Zuletzt gesehene Adresse (nur ab Rolle `operator`).
+    /// Last seen address (only from role `operator`).
     pub last_addr: Option<String>,
 }
 
@@ -149,57 +160,57 @@ impl ClientView {
     }
 }
 
-/// Anfrage `POST /zones/{zone}/enrollment-tokens`.
+/// Request `POST /zones/{zone}/enrollment-tokens`.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct EnrollmentTokenRequest {
-    /// `client` oder `bouncer`.
+    /// `client` or `bouncer`.
     pub kind: String,
-    /// Gueltigkeit in Sekunden (hoechstens 7 Tage).
+    /// Validity in seconds (at most 7 days).
     pub ttl_secs: u64,
 }
 
-/// Antwort mit einem Token (der Klartext ist nur in dieser Antwort enthalten).
+/// Response with a token (the plaintext is contained only in this response).
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct EnrollmentTokenResponse {
-    /// Das Enrollment-Token.
+    /// The enrollment token.
     pub token: String,
-    /// Ablaufzeitpunkt (Unix-ms).
+    /// Expiry time (Unix ms).
     pub expires_at_ms: i64,
 }
 
 /// Decision.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct DecisionView {
-    /// Decision-ID (hex, 16 Byte).
+    /// Decision ID (hex, 16 bytes).
     pub decision_id: String,
-    /// Zonenversion.
+    /// Zone version.
     pub version: u64,
-    /// Ziel (`ip/praefixlaenge`).
+    /// Target (`ip/prefix length`).
     pub target: String,
-    /// `block`, `allow` oder `observe`.
+    /// `block`, `allow` or `observe`.
     pub action: String,
-    /// `local`, `peer`, `community` oder `manual`.
+    /// `local`, `peer`, `community` or `manual`.
     pub source: String,
-    /// `none` oder `admin_wide`.
+    /// `none` or `admin_wide`.
     pub override_class: String,
     /// Score.
     pub score: f32,
-    /// Konfidenz.
+    /// Confidence.
     pub confidence: f32,
-    /// Beteiligte Szenarien.
+    /// Involved scenarios.
     pub scenarios: Vec<String>,
-    /// Erzeugt (Unix-ms).
+    /// Created (Unix ms).
     pub created_at_ms: i64,
-    /// Ablauf (Unix-ms).
+    /// Expiry (Unix ms).
     pub expires_at_ms: i64,
-    /// Backoff-Stufe.
+    /// Backoff level.
     pub strike: u32,
-    /// Audit-Eintrag (bei manuellen Decisions).
+    /// Audit entry (for manual decisions).
     pub audit_id: String,
-    /// Ursprungs-Master.
+    /// Origin master.
     pub origin_master_id: String,
-    /// `false` bei beobachteten (`receive_mode = observe`) Peer-Decisions: sie werden
-    /// nie durchgesetzt oder verteilt.
+    /// `false` for observed (`receive_mode = observe`) peer decisions: they are
+    /// never enforced or distributed.
     pub enforced: bool,
 }
 
@@ -248,241 +259,241 @@ impl From<swarmblock_proto::v1::DecisionBody> for DecisionView {
     }
 }
 
-/// Filter und Paging fuer `GET /zones/{zone}/decisions`.
+/// Filter and paging for `GET /zones/{zone}/decisions`.
 #[derive(Debug, Deserialize, IntoParams)]
 pub struct DecisionQuery {
-    /// Nur `block`, `allow` oder `observe`.
+    /// Only `block`, `allow` or `observe`.
     pub action: Option<String>,
-    /// Nur `local`, `peer`, `community` oder `manual`.
+    /// Only `local`, `peer`, `community` or `manual`.
     pub source: Option<String>,
-    /// Nur Decisions, die dieses Netz (CIDR oder Adresse) enthalten oder darin liegen.
+    /// Only decisions that contain this network (CIDR or address) or lie within it.
     pub target: Option<String>,
-    /// Nur durchgesetzte (`true`) bzw. nur beobachtete (`false`) Decisions.
+    /// Only enforced (`true`) or only observed (`false`) decisions.
     pub enforced: Option<bool>,
-    /// Nur Decisions mit hoeherer Version (Cursor aus `next_after_version`).
+    /// Only decisions with a higher version (cursor from `next_after_version`).
     pub after_version: Option<u64>,
-    /// Seitengroesse (Standard 100, hoechstens 1000).
+    /// Page size (default 100, at most 1000).
     pub limit: Option<usize>,
 }
 
-/// Seite von Decisions (aufsteigend nach Version).
+/// Page of decisions (ascending by version).
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct DecisionPage {
-    /// Decisions der Seite.
+    /// Decisions of the page.
     pub decisions: Vec<DecisionView>,
-    /// Cursor fuer die naechste Seite, wenn es weitere gibt.
+    /// Cursor for the next page, if there are more.
     pub next_after_version: Option<u64>,
 }
 
-/// Anfrage fuer manuelle Blocks und Allows.
+/// Request for manual blocks and allows.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct ManualDecisionRequest {
-    /// Adresse oder CIDR-Netz.
+    /// Address or CIDR network.
     pub target: String,
-    /// Gueltigkeit in Sekunden (Pflicht).
+    /// Validity in seconds (required).
     pub ttl_secs: u64,
-    /// Begruendung (Pflicht bei breiten Blocks).
+    /// Reason (required for broad blocks).
     #[serde(default)]
     pub reason: String,
 }
 
-/// Antwort `POST .../decisions/block`.
+/// Response to `POST .../decisions/block`.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct BlockResponse {
-    /// Angelegte Decisions (mehrere, wenn geschuetzte Bereiche ausgeschnitten wurden).
+    /// Created decisions (several if protected ranges were carved out).
     pub decisions: Vec<DecisionView>,
-    /// Ausgeschnittene (geschuetzte) Bereiche.
+    /// Carved-out (protected) ranges.
     pub cut_out: Vec<String>,
-    /// Audit-Eintrag.
+    /// Audit entry.
     pub audit_id: i64,
 }
 
-/// Antwort `PUT /allowlist` (global und zonal): die neue Allowlist und die Zahl der
-/// dadurch angepassten bestehenden Block-Decisions.
+/// Response to `PUT /allowlist` (global and zonal): the new allowlist and the number of
+/// existing block decisions adjusted as a result.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct AllowlistChangeBody {
-    /// Eintraege.
+    /// Entries.
     pub entries: Vec<String>,
-    /// Zurueckgezogene Decisions (vollstaendig geschuetzt, zu viele Teile oder Peer-Quelle).
+    /// Withdrawn decisions (completely protected, too many parts, or peer source).
     pub decisions_revoked: u64,
-    /// Durch Teilnetze ersetzte Decisions.
+    /// Decisions replaced by subnetworks.
     pub decisions_cut: u64,
-    /// Teile ersetzter Decisions, die nicht gespeichert werden konnten (siehe Audit
-    /// `allowlist.adjust_part_failed`).
-    pub parts_failed: u64,
+    /// Existing decisions left unchanged because their revocation could not be persisted or
+    /// their replacement could not be stored (see audit `allowlist.adjust_decision_failed`).
+    pub decisions_failed: u64,
 }
 
-/// Antwort `POST .../decisions/allow`.
+/// Response to `POST .../decisions/allow`.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct AllowResponse {
-    /// Die Allow-Decision.
+    /// The allow decision.
     pub decision: DecisionView,
-    /// IDs (hex) der entfernten, vollstaendig ueberdeckten Blocks.
+    /// IDs (hex) of the removed blocks that are completely covered.
     pub removed_blocks: Vec<String>,
-    /// Audit-Eintrag.
+    /// Audit entry.
     pub audit_id: i64,
 }
 
-/// Allowlist (IP-Adressen oder CIDR-Netze).
+/// Allowlist (IP addresses or CIDR networks).
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct AllowlistBody {
-    /// Eintraege.
+    /// Entries.
     pub entries: Vec<String>,
-    /// Begruendung (nur Request; Pflicht fuer Eintraege breiter als /24 bzw. /64,
-    /// die nur `admin` setzen darf).
+    /// Reason (request only; required for entries broader than /24 or /64,
+    /// which only `admin` may set).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
 
-/// Parameter fuer `GET /zones/{zone}/stats`.
+/// Parameters for `GET /zones/{zone}/stats`.
 #[derive(Debug, Deserialize, IntoParams)]
 pub struct StatsQuery {
-    /// Zeitraum der Signalzaehler in Sekunden (Standard und Hoechstwert 86400).
+    /// Period of the signal counters in seconds (default and maximum 86400).
     pub since_secs: Option<u64>,
 }
 
-/// Zahl der Clients je Status.
+/// Number of clients per status.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct ClientCounts {
-    /// Wartend auf Freigabe.
+    /// Waiting for approval.
     pub pending: u32,
-    /// Freigegeben.
+    /// Approved.
     pub active: u32,
-    /// Gesperrt.
+    /// Blocked.
     pub suspended: u32,
 }
 
-/// Zahl aktiver Decisions.
+/// Number of active decisions.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct DecisionCounts {
-    /// Alle aktiven Decisions.
+    /// All active decisions.
     pub total: u32,
-    /// Davon Blocks.
+    /// Of which blocks.
     pub block: u32,
-    /// Davon Allows.
+    /// Of which allows.
     pub allow: u32,
-    /// Davon breite Admin-Blocks.
+    /// Of which broad admin blocks.
     pub admin_wide: u32,
 }
 
-/// Eintrag der Top-Liste.
+/// Entry of the top list.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct TopTarget {
-    /// Ziel.
+    /// Target.
     pub target: String,
     /// Score.
     pub score: f32,
-    /// Ablauf (Unix-ms).
+    /// Expiry (Unix ms).
     pub expires_at_ms: i64,
-    /// Szenarien.
+    /// Scenarios.
     pub scenarios: Vec<String>,
 }
 
-/// Signalzaehler.
+/// Signal counter.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct SignalCount {
     /// Client.
     pub client_id: String,
-    /// Szenario.
+    /// Scenario.
     pub scenario: String,
-    /// Zahl akzeptierter Signale im Zeitraum.
+    /// Number of accepted signals in the period.
     pub count: u64,
 }
 
-/// Statistik einer Zone.
+/// Statistics of a zone.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct StatsView {
     /// Zone.
     pub zone_id: String,
-    /// Erzeugt (Unix-ms).
+    /// Created (Unix ms).
     pub generated_at_ms: i64,
-    /// Beginn des Zeitraums der Signalzaehler (Unix-ms, Bucket-genau).
+    /// Start of the signal counter period (Unix ms, exact to the bucket).
     pub since_ms: i64,
-    /// Clients je Status.
+    /// Clients per status.
     pub clients: ClientCounts,
-    /// Aktive Decisions.
+    /// Active decisions.
     pub decisions: DecisionCounts,
-    /// Top-Ziele aktiver Blocks nach Score (leer fuer `viewer`: nur Zaehler).
+    /// Top targets of active blocks by score (empty for `viewer`: counters only).
     pub top_targets: Vec<TopTarget>,
-    /// Akzeptierte Signale je Client und Szenario (In-Memory, 10-Minuten-Buckets,
-    /// hoechstens 24 Stunden, geht beim Neustart verloren).
+    /// Accepted signals per client and scenario (in memory, 10-minute buckets, at most
+    /// 24 hours; lost on restart).
     pub signals: Vec<SignalCount>,
-    /// Summe der Signale.
+    /// Sum of the signals.
     pub signals_total: u64,
 }
 
-/// Audit-Eintrag.
+/// Audit entry.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct AuditView {
     /// ID.
     pub id: i64,
-    /// Zeitpunkt (Unix-ms).
+    /// Time (Unix ms).
     pub at: i64,
-    /// Handelnder (Token-Name, `cli`, `system`).
+    /// Actor (token name, `cli`, `system`).
     pub actor: String,
-    /// Aktion.
+    /// Action.
     pub action: String,
-    /// Betroffenes Objekt.
+    /// Affected object.
     pub target: Option<String>,
     /// Details.
     #[schema(value_type = Object)]
     pub details: serde_json::Value,
 }
 
-/// Parameter fuer `DELETE /peers/{id}`.
+/// Parameters for `DELETE /peers/{id}`.
 #[derive(Debug, Default, Deserialize, IntoParams)]
 pub struct RemovePeerQuery {
-    /// Schluessel nicht sperren (vorlaeufige Trennung; ein erneuter Import ist danach moeglich).
+    /// Do not block the key (provisional disconnect; a new import is possible afterwards).
     #[serde(default)]
     pub keep_key: bool,
 }
 
-/// Parameter fuer `GET /audit`.
+/// Parameters for `GET /audit`.
 #[derive(Debug, Deserialize, IntoParams)]
 pub struct AuditQuery {
-    /// Anzahl (Standard 100, hoechstens 500).
+    /// Count (default 100, at most 500).
     pub limit: Option<u32>,
-    /// Nur Eintraege mit kleinerer ID (Cursor aus `next_before_id`).
+    /// Only entries with a smaller ID (cursor from `next_before_id`).
     pub before_id: Option<i64>,
-    /// Nur diese Aktion (exakt, z. B. `decision.block`).
+    /// Only this action (exact, e.g. `decision.block`).
     pub action: Option<String>,
-    /// Nur dieser Handelnde (exakt).
+    /// Only this actor (exact).
     pub actor: Option<String>,
-    /// Nur Eintraege dieser Zone (Ziel ist die Zone oder liegt darunter).
+    /// Only entries of this zone (target is the zone or lies below it).
     pub zone: Option<String>,
-    /// Nur Eintraege ab diesem Zeitpunkt (Unix-ms, inklusive).
+    /// Only entries from this time on (Unix ms, inclusive).
     pub since: Option<i64>,
-    /// Nur Eintraege bis zu diesem Zeitpunkt (Unix-ms, inklusive).
+    /// Only entries up to this time (Unix ms, inclusive).
     pub until: Option<i64>,
 }
 
-/// Seite des Audit-Logs (neueste zuerst).
+/// Page of the audit log (newest first).
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct AuditPage {
-    /// Eintraege.
+    /// Entries.
     pub events: Vec<AuditView>,
-    /// Cursor fuer die naechste Seite.
+    /// Cursor for the next page.
     pub next_before_id: Option<i64>,
 }
 
-/// API-Token (ohne Geheimnis).
+/// API token (without secret).
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct ApiTokenView {
-    /// Token-ID.
+    /// Token ID.
     pub token_id: String,
     /// Name.
     pub name: String,
-    /// `viewer`, `operator` oder `admin`.
+    /// `viewer`, `operator` or `admin`.
     pub role: String,
-    /// `master` oder `zone:<id>`.
+    /// `master` or `zone:<id>`.
     pub scope: String,
-    /// Ablauf (Unix-ms).
+    /// Expiry (Unix ms).
     pub expires_at: i64,
-    /// Erstellt (Unix-ms).
+    /// Created (Unix ms).
     pub created_at: i64,
-    /// Zuletzt verwendet (Unix-ms).
+    /// Last used (Unix ms).
     pub last_used_at: Option<i64>,
-    /// Widerrufen (Unix-ms).
+    /// Revoked (Unix ms).
     pub revoked_at: Option<i64>,
 }
 
@@ -501,93 +512,93 @@ impl From<ApiTokenRecord> for ApiTokenView {
     }
 }
 
-/// Anfrage `POST /api-tokens`.
+/// Request `POST /api-tokens`.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct CreateApiToken {
-    /// Name (`[a-z0-9][a-z0-9._-]{0,63}`, Audit-Akteur).
+    /// Name (`[a-z0-9][a-z0-9._-]{0,63}`, audit actor).
     pub name: String,
-    /// `viewer`, `operator` oder `admin`.
+    /// `viewer`, `operator` or `admin`.
     pub role: String,
-    /// `master` oder `zone:<id>`.
+    /// `master` or `zone:<id>`.
     pub scope: String,
-    /// Gueltigkeit in Sekunden (hoechstens 365 Tage).
+    /// Validity in seconds (at most 365 days).
     pub ttl_secs: u64,
 }
 
-/// Antwort `POST /api-tokens` (der Klartext ist nur hier enthalten).
+/// Response to `POST /api-tokens` (the plaintext is contained only here).
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct CreatedApiToken {
-    /// Der Token-Klartext.
+    /// The token plaintext.
     pub token: String,
-    /// Metadaten.
+    /// Metadata.
     pub info: ApiTokenView,
 }
 
-/// Peer (Master-zu-Master-Verbindung, 6.4). Die gepinnten Daten (CA, Public Key)
-/// erscheinen nur als Fingerprints zum Out-of-band-Abgleich.
+/// Peer (master-to-master connection, 6.4). The pinned data (CA, public key)
+/// appear only as fingerprints for out-of-band comparison.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct PeerView {
-    /// Peer-ID (= Master-ID des Peers).
+    /// Peer ID (= master ID of the peer).
     pub peer_id: String,
-    /// `host:port` des Peer-Listeners.
+    /// `host:port` of the peer listener.
     pub endpoint: String,
-    /// Erwarteter TLS-Servername.
+    /// Expected TLS server name.
     pub tls_server_name: String,
-    /// Betreiber-ID.
+    /// Operator ID.
     pub operator_id: Option<String>,
-    /// Freiwillige Canary-Teilmenge (nur `downstream_submaster`, 5.8).
+    /// Voluntary canary subset (only `downstream_submaster`, 5.8).
     #[serde(default)]
     pub canary: bool,
-    /// `peer`, `upstream_community` oder `downstream_submaster`.
+    /// `peer`, `upstream_community` or `downstream_submaster`.
     pub role: String,
-    /// `untrusted`, `observer`, `trusted` oder `core`.
+    /// `untrusted`, `observer`, `trusted` or `core`.
     pub trust_level: String,
-    /// Dynamischer Trust-Wert.
+    /// Dynamic trust value.
     pub trust_score: f64,
-    /// Senden an den Peer.
+    /// Send to the peer.
     pub send_enabled: bool,
-    /// `apply`, `observe` oder `none`.
+    /// `apply`, `observe` or `none`.
     pub receive_mode: String,
-    /// Annahme-Policy.
+    /// Acceptance policy.
     #[schema(value_type = Object)]
     pub accept_policy: serde_json::Value,
-    /// Weiterleitungs-Policy.
+    /// Forwarding policy.
     #[schema(value_type = Object)]
     pub forward_policy: serde_json::Value,
-    /// Rate-Limits.
+    /// Rate limits.
     #[schema(value_type = Object)]
     pub rate_limits: serde_json::Value,
-    /// Aktiviert.
+    /// Enabled.
     pub enabled: bool,
-    /// Importzeitpunkt (Unix-ms).
+    /// Import time (Unix ms).
     pub created_at: i64,
-    /// BLAKE3-Fingerprint der gepinnten CA (hex) zum Out-of-band-Abgleich.
+    /// BLAKE3 fingerprint of the pinned CA (hex) for out-of-band comparison.
     pub ca_fingerprint: String,
-    /// Key-ID des gepinnten hybriden Public Keys (hex) zum Out-of-band-Abgleich.
+    /// Key ID of the pinned hybrid public key (hex) for out-of-band comparison.
     pub key_id: String,
-    /// Fingerprint des Leaf-Zertifikats aus dem Angebot (hex; informativ).
+    /// Fingerprint of the leaf certificate from the offer (hex; informational).
     pub cert_fingerprint: Option<String>,
-    /// Besteht gerade eine Session?
+    /// Is a session currently active?
     pub connected: bool,
-    /// Zuletzt vergebene ausgehende Sequenznummer.
+    /// Last outgoing sequence number assigned.
     pub out_seq: u64,
-    /// Hoechste gesehene eingehende Sequenznummer.
+    /// Highest incoming sequence number seen.
     pub in_seq: u64,
-    /// Bewertete eingehende Decisions seit dem Start nach Ergebnis (`applied`,
-    /// `observed`, `pending`, `duplicate` oder Ablehnungsgrund).
+    /// Evaluated incoming decisions since start, by result (`applied`,
+    /// `observed`, `pending`, `duplicate` or rejection reason).
     pub decision_results: std::collections::BTreeMap<String, u64>,
-    /// Aktive, von diesem Peer durchgesetzte Decisions.
+    /// Active decisions enforced from this peer.
     pub active_applied: u64,
-    /// Aktive, nur beobachtete Decisions dieses Peers.
+    /// Active, only observed decisions of this peer.
     pub active_observed: u64,
-    /// Hinweise zur Konfiguration, z. B. `receive_mode = apply` ohne `operator_id`
-    /// (der Peer zaehlt im Quorum als eigene Stimme).
+    /// Configuration hints, e.g. `receive_mode = apply` without `operator_id`
+    /// (the peer counts as its own vote in the quorum).
     #[serde(default)]
     pub warnings: Vec<String>,
 }
 
 impl PeerView {
-    /// Sicht auf einen Peer samt Laufzeitinformationen.
+    /// View of a peer including runtime information.
     #[must_use]
     pub fn new(
         p: &PeerRecord,
@@ -636,105 +647,105 @@ impl PeerView {
     }
 }
 
-/// Anfrage `POST /peers`: importiert ein Peer-Angebot (`swarmblock-master peer export`).
-/// Nicht angegebene Einstellungen sind restriktiv: Rolle `peer`, `untrusted`,
-/// kein Senden, Empfang `none`; `enabled` ist standardmaessig `true`.
+/// Request `POST /peers`: imports a peer offer (`swarmblock-master peer export`).
+/// Settings that are not given are restrictive: role `peer`, `untrusted`,
+/// no sending, receive `none`; `enabled` defaults to `true`.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct ImportPeerRequest {
-    /// Das Peer-Angebot (base64-JSON oder JSON), oeffentlich, nicht geheim.
+    /// The peer offer (base64 JSON or JSON); public, not secret.
     pub offer: String,
-    /// Rolle.
+    /// Role.
     #[serde(default)]
     pub role: Option<String>,
-    /// Vertrauensstufe.
+    /// Trust level.
     #[serde(default)]
     pub trust_level: Option<String>,
-    /// Trust-Wert.
+    /// Trust value.
     #[serde(default)]
     pub trust_score: Option<f64>,
-    /// Senden an den Peer.
+    /// Send to the peer.
     #[serde(default)]
     pub send_enabled: Option<bool>,
-    /// Empfangsmodus.
+    /// Receive mode.
     #[serde(default)]
     pub receive_mode: Option<String>,
-    /// Betreiber-ID.
+    /// Operator ID.
     #[serde(default)]
     pub operator_id: Option<String>,
-    /// Canary-Teilmenge (nur `downstream_submaster`).
+    /// Canary subset (only `downstream_submaster`).
     #[serde(default)]
     pub canary: Option<bool>,
-    /// Annahme-Policy (JSON-Objekt).
+    /// Acceptance policy (JSON object).
     #[serde(default)]
     #[schema(value_type = Option<Object>)]
     pub accept_policy: Option<serde_json::Value>,
-    /// Weiterleitungs-Policy (JSON-Objekt).
+    /// Forwarding policy (JSON object).
     #[serde(default)]
     #[schema(value_type = Option<Object>)]
     pub forward_policy: Option<serde_json::Value>,
-    /// Rate-Limits (JSON-Objekt).
+    /// Rate limits (JSON object).
     #[serde(default)]
     #[schema(value_type = Option<Object>)]
     pub rate_limits: Option<serde_json::Value>,
-    /// Aktiviert.
+    /// Enabled.
     #[serde(default)]
     pub enabled: Option<bool>,
 }
 
-/// Anfrage `PUT /peers/{id}`: nur angegebene Felder werden geaendert. Ein leerer
-/// `operator_id` loescht die Betreiber-ID.
+/// Request `PUT /peers/{id}`: only the given fields are changed. An empty
+/// `operator_id` deletes the operator ID.
 #[derive(Debug, Default, Serialize, Deserialize, ToSchema)]
 pub struct UpdatePeerRequest {
-    /// Neuer Endpoint `host:port`.
+    /// New endpoint `host:port`.
     #[serde(default)]
     pub endpoint: Option<String>,
-    /// Neuer TLS-Servername.
+    /// New TLS server name.
     #[serde(default)]
     pub tls_server_name: Option<String>,
-    /// Betreiber-ID.
+    /// Operator ID.
     #[serde(default)]
     pub operator_id: Option<String>,
-    /// Canary-Teilmenge (nur `downstream_submaster`).
+    /// Canary subset (only `downstream_submaster`).
     #[serde(default)]
     pub canary: Option<bool>,
-    /// Rolle.
+    /// Role.
     #[serde(default)]
     pub role: Option<String>,
-    /// Vertrauensstufe.
+    /// Trust level.
     #[serde(default)]
     pub trust_level: Option<String>,
-    /// Trust-Wert.
+    /// Trust value.
     #[serde(default)]
     pub trust_score: Option<f64>,
-    /// Senden.
+    /// Send.
     #[serde(default)]
     pub send_enabled: Option<bool>,
-    /// Empfangsmodus.
+    /// Receive mode.
     #[serde(default)]
     pub receive_mode: Option<String>,
-    /// Annahme-Policy.
+    /// Acceptance policy.
     #[serde(default)]
     #[schema(value_type = Option<Object>)]
     pub accept_policy: Option<serde_json::Value>,
-    /// Weiterleitungs-Policy.
+    /// Forwarding policy.
     #[serde(default)]
     #[schema(value_type = Option<Object>)]
     pub forward_policy: Option<serde_json::Value>,
-    /// Rate-Limits.
+    /// Rate limits.
     #[serde(default)]
     #[schema(value_type = Option<Object>)]
     pub rate_limits: Option<serde_json::Value>,
 }
 
-/// Anfrage `POST /peers/{id}/dispute`: Einspruch gegen eine Community-Decision
-/// (Gegen-Evidenz, 5.8); der Peer muss die Rolle `upstream_community` haben.
+/// Request `POST /peers/{id}/dispute`: dispute against a community decision
+/// (counter-evidence, 5.8); the peer must have the role `upstream_community`.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct DisputeRequest {
-    /// Betroffene IP oder CIDR-Netz (muss im Ziel der Community-Decision liegen).
+    /// Affected IP or CIDR network (must lie within the target of the community decision).
     pub target: String,
-    /// `decision_id` der Community-Decision (hex, 16 Byte).
+    /// `decision_id` of the community decision (hex, 16 bytes).
     pub community_decision_id: String,
-    /// Grund (hoechstens 256 Zeichen).
+    /// Reason (at most 256 characters).
     #[serde(default)]
     pub reason: Option<String>,
 }
@@ -748,91 +759,91 @@ pub struct CommunityWithdrawRequest {
     pub reason: Option<String>,
 }
 
-/// Offener Kandidat der Community (noch kein Quorum).
+/// Open community candidate (no quorum yet).
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct CommunityCandidateView {
-    /// Ziel.
+    /// Target.
     pub target: String,
-    /// Zahl unabhaengiger Stimmen.
+    /// Number of independent votes.
     pub voters: usize,
-    /// Summe der gewichteten Stimmen.
+    /// Sum of the weighted votes.
     pub weight: f64,
 }
 
-/// Ein Dispute zu einer Community-Decision.
+/// A dispute about a community decision.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct CommunityDisputeView {
-    /// Betreiber des Einspruchs.
+    /// Operator of the dispute.
     pub operator_id: String,
-    /// Direkter Absender.
+    /// Direct sender.
     pub peer_id: String,
-    /// Zeitpunkt (Unix-ms).
+    /// Time (Unix ms).
     pub at: i64,
-    /// Grund.
+    /// Reason.
     pub reason: String,
-    /// Gewicht der Stimme.
+    /// Weight of the vote.
     pub weight: f64,
-    /// Wegen eines falschen Disputes mit Trust-Abzug belegt.
+    /// Penalized with a trust deduction for a false dispute.
     pub penalized: bool,
-    /// Automatischer Dispute (lokaler Treffer des Absenders): nur Hinweis, zaehlt nicht.
+    /// Automatic dispute (local hit of the sender): hint only, does not count.
     #[serde(default)]
     pub automatic: bool,
 }
 
-/// Community-Decision (Canary, verteilt oder zurueckgezogen).
+/// Community decision (canary, distributed or withdrawn).
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct CommunityDecisionView {
-    /// `decision_id` der Canary-Fassung (hex).
+    /// `decision_id` of the canary version (hex).
     pub observe_id: String,
-    /// `decision_id` der hochgestuften Fassung (hex).
+    /// `decision_id` of the promoted version (hex).
     pub block_id: String,
-    /// Ziel.
+    /// Target.
     pub target: String,
-    /// `canary`, `distributed` oder `withdrawn`.
+    /// `canary`, `distributed` or `withdrawn`.
     pub state: String,
-    /// Entstehung (Unix-ms).
+    /// Creation (Unix ms).
     pub created_at: i64,
-    /// Ende der Beobachtungszeit (Unix-ms).
+    /// End of the observation period (Unix ms).
     pub canary_until: i64,
-    /// Hochstufung (Unix-ms).
+    /// Promotion (Unix ms).
     pub promoted_at: Option<i64>,
-    /// Ablauf (Unix-ms).
+    /// Expiry (Unix ms).
     pub expires_at: i64,
     /// Score.
     pub score: f32,
-    /// Konfidenz.
+    /// Confidence.
     pub confidence: f32,
-    /// Szenarien.
+    /// Scenarios.
     pub scenarios: Vec<String>,
-    /// `operator_id`s der beteiligten Stimmen.
+    /// `operator_id`s of the participating votes.
     pub contributors: Vec<String>,
-    /// Erster Dispute (Unix-ms).
+    /// First dispute (Unix ms).
     pub disputed_at: Option<i64>,
-    /// Verteilung pausiert bis (Unix-ms; 0 = nicht pausiert).
+    /// Distribution paused until (Unix ms; 0 = not paused).
     pub paused_until: i64,
-    /// Spaete unabhaengige Bestaetigung nach einem Dispute (Unix-ms).
+    /// Late independent confirmation after a dispute (Unix ms).
     pub confirmed_at: Option<i64>,
-    /// Zurueckgezogen (Unix-ms).
+    /// Withdrawn (Unix ms).
     pub withdrawn_at: Option<i64>,
-    /// Grund des Zurueckziehens.
+    /// Reason for the withdrawal.
     pub withdrawn_reason: Option<String>,
     /// Disputes.
     pub disputes: Vec<CommunityDisputeView>,
-    /// Zahl spaeter Bestaetigungen.
+    /// Number of late confirmations.
     pub confirmations: usize,
-    /// Bestaetigt, aber durch manuelles Dispute-Quorum markiert: Admin-Pruefung noetig.
+    /// Confirmed, but marked by a manual dispute quorum: admin review required.
     #[serde(default)]
     pub review_needed: bool,
 }
 
-/// Antwort `GET /community`.
+/// Response to `GET /community`.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct CommunityStatusView {
-    /// Rolle `community` aktiv?
+    /// Is the role `community` active?
     pub enabled: bool,
-    /// Offene Kandidaten.
+    /// Open candidates.
     pub candidates: Vec<CommunityCandidateView>,
-    /// Community-Decisions (neueste zuerst).
+    /// Community decisions (newest first).
     pub decisions: Vec<CommunityDecisionView>,
 }
 
@@ -891,73 +902,73 @@ impl From<crate::peer::CommunityStatus> for CommunityStatusView {
     }
 }
 
-/// Antwort `POST /peers/{id}/withdraw`.
+/// Response to `POST /peers/{id}/withdraw`.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct WithdrawResponse {
-    /// Zahl zurueckgezogener Decisions.
+    /// Number of withdrawn decisions.
     pub withdrawn: usize,
 }
 
-/// Anfrage `PUT /peers/{id}/enabled`.
+/// Request `PUT /peers/{id}/enabled`.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct PeerEnabledRequest {
-    /// Aktivieren oder deaktivieren (Deaktivieren trennt laufende Streams).
+    /// Enable or disable (disabling ends running streams).
     pub enabled: bool,
 }
 
-/// Anmeldedaten (`POST /session/login`).
+/// Login credentials (`POST /session/login`).
 #[derive(Deserialize, ToSchema)]
 pub struct LoginRequest {
-    /// Benutzername.
+    /// User name.
     pub name: String,
-    /// Passwort.
+    /// Password.
     pub password: String,
-    /// TOTP-Code (6 Stellen).
+    /// TOTP code (6 digits).
     pub totp_code: String,
 }
 
-/// Der authentifizierte Aufrufer (`GET /me`, Antwort von `POST /session/login`).
+/// The authenticated caller (`GET /me`, response of `POST /session/login`).
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct Me {
-    /// `token` oder `session`.
+    /// `token` or `session`.
     pub kind: String,
-    /// Token- bzw. Benutzername.
+    /// Token or user name.
     pub name: String,
-    /// `viewer`, `operator` oder `admin`.
+    /// `viewer`, `operator` or `admin`.
     pub role: String,
-    /// `master` oder `zone:<id>`.
+    /// `master` or `zone:<id>`.
     pub scope: String,
-    /// Ablauf des Tokens bzw. (absolut) der Session (Unix-ms).
+    /// Expiry of the token or (absolute) of the session (Unix ms).
     pub expires_at: i64,
-    /// Inaktivitaets-Timeout der Session in Sekunden (nur Sessions).
+    /// Inactivity timeout of the session in seconds (sessions only).
     pub idle_timeout_secs: Option<i64>,
-    /// CSRF-Token fuer schreibende Anfragen (nur Sessions): Header `X-CSRF-Token`.
+    /// CSRF token for write requests (sessions only): header `X-CSRF-Token`.
     pub csrf_token: Option<String>,
 }
 
-/// Effektiver Master-Dry-Run (`GET /master/dry-run`).
+/// Effective master dry run (`GET /master/dry-run`).
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct MasterDryRun {
-    /// Eingeschaltet.
+    /// Switched on.
     pub enabled: bool,
-    /// Ablaufzeitpunkt (Unix-ms), falls gesetzt.
+    /// Expiry time (Unix ms), if set.
     pub until_ms: Option<i64>,
 }
 
-/// Panel-Benutzer (ohne Geheimnisse).
+/// Panel user (without secrets).
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct UserView {
     /// Name.
     pub name: String,
-    /// `viewer`, `operator` oder `admin`.
+    /// `viewer`, `operator` or `admin`.
     pub role: String,
-    /// `master` oder `zone:<id>`.
+    /// `master` or `zone:<id>`.
     pub scope: String,
-    /// Gesperrt.
+    /// Blocked.
     pub disabled: bool,
-    /// Erstellt (Unix-ms).
+    /// Created (Unix ms).
     pub created_at: i64,
-    /// Letzter Login (Unix-ms).
+    /// Last login (Unix ms).
     pub last_login: Option<i64>,
 }
 
@@ -974,33 +985,33 @@ impl From<UserRecord> for UserView {
     }
 }
 
-/// Anfrage `POST /users`.
+/// Request `POST /users`.
 #[derive(Deserialize, ToSchema)]
 pub struct CreateUser {
     /// Name (`[a-z0-9._-]{1,64}`).
     pub name: String,
-    /// Anfangspasswort (mindestens 12 Zeichen).
+    /// Initial password (at least 12 characters).
     pub password: String,
-    /// `viewer`, `operator` oder `admin`.
+    /// `viewer`, `operator` or `admin`.
     pub role: String,
-    /// `master` oder `zone:<id>`.
+    /// `master` or `zone:<id>`.
     pub scope: String,
 }
 
-/// Antwort `POST /users` (TOTP-Daten sind nur hier sichtbar).
+/// Response to `POST /users` (TOTP data is only visible here).
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct CreatedUser {
-    /// Der angelegte Benutzer.
+    /// The created user.
     pub user: UserView,
-    /// `otpauth://`-URI fuer die Authenticator-App.
+    /// `otpauth://` URI for the authenticator app.
     pub totp_uri: String,
-    /// TOTP-Geheimnis in Base32.
+    /// TOTP secret in Base32.
     pub totp_secret: String,
 }
 
-/// Anfrage `PUT /users/{name}/disabled`.
+/// Request `PUT /users/{name}/disabled`.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct DisabledRequest {
-    /// Benutzer sperren (`true`) oder entsperren (`false`).
+    /// Block (`true`) or unblock (`false`) the user.
     pub disabled: bool,
 }

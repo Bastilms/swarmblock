@@ -1,23 +1,23 @@
-//! Kleiner Master: Beitritt zu einem Access-Master und Verbindung (TECH_STACK 2.12
-//! "Join und Schluesselregistrierung", 5.11).
+//! Small master: joining an access master and connection (TECH_STACK 2.12
+//! "Join and key registration", 5.11).
 //!
 //! # Join
 //!
-//! [`MasterState::join_community`] (Admin-API `POST /api/v1/community/join`,
-//! `swarmblockctl community join --token-file`) parst das Token und pinnt Access-Master-CA,
-//! hybriden Access-Master-Schluessel und hybriden Community-Master-Schluessel (Fingerprints
-//! aus dem Token). Der hybride **Master-Schluessel dieses Masters** (`signing_key`) verlaesst
-//! den Master nie; registriert wird nur sein Public Key. Das Token wird erst nach dem
-//! Audit-Eintrag der Absicht (fail-closed) eingeloest. Das Ergebnis:
-//! eine Peer-Zeile mit Rolle `access` (gepinnt: Access-CA, Access-Schluessel) und eine
-//! Verbindungszeile `access_links` mit dem Zertifikat der Access-Master-CA (`small_setup`),
-//! dem verschluesselten TLS-Schluessel und dem Community-Schluessel als Verzeichnis-Pin.
+//! [`MasterState::join_community`] (admin API `POST /api/v1/community/join`,
+//! `swarmblockctl community join --token-file`) parses the token and pins the access-master CA,
+//! hybrid access-master key and hybrid community-master key (fingerprints
+//! from the token). The hybrid **master key of this master** (`signing_key`) never leaves
+//! the master; only its public key is registered. The token is only redeemed after the
+//! audit entry of the intent (fail-closed). The result:
+//! a peer row with role `access` (pinned: access CA, access key) and a
+//! connection row `access_links` with the certificate of the access-master CA (`small_setup`),
+//! the encrypted TLS key and the community key as directory pin.
 //!
-//! # Verbindung
+//! # Connection
 //!
-//! [`spawn_access_dialer`] haelt je Verbindung einen Strom `AccessService.Exchange`
-//! (mTLS, X25519MLKEM768, hybride Kanalbindung) und erneuert das Zertifikat vor Ablauf
-//! (`AccessService.Renew`). Danach laeuft dieselbe Session-Schleife wie bei Peers.
+//! [`spawn_access_dialer`] keeps, per connection, a stream `AccessService.Exchange`
+//! (mTLS, X25519MLKEM768, hybrid channel binding) and renews the certificate before expiry
+//! (`AccessService.Renew`). Afterwards the same session loop runs as for peers.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -50,17 +50,17 @@ use crate::store::{
 use crate::users::UserKey;
 use crate::util::hex;
 
-/// Zeitlimit fuer Join und Erneuerung.
+/// Timeout for join and renewal.
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Einstellungen der neuen Verbindung (Standardwerte restriktiv wie beim Peer-Import).
+/// Settings of the new connection (default values restrictive, as in peer import).
 #[derive(Debug, Clone)]
 pub struct JoinParams {
-    /// Decisions an den Access-Master senden.
+    /// Send decisions to the access master.
     pub send_enabled: bool,
-    /// Empfangsmodus fuer Community-Vorschlaege.
+    /// Receive mode for community proposals.
     pub receive_mode: ReceiveMode,
-    /// Annahme-Policy (JSON-Objekt) fuer die durchgereichten Vorschlaege.
+    /// Acceptance policy (JSON object) for the forwarded proposals.
     pub accept_policy_json: String,
 }
 
@@ -74,25 +74,25 @@ impl Default for JoinParams {
     }
 }
 
-/// Ergebnis eines Beitritts.
+/// Result of a join.
 #[derive(Debug, Clone)]
 pub struct JoinOutcome {
-    /// Account beim Access-Master.
+    /// Account at the access master.
     pub account_id: String,
-    /// Peer-ID (Master-ID) des Access-Masters.
+    /// Peer ID (master ID) of the access master.
     pub access_master_id: String,
-    /// Master-ID des Community-Masters.
+    /// Master ID of the community master.
     pub community_master_id: String,
-    /// Ende der Karenzzeit des Schluessels (Unix-ms).
+    /// End of the grace period of the key (Unix ms).
     pub grace_until_ms: i64,
 }
 
-/// Gepinnter Community-Schluessel einer Verbindung (Verzeichnis-Pin).
+/// Pinned community key of a connection (directory pin).
 #[derive(Debug, Clone)]
 pub struct CommunityPin {
-    /// Master-ID des Community-Masters (Aussteller des Verzeichnisses).
+    /// Master ID of the community master (issuer of the directory).
     pub master_id: String,
-    /// Gepinnter hybrider Public Key.
+    /// Pinned hybrid public key.
     pub key: HybridPublicKey,
 }
 
@@ -124,7 +124,7 @@ impl<S: MasterStore> MasterState<S> {
         UserKey::load_or_create(&*self.server_cert_issuer.keystore).await
     }
 
-    /// Tritt mit einem Access-Token einem Access-Master bei (siehe Moduldoku).
+    /// Joins an access master with an access token (see module docs).
     pub async fn join_community(
         &self,
         actor: &Actor,
@@ -141,8 +141,8 @@ impl<S: MasterStore> MasterState<S> {
                 "an access master cannot join another access master",
             ));
         }
-        // Hoechstens ein Beitritt zugleich (und damit hoechstens eine Verbindung): ein
-        // zweiter paralleler Aufruf wird abgewiesen, statt zwei Links anzulegen.
+        // At most one join at a time (and thus at most one connection): a
+        // second parallel call is rejected instead of creating two links.
         let Some(_join_guard) = self.access.try_join_lock() else {
             return Err(AdminError::InvalidState(
                 "another join to an access master is already in progress",
@@ -194,7 +194,7 @@ impl<S: MasterStore> MasterState<S> {
             )
             .map_err(MasterError::from)?
             .to_bytes();
-        // Absicht zuerst und fail-closed: ohne Audit-Eintrag wird das Token nicht eingeloest.
+        // Intent first and fail-closed: without an audit entry the token is not redeemed.
         self.audit_checked(
             &actor.name,
             "community.join_intended",
@@ -220,7 +220,7 @@ impl<S: MasterStore> MasterState<S> {
         .map_err(|s| invalid(format!("the access master rejected the join: {}", s.code())))?
         .into_inner();
 
-        // Antwort pruefen: nichts wird uebernommen, was nicht zu den Pins passt.
+        // Check the response: nothing is adopted that does not match the pins.
         let ca_der = resp
             .ca_chain_der
             .iter()
@@ -286,8 +286,8 @@ impl<S: MasterStore> MasterState<S> {
             send_enabled: params.send_enabled,
             receive_mode: params.receive_mode,
             accept_policy_json: params.accept_policy_json,
-            // Ein kleiner Master sendet Aggregate (`k = 1`-Decisions sind nicht teilbar und
-            // verlassen ihn nie): ohne `send_aggregates` waere er wirkungslos.
+            // A small master sends aggregates (`k = 1` decisions are not shareable and
+            // never leave it): without `send_aggregates` it would be ineffective.
             forward_policy_json: if params.send_enabled {
                 r#"{"send_aggregates":true}"#.into()
             } else {
@@ -343,19 +343,19 @@ impl<S: MasterStore> MasterState<S> {
         })
     }
 
-    /// Verlaesst den Access-Master: Verbindung, Peer-Zeile, Zugangsdaten und das beim Beitritt
-    /// gepinnte Community-Verzeichnis werden geloescht, die ueber den Access-Master
-    /// uebernommenen Decisions zurueckgezogen (wie bei `remove_peer`). Der Schluessel des
-    /// Access-Masters kommt nicht auf die Sperrliste und der am Access-Master registrierte
-    /// Schluessel dieses Masters bleibt bis zum Widerruf dort stehen: ein erneuter Beitritt
-    /// mit einem neuen Token desselben Accounts bleibt moeglich.
+    /// Leaves the access master: connection, peer row, credentials and the one pinned at join
+    /// community directory are deleted, the decisions taken over via the access master
+    /// are withdrawn (as with `remove_peer`). The key of the
+    /// access master does not go onto the block list, and the key registered at the access master
+    /// of this master remains there until revoked: a re-join
+    /// with a new token of the same account remains possible.
     pub async fn leave_community(&self, actor: &Actor) -> Result<(), AdminError> {
         if actor.role != Role::Admin {
             return Err(AdminError::Forbidden(
                 "leaving requires a master-wide admin",
             ));
         }
-        // Kein Beitritt parallel zum Austritt.
+        // No join in parallel with leaving.
         let Some(_join_guard) = self.access.try_join_lock() else {
             return Err(AdminError::InvalidState(
                 "a join to an access master is in progress",
@@ -373,8 +373,8 @@ impl<S: MasterStore> MasterState<S> {
                 serde_json::json!({ "account_id": l.account_id }),
             )
             .await?;
-            // Zuerst deaktivieren (Flag), dann unter `decide_lock` zurueckziehen, damit eine
-            // laufende Bewertung nach dem Zurueckziehen nichts mehr schreibt.
+            // First deactivate (flag), then withdraw under `decide_lock`, so that a
+            // running evaluation writes nothing after the withdrawal.
             if let Some(p) = self.store.get_peer(&l.peer_id).await? {
                 if p.enabled {
                     let mut off = p;
@@ -391,8 +391,8 @@ impl<S: MasterStore> MasterState<S> {
                 Ok(()) | Err(StoreError::NotFound) => {}
                 Err(e) => return Err(e.into()),
             }
-            // Verzeichnis des gepinnten Community-Masters (persistiert; der Speicher folgt
-            // dem Neuladen der Peer-Tabelle).
+            // Directory of the pinned community master (persisted; the memory follows
+            // the reload of the peer table).
             if self.store.get_peer(&l.community_master_id).await?.is_none() {
                 self.store
                     .delete_key_directory(&l.community_master_id)
@@ -411,14 +411,14 @@ fn rustls_now(ms: i64) -> tokio_rustls::rustls::pki_types::UnixTime {
     ))
 }
 
-/// Dial-relevanter Teil einer Verbindung (bei Aenderung wird neu verbunden).
+/// Dial-relevant part of a connection (on change, reconnect).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DialKey {
     endpoint: String,
     tls_server_name: String,
     ca_cert_der: Vec<u8>,
     public_key: Vec<u8>,
-    /// Eine Aenderung des Empfangsmodus wirkt ueber einen Neuaufbau (Abonnement-Wunsch).
+    /// A change of the receive mode takes effect via a rebuild (subscription request).
     receive_mode: ReceiveMode,
 }
 
@@ -434,8 +434,8 @@ impl From<&PeerRecord> for DialKey {
     }
 }
 
-/// Startet den Dialer fuer die Verbindungen zu Access-Mastern. Er folgt Aenderungen
-/// der Peer-Tabelle und endet beim Herunterfahren.
+/// Starts the dialer for the connections to access masters. It follows changes
+/// of the peer table and ends on shutdown.
 pub fn spawn_access_dialer<S: MasterStore>(
     state: Arc<MasterState<S>>,
     inbox: Arc<dyn PeerInbox>,
@@ -509,7 +509,7 @@ async fn dial_loop<S: MasterStore>(
     }
 }
 
-/// Zugangsdaten der Verbindung (Zertifikat und entschluesselter TLS-Schluessel).
+/// Credentials of the connection (certificate and decrypted TLS key).
 struct Credentials {
     cert_der: Vec<u8>,
     tls_key: Zeroizing<Vec<u8>>,
@@ -612,7 +612,7 @@ async fn dial_once<S: MasterStore>(
         .await
         .map_err(|e| MasterError::Invalid(format!("exchange failed: {}", e.code())))?;
     let inbound: tonic::Streaming<Signed> = response.into_inner();
-    // Vor Ablauf des Zertifikats die Session beenden: der naechste Aufbau erneuert zuerst.
+    // End the session before the certificate expires: the next setup renews first.
     tokio::select! {
         () = run_session(state.clone(), inbox.clone(), peer.clone(), inbound, session) => {}
         () = tokio::time::sleep(wait) => {}
@@ -620,7 +620,7 @@ async fn dial_once<S: MasterStore>(
     Ok(())
 }
 
-/// Erneuert das Zertifikat ueber eine kurze Verbindung mit dem aktuellen Zertifikat.
+/// Renews the certificate via a short connection with the current certificate.
 async fn renew<S: MasterStore>(
     state: &Arc<MasterState<S>>,
     peer: &PeerRecord,

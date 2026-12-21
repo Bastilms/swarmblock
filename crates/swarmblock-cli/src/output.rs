@@ -1,8 +1,8 @@
-//! Tabellen- und Zeitausgabe.
+//! Table and time output.
 
 use serde_json::Value;
 
-/// Rendert eine Tabelle mit Kopfzeile (spaltenbuendig).
+/// Renders a table with a header row (column-aligned).
 #[must_use]
 pub fn table(headers: &[&str], rows: &[Vec<String>]) -> String {
     let mut widths: Vec<usize> = headers.iter().map(|h| h.chars().count()).collect();
@@ -33,12 +33,12 @@ pub fn table(headers: &[&str], rows: &[Vec<String>]) -> String {
     out
 }
 
-/// Unix-Millisekunden als `YYYY-MM-DD HH:MM:SS` (UTC).
+/// Unix milliseconds as `YYYY-MM-DD HH:MM:SS` (UTC).
 #[must_use]
 pub fn fmt_ms(ms: i64) -> String {
     let secs = ms.div_euclid(1000);
     let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
-    // Zivilkalender aus Tagen seit 1970 (H. Hinnant).
+    // Civil calendar from days since 1970 (H. Hinnant).
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
@@ -56,7 +56,7 @@ pub fn fmt_ms(ms: i64) -> String {
     )
 }
 
-/// Text eines JSON-Feldes (`-` bei fehlend/null).
+/// Text of a JSON field (`-` if missing or null).
 #[must_use]
 pub fn field(v: &Value, key: &str) -> String {
     match &v[key] {
@@ -66,7 +66,7 @@ pub fn field(v: &Value, key: &str) -> String {
     }
 }
 
-/// Zeitfeld (Unix-ms) als Text (`-` bei fehlend).
+/// Time field (Unix ms) as text (`-` if missing).
 #[must_use]
 pub fn time_field(v: &Value, key: &str) -> String {
     v[key].as_i64().map_or_else(|| "-".into(), fmt_ms)

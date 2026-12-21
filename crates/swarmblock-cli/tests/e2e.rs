@@ -1,4 +1,4 @@
-//! End-to-End: das Binary `swarmblockctl` gegen einen In-Process-Test-Master.
+//! End-to-end: the binary `swarmblockctl` against an in-process test master.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::{Path, PathBuf};
@@ -59,7 +59,7 @@ async fn start() -> Master {
     start_node("m1", |_| {}).await.master
 }
 
-/// Master samt Zustand und Konfiguration (fuer Tests mit mehreren Mastern).
+/// Master including state and configuration (for tests with several masters).
 struct Node {
     master: Master,
     state: Arc<MasterState<swarmblock_master::store::SqliteStore>>,
@@ -181,7 +181,7 @@ async fn ctl_end_to_end() {
     let v: serde_json::Value = serde_json::from_str(&out(&o)).unwrap();
     assert!(v.as_array().unwrap().len() >= 2);
 
-    // Enrollment-Token: auf stdout nur das Token.
+    // Enrollment token: only the token on stdout.
     let o = ctl(
         &m,
         admin,
@@ -196,7 +196,7 @@ async fn ctl_end_to_end() {
     assert_eq!(token.trim().lines().count(), 1);
     assert!(swarmblock_master::api::tokens::parse_token(token.trim()).is_none());
 
-    // Block, Liste, Entfernen.
+    // Block, list, remove.
     let o = ctl(
         &m,
         admin,
@@ -241,7 +241,7 @@ async fn ctl_end_to_end() {
         out(&o)
     );
 
-    // Policy: lesen, aendern, setzen.
+    // Policy: read, change, set.
     let o = ctl(&m, admin, None, &["zone", "policy", "get", "zone-a"]).await;
     let mut policy: serde_json::Value = serde_json::from_str(&out(&o)).unwrap();
     policy["t_local"] = serde_json::json!(9.0);
@@ -258,7 +258,7 @@ async fn ctl_end_to_end() {
     let o = ctl(&m, admin, None, &["zone", "policy", "get", "zone-a"]).await;
     assert!(out(&o).contains("9.0"));
 
-    // Allowlist, Dry-Run.
+    // Allowlist, dry run.
     let af = m.tmp.0.join("allow.txt");
     std::fs::write(&af, "# test\n8.8.8.0/24\n").unwrap();
     let o = ctl(&m, admin, None, &["allowlist", "set", af.to_str().unwrap()]).await;
@@ -276,7 +276,7 @@ async fn ctl_end_to_end() {
     let o = ctl(&m, admin, None, &["zone", "dry-run", "zone-a", "off"]).await;
     assert!(o.status.success(), "{}", err(&o));
 
-    // API-Tokens und Audit.
+    // API tokens and audit.
     let o = ctl(
         &m,
         admin,
@@ -332,7 +332,7 @@ async fn ctl_end_to_end() {
         out(&o)
     );
 
-    // Panel-Benutzer: Passwort nur ueber Datei, TOTP-Geheimnis einmalig auf stdout.
+    // Panel users: password only via file, TOTP secret once on stdout.
     let pw = m.tmp.0.join("user.pw");
     private(&pw, "correct horse battery\n");
     let pwf = pw.to_str().unwrap();
@@ -397,8 +397,8 @@ async fn ctl_end_to_end() {
         err(&o)
     );
 
-    // Passwortdatei mit Gruppen-/Weltrechten und ungueltige Namen werden vor jedem Aufruf
-    // abgelehnt.
+    // Password files with group/world permissions and invalid names are
+    // rejected before every call.
     {
         use std::os::unix::fs::PermissionsExt;
         let open_pw = m.tmp.0.join("open.pw");
@@ -437,7 +437,7 @@ async fn ctl_end_to_end() {
         );
     }
 
-    // Fehlerfaelle: viewer darf nicht schreiben, kein Token, falsche CA, Token-Datei zu offen.
+    // Error cases: viewer may not write, no token, wrong CA, token file too open.
     let o = ctl(
         &m,
         Some(&m.viewer_file),
@@ -562,7 +562,7 @@ async fn ctl_access_resume_and_community_join_with_token_file_against_a_real_acc
         c.access.token_ttl_min = Duration::from_millis(100);
     })
     .await;
-    // Ein (nicht laufender) Community-Master: nur sein Schluessel kommt ins Token.
+    // A (not running) community master: only its key goes into the token.
     let ctmp = TempDir::new();
     let mut ccfg = MasterConfig::for_tests("com-c", ctmp.0.join("data"));
     ccfg.community.enabled = true;
@@ -601,7 +601,7 @@ async fn ctl_access_resume_and_community_join_with_token_file_against_a_real_acc
         .unwrap();
     });
 
-    // Account anlegen, sperren und freigeben ueber die CLI (Access-Master).
+    // Create, suspend and release an account via the CLI (access master).
     let am = &access.master;
     let o = ctl(am, Some(&am.admin_file), None, &["access", "create"]).await;
     assert!(o.status.success(), "{}", err(&o));
@@ -623,7 +623,7 @@ async fn ctl_access_resume_and_community_join_with_token_file_against_a_real_acc
     let o = ctl(am, Some(&am.admin_file), None, &["access", "list"]).await;
     assert!(out(&o).contains("active"), "{}", out(&o));
 
-    // Beitritt eines kleinen Masters mit `--token-file` (CLI -> Admin-API -> Access-Master).
+    // Joining of a small master with `--token-file` (CLI -> admin API -> access master).
     let token = access
         .state
         .access_issue_token(&swarmblock_master::admin::Actor::admin("tester"), &id)
@@ -649,7 +649,7 @@ async fn ctl_access_resume_and_community_join_with_token_file_against_a_real_acc
     assert!(o.status.success(), "{}", err(&o));
     assert!(out(&o).contains(&format!("account: {id}")), "{}", out(&o));
     assert!(out(&o).contains("access master: acc-a"), "{}", out(&o));
-    // Zweiter Beitritt mit demselben (verbrauchten) Token scheitert.
+    // A second join with the same (used) token fails.
     let o = ctl(
         &small,
         Some(&small.admin_file),
@@ -663,7 +663,7 @@ async fn ctl_access_resume_and_community_join_with_token_file_against_a_real_acc
     )
     .await;
     assert!(!o.status.success());
-    // Austritt.
+    // Leaving.
     let o = ctl(
         &small,
         Some(&small.admin_file),

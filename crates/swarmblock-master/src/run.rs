@@ -1,5 +1,5 @@
-//! `swarmblock-master run`: startet Listener und Hintergrundjobs und faehrt
-//! beim Ende von `shutdown` geordnet herunter.
+//! `swarmblock-master run`: starts listeners and background jobs and shuts down
+//! in an orderly way when `shutdown` completes.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -24,21 +24,21 @@ use crate::peer::{serve_peer, spawn_dialers, FederationInbox, PeerInbox};
 use crate::serve::{serve_client, serve_enrollment_access_until};
 use crate::state::MasterState;
 
-/// Wartezeit auf das Ende der Listener beim Herunterfahren.
+/// Wait time for the listeners to finish during shutdown.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(15);
 
 async fn stopped(mut rx: watch::Receiver<bool>) {
     let _ = rx.wait_for(|s| *s).await;
 }
 
-/// Betreibt den Master, bis `shutdown` fertig ist oder ein Listener ausfaellt.
+/// Runs the master until `shutdown` completes or a listener fails.
 pub async fn run(cfg: MasterConfig, shutdown: impl Future<Output = ()>) -> Result<(), MasterError> {
     let store = Arc::new(open_initialized_store(&cfg).await?);
-    // Migration: Master-Zertifikat braucht serverAuth + clientAuth fuer das Peering.
+    // Migration: the master certificate needs serverAuth + clientAuth for peering.
     ensure_peer_capable_cert(&cfg, &open_keystore(&cfg), store.as_ref()).await?;
     let identity = Arc::new(MasterIdentity::load(&open_keystore(&cfg), store.as_ref()).await?);
     let state = MasterState::new(store.clone(), identity.clone(), &cfg, Arc::new(SystemClock))?;
-    // Serverzertifikat (Restlaufzeit) und Master-CA beim Start pruefen; danach der Job.
+    // Check the server certificate (remaining lifetime) and master CA at startup; then the job.
     if let Err(e) = state.run_server_cert_check().await {
         tracing::error!(error = %e, "server certificate check failed");
     }
@@ -60,15 +60,19 @@ pub async fn run(cfg: MasterConfig, shutdown: impl Future<Output = ()>) -> Resul
     let metrics_handle = install_recorder()?;
     let admin_tls = admin_tls_config(&identity)?;
     let api_state = ApiState::new(state.clone(), &cfg)?;
-    // Der Schluessel des Identitaets-Hashes wird beim ersten Start erzeugt (nie geloggt).
+    // The key of the identity hash is created on first start (never logged).
     if cfg.access.enabled {
         state.access_keys().await?;
     }
-    // Oeffentliches Portal (nur bei `[access.portal] enabled`): Zertifikat, Mail und
-    // Wegwerf-Liste muessen beim Start stimmen, sonst Startfehler. Ist die E-Mail-
-    // Kanonisierung seit dem letzten Start geaendert, startet nur das Portal nicht.
+    // Public portal (only with `[access.portal] enabled`): certificate, mail and
+    // disposable-domain list must be correct at startup, otherwise startup error. If the e-mail
+    // canonicalization changed since the last start, only the portal does not start.
     let portal_wanted = cfg.access.enabled && cfg.access.portal.enabled;
-    let portal = if portal_wanted && portal_may_start(&state).await {
+    let canon_rules = crate::access::CanonRules::new(
+        &cfg.access.portal.dot_insensitive_domains,
+        cfg.access.portal.plus_insensitive,
+    );
+    let portal = if portal_wanted && portal_may_start(&state, &canon_rules).await {
         let pcfg = &cfg.access.portal;
         let smtp = pcfg
             .smtp
@@ -146,7 +150,7 @@ pub async fn run(cfg: MasterConfig, shutdown: impl Future<Output = ()>) -> Resul
                 serve_portal(listener, pstate, certs, timeout, stopped(rx)).await
             })
         }
-        // Kein Portal: ein Task, der erst beim Herunterfahren endet.
+        // No portal: one task that only ends at shutdown.
         None => {
             let rx = stop_rx.clone();
             tokio::spawn(async move {
@@ -171,7 +175,7 @@ pub async fn run(cfg: MasterConfig, shutdown: impl Future<Output = ()>) -> Resul
                 );
             (task, Some(dialers))
         }
-        // Peering aus: ein Task, der erst beim Herunterfahren endet.
+        // Peering off: one task that only ends at shutdown.
         None => {
             let rx = stop_rx.clone();
             (
@@ -216,7 +220,7 @@ pub async fn run(cfg: MasterConfig, shutdown: impl Future<Output = ()>) -> Resul
         }
     }
 
-    // Streams beenden, Listener stoppen, Jobs auslaufen lassen.
+    // End streams, stop listeners, let jobs run out.
     state.begin_shutdown();
     stop_tx.send_replace(true);
     for (name, task, done) in [

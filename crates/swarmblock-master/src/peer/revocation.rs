@@ -1,42 +1,43 @@
-//! Ruecknahme von Decisions an Peers (TECH_STACK 3 "Revocation", 5.6).
+//! Withdrawal of decisions at peers (TECH_STACK 5.6 "Revocation").
 //!
-//! # Nachricht
+//! # Message
 //!
-//! `DecisionRevocation` (decision_id, version, origin_master_id, Zeitpunkt, Grund),
-//! **vom Ursprungs-Master** signiert (`CTX_DECISION_REVOCATION`, ein eigener Kontext;
-//! `CTX_REVOCATION` bleibt dem Widerruf von Zertifikaten/Schluesseln vorbehalten) und
-//! als `PeerEnvelope.revocation` transportiert. Nur der Ursprung darf widerrufen:
-//! Weiterleiter haengen keine Hops an, sondern reichen die `Signed` unveraendert
-//! weiter; der Empfaenger loest den Schluessel ueber das Schluesselverzeichnis auf und
-//! verlangt `origin_master_id == aufgeloeste Identitaet`.
+//! `DecisionRevocation` (decision_id, version, origin_master_id, time, reason),
+//! **signed by the origin master** (`CTX_DECISION_REVOCATION`, its own context;
+//! `CTX_REVOCATION` remains reserved for the revocation of certificates/keys) and
+//! transported as `PeerEnvelope.revocation`. Only the origin may revoke:
+//! forwarders do not append hops, but pass the `Signed` on unchanged;
+//! the receiver resolves the key via the key directory and
+//! requires `origin_master_id == resolved identity`.
 //!
-//! # Ausgang
+//! # Outbound
 //!
-//! Wird eine eigene, teilbare lokale oder manuelle Block-Decision vorzeitig entfernt (Admin-Remove,
-//! Allow-Override, Allowlist-Anpassung), wird die Revocation signiert und in `peer_revocations`
-//! persistiert (bis zum urspruenglichen Ablauf der Decision) - **vor** dem Entfernen
-//! (fail-closed: scheitert das, bleibt die Decision bestehen und der Admin erhaelt
-//! einen Fehler, Audit `peer.revocation_failed`). Der Abgleich sendet sie an alle
-//! verbundenen, sendeberechtigten Peers, deren `forward_policy` die Decision
-//! zugelassen haette (Score/Szenarien), und wiederholt sie je neuer Session
-//! (idempotent). Ob ein Peer die Decision tatsaechlich erhielt, wird nicht
-//! persistiert; Empfaenger ignorieren unbekannte Revocations.
+//! If an own shareable local or manual block decision is removed early (admin removal,
+//! allow override, allowlist adjustment), the revocation is signed and persisted in
+//! `peer_revocations`
+//! (until the original expiry of the decision) - **before** the removal
+//! (fail-closed: if that fails, the decision remains and the admin receives
+//! an error, audit `peer.revocation_failed`). The reconciliation sends it to all
+//! connected, send-authorized peers whose `forward_policy` would have admitted the decision
+//! (score/scenarios), and repeats it per new session
+//! (idempotent). Whether a peer actually received the decision is not
+//! persisted; receivers ignore unknown revocations.
 //!
-//! # Weiterleitung
+//! # Forwarding
 //!
-//! Wurde eine uebernommene (durchgesetzte) fremde Decision widerrufen, wird die
-//! Revocation unveraendert an Peers weitergegeben, die `only_local = false` haben und
-//! nicht zur Kette der Decision gehoeren (Absender, Beteiligte, Hops, Ursprung).
+//! If an adopted (enforced) foreign decision was revoked, the
+//! revocation is passed on unchanged to peers that have `only_local = false` and
+//! do not belong to the chain of the decision (sender, involved parties, hops, origin).
 //!
-//! # Eingang
+//! # Inbound
 //!
-//! Signatur und Identitaet pruefen, dann alle aktiven Peer-Decisions desselben
-//! Ursprungs mit gleicher `decision_id` **und** `version` zurueckziehen (Delta-Remove an
-//! die Clients, Beitrag aus dem Quorum entfernen, Grund `revoked` verhindert
-//! erneute Uebernahme). Unbekannte Decisions werden gezaehlt; die verifizierte
-//! Revocation wird dennoch als Tombstone `(origin, decision_id, version)` bis
-//! `peer.revocation_tombstone_ttl` (Standard 48 h, je Absender hoechstens 10.000)
-//! gemerkt: Trifft die Decision spaeter ein, wird sie mit `revoked` abgelehnt.
+//! Check signature and identity, then withdraw all active peer decisions of the same
+//! origin with the same `decision_id` **and** `version` (delta remove to the
+//! clients, remove the contribution from the quorum; reason `revoked` prevents
+//! re-adoption). Unknown decisions are counted; the verified
+//! revocation is nevertheless kept as a tombstone `(origin, decision_id, version)` until
+//! `peer.revocation_tombstone_ttl` (default 48 h, at most 10,000 per sender): if the
+//! decision arrives later, it is rejected with `revoked`.
 
 use std::collections::BTreeSet;
 
@@ -59,7 +60,7 @@ use crate::store::{
 };
 use crate::util::hex;
 
-/// Hoechstzahl Tombstones je direktem Absender (aelteste werden verdraengt).
+/// Maximum number of tombstones per direct sender (oldest are displaced).
 const MAX_TOMBSTONES_PER_SOURCE: u64 = 10_000;
 
 fn revoke_key(id: i64) -> String {
@@ -67,21 +68,21 @@ fn revoke_key(id: i64) -> String {
 }
 
 impl<S: MasterStore> MasterState<S> {
-    /// Eine eigene Decision wird vorzeitig entfernt (Aufruf **vor** dem Entfernen):
-    /// war sie teilbar (also an Peers gesendet worden), wird die Revocation signiert
-    /// und persistiert. Liefert `true`, wenn eine neue Revocation angelegt wurde.
+    /// An own decision is removed early (call **before** the removal):
+    /// if it was shareable (and thus had been sent to peers), the revocation is signed
+    /// and persisted. Returns `true` if a new revocation was created.
     ///
-    /// Fail-closed: Scheitern Signatur oder Persistenz, wird `peer.revocation_failed`
-    /// auditiert (und als Fehler protokolliert) und der Fehler gemeldet; der Aufrufer
-    /// bricht dann das Entfernen ab, statt eine unwiderrufene Decision bei den Peers
-    /// zurueckzulassen. Die Persistenz nutzt dieselbe Datenbank wie das Entfernen -
-    /// ein Fehler hier waere dort ebenfalls aufgetreten. Scheitert das anschliessende
-    /// Entfernen, bleibt die (vom Admin bereits auditierte) Revocation bestehen: Die
-    /// Absicht der Ruecknahme gilt, der Admin wiederholt die Aktion.
+    /// Fail-closed: if signature or persistence fails, `peer.revocation_failed`
+    /// is audited (and logged as an error) and the error is reported; the caller then
+    /// aborts the removal, instead of leaving an unrevoked decision at the peers.
+    /// Persistence uses the same database as the removal -
+    /// an error here would also have occurred there. If the subsequent
+    /// removal fails, the revocation (already audited by the admin) remains: the
+    /// intent of the withdrawal stands, the admin repeats the action.
     ///
-    /// Eigene lokale und manuelle Blocks (`shareable`, nicht `admin_wide`) werden in
-    /// derselben Form zurueckgezogen, in der sie gesendet wurden (`forward::wire_body`);
-    /// alle anderen Decisions sind ein No-op. Der Aufrufer uebergibt die lokal gespeicherte Decision.
+    /// Own local and manual blocks (`shareable`, not `admin_wide`) are withdrawn in the
+    /// same form in which they were sent (`forward::wire_body`);
+    /// all other decisions are a no-op. The caller passes the locally stored decision.
     pub(crate) async fn revoke_own_decision(
         &self,
         body: &DecisionBody,
@@ -124,7 +125,7 @@ impl<S: MasterStore> MasterState<S> {
         reason.truncate(swarmblock_core::provenance::MAX_REVOCATION_REASON_CHARS);
         let rev = DecisionRevocation {
             origin_decision_id: body.decision_id.clone(),
-            // An Peers gesendete Origin-Bodies tragen `version = 0`.
+            // Origin bodies sent to peers carry `version = 0`.
             version: 0,
             origin_master_id: self.master_id.clone(),
             revoked_at_ms: now,
@@ -156,7 +157,7 @@ impl<S: MasterStore> MasterState<S> {
         Ok(created)
     }
 
-    /// Steht zu `(origin, decision_id, version)` ein Revocation-Tombstone?
+    /// Is there a revocation tombstone for `(origin, decision_id, version)`?
     pub(super) async fn is_revoked_tombstone(
         &self,
         origin: &str,
@@ -172,8 +173,8 @@ impl<S: MasterStore> MasterState<S> {
             })
     }
 
-    /// Bewertet eine eingehende Revocation (Ergebnis-Label: `revoked`, `unknown`
-    /// oder Ablehnungsgrund).
+    /// Evaluates an incoming revocation (result label: `revoked`, `unknown`
+    /// or rejection reason).
     pub async fn handle_peer_revocation(
         &self,
         dir: &dyn KeyDirectory,
@@ -206,7 +207,7 @@ impl<S: MasterStore> MasterState<S> {
         if sender.receive_mode == ReceiveMode::Off {
             return Err("receive_mode_none");
         }
-        // Billig vor der Signaturpruefung: Struktur und Schleifenschutz.
+        // Cheap before the signature check: structure and loop protection.
         let claimed =
             DecisionRevocation::decode(signed.payload.as_slice()).map_err(|_| "bad_revocation")?;
         if claimed.origin_master_id == self.master_id {
@@ -235,7 +236,7 @@ impl<S: MasterStore> MasterState<S> {
                 return Err(label);
             }
         };
-        // Vom Access-Master nur Revocations des gepinnten Community-Masters.
+        // From the access master only revocations of the pinned community master.
         if self
             .access_peer_origin(&sender)?
             .is_some_and(|o| rev.origin_master_id != o)
@@ -245,11 +246,12 @@ impl<S: MasterStore> MasterState<S> {
         let now = self.now();
         let tolerance =
             i64::try_from(self.peers.cfg.clock_skew_tolerance.as_millis()).unwrap_or(i64::MAX);
+        // Time tolerance: not counted as invalid (as `not_yet_valid` of the envelope).
         if rev.revoked_at_ms > now.saturating_add(tolerance) {
-            return Err("invalid");
+            return Err("not_yet_valid");
         }
-        // Tombstone (nur aus verifizierter Revocation): trifft die Decision erst spaeter
-        // ein - auch ueber einen anderen Pfad -, wird sie abgelehnt.
+        // Tombstone (only from a verified revocation): if the decision arrives only later -
+        // also via another path - it is rejected.
         let ttl =
             i64::try_from(self.peers.cfg.revocation_tombstone_ttl.as_millis()).unwrap_or(i64::MAX);
         self.store
@@ -266,9 +268,9 @@ impl<S: MasterStore> MasterState<S> {
             )
             .await
             .map_err(|e| internal(&e))?;
-        // Das Lock dient als Barriere gegen eine laufende Uebernahme derselben
-        // Decision (sie prueft den Tombstone unter dem Lock); die Suche ist indexiert
-        // und das Lock daher nur kurz belegt.
+        // The lock serves as a barrier against a running adoption of the same
+        // decision (it checks the tombstone under the lock); the search is indexed
+        // and the lock is therefore held only briefly.
         let _guard = self.decide_lock.lock().await;
         let rows: Vec<PeerDecisionRecord> = self
             .store
@@ -358,7 +360,7 @@ impl<S: MasterStore> MasterState<S> {
             .await;
         }
         if enforced {
-            // Zur Weitergabe vormerken (unveraenderte Origin-Signatur).
+            // Mark for forwarding (unchanged origin signature).
             let row = NewPeerRevocation {
                 origin_master_id: rev.origin_master_id.clone(),
                 remote_decision_id: rev.origin_decision_id.clone(),
@@ -382,8 +384,8 @@ impl<S: MasterStore> MasterState<S> {
         Ok("revoked")
     }
 
-    /// Sendet vorgemerkte Revocations an die verbundenen, sendeberechtigten Peers.
-    /// Liefert die Zahl gesendeter Nachrichten.
+    /// Sends queued revocations to the connected, send-authorized peers.
+    /// Returns the number of messages sent.
     pub(super) async fn forward_revocations(
         &self,
         peers: &[std::sync::Arc<crate::store::PeerRecord>],

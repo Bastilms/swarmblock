@@ -24,14 +24,14 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          # glibc 2.28 als Mindestversion (breite Distro-Kompatibilitaet).
+          # glibc 2.28 as minimum version (broad distro compatibility).
           - target: x86_64-unknown-linux-gnu
           - target: aarch64-unknown-linux-gnu
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build-Abhaengigkeiten (protoc, cmake, clang)
+      - name: Build dependencies (protoc, cmake, clang)
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler cmake clang
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
@@ -102,8 +102,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
-      contents: write # GitHub-Release anlegen
-      id-token: write # Sigstore keyless (OIDC), nur in diesem Job
+      contents: write # create the GitHub release
+      id-token: write # Sigstore keyless (OIDC), only in this job
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -131,8 +131,8 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: read
-      packages: write # Push nach GHCR
-      id-token: write # keyless cosign-Signatur der Images
+      packages: write # Push to GHCR
+      id-token: write # keyless cosign signature of the images
       attestations: write
     strategy:
       fail-fast: false

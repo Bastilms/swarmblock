@@ -1,4 +1,4 @@
-//! Listener des Masters.
+//! Listeners of the master.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -20,18 +20,18 @@ use crate::service::ClientServiceImpl;
 use crate::state::{MasterState, MasterStore};
 use crate::store::{AuditLog, ClientStore, RevocationStore, TokenStore};
 
-/// Maximale Groesse einer Enrollment-Nachricht (CSR + Schluessel + Proof + Overhead).
+/// Maximum size of an enrollment message (CSR + key + proof + overhead).
 const MAX_ENROLL_MESSAGE_LEN: usize = MAX_CSR_LEN + 16 * 1024;
-/// HTTP/2-Keepalive des Client-Listeners (erkennt tote Verbindungen).
+/// HTTP/2 keepalive of the client listener (detects dead connections).
 const CLIENT_KEEPALIVE: Duration = Duration::from_secs(30);
-/// Gleichzeitige Streams je HTTP/2-Verbindung des Client-Listeners.
+/// Concurrent streams per HTTP/2 connection of the client listener.
 const CLIENT_MAX_CONCURRENT_STREAMS: u32 = 16;
-/// Gleichzeitig bearbeitete Aufrufe je Verbindung des Client-Listeners.
+/// Concurrently processed calls per connection of the client listener.
 const CLIENT_CONCURRENCY_PER_CONNECTION: usize = 16;
-/// Zeitlimit je Enrollment-Aufruf.
+/// Time limit per enrollment call.
 const ENROLL_CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Betreibt den Enrollment-Listener auf `listener` (kehrt nur bei Fehler/Ende zurueck).
+/// Runs the enrollment listener on `listener` (returns only on error/end).
 pub async fn serve_enrollment<S>(
     listener: TcpListener,
     identity: &MasterIdentity,
@@ -44,7 +44,7 @@ where
     serve_enrollment_until(listener, identity, store, cfg, std::future::pending()).await
 }
 
-/// Wie [`serve_enrollment`], endet aber geordnet, sobald `shutdown` fertig ist.
+/// As [`serve_enrollment`], but ends in an orderly way as soon as `shutdown` completes.
 pub async fn serve_enrollment_until<S>(
     listener: TcpListener,
     identity: &MasterIdentity,
@@ -77,11 +77,12 @@ where
     Ok(())
 }
 
-/// Betreibt den Client-/Bouncer-Listener (Strict-mTLS, `StoreResolver`) bis
-/// `shutdown` fertig ist. Auf dem Listener laeuft zusaetzlich `grpc.health.v1.Health`
-/// (nur Zustand: `SERVING`, beim Herunterfahren `NOT_SERVING`). Laufende Streams muessen vorher ueber
-/// [`MasterState::begin_shutdown`] beendet werden, sonst wartet das geordnete
-/// Herunterfahren auf sie.
+/// Runs the client/bouncer listener (strict mTLS, `StoreResolver`) until
+/// `shutdown` completes. The listener additionally serves `grpc.health.v1.Health`
+/// (state only: `SERVING`, `NOT_SERVING` during shutdown). Running streams must be ended
+/// beforehand via
+/// [`MasterState::begin_shutdown`], otherwise the orderly
+/// shutdown waits for them.
 pub async fn serve_client<S: MasterStore>(
     listener: TcpListener,
     state: Arc<MasterState<S>>,
@@ -133,8 +134,8 @@ pub async fn serve_client<S: MasterStore>(
     Ok(())
 }
 
-/// Wie [`serve_enrollment_until`], zusaetzlich mit dem Join-Endpunkt des Access-Masters
-/// (`AccessService.Join`, nur bei `[access] enabled`).
+/// As [`serve_enrollment_until`], additionally with the join endpoint of the access master
+/// (`AccessService.Join`, only with `[access] enabled`).
 pub async fn serve_enrollment_access_until<S: MasterStore>(
     listener: TcpListener,
     state: Arc<MasterState<S>>,

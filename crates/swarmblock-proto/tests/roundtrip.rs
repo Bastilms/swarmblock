@@ -32,7 +32,7 @@ fn signed_signal_batch_roundtrip() {
     let wire = signed.encode_to_vec();
     let decoded = Signed::decode(wire.as_slice()).unwrap();
     assert_eq!(decoded, signed);
-    // Payload bleibt bytegenau erhalten und wird erst danach dekodiert.
+    // The payload stays byte-exact and is only decoded afterwards.
     assert_eq!(decoded.payload, signed.payload);
     assert_eq!(
         SignalBatch::decode(decoded.payload.as_slice()).unwrap(),

@@ -1,15 +1,15 @@
-//! Fehlversuchs-Budgets und Sperren der Admin-API-Authentifizierung.
+//! Failure budgets and blocks of the admin API authentication.
 //!
-//! * je Quell-IP (alle Authentifizierungsarten),
-//! * je (Benutzername, Quell-IP bzw. IPv6-/64) beim Passwort-Login: ein Angreifer
-//!   sperrt damit nur seine eigene Adresse fuer diesen Namen, nie den Benutzer selbst,
-//! * je Benutzername mit hoher Schwelle, aber nur fuer Adressen, von denen sich der
-//!   Benutzer in den letzten 30 Tagen nicht erfolgreich angemeldet hat (Merkliste im
-//!   Speicher; nach einem Neustart ist sie leer, die Bremse gilt dann fuer alle Adressen
-//!   erst nach der hohen Schwelle).
+//! * per source IP (all authentication types),
+//! * per (user name, source IP or IPv6 /64) for password login: an attacker
+//!   thus only blocks their own address for this name, never the user themselves,
+//! * per user name with a high threshold, but only for addresses from which the
+//!   user has not logged in successfully in the last 30 days (list of remembered
+//!   addresses in memory; after a restart it is empty, and the throttle then applies
+//!   to all addresses only after the high threshold).
 //!
-//! Login-Versuche werden *vor* dem Hashen optimistisch gezaehlt und bei Erfolg
-//! zurueckgegeben, damit parallele Anfragen das Budget nicht ueberholen.
+//! Login attempts are counted optimistically *before* hashing and given back on success,
+//! so that parallel requests do not overtake the budget.
 
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -19,18 +19,18 @@ use std::time::{Duration, Instant};
 
 use crate::store::Millis;
 
-/// Sperrdauer einer Quell-IP bzw. eines (Name, IP)-Paars.
+/// Block duration of a source IP or of a (name, IP) pair.
 pub(super) const LOCKOUT: Duration = Duration::from_secs(60);
-/// Sperrdauer der namensweiten Bremse fuer unbekannte Adressen.
+/// Block duration of the name-wide throttle for unknown addresses.
 const NAME_LOCKOUT: Duration = Duration::from_secs(300);
-/// Ab dieser Zahl getrackter Schluessel wird aufgeraeumt.
+/// From this number of tracked keys on, cleanup is performed.
 const CLEANUP_THRESHOLD: usize = 10_000;
-/// Lebensdauer einer gemerkten Login-Adresse.
+/// Lifetime of a remembered login address.
 const KNOWN_IP_TTL_MS: Millis = 30 * 24 * 60 * 60 * 1000;
-/// Hoechstzahl gemerkter Adressen je Benutzer.
+/// Maximum number of remembered addresses per user.
 const KNOWN_IPS_PER_USER: usize = 16;
 
-/// Token-Bucket je Schluessel.
+/// Token bucket per key.
 struct Buckets<K> {
     per_sec: f64,
     burst: f64,
@@ -53,7 +53,7 @@ impl<K: Hash + Eq + Clone> Buckets<K> {
         })
     }
 
-    /// Entnimmt einen Token; `false`, wenn keiner mehr da ist.
+    /// Takes a token; `false` if none is left.
     fn take(&mut self, key: &K, now: Instant) -> bool {
         let level = self.level(key, now);
         if level < 1.0 {
@@ -79,7 +79,7 @@ impl<K: Hash + Eq + Clone> Buckets<K> {
     }
 }
 
-/// Sperren mit Ablaufzeit je Schluessel.
+/// Blocks with expiry time per key.
 struct Locks<K> {
     map: HashMap<K, Instant>,
 }
@@ -110,7 +110,7 @@ impl<K: Hash + Eq + Clone> Locks<K> {
     }
 }
 
-/// Netz-Schluessel einer Quelladresse: IPv4 exakt, IPv6 als /64.
+/// Network key of a source address: IPv4 exact, IPv6 as /64.
 #[must_use]
 pub(super) fn net_key(ip: IpAddr) -> IpAddr {
     match ip {
@@ -123,7 +123,7 @@ pub(super) fn net_key(ip: IpAddr) -> IpAddr {
     }
 }
 
-/// Zurueckgebbare Zaehlungen eines Login-Versuchs (siehe [`LoginGuard::reserve`]).
+/// Counts of a login attempt that can be returned (see [`LoginGuard::reserve`]).
 #[derive(Debug)]
 pub(super) struct Reservation {
     ip: IpAddr,
@@ -141,7 +141,7 @@ struct Inner {
     known: HashMap<String, Vec<(IpAddr, Millis)>>,
 }
 
-/// Budgets und Sperren der Authentifizierung.
+/// Budgets and blocks of the authentication.
 pub(super) struct LoginGuard {
     inner: Mutex<Inner>,
 }
@@ -170,13 +170,13 @@ impl LoginGuard {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Ist die Quell-IP gesperrt?
+    /// Is the source IP blocked?
     pub(super) fn ip_locked(&self, ip: IpAddr, now: Instant) -> bool {
         self.lock().ip_locks.is_locked(&ip, now)
     }
 
-    /// Zaehlt einen Fehlversuch der Quell-IP. `false`: Budget erschoepft, die IP ist
-    /// jetzt gesperrt.
+    /// Counts a failed attempt from the source IP. `false`: budget exhausted, the IP is
+    /// now blocked.
     pub(super) fn charge_ip(&self, ip: IpAddr, now: Instant) -> bool {
         let mut g = self.lock();
         if g.ip.take(&ip, now) {
@@ -193,8 +193,8 @@ impl LoginGuard {
         })
     }
 
-    /// Ist die Anmeldung als `name` von `ip` gesperrt (Paar-Sperre oder, fuer
-    /// unbekannte Adressen, namensweite Bremse)? `name` ist leer bei ungueltigen Namen.
+    /// Is login as `name` from `ip` blocked (pair block or, for unknown addresses,
+    /// name-wide throttle)? `name` is empty for invalid names.
     pub(super) fn login_locked(
         &self,
         name: &str,
@@ -212,8 +212,8 @@ impl LoginGuard {
             && !Self::is_known(&g, name, net, now_ms)
     }
 
-    /// Zaehlt einen Login-Versuch vor dem Hashen (IP, Name+Netz und, fuer unbekannte
-    /// Adressen, Name). `None`, wenn dadurch ein Budget erschoepft ist (Sperre beginnt).
+    /// Counts a login attempt before hashing (IP, name+network and, for unknown
+    /// addresses, name). `None` if this exhausts a budget (the block begins).
     pub(super) fn reserve(
         &self,
         name: &str,
@@ -247,7 +247,7 @@ impl LoginGuard {
         })
     }
 
-    /// Gibt die Zaehlung eines Versuchs zurueck, der kein Fehlversuch war (z. B. 503).
+    /// Returns the count of an attempt that was not a failed attempt (e.g. 503).
     pub(super) fn refund(&self, r: &Reservation, now: Instant) {
         let mut g = self.lock();
         Self::give_back(&mut g, r, now);
@@ -261,7 +261,7 @@ impl LoginGuard {
         }
     }
 
-    /// Gibt die Zaehlung eines erfolgreichen Logins zurueck und merkt die Adresse.
+    /// Returns the count of a successful login and records the address.
     pub(super) fn succeed(&self, r: &Reservation, now: Instant, now_ms: Millis) {
         let mut g = self.lock();
         Self::give_back(&mut g, r, now);
@@ -283,7 +283,7 @@ impl LoginGuard {
         }
     }
 
-    /// Raeumt abgelaufene Eintraege auf (periodisch aufgerufen).
+    /// Cleans up expired entries (called periodically).
     pub(super) fn cleanup(&self, now: Instant, now_ms: Millis) {
         let mut g = self.lock();
         g.ip.prune(now);
@@ -308,11 +308,11 @@ mod tests {
     }
 
     fn guard() -> LoginGuard {
-        // 5 Versuche je IP bzw. Paar; Namensbremse praktisch aus.
+        // 5 attempts per IP or pair; name throttle practically off.
         LoginGuard::new(10, 5, 1, 1000)
     }
 
-    /// Fuenf fehlgeschlagene Versuche und der sechste, der die Sperre ausloest.
+    /// Five failed attempts and the sixth, which triggers the block.
     fn hammer(g: &LoginGuard, name: &str, from: IpAddr, now: Instant) {
         for _ in 0..5 {
             assert!(g.reserve(name, from, now, 0).is_some());
@@ -326,10 +326,10 @@ mod tests {
         let now = Instant::now();
         hammer(&g, "admin", ip("203.0.113.9"), now);
         assert!(g.ip_locked(ip("203.0.113.9"), now));
-        // Legitimer Benutzer von anderer Adresse: nicht gesperrt, Login moeglich.
+        // Legitimate user from another address: not blocked, login possible.
         assert!(!g.login_locked("admin", ip("198.51.100.7"), now, 0));
         assert!(g.reserve("admin", ip("198.51.100.7"), now, 0).is_some());
-        // Der Angreifer ist nach Ablauf wieder frei.
+        // After expiry the attacker is free again.
         assert!(!g.ip_locked(ip("203.0.113.9"), now + LOCKOUT));
     }
 
@@ -364,7 +364,7 @@ mod tests {
                 .reserve("admin", ip(&format!("2001:db8:1:2::{i}")), now, 0)
                 .is_some());
         }
-        // Gleiches /64, andere Adresse: Paar-Budget erschoepft.
+        // Same /64, other address: pair budget exhausted.
         assert!(g.reserve("admin", ip("2001:db8:1:2::ff"), now, 0).is_none());
         assert!(g.login_locked("admin", ip("2001:db8:1:2:aaaa::1"), now, 0));
         assert!(!g.login_locked("admin", ip("2001:db8:1:3::1"), now, 0));
@@ -372,15 +372,15 @@ mod tests {
 
     #[test]
     fn name_brake_hits_new_addresses_but_not_known_ones() {
-        // Namensbremse: 4 Versuche.
+        // Name throttle: 4 attempts.
         let g = LoginGuard::new(10, 5, 1, 4);
         let now = Instant::now();
-        // Bekannte Adresse durch erfolgreichen Login.
+        // Known address through a successful login.
         let known = ip("198.51.100.7");
         let r = g.reserve("admin", known, now, 1_000).unwrap();
         g.succeed(&r, now, 1_000);
-        // Verteilter Angriff von vielen neuen Adressen: nach 4 Versuchen ist der Name
-        // fuer unbekannte Adressen gesperrt.
+        // Distributed attack from many new addresses: after 4 attempts the name
+        // is blocked for unknown addresses.
         for i in 0..4 {
             let a = ip(&format!("203.0.113.{i}"));
             assert!(g.reserve("admin", a, now, 2_000).is_some());
@@ -389,13 +389,13 @@ mod tests {
         assert!(g.reserve("admin", fresh, now, 2_000).is_none());
         assert!(g.login_locked("admin", fresh, now, 2_000));
         assert!(g.login_locked("admin", ip("203.0.113.1"), now, 2_000));
-        // Bekannte Adresse: weiter moeglich.
+        // Known address: still possible.
         assert!(!g.login_locked("admin", known, now, 2_000));
         assert!(g.reserve("admin", known, now, 2_000).is_some());
-        // Nach 30 Tagen gilt die Adresse nicht mehr als bekannt.
+        // After 30 days the address no longer counts as known.
         let later = 1_000 + KNOWN_IP_TTL_MS + 1;
         assert!(g.login_locked("admin", known, now, later));
-        // Andere Namen sind nicht betroffen.
+        // Other names are not affected.
         assert!(!g.login_locked("bob", fresh, now, 2_000));
     }
 

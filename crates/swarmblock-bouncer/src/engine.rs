@@ -1,11 +1,11 @@
-//! Kern des Bouncers: Prüfung der Master-Nachrichten (hybride Signatur gegen
-//! den gepinnten Schlüssel, Zone, Rollback-Schutz, `valid_until`), Berechnung
-//! der Sollmenge (Allowlist/Never-Block, Lücken-Ausschneiden, Grenzen) und
-//! effektiver Dry-Run.
+//! Core of the bouncer: checking of the master messages (hybrid signature against
+//! the pinned key, zone, rollback protection, `valid_until`), computing the
+//! target set (allowlist/never-block, cutting out gaps, limits) and
+//! effective dry run.
 //!
-//! Die Prüfungen übernimmt `swarmblock_core::blocklist`; dieses Modul fügt den
-//! persistierten Rollback-Zähler (Datei `version` im Zustandsverzeichnis) und
-//! die Obergrenzen für breite Blocks hinzu.
+//! The checks are performed by `swarmblock_core::blocklist`; this module adds the
+//! persisted rollback counter (file `version` in the state directory) and
+//! the caps for broad blocks.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -26,24 +26,24 @@ use swarmblock_proto::v1::{
 use crate::error::{BouncerError, Result};
 use crate::fsutil::write_atomic;
 
-/// Höchstzahl Einträge, die der Empfänger hält.
+/// Maximum number of entries that the receiver holds.
 const RECEIVER_MAX_ENTRIES: usize = 1_000_000;
-/// Höchstzahl gemerkter Deltas für den Pull-Endpunkt.
+/// Maximum number of remembered deltas for the pull endpoint.
 const MAX_PUBLISHED_DELTAS: usize = 512;
 
-/// Art einer Nachricht.
+/// Kind of a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MsgKind {
     /// Snapshot.
     Snapshot,
     /// Delta.
     Delta,
-    /// Steuerinformation.
+    /// Control information.
     Control,
 }
 
 impl MsgKind {
-    /// Label für Metriken.
+    /// Label for metrics.
     #[must_use]
     pub fn label(self) -> &'static str {
         match self {
@@ -54,23 +54,23 @@ impl MsgKind {
     }
 }
 
-/// Ergebnis der Verarbeitung einer Nachricht.
+/// Result of processing a message.
 #[derive(Debug)]
 pub enum Handled {
-    /// Angenommen.
+    /// Accepted.
     Applied(MsgKind),
-    /// Delta passt nicht: neuer Snapshot nötig (erneut mit Version 0 abonnieren).
+    /// Delta does not fit: a new snapshot is needed (subscribe again with version 0).
     NeedSnapshot,
-    /// Verworfen.
+    /// Discarded.
     Rejected {
-        /// Art.
+        /// Kind.
         kind: MsgKind,
-        /// Kurzer Grund (Metrik-Label).
+        /// Short reason (metric label).
         reason: &'static str,
-        /// Ausführlicher Grund (nur Log).
+        /// Detailed reason (log only).
         detail: String,
     },
-    /// Leere Nachricht.
+    /// Empty message.
     Empty,
 }
 
@@ -88,92 +88,92 @@ fn reason_of(e: &BlocklistError) -> &'static str {
     }
 }
 
-/// Konfiguration des Kerns.
+/// Configuration of the core.
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
     /// Zone.
     pub zone_id: String,
-    /// Eigene Bouncer-ID.
+    /// Own bouncer ID.
     pub bouncer_id: String,
-    /// Gepinnter Master-Schlüssel.
+    /// Pinned master key.
     pub master_key: HybridPublicKey,
-    /// Lokale Allowlist.
+    /// Local allowlist.
     pub allowlist: Vec<IpNet>,
-    /// Never-Block-Menge.
+    /// Never-block set.
     pub never_block: Vec<IpNet>,
-    /// Budget für Teilpräfixe.
+    /// Budget for partial prefixes.
     pub max_parts: usize,
-    /// Höchstzahl breiter Admin-Blocks.
+    /// Maximum number of broad admin blocks.
     pub max_wide_blocks: usize,
-    /// Lokaler Dry-Run.
+    /// Local dry run.
     pub local_dry_run: bool,
-    /// Datei für den persistierten Rollback-Zähler.
+    /// File for the persisted rollback counter.
     pub version_file: Option<PathBuf>,
-    /// Zustand des Rollback-Schutzes bewusst zurücksetzen
+    /// Deliberately resets the rollback protection state
     /// (`--reset-rollback-state`).
     pub reset_rollback_state: bool,
 }
 
-/// Ein durchzusetzender Eintrag.
+/// An entry to enforce.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
-    /// Netz.
+    /// Network.
     pub net: IpNet,
-    /// Ablauf (ms).
+    /// Expiry (ms).
     pub expires_ms: i64,
-    /// Score (für die Verdrängung).
+    /// Score (for eviction).
     pub score: f32,
 }
 
-/// Berechnete Sollmenge.
+/// Computed target set.
 #[derive(Debug, Clone)]
 pub struct DesiredView {
-    /// Zustand der Liste.
+    /// State of the list.
     pub status: ListStatus,
-    /// Einträge (zusammengeführt, nach Netz sortiert).
+    /// Entries (merged, sorted by network).
     pub entries: Vec<Entry>,
-    /// Beschnittene Einträge.
+    /// Trimmed entries.
     pub cut: u64,
-    /// Wegen Teilpräfix-Budget abgelehnte Einträge.
+    /// Entries rejected because of the partial-prefix budget.
     pub rejected: u64,
-    /// Wegen Obergrenze breiter Blocks abgelehnte Einträge.
+    /// Entries rejected because of the cap on broad blocks.
     pub wide_rejected: u64,
-    /// Version des aktuellen Standes.
+    /// Version of the current state.
     pub version: Option<u64>,
 }
 
-/// Zuletzt akzeptierte, unveränderte Master-Nachrichten (für den Pull-Endpunkt).
+/// Last accepted, unchanged master messages (for the pull endpoint).
 #[derive(Debug, Clone, Default)]
 pub struct Published {
-    /// Letzter Snapshot (Version, Nachricht).
+    /// Last snapshot (version, message).
     pub snapshot: Option<(u64, Signed)>,
-    /// Deltas seit diesem Snapshot (`from_version`, `to_version`, Nachricht).
+    /// Deltas since this snapshot (`from_version`, `to_version`, message).
     pub deltas: VecDeque<(u64, u64, Signed)>,
 }
 
-/// Kern.
+/// Core.
 pub struct Engine {
     receiver: BlocklistReceiver,
     control: ControlReceiver,
-    /// Statischer Schutz: eingebaut, Allowlist, Never-Block.
+    /// Static protection: built-in, allowlist, never-block.
     base_protected: ProtectedSet,
-    /// Wirksamer Schutz: statisch plus aufgelöste Hostnamen.
+    /// Effective protection: static plus resolved host names.
     protected: ProtectedSet,
     cfg: EngineConfig,
     persisted_version: u64,
-    /// Ein angenommener Stand konnte nicht persistiert werden: die Liste gilt
-    /// nicht als angewendet, bis ein Persistieren gelingt.
+    /// An accepted state could not be persisted: the list does not count
+    /// as applied until persisting succeeds.
     unpersisted: bool,
     published: Published,
 }
 
-/// Datei, die festhält, dass schon einmal eine Version angenommen wurde.
+/// File that records that a version has once been accepted.
 fn marker_path(version_file: &std::path::Path) -> PathBuf {
     version_file.with_file_name("rollback-armed")
 }
 
-/// Eingebaute Schutzmenge: Loopback, privat, Link-Local, CGNAT, Multicast,
-/// reserviert und Dokumentationsnetze. Der Bouncer sperrt sie nie.
+/// Built-in protection set: loopback, private, link-local, CGNAT, multicast,
+/// reserved and documentation networks. The bouncer never blocks them.
 #[must_use]
 pub fn builtin_protected() -> ProtectedSet {
     let mut set = ProtectedSet::new();
@@ -225,9 +225,9 @@ fn read_version(path: &std::path::Path) -> VersionFile {
     }
 }
 
-/// Lädt den Rollback-Zähler. Fehlt die Datei oder ist sie defekt, obwohl
-/// früher schon eine Version angenommen wurde (Marker), ist das ein
-/// Startfehler: sonst wäre der Rollback-Schutz still aus.
+/// Loads the rollback counter. If the file is missing or defective although a
+/// version was accepted earlier (marker), this is a startup error: otherwise the
+/// rollback protection would be silently off.
 fn load_version(cfg: &EngineConfig) -> Result<u64> {
     let Some(path) = cfg.version_file.as_deref() else {
         return Ok(0);
@@ -261,7 +261,7 @@ fn load_version(cfg: &EngineConfig) -> Result<u64> {
     match read_version(path) {
         VersionFile::Version(v) => {
             if !armed {
-                // Bestand aus früheren Versionen: Marker nachziehen.
+                // Existing state from earlier versions: bring the marker up to date.
                 if let Err(e) = write_atomic(&marker, b"armed\n", 0o600) {
                     tracing::error!("cannot write {}: {e}", marker.display());
                 }
@@ -274,8 +274,8 @@ fn load_version(cfg: &EngineConfig) -> Result<u64> {
     }
 }
 
-/// Gekürzte Auswahl: höchstens `max` Einträge; Verdrängung nach niedrigstem
-/// Score, dann kürzester Rest-TTL (TECH_STACK 5.5).
+/// Truncated selection: at most `max` entries; eviction by lowest score,
+/// then shortest remaining TTL (TECH_STACK 5.5).
 #[must_use]
 pub fn cap_entries(entries: &[Entry], max: usize) -> Vec<Entry> {
     if entries.len() <= max {
@@ -292,7 +292,7 @@ pub fn cap_entries(entries: &[Entry], max: usize) -> Vec<Entry> {
 }
 
 impl Engine {
-    /// Neuer Kern; liest den persistierten Rollback-Zähler.
+    /// New core; reads the persisted rollback counter.
     pub fn new(cfg: EngineConfig) -> Result<Self> {
         let mut base_protected = builtin_protected();
         for n in cfg.allowlist.iter().chain(&cfg.never_block) {
@@ -320,8 +320,8 @@ impl Engine {
         })
     }
 
-    /// Setzt die aufgelösten Adressen der Ziel-API-Endpunkte und des Masters.
-    /// Sie ergänzen die statische Schutzmenge und können nur schützen.
+    /// Sets the resolved addresses of the target API endpoints and of the master.
+    /// They supplement the static protection set and can only protect.
     pub fn set_resolved_protected(&mut self, nets: &[IpNet]) {
         let mut p = self.base_protected.clone();
         for n in nets {
@@ -330,26 +330,26 @@ impl Engine {
         self.protected = p;
     }
 
-    /// Version, ab der abonniert wird (aktueller Stand, sonst 0).
+    /// Version from which subscribing takes place (current state, otherwise 0).
     #[must_use]
     pub fn subscribe_from(&self) -> u64 {
         self.receiver.current_version().unwrap_or(0)
     }
 
-    /// Persistierter Rollback-Zähler.
+    /// Persisted rollback counter.
     #[must_use]
     pub fn persisted_version(&self) -> u64 {
         self.persisted_version
     }
 
-    /// Letzte akzeptierte Nachrichten.
+    /// Last accepted messages.
     #[must_use]
     pub fn published(&self) -> &Published {
         &self.published
     }
 
-    /// Vorabfilter: Version unter dem persistierten Zähler (nur ein Filter;
-    /// angenommen wird ausschließlich, was die Prüfung bestätigt).
+    /// Pre-filter: version below the persisted counter (a filter only;
+    /// only what the check confirms is accepted).
     fn below_persisted(&self, kind: MsgKind, signed: &Signed) -> Option<u64> {
         if self.persisted_version == 0 || signed.payload.len() > self.receiver.max_payload_bytes {
             return None;
@@ -370,8 +370,8 @@ impl Engine {
         (v < self.persisted_version).then_some(v)
     }
 
-    /// Persistiert die zuletzt angenommene Version. `false`, wenn das
-    /// Schreiben scheiterte.
+    /// Persists the last accepted version. `false` if the
+    /// writing failed.
     fn note_version(&mut self) -> std::result::Result<(), String> {
         let v = self.receiver.last_accepted_version();
         if v <= self.persisted_version {
@@ -394,7 +394,7 @@ impl Engine {
         Ok(())
     }
 
-    /// Verarbeitet eine Nachricht des Masters.
+    /// Processes a message of the master.
     pub fn handle(&mut self, msg: SyncMessage, now_ms: i64, mono: Instant) -> Handled {
         let Some(m) = msg.message else {
             return Handled::Empty;
@@ -422,8 +422,8 @@ impl Engine {
         match result {
             Ok(()) => {
                 if kind != MsgKind::Control {
-                    // Erst wenn die Version persistiert ist, gilt die Nachricht
-                    // als angewendet.
+                    // Only once the version is persisted does the message count
+                    // as applied.
                     if let Err(detail) = self.note_version() {
                         self.unpersisted = true;
                         return Handled::Rejected {
@@ -448,7 +448,7 @@ impl Engine {
                                 .deltas
                                 .push_back((d.from_version, d.to_version, signed));
                             if self.published.deltas.len() > MAX_PUBLISHED_DELTAS {
-                                // Kette unvollständig: der nächste Snapshot ersetzt sie.
+                                // Chain incomplete: the next snapshot replaces it.
                                 self.published.deltas.clear();
                                 self.published.snapshot = None;
                             }
@@ -467,7 +467,7 @@ impl Engine {
         }
     }
 
-    /// Effektiver Dry-Run (lokal, Master, Zone, Bouncer; Oder-Verknüpfung).
+    /// Effective dry run (local, master, zone, bouncer; OR combination).
     #[must_use]
     pub fn dry_status(&self, mono: Instant, master_reachable: bool) -> DryRunStatus {
         self.control.effective_dry_run(
@@ -480,7 +480,7 @@ impl Engine {
         )
     }
 
-    /// Berechnet die Sollmenge.
+    /// Computes the target set.
     #[must_use]
     pub fn desired(&self, now_ms: i64) -> DesiredView {
         let status = if self.unpersisted {
@@ -552,7 +552,7 @@ impl Engine {
     }
 }
 
-/// Netze der Einträge als Menge.
+/// Networks of the entries as a set.
 #[must_use]
 pub fn nets(entries: &[Entry]) -> BTreeSet<IpNet> {
     entries.iter().map(|e| e.net).collect()
@@ -665,7 +665,7 @@ mod tests {
                 body(1, "45.33.32.0/24", Action::Block),
                 body(2, "45.33.33.9/32", Action::Block),
             ],
-            // Master-Allowlist: schneidet eine Lücke (/25) und entfernt einen Block ganz.
+            // Master allowlist: cuts out a gap (/25) and removes a block entirely.
             allowlist: vec![
                 net_to_ip_prefix(&net("45.33.32.128/25")),
                 net_to_ip_prefix(&net("45.33.33.0/24")),
@@ -690,7 +690,7 @@ mod tests {
         let other = HybridKeyPair::generate().unwrap();
         let mut e = engine(&key, None);
         let mono = Instant::now();
-        // Fremder Schlüssel
+        // Foreign key
         let m = snap(&other, 1, vec![body(1, "45.33.32.156/32", Action::Block)]);
         assert!(matches!(
             e.handle(m, NOW, mono),
@@ -699,7 +699,7 @@ mod tests {
                 ..
             }
         ));
-        // Manipulierter Payload
+        // Manipulated payload
         let mut m = snap(&key, 1, vec![body(1, "45.33.32.156/32", Action::Block)]);
         if let Some(sync_message::Message::Snapshot(s)) = &mut m.message {
             let last = s.payload.len() - 1;
@@ -712,7 +712,7 @@ mod tests {
                 ..
             }
         ));
-        // Fremde Zone
+        // Foreign zone
         let s = BlocklistSnapshot {
             zone_id: "other".into(),
             version: 1,
@@ -729,7 +729,7 @@ mod tests {
             Handled::Rejected { reason: "zone", .. }
         ));
         assert!(e.desired(NOW).entries.is_empty());
-        // Gültig, dann Rollback
+        // Valid, then rollback
         assert!(matches!(
             e.handle(snap(&key, 7, vec![]), NOW, mono),
             Handled::Applied(_)
@@ -741,7 +741,7 @@ mod tests {
                 ..
             }
         ));
-        // Abgelaufen
+        // Expired
         let late = NOW + 70_000;
         assert!(matches!(
             e.handle(snap(&key, 8, vec![]), late, mono),
@@ -822,7 +822,7 @@ mod tests {
         let key = HybridKeyPair::generate().unwrap();
         let mut e = engine(&key, None);
         let mono = Instant::now();
-        // fail-safe: ohne Control-Frame gilt Dry-Run
+        // fail-safe: without a control frame, dry run applies
         assert!(e.dry_status(mono, true).active);
         let ctl = |id: &str, enabled: bool| {
             let c = ControlInfo {
@@ -845,12 +845,12 @@ mod tests {
                 )),
             }
         };
-        // Schalter für einen anderen Bouncer wirkt nicht
+        // switch for another bouncer has no effect
         e.handle(ctl("b-other", true), NOW, mono);
         assert!(!e.dry_status(mono, true).active);
         e.handle(ctl("b-1", true), NOW, mono);
         assert!(e.dry_status(mono, true).active);
-        // lokaler Schalter
+        // local switch
         let mut e2 = engine(&key, None);
         e2.cfg.local_dry_run = true;
         assert!(e2.dry_status(mono, true).active);
@@ -910,7 +910,7 @@ mod tests {
             NOW,
             mono,
         );
-        // Liste gültig, aber noch nie ein Control-Frame: kein Sperren.
+        // List valid, but never a control frame: no blocking.
         assert_eq!(e.desired(NOW).entries.len(), 1);
         let st = e.dry_status(mono, true);
         assert!(st.active);
@@ -918,10 +918,10 @@ mod tests {
             st.sources,
             vec![swarmblock_core::blocklist::DryRunSource::AwaitingControl]
         );
-        // Control ohne Dry-Run: scharf.
+        // Control without dry run: live.
         e.handle(control_msg(&key, 1, false), NOW, mono);
         assert!(!e.dry_status(mono, true).active);
-        // Control mit Dry-Run für diesen Bouncer: bleibt Dry-Run.
+        // Control with dry run for this bouncer: remains dry run.
         let mut e2 = engine(&key, None);
         e2.handle(control_msg(&key, 1, true), NOW, mono);
         assert!(e2.dry_status(mono, true).active);
@@ -955,13 +955,13 @@ mod tests {
                 .into_iter()
                 .collect()
         );
-        // Aufgelöste Adresse (z. B. Ziel-API) schützt zusätzlich ...
+        // Resolved address (e.g. target API) additionally protects ...
         e.set_resolved_protected(&[net("93.184.216.34/32")]);
         assert_eq!(
             nets(&e.desired(NOW).entries),
             [net("45.33.32.156/32")].into_iter().collect()
         );
-        // ... und wird bei einer neuen Auflösung wieder ersetzt.
+        // ... and is replaced again on a new resolution.
         e.set_resolved_protected(&[net("45.33.32.156/32")]);
         assert_eq!(
             nets(&e.desired(NOW).entries),
@@ -974,7 +974,7 @@ mod tests {
         let key = HybridKeyPair::generate().unwrap();
         let dir = crate::fsutil::TempDir::new();
         let d = || Some(dir.path().to_path_buf());
-        // Frisch: Start ohne Datei ist in Ordnung.
+        // Fresh: start without file is fine.
         let mut e = try_engine(&key, d(), false).unwrap();
         assert_eq!(e.persisted_version(), 0);
         assert!(matches!(
@@ -982,14 +982,14 @@ mod tests {
             Handled::Applied(_)
         ));
         drop(e);
-        // Datei gelöscht, Marker bleibt: Startfehler mit Hinweis.
+        // File deleted, marker remains: startup error with a note.
         std::fs::remove_file(dir.path().join("version")).unwrap();
         let err = try_engine(&key, d(), false).err().unwrap().to_string();
         assert!(err.contains("--reset-rollback-state"), "{err}");
-        // Defekte Datei: ebenfalls Fehler.
+        // Defective file: likewise an error.
         std::fs::write(dir.path().join("version"), "garbage").unwrap();
         assert!(try_engine(&key, d(), false).is_err());
-        // Bewusster Reset: Start mit 0, danach wieder frisch.
+        // Deliberate reset: start with 0, afterwards fresh again.
         let e = try_engine(&key, d(), true).unwrap();
         assert_eq!(e.persisted_version(), 0);
         assert!(!dir.path().join("rollback-armed").exists());
@@ -1010,7 +1010,7 @@ mod tests {
     fn failed_persist_rejects_the_message_and_deactivates_the_list() {
         let key = HybridKeyPair::generate().unwrap();
         let dir = crate::fsutil::TempDir::new();
-        // Zustandsverzeichnis existiert nicht: Schreiben scheitert.
+        // State directory does not exist: writing fails.
         let missing = dir.path().join("gone");
         let mut e = engine(&key, Some(missing.clone()));
         let mono = Instant::now();
@@ -1032,7 +1032,7 @@ mod tests {
         assert_eq!(e.persisted_version(), 0);
         assert!(e.published().snapshot.is_none());
         assert_eq!(e.desired(NOW).status, ListStatus::Empty);
-        // Platte wieder da: dieselbe Nachricht wird nun angewendet.
+        // Disk is back: the same message is now applied.
         std::fs::create_dir_all(&missing).unwrap();
         let r = e.handle(
             snap(&key, 3, vec![body(1, "45.33.32.156/32", Action::Block)]),

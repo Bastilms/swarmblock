@@ -8,7 +8,7 @@ import "swarmblock/v1/common.proto";
 
 enum OverrideClass {
   OVERRIDE_CLASS_NONE = 0;
-  // Breiter Admin-Block (breiter als /24 bzw. /64); nur bei source = MANUAL.
+  // Broad admin block (broader than /24 or /64); only with source = MANUAL.
   OVERRIDE_CLASS_ADMIN_WIDE = 1;
 }
 
@@ -16,7 +16,7 @@ enum Action {
   ACTION_UNSPECIFIED = 0;
   ACTION_BLOCK = 1;
   ACTION_ALLOW = 2;
-  // Canary-Verteilung (nicht zu verwechseln mit receive_mode = observe).
+  // Canary distribution (not to be confused with receive_mode = observe).
   ACTION_OBSERVE = 3;
 }
 
@@ -28,19 +28,19 @@ enum DecisionSource {
   DECISION_SOURCE_MANUAL = 4;
 }
 
-// Die eigentliche Aussage einer Decision, ohne Signatur und Herkunftskette.
-// Wird als Payload eines `Signed` (Origin-Signatur des Ursprungs-Masters)
-// transportiert; innerhalb von BlocklistSnapshot/BlocklistDelta wird die
-// Decision durch die Signatur des gesamten Snapshots/Deltas abgedeckt.
+// The actual statement of a decision, without signature and origin chain.
+// Transported as the payload of a `Signed` (origin signature of the originating
+// master); within BlocklistSnapshot/BlocklistDelta the decision is covered by the
+// signature of the whole snapshot/delta.
 message DecisionBody {
-  // UUIDv7, 16 Byte.
+  // UUIDv7, 16 bytes.
   bytes decision_id = 1;
-  // Monoton pro Zone.
+  // Monotonic per zone.
   uint64 version = 2;
   string zone_id = 3;
   bool shareable = 4;
   OverrideClass override_class = 5;
-  // Verweis auf den Audit-Eintrag; Pflicht bei OVERRIDE_CLASS_ADMIN_WIDE.
+  // Reference to the audit entry; mandatory for OVERRIDE_CLASS_ADMIN_WIDE.
   string audit_id = 6;
   bool single_source = 7;
   IpPrefix target = 8;
@@ -49,58 +49,57 @@ message DecisionBody {
   float score = 11;
   float confidence = 12;
   repeated string scenarios = 13;
-  // Unix-Millisekunden.
+  // Unix milliseconds.
   int64 created_at_ms = 14;
   int64 expires_at_ms = 15;
-  // Backoff-Stufe (0..=255).
+  // Backoff level (0..=255).
   uint32 strike = 16;
   string origin_master_id = 17;
-  // Nur bei Meldungen eines Access-Masters (TECH_STACK 2.12, 5.8): signierte
-  // Evidenz des Diversitaets-Quorums. Selbstauskunft des Access-Masters.
+  // Only for reports from an access master (TECH_STACK 2.12, 5.8): signed
+  // evidence of the diversity quorum. Self-declaration of the access master.
   AccessEvidence access_evidence = 18;
 }
 
-// Evidenz eines Access-Masters ueber das Quorum, auf dem eine Meldung beruht.
+// Evidence of an access master about the quorum on which a report is based.
 message AccessEvidence {
-  // Anzahl unabhaengiger Accounts (nicht Master) des Quorums.
+  // Number of independent accounts (not masters) in the quorum.
   uint32 accounts = 1;
-  // Anzahl verschiedener ASNs (0, solange der Access-Master keine ASN-Datenbank hat).
+  // Number of distinct ASNs (0 as long as the access master has no ASN database).
   uint32 asns = 2;
-  // Anzahl verschiedener Subnetze (/24 bzw. /48) der Verbindungs-IPs der Master.
+  // Number of distinct subnets (/24 or /48) of the masters' connection IPs.
   uint32 subnets = 3;
 }
 
-// Ein Hop der Herkunftskette: weiterleitender Master + seine hybride
-// Hop-Signatur. Hop.signature.payload = prost-Kodierung von HopStatement.
-// prev_hash = BLAKE3-256 ueber origin.payload (erster Hop) bzw. fuer
-// Folge-Hops ueber die Konkatenation
-// origin.signature || hop_1.signature.signature || ... (bisherige Kette).
-// Die genaue Hash-Berechnung implementiert swarmblock-core.
+// One hop of the origin chain: forwarding master + its hybrid hop signature.
+// Hop.signature.payload = prost encoding of HopStatement.
+// prev_hash = BLAKE3-256 over origin.payload (first hop), or for subsequent
+// hops over the concatenation
+// origin.signature || hop_1.signature.signature || ... (chain so far).
+// The exact hash calculation is implemented in swarmblock-core.
 //
-// Identitaet des Hops: Der Hop traegt keine eigene Master-ID (frueheres Feld 1
-// lag ausserhalb der Signatur). Empfaenger loesen `signature.key_id` NUR ueber
-// die lokale Pin-Tabelle bzw. das Schluesselverzeichnis zu einer Master-
-// Identitaet auf und pruefen, dass `HopStatement.master_id` (bzw. fuer den
-// Ursprung `DecisionBody.origin_master_id`) mit der aufgeloesten Identitaet
-// uebereinstimmt. `key_id` allein begruendet keine Identitaet.
+// Identity of the hop: the hop carries no master ID of its own (the former field 1
+// lay outside the signature). Recipients resolve `signature.key_id` ONLY via the
+// local pin table or the key directory to a master identity, and check that
+// `HopStatement.master_id` (or, for the origin, `DecisionBody.origin_master_id`)
+// matches the resolved identity. `key_id` alone does not establish an identity.
 message Hop {
   reserved 1;
   reserved "master_id";
   Signed signature = 2;
 }
 
-// Payload von Hop.signature (Signed).
+// Payload of Hop.signature (Signed).
 message HopStatement {
-  // BLAKE3-256 der bisherigen Kette (32 Byte), siehe Hop.
+  // BLAKE3-256 of the chain so far (32 bytes), see Hop.
   bytes prev_hash = 1;
-  // Weiterleitender Master (dieser Hop).
+  // Forwarding master (this hop).
   string master_id = 2;
 }
 
-// Decision beim Master-Austausch.
+// Decision during master exchange.
 message Decision {
-  // Origin-Signatur des Ursprungs-Masters; payload = DecisionBody.
+  // Origin signature of the originating master; payload = DecisionBody.
   Signed origin = 1;
-  // Herkunftskette, begrenzt durch das Hop-Limit.
+  // Origin chain, limited by the hop limit.
   repeated Hop provenance = 2;
 }

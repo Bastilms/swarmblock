@@ -1,7 +1,7 @@
-//! Verwaltungsfunktionen als Bibliotheks-API (spaeter von REST/CLI genutzt).
+//! Administration functions as library API (later used by REST/CLI).
 //!
-//! Jede Aktion schreibt einen Audit-Eintrag. Rollen: `Operator` und `Admin`;
-//! die Zonenzuordnung der Rollen prueft die aufrufende Schicht.
+//! Every action writes an audit entry. Roles: `Operator` and `Admin`;
+//! the calling layer checks the zone assignment of the roles.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,12 +16,12 @@ use crate::state::{DryRunState, MasterState, MasterStore, STATE_DRY_RUN_MASTER};
 use crate::store::{ClientKind, ClientStatus, Millis, RevocationKind, StoreError};
 use crate::util::{hex, uuid_v7};
 
-/// Score manueller Decisions (hoch, damit sie bei Verdraengung zuletzt entfallen).
+/// Score of manual decisions (high, so that they are the last to be dropped when displaced).
 pub const MANUAL_SCORE: f32 = 1_000.0;
-/// Maximale Laenge der Begruendung.
+/// Maximum length of the reason.
 const MAX_REASON_LEN: usize = 500;
 
-/// Rolle des Handelnden.
+/// Role of the actor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
     /// Operator.
@@ -30,14 +30,14 @@ pub enum Role {
     Admin,
 }
 
-/// Handelnder (fuer Rollenpruefung und Audit).
+/// Actor (for role check and audit).
 #[derive(Debug, Clone)]
 pub struct Actor {
-    /// Name/ID im Audit-Log.
+    /// Name/ID in the audit log.
     pub name: String,
-    /// Rolle.
+    /// Role.
     pub role: Role,
-    /// Echte Client-IP der Anfrage (Admin-API), fuer das Audit-Log.
+    /// Real client IP of the request (admin API), for the audit log.
     pub source_ip: Option<std::net::IpAddr>,
 }
 
@@ -63,47 +63,50 @@ impl Actor {
     }
 }
 
-/// Geltungsbereich eines Dry-Run-Schalters.
+/// Scope of a dry-run switch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DryRunScope {
-    /// Master-global.
+    /// Master-wide.
     Master,
     /// Zone.
     Zone(String),
-    /// Client oder Bouncer.
+    /// Client or bouncer.
     Client {
         /// Zone.
         zone_id: String,
-        /// Client- oder Bouncer-ID.
+        /// Client or bouncer ID.
         client_id: String,
     },
 }
 
-/// Fehler der Verwaltungsfunktionen.
+/// Errors of the administration functions.
 #[derive(Debug, thiserror::Error)]
 pub enum AdminError {
-    /// Zone, Client oder Decision unbekannt.
+    /// Zone, client or decision unknown.
     #[error("not found")]
     NotFound,
-    /// Zustand erlaubt die Aktion nicht.
+    /// State does not allow the action.
     #[error("invalid state: {0}")]
     InvalidState(&'static str),
-    /// Rolle reicht nicht.
+    /// Role is insufficient.
     #[error("forbidden: {0}")]
     Forbidden(&'static str),
-    /// Ungueltige Eingabe.
+    /// Invalid input.
     #[error("invalid input: {0}")]
     Invalid(String),
-    /// Praefix verletzt die Grenzen.
+    /// A value is well-formed but out of its allowed range.
+    #[error("invalid value: {0}")]
+    InvalidValue(String),
+    /// Prefix violates the limits.
     #[error("prefix rejected: {0}")]
     Prefix(#[from] NetError),
-    /// Das Ziel liegt vollstaendig in geschuetzten Netzen.
+    /// The target lies completely within protected networks.
     #[error("target is fully covered by protected networks")]
     FullyProtected(Vec<IpNet>),
-    /// Obergrenze fuer breite Admin-Blocks erreicht.
+    /// Cap for broad admin blocks reached.
     #[error("limit of wide admin blocks reached")]
     TooManyWideBlocks,
-    /// Interner Fehler.
+    /// Internal error.
     #[error(transparent)]
     Internal(#[from] MasterError),
 }
@@ -117,29 +120,29 @@ impl From<StoreError> for AdminError {
     }
 }
 
-/// Ergebnis von [`Admin::add_manual_block`].
+/// Result of [`Admin::add_manual_block`].
 #[derive(Debug, Clone)]
 pub struct ManualBlock {
-    /// Angelegte Decisions (mehr als eine, wenn geschuetzte Bereiche ausgeschnitten wurden).
+    /// Created decisions (more than one if protected ranges were carved out).
     pub decisions: Vec<DecisionBody>,
-    /// Ausgeschnittene (durch Allowlists geschuetzte) Bereiche.
+    /// Carved-out ranges (protected by allowlists).
     pub cut_out: Vec<IpNet>,
-    /// ID des Audit-Eintrags (`audit_id` der Decisions).
+    /// ID of the audit entry (`audit_id` of the decisions).
     pub audit_id: i64,
 }
 
-/// Ergebnis von [`Admin::add_allow`].
+/// Result of [`Admin::add_allow`].
 #[derive(Debug, Clone)]
 pub struct AllowResult {
-    /// Die Allow-Decision.
+    /// The allow decision.
     pub decision: DecisionBody,
-    /// IDs der entfernten Block-Decisions, die vollstaendig ueberdeckt waren.
+    /// IDs of the removed block decisions that were completely covered.
     pub removed_blocks: Vec<Vec<u8>>,
-    /// ID des Audit-Eintrags.
+    /// ID of the audit entry.
     pub audit_id: i64,
 }
 
-/// Verwaltungs-API.
+/// Administration API.
 pub struct Admin<S> {
     state: Arc<MasterState<S>>,
 }
@@ -157,15 +160,15 @@ fn ms(d: Duration) -> i64 {
 }
 
 impl<S: MasterStore> Admin<S> {
-    /// Verwaltung auf dem gemeinsamen Zustand.
+    /// Administration on the shared state.
     #[must_use]
     pub fn new(state: Arc<MasterState<S>>) -> Self {
         Self { state }
     }
 
-    /// Schreibt den Audit-Eintrag fuer eine Aktion VOR ihrer Ausfuehrung
-    /// (`result: "intended"`). Scheitert das Schreiben, wird die Aktion nicht
-    /// ausgefuehrt (fail-closed).
+    /// Writes the audit entry for an action BEFORE its execution
+    /// (`result: "intended"`). If the write fails, the action is not
+    /// executed (fail-closed).
     async fn audit_intent(
         &self,
         actor: &Actor,
@@ -187,12 +190,30 @@ impl<S: MasterStore> Admin<S> {
             .await?)
     }
 
-    /// Gibt einen `pending` Teilnehmer frei (`active`).
+    /// Releases a `pending` participant (`active`) with the zone's default starting trust.
     pub async fn approve_client(
         &self,
         zone_id: &str,
         client_id: &str,
         actor: &Actor,
+    ) -> Result<(), AdminError> {
+        self.approve_client_with(zone_id, client_id, actor, None)
+            .await
+    }
+
+    /// Releases a `pending` participant (`active`).
+    ///
+    /// `trust` is an explicit starting trust. It must be finite, greater than 0 and at
+    /// most the zone's `max_trust`, and it only applies to clients (not bouncers). It
+    /// replaces any existing trust. Without it, a client with trust `<= 0` starts at
+    /// `trust.initial_trust` and a client with positive trust keeps it. Role checks are
+    /// done by the caller.
+    pub async fn approve_client_with(
+        &self,
+        zone_id: &str,
+        client_id: &str,
+        actor: &Actor,
+        trust: Option<f64>,
     ) -> Result<(), AdminError> {
         let st = &self.state;
         let rec = st
@@ -203,18 +224,42 @@ impl<S: MasterStore> Admin<S> {
         if rec.status != ClientStatus::Pending {
             return Err(AdminError::InvalidState("client is not pending"));
         }
+        let policy = st.zone_policy(zone_id).await?;
+        if let Some(t) = trust {
+            if !t.is_finite() || t <= 0.0 || t > policy.max_trust {
+                return Err(AdminError::InvalidValue(format!(
+                    "trust must be greater than 0 and at most max_trust ({})",
+                    policy.max_trust
+                )));
+            }
+            if rec.kind != ClientKind::Client {
+                return Err(AdminError::InvalidValue(
+                    "trust can only be set for clients, not bouncers".into(),
+                ));
+            }
+        }
+        // The value this approval sets; `None` when the trust stays unchanged.
+        let start_trust = if rec.kind != ClientKind::Client {
+            None
+        } else if let Some(t) = trust {
+            Some(t)
+        } else if rec.trust <= 0.0 {
+            Some(policy.trust.initial_trust)
+        } else {
+            None
+        };
         self.audit_intent(
             actor,
             "client.approve",
             format!("{zone_id}/{client_id}"),
-            serde_json::json!({}),
+            serde_json::json!({
+                "start_trust": start_trust,
+                "start_trust_explicit": trust.is_some(),
+            }),
         )
         .await?;
-        if rec.kind == ClientKind::Client && rec.trust <= 0.0 {
-            let initial = st.zone_policy(zone_id).await?.trust.initial_trust;
-            st.store
-                .set_client_trust(zone_id, client_id, initial)
-                .await?;
+        if let Some(t) = start_trust {
+            st.store.set_client_trust(zone_id, client_id, t).await?;
         }
         st.store
             .set_client_status(zone_id, client_id, ClientStatus::Active)
@@ -224,7 +269,7 @@ impl<S: MasterStore> Admin<S> {
         Ok(())
     }
 
-    /// Sperrt einen Teilnehmer und beendet seine laufenden Streams.
+    /// Blocks a participant and ends its running streams.
     pub async fn suspend_client(
         &self,
         zone_id: &str,
@@ -248,8 +293,8 @@ impl<S: MasterStore> Admin<S> {
         Ok(())
     }
 
-    /// Entfernt einen Teilnehmer: Seriennummer und Key-ID auf die Sperrliste,
-    /// Datensatz loeschen, laufende Streams beenden.
+    /// Removes a participant: serial number and key ID go onto the revocation list,
+    /// deletes the record, ends running streams.
     pub async fn remove_client(
         &self,
         zone_id: &str,
@@ -291,8 +336,8 @@ impl<S: MasterStore> Admin<S> {
         Ok(())
     }
 
-    /// Setzt einen Dry-Run-Schalter und verteilt die neue Steuerinformation.
-    /// Master und Zone nur durch `Admin`, Client/Bouncer auch durch `Operator`.
+    /// Sets a dry-run switch and distributes the new control information.
+    /// Master and zone only by `Admin`, client/bouncer also by `Operator`.
     pub async fn set_dry_run(
         &self,
         scope: &DryRunScope,
@@ -354,7 +399,7 @@ impl<S: MasterStore> Admin<S> {
         Ok(())
     }
 
-    /// Breite des Ziels fuer die Rolle des Handelnden pruefen (5.6).
+    /// Checks the width of the target for the role of the actor (5.6).
     fn class_for(&self, target: &IpNet, actor: &Actor) -> Result<PrefixClass, AdminError> {
         let admin = actor.role == Role::Admin;
         Ok(check_prefix(target, &self.state.limits.prefix, admin)?)
@@ -393,8 +438,8 @@ impl<S: MasterStore> Admin<S> {
             decision_id: id.to_vec(),
             version: 0,
             zone_id: zone_id.to_owned(),
-            // Manuelle Blocks bis /24 bzw. /64 sind teilbar (TECH_STACK 5.3, 6.2, Entscheidung 45);
-            // breite Admin-Blocks verlassen den Master nie.
+            // Manual blocks up to /24 or /64 are divisible (TECH_STACK 5.3, 6.2, decision 45);
+            // broad admin blocks never leave the master.
             shareable: action == Action::Block && !wide,
             override_class: if wide {
                 OverrideClass::AdminWide.into()
@@ -429,11 +474,11 @@ impl<S: MasterStore> Admin<S> {
             .ok_or(AdminError::NotFound)
     }
 
-    /// Was ein Aufrufer ueber geschuetzte Bereiche eines Ziels erfaehrt. Master-Admins
-    /// (`full`) sehen alle Netze. Alle uebrigen sehen nur Eintraege der Zonen-Allowlist
-    /// (auf das Ziel begrenzt); jede andere Ueberschneidung (Admin-Netze, Peer-Endpunkte,
-    /// globale Allowlist, Clients) wird zu einem generischen Eintrag `"protected"`.
-    /// Das Audit-Log behaelt immer die vollen Angaben.
+    /// What a caller learns about the protected ranges of a target. Master admins
+    /// (`full`) see all networks. All others only see entries of the zone allowlist
+    /// (limited to the target); any other overlap (admin networks, peer endpoints,
+    /// global allowlist, clients) becomes a generic entry `"protected"`.
+    /// The audit log always keeps the full details.
     #[must_use]
     pub fn disclose_protected(
         &self,
@@ -466,10 +511,10 @@ impl<S: MasterStore> Admin<S> {
         out
     }
 
-    /// Manueller Block (5.6). `Operator`: bis /24 bzw. /64. `Admin`: breiter nur als
-    /// `ADMIN_WIDE` (Begruendung, TTL-Deckel, Untergrenze, Obergrenze der Anzahl).
-    /// Geschuetzte Bereiche (Allowlists, Admin-Netze, Peer-Endpunkte, Adressen aktiver
-    /// Clients der Zone) werden ausgeschnitten und zurueckgegeben.
+    /// Manual block (5.6). `Operator`: up to /24 or /64. `Admin`: broader only with
+    /// `ADMIN_WIDE` (reason, TTL cap, floor, cap on the number).
+    /// Protected ranges (allowlists, admin networks, peer endpoints, addresses of active
+    /// clients of the zone) are carved out and returned.
     pub async fn add_manual_block(
         &self,
         zone_id: &str,
@@ -492,8 +537,8 @@ impl<S: MasterStore> Admin<S> {
         if parts.is_empty() {
             return Err(AdminError::FullyProtected(cut_out));
         }
-        // Ist das Ziel breit (Admin-Block), bleiben alle Teile breite Admin-Blocks: sie
-        // verlassen den Master nie, auch wenn ein Teil selbst schmal ist.
+        // If the target is broad (admin block), all parts remain broad admin blocks: they
+        // never leave the master, even if one part is itself narrow.
         let part_wide: Vec<bool> = parts
             .iter()
             .map(|p| {
@@ -504,8 +549,8 @@ impl<S: MasterStore> Admin<S> {
             })
             .collect();
         if part_wide.iter().any(|w| *w) {
-            // Gezaehlt werden breite Admin-Aktionen (je Audit-Eintrag), nicht die
-            // beim Ausschneiden entstehenden Teil-Decisions.
+            // Broad admin actions are counted (per audit entry), not the partial decisions
+            // created during carving-out.
             let admin_wide = i32::from(OverrideClass::AdminWide);
             let block = i32::from(Action::Block);
             let existing: std::collections::BTreeSet<String> = st
@@ -551,9 +596,9 @@ impl<S: MasterStore> Admin<S> {
         })
     }
 
-    /// Allow-Decision mit Vorrang; entfernt vollstaendig ueberdeckte Blocks (breitere
-    /// bleiben bestehen und werden beim Empfaenger durch den Allow-Vorrang ausgeschnitten).
-    /// Fuer die Praefixbreite gelten dieselben Regeln wie bei Blocks.
+    /// Allow decision with precedence; removes completely covered blocks (broader ones
+    /// remain and are carved out on the receiver by the allow precedence).
+    /// The same rules apply to the prefix width as for blocks.
     pub async fn add_allow(
         &self,
         zone_id: &str,
@@ -597,7 +642,7 @@ impl<S: MasterStore> Admin<S> {
                 continue;
             };
             if target.contains(&net) {
-                // Revocation zuerst persistieren (fail-closed), dann entfernen.
+                // Persist the revocation first (fail-closed), then remove.
                 let revoked = st.revoke_own_decision(&d, "allow_override").await?;
                 if let Some(version) = st
                     .store
@@ -622,7 +667,7 @@ impl<S: MasterStore> Admin<S> {
         })
     }
 
-    /// Entfernt eine aktive Decision. `false`, wenn sie nicht (mehr) aktiv ist.
+    /// Removes an active decision. `false` if it is not (or no longer) active.
     pub async fn remove_decision(
         &self,
         zone_id: &str,
@@ -643,7 +688,7 @@ impl<S: MasterStore> Admin<S> {
             .await?
             .into_iter()
             .find(|d| d.decision_id == decision_id);
-        // Revocation zuerst persistieren (fail-closed), dann entfernen.
+        // Persist the revocation first (fail-closed), then remove.
         let revoked = match &active {
             Some(body) => st.revoke_own_decision(body, "admin_removed").await?,
             None => false,

@@ -1,7 +1,9 @@
-//! Endpunkte des Access-Masters und des Beitritts kleiner Master (TECH_STACK 2.11, 2.12,
-//! 5.9). Rollen: Lesen ab `viewer` (master-weit), alles Schreibende nur `admin@master`;
-//! die `login_identity` erscheint nie im Klartext (nur maskiert). Der Audit-Eintrag der
-//! Aktion entsteht in den Bibliotheksfunktionen (vor der Ausfuehrung, fail-closed).
+//! Endpoints of the access master and of joining small masters (TECH_STACK 2.11
+//! "Web panel (optional)", 2.12 "Access master", 5.9 "Admin access, roles and sessions").
+//! Roles: reading from `viewer` (master-wide); all writing only for `admin@master`;
+//! the `login_identity` never appears in plain text (only masked).
+//! The audit entry of the action is created in the library functions (before execution,
+//! fail-closed).
 
 use std::sync::Arc;
 
@@ -21,24 +23,24 @@ use crate::util::hex;
 
 type St = State<Arc<ApiState>>;
 
-/// Account in Listen (Identitaet nur maskiert).
+/// Account in lists (identity only masked).
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct AccessAccountView {
-    /// Account-ID.
+    /// Account ID.
     pub account_id: String,
-    /// Maskierte `login_identity`.
+    /// Masked `login_identity`.
     pub login_identity: Option<String>,
     /// Trust.
     pub trust: f64,
-    /// `active`, `suspended` oder `removed`.
+    /// `active`, `suspended` or `removed`.
     pub status: String,
-    /// Registrierungszeitpunkt (Unix-ms).
+    /// Registration time (Unix ms).
     pub created_at: i64,
-    /// Zeitpunkt der Entfernung.
+    /// Time of removal.
     pub removed_at: Option<i64>,
-    /// Altaccount: der Identitaets-Hash ging bei der Umstellung auf den geheimen Hash
-    /// verloren; die Identitaet kann per `POST /access/accounts/{id}/identity` nachgetragen
-    /// werden.
+    /// Legacy account: the identity hash was lost during the switch to the secret hash; the
+    /// identity can be added via `POST /access/accounts/{id}/identity`
+    /// afterwards.
     pub identity_hash_legacy: bool,
 }
 
@@ -54,32 +56,32 @@ fn account_view(a: &AccessAccount) -> AccessAccountView {
     }
 }
 
-/// Registrierter Schluessel (nur Fingerprint, nie der Schluessel selbst).
+/// Registered key (fingerprint only, never the key itself).
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct AccessKeyView {
-    /// Key-ID (Fingerprint, hex).
+    /// Key ID (fingerprint, hex).
     pub key_id: String,
-    /// Registrierungszeitpunkt.
+    /// Registration time.
     pub registered_at: i64,
-    /// Ende der Karenzzeit.
+    /// End of the grace period.
     pub grace_until: i64,
-    /// Widerrufen am.
+    /// Revoked on.
     pub revoked_at: Option<i64>,
-    /// Verbindung aktiv.
+    /// Connection active.
     pub connected: bool,
 }
 
-/// Account mit Schluesseln und Zaehlern.
+/// Account with keys and counters.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct AccessAccountDetailView {
     /// Account.
     #[serde(flatten)]
     pub account: AccessAccountView,
-    /// Schluessel.
+    /// Key.
     pub keys: Vec<AccessKeyView>,
-    /// Offene Tokens.
+    /// Open tokens.
     pub open_tokens: u64,
-    /// Zaehler.
+    /// Counter.
     pub stats: crate::access::AccountStats,
 }
 
@@ -107,79 +109,79 @@ fn detail_view(d: &AccountDetail) -> AccessAccountDetailView {
     }
 }
 
-/// Anfrage `POST /access/accounts`.
+/// Request `POST /access/accounts`.
 #[derive(Debug, Default, Deserialize, ToSchema)]
 pub struct CreateAccessAccount {
-    /// Optionale Login-Identitaet (wird gehasht, nie gespeichert).
+    /// Optional login identity (hashed, never stored).
     pub login_identity: Option<String>,
-    /// Freigabe trotz Sperreintrag.
+    /// Approval despite a block entry.
     #[serde(default)]
     pub approve_banned: bool,
 }
 
-/// Antwort mit einem Access-Token (Klartext nur hier).
+/// Response with an access token (plaintext only here).
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct AccessTokenResponse {
-    /// Das Token.
+    /// The token.
     pub token: String,
-    /// Ablaufzeitpunkt (Unix-ms).
+    /// Expiry time (Unix ms).
     pub expires_at: i64,
 }
 
-/// Parameter `DELETE /access/accounts/{id}`.
+/// Parameters of `DELETE /access/accounts/{id}`.
 #[derive(Debug, Default, Deserialize, IntoParams)]
 pub struct RemoveQuery {
-    /// Sperreintrag aus dem Identitaets-Hash anlegen.
+    /// Creates a block entry from the identity hash.
     #[serde(default)]
     pub ban: bool,
 }
 
-/// Optionaler Body von `DELETE /access/accounts/{id}`.
+/// Optional body of `DELETE /access/accounts/{id}`.
 #[derive(Debug, Default, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RemoveAccessBody {
-    /// Adresse, aus der bei `ban=true` der Sperrhash berechnet wird (noetig bei Altaccounts
-    /// ohne Identitaets-Hash; sonst muss sie zum Account passen). Wird nie gespeichert.
+    /// Address from which the block hash is computed for `ban=true` (required for legacy accounts
+    /// without identity hash; otherwise it must match the account). It is never stored.
     pub login_identity: Option<String>,
 }
 
-/// Anfrage `POST /access/accounts/{id}/identity` (Identitaet nachtragen).
+/// Request `POST /access/accounts/{id}/identity` (add identity).
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SetAccessIdentity {
-    /// Die Adresse (wird gehasht, nie im Klartext gespeichert).
+    /// The address (hashed, never stored in plaintext).
     pub login_identity: String,
 }
 
-/// Anfrage `POST /community/join`.
+/// Request `POST /community/join`.
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct JoinRequestBody {
-    /// Access-Token (`swba1.`), nie als CLI-Argument.
+    /// Access token (`swba1.`), never as a CLI argument.
     pub token: String,
-    /// Senden an den Access-Master (Standard: nein).
+    /// Send to the access master (default: no).
     #[serde(default)]
     pub send_enabled: bool,
-    /// `apply`, `observe` oder `none` (Standard: `none`).
+    /// `apply`, `observe` or `none` (default: `none`).
     pub receive_mode: Option<String>,
-    /// Annahme-Policy (JSON-Objekt).
+    /// Acceptance policy (JSON object).
     #[schema(value_type = Option<Object>)]
     pub accept_policy: Option<serde_json::Value>,
 }
 
-/// Antwort auf den Beitritt.
+/// Response to the join.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct JoinResponseBody {
     /// Account.
     pub account_id: String,
-    /// Master-ID des Access-Masters.
+    /// Master ID of the access master.
     pub access_master_id: String,
-    /// Master-ID des Community-Masters.
+    /// Master ID of the community master.
     pub community_master_id: String,
-    /// Ende der Karenzzeit des Schluessels.
+    /// End of the grace period of the key.
     pub grace_until_ms: i64,
 }
 
-/// Accounts auflisten (ab `viewer`, master-weit).
+/// Lists accounts (from `viewer`, master-wide).
 #[utoipa::path(get, path = "/api/v1/access/accounts", tag = "access", responses((status = 200, body = Vec<AccessAccountView>), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
     security(("bearer" = [])))]
 pub async fn list_accounts(
@@ -198,7 +200,7 @@ pub async fn list_accounts(
     ))
 }
 
-/// Account anlegen (nur `admin@master`).
+/// Creates an account (only `admin@master`).
 #[utoipa::path(post, path = "/api/v1/access/accounts", tag = "access", request_body = CreateAccessAccount, responses((status = 201, body = AccessAccountView), (status = 409, body = ErrorBody), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
     security(("bearer" = [])))]
 pub async fn create_account(
@@ -218,7 +220,7 @@ pub async fn create_account(
     Ok((StatusCode::CREATED, Json(account_view(&a))))
 }
 
-/// Account mit Schluesseln und Statistik (ab `viewer`).
+/// Account with keys and statistics (from `viewer`).
 #[utoipa::path(get, path = "/api/v1/access/accounts/{id}", tag = "access", params(("id" = String, Path, description = "Account-ID")), responses((status = 200, body = AccessAccountDetailView), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
     security(("bearer" = [])))]
 pub async fn get_account(
@@ -232,7 +234,7 @@ pub async fn get_account(
     )))
 }
 
-/// Statistik eines Accounts (ab `viewer`).
+/// Statistics of an account (from `viewer`).
 #[utoipa::path(get, path = "/api/v1/access/accounts/{id}/stats", tag = "access", params(("id" = String, Path, description = "Account-ID")), responses((status = 200, body = crate::access::AccountStats), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
     security(("bearer" = [])))]
 pub async fn account_stats(
@@ -244,7 +246,7 @@ pub async fn account_stats(
     Ok(Json(st.master.access_account_detail(&id).await?.stats))
 }
 
-/// Token fuer den Account ausstellen (nur `admin@master`).
+/// Issues a token for the account (only `admin@master`).
 #[utoipa::path(post, path = "/api/v1/access/accounts/{id}/tokens", tag = "access", params(("id" = String, Path, description = "Account-ID")), responses((status = 201, body = AccessTokenResponse), (status = 409, body = ErrorBody), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
     security(("bearer" = [])))]
 pub async fn issue_token(
@@ -263,7 +265,7 @@ pub async fn issue_token(
     ))
 }
 
-/// Offene Tokens des Accounts invalidieren (nur `admin@master`).
+/// Invalidates open tokens of the account (only `admin@master`).
 #[utoipa::path(delete, path = "/api/v1/access/accounts/{id}/tokens", tag = "access", params(("id" = String, Path, description = "Account-ID")), responses((status = 200, description = "number of invalidated tokens", body = Object), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
     security(("bearer" = [])))]
 pub async fn invalidate_tokens(
@@ -276,7 +278,7 @@ pub async fn invalidate_tokens(
     Ok(Json(serde_json::json!({ "invalidated": n })))
 }
 
-/// Account sperren (nur `admin@master`).
+/// Blocks an account (only `admin@master`).
 #[utoipa::path(post, path = "/api/v1/access/accounts/{id}/suspend", tag = "access", params(("id" = String, Path, description = "Account-ID")), responses((status = 204, description = "suspended"), (status = 409, body = ErrorBody), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
     security(("bearer" = [])))]
 pub async fn suspend_account(
@@ -289,7 +291,7 @@ pub async fn suspend_account(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Gesperrten Account freigeben (nur `admin@master`; nur aus `suspended`).
+/// Unblocks a blocked account (only `admin@master`; only from `suspended`).
 #[utoipa::path(post, path = "/api/v1/access/accounts/{id}/resume", tag = "access", params(("id" = String, Path, description = "Account-ID")), responses((status = 204, description = "resumed"), (status = 409, body = ErrorBody, description = "account is not suspended"), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
     security(("bearer" = [])))]
 pub async fn resume_account(
@@ -302,8 +304,8 @@ pub async fn resume_account(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Account entfernen, optional mit Sperreintrag (nur `admin@master`). Optionaler JSON-Body
-/// `{"login_identity": ...}` liefert bei `ban=true` die Adresse fuer Altaccounts ohne Hash.
+/// Removes an account, optionally with a block entry (only `admin@master`). Optional JSON body
+/// `{"login_identity": ...}` gives, for `ban=true`, the address for legacy accounts without hash.
 #[utoipa::path(delete, path = "/api/v1/access/accounts/{id}", tag = "access", params(("id" = String, Path, description = "Account-ID"), RemoveQuery), request_body(content = Option<RemoveAccessBody>, description = "optional"), responses((status = 204, description = "removed"), (status = 409, body = ErrorBody), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
     security(("bearer" = [])))]
 pub async fn remove_account(
@@ -325,7 +327,7 @@ pub async fn remove_account(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Identitaet eines Accounts ohne Identitaet (Altaccount) nachtragen (nur `admin@master`).
+/// Adds the identity of an account without identity (legacy account) (only `admin@master`).
 #[utoipa::path(post, path = "/api/v1/access/accounts/{id}/identity", tag = "access", params(("id" = String, Path, description = "Account-ID")), request_body = SetAccessIdentity, responses((status = 200, body = AccessAccountView), (status = 409, body = ErrorBody), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
     security(("bearer" = [])))]
 pub async fn set_identity(
@@ -342,15 +344,15 @@ pub async fn set_identity(
     Ok(Json(account_view(&a)))
 }
 
-/// Anfrage `POST /access/bans/unban`: hebt den Sperreintrag einer Adresse auf.
+/// Request `POST /access/bans/unban`: lifts the block entry of an address.
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UnbanAccessBody {
-    /// Die gesperrte Adresse (wird kanonisiert und gehasht, nie gespeichert oder auditiert).
+    /// The blocked address (canonicalized and hashed, never stored or audited).
     pub login_identity: String,
 }
 
-/// Sperreintrag einer Adresse aufheben, samt ihrer OIDC-Zuordnungen (nur `admin@master`).
+/// Lifts the block entry of an address, including its OIDC assignments (only `admin@master`).
 #[utoipa::path(post, path = "/api/v1/access/bans/unban", tag = "access", request_body = UnbanAccessBody, responses((status = 204, description = "unbanned"), (status = 400, body = ErrorBody, description = "invalid login identity"), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "no ban for this login identity"), (status = 429, body = ErrorBody, description = "rate limited")),
     security(("bearer" = [])))]
 pub async fn unban(
@@ -365,7 +367,7 @@ pub async fn unban(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Schluessel eines Accounts widerrufen (nur `admin@master`).
+/// Revokes a key of an account (only `admin@master`).
 #[utoipa::path(delete, path = "/api/v1/access/accounts/{id}/keys/{key_id}", tag = "access", params(("id" = String, Path, description = "Account-ID"), ("key_id" = String, Path, description = "Key-ID, 64 hex characters")), responses((status = 204, description = "revoked"), (status = 409, body = ErrorBody), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
     security(("bearer" = [])))]
 pub async fn revoke_key(
@@ -389,7 +391,7 @@ pub async fn revoke_key(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Tritt einem Access-Master bei (nur `admin@master`; kleiner Master).
+/// Joins an access master (only `admin@master`; small master).
 #[utoipa::path(post, path = "/api/v1/community/join", tag = "community", request_body = JoinRequestBody, responses((status = 201, body = JoinResponseBody), (status = 409, body = ErrorBody), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
     security(("bearer" = [])))]
 pub async fn community_join(
@@ -426,7 +428,7 @@ pub async fn community_join(
     ))
 }
 
-/// Verlaesst den Access-Master (nur `admin@master`).
+/// Leaves the access master (only `admin@master`).
 #[utoipa::path(delete, path = "/api/v1/community/join", tag = "community", responses((status = 204, description = "left"), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
     security(("bearer" = [])))]
 pub async fn community_leave(State(st): St, Auth(p): Auth) -> Result<StatusCode, ApiError> {

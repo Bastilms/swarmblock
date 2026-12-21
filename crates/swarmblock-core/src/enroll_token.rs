@@ -1,9 +1,9 @@
-//! Enrollment-Token (TECH_STACK 5.2 "Enrollment"): Einmal-Geheimnis plus die
-//! Pins des Masters (CA-Fingerprint, hybride Key-ID) und der Endpunkt.
+//! Enrollment token (TECH_STACK 5.2 "Enrollment"): one-time secret plus the
+//! pins of the master (CA fingerprint, hybrid key ID) and the endpoint.
 //!
-//! Textform: `swbe1.` + base64url (ohne Padding) der Binärkodierung
+//! Text form: `swbe1.` + base64url (without padding) of the binary encoding
 //! `version u8 | secret[32] | ca_fp[32] | key_id[32] | zone_len u8 | zone |
-//!  endpoint_len u16 (BE) | endpoint`. Beim Parsen muss die Länge exakt passen.
+//!  endpoint_len u16 (BE) | endpoint`. When parsing, the length must match exactly.
 
 use std::fmt;
 
@@ -14,58 +14,58 @@ use zeroize::Zeroizing;
 
 use crate::crypto::{KeyId, KEY_ID_LEN};
 
-/// Präfix der Textform.
+/// Prefix of the text form.
 pub const TOKEN_PREFIX: &str = "swbe1.";
-/// Aktuelle Token-Version.
+/// Current token version.
 pub const TOKEN_VERSION: u8 = 1;
-/// Länge des Geheimnisses.
+/// Length of the secret.
 pub const SECRET_LEN: usize = 32;
-/// Maximale Länge des Endpunkts.
+/// Maximum length of the endpoint.
 pub const MAX_ENDPOINT_LEN: usize = 255;
-/// Maximale Länge der Zone-ID.
+/// Maximum length of the zone ID.
 pub const MAX_ZONE_ID_LEN: usize = 64;
-/// Maximale Länge der Textform (Schutz vor übergroßer Eingabe).
+/// Maximum length of the text form (protection against oversized input).
 const MAX_TEXT_LEN: usize = 1024;
 const TOKEN_HASH_CONTEXT: &str = "swarmblock enroll-token v1";
 const FIXED_LEN: usize = 1 + SECRET_LEN + 32 + KEY_ID_LEN + 1 + 2;
 
-/// Fehler beim Kodieren/Parsen.
+/// Errors when encoding or parsing.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum EnrollTokenError {
-    /// Präfix fehlt oder falsch.
+    /// Prefix missing or wrong.
     #[error("invalid token prefix")]
     Prefix,
-    /// Kein gültiges base64url.
+    /// Not valid base64url.
     #[error("invalid token encoding")]
     Encoding,
-    /// Nicht unterstützte Version.
+    /// Unsupported version.
     #[error("unsupported token version {0}")]
     Version(u8),
-    /// Länge passt nicht zur Struktur.
+    /// Length does not match the structure.
     #[error("invalid token length")]
     Length,
-    /// Zone-ID ungültig.
+    /// Zone ID invalid.
     #[error("invalid zone id")]
     ZoneId,
-    /// Endpunkt ungültig.
+    /// Endpoint invalid.
     #[error("invalid endpoint")]
     Endpoint,
 }
 
-/// Enrollment-Token.
+/// Enrollment token.
 #[derive(Clone)]
 pub struct EnrollmentToken {
-    /// Version (aktuell 1).
+    /// Version (currently 1).
     pub version: u8,
-    /// Geheimnis (Einmal-Token).
+    /// Secret (one-time token).
     pub secret: Zeroizing<[u8; SECRET_LEN]>,
     /// Zone.
     pub zone_id: String,
-    /// Fingerprint (`cert_fingerprint`) der Master-CA.
+    /// Fingerprint (`cert_fingerprint`) of the master CA.
     pub master_ca_fingerprint: [u8; 32],
-    /// Key-ID des hybriden Master-Schlüssels.
+    /// Key ID of the hybrid master key.
     pub master_key_id: KeyId,
-    /// `host:port` des Enrollment-Listeners.
+    /// `host:port` of the enrollment listener.
     pub endpoint: String,
 }
 
@@ -92,7 +92,7 @@ fn valid_endpoint(e: &str) -> bool {
 }
 
 impl EnrollmentToken {
-    /// Kodiert das Token. Ungültige Felder (Version/ID/Endpunkt) liefern einen Fehler.
+    /// Encodes the token. Invalid fields (version/ID/endpoint) return an error.
     pub fn encode(&self) -> Result<String, EnrollTokenError> {
         if self.version != TOKEN_VERSION {
             return Err(EnrollTokenError::Version(self.version));
@@ -118,7 +118,7 @@ impl EnrollmentToken {
         Ok(format!("{TOKEN_PREFIX}{}", URL_SAFE_NO_PAD.encode(&*buf)))
     }
 
-    /// Parst die Textform strikt.
+    /// Parses the text form strictly.
     pub fn parse(text: &str) -> Result<Self, EnrollTokenError> {
         if text.len() > MAX_TEXT_LEN {
             return Err(EnrollTokenError::Length);
@@ -166,15 +166,15 @@ impl EnrollmentToken {
         })
     }
 
-    /// BLAKE3-`derive_key("swarmblock enroll-token v1", secret)`; nur dieser
-    /// Hash wird vom Master gespeichert.
+    /// BLAKE3 `derive_key("swarmblock enroll-token v1", secret)`; only this
+    /// hash is stored by the master.
     #[must_use]
     pub fn token_hash(&self) -> [u8; 32] {
         token_hash(&self.secret)
     }
 }
 
-/// Hash eines Token-Geheimnisses (siehe [`EnrollmentToken::token_hash`]).
+/// Hash of a token secret (see [`EnrollmentToken::token_hash`]).
 #[must_use]
 pub fn token_hash(secret: &[u8; SECRET_LEN]) -> [u8; 32] {
     blake3::derive_key(TOKEN_HASH_CONTEXT, secret)
@@ -322,7 +322,7 @@ mod tests {
         assert_eq!(t.encode().unwrap_err(), EnrollTokenError::Endpoint);
         t.endpoint = "a".repeat(255);
         assert!(EnrollmentToken::parse(&t.encode().unwrap()).is_ok());
-        // Parser lehnt Leerzeichen im Endpunkt ab
+        // Parser rejects spaces in the endpoint
         let mut r = raw(&sample());
         let last = r.len() - 1;
         r[last] = b' ';
@@ -330,7 +330,7 @@ mod tests {
             EnrollmentToken::parse(&text_of(&r)).unwrap_err(),
             EnrollTokenError::Endpoint
         );
-        // Parser lehnt ungueltige Zone ab
+        // Parser rejects an invalid zone
         let mut r = raw(&sample());
         r[1 + 32 + 32 + 32 + 1] = b'X';
         assert_eq!(

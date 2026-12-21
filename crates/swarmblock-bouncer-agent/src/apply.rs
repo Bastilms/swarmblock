@@ -1,24 +1,24 @@
-//! Der privilegierte Prozess (`swarmblock-bouncer-agent apply-daemon`).
+//! The privileged process (`swarmblock-bouncer-agent apply-daemon`).
 //!
-//! Er hält als Einziger die Rechte am Ziel (`/dev/pf` bzw. Firewall-API) und
-//! nimmt über die lokale IPC ([`crate::ipc`]) nur typisierte Werte entgegen:
-//! die ORIGINAL signierten Snapshots/Deltas (er prüft Signatur, Zone, Version,
-//! `valid_until`, Präfixgrenzen inkl. Admin-Ausnahme, Never-Block/Allowlist mit
-//! Lücken-Ausschneiden und Obergrenzen selbst, genau wie der Client-Enforcer),
-//! Host-Adressen des Remote-Bouncers (nur schützend) und Statusabfragen. Der
-//! unprivilegierte Prozess ist reiner Transport.
+//! It alone holds the rights to the target (`/dev/pf` or the firewall API) and
+//! accepts only typed values via the local IPC ([`crate::ipc`]):
+//! the ORIGINAL signed snapshots/deltas (it checks signature, zone, version,
+//! `valid_until`, prefix limits incl. admin exception, never-block/allowlist with
+//! cutting out gaps and caps itself, exactly like the client enforcer),
+//! host addresses of the remote bouncer (protecting only) and status queries. The
+//! unprivileged process is pure transport.
 //!
-//! Zusätzlich:
+//! Additionally:
 //!
-//! * **Never-Block automatisch** ([`crate::protect`]): eigene Interface-IPs,
-//!   Default-Gateway, DNS-Resolver, IP-Literal des Remote-Bouncers; bei jedem
-//!   Durchlauf neu abgeleitet.
-//! * **Ablauf-Markierung** ([`EntryStore`]): Die zuletzt durchgesetzte Menge
-//!   samt `expires_at` je Eintrag und `valid_until` der Liste liegt
-//!   persistiert im privilegierten Zustandsverzeichnis. Beim Start (und ohne
-//!   neue Liste) gleicht der Prozess das Ziel damit ab: abgelaufene und
-//!   verwaiste Einträge verschwinden, auch wenn der Remote-Bouncer nicht
-//!   erreichbar ist.
+//! * **Never-block automatic** ([`crate::protect`]): own interface IPs,
+//!   default gateway, DNS resolvers, IP literal of the remote bouncer; re-derived
+//!   on every run.
+//! * **Expiry marking** ([`EntryStore`]): the last enforced set
+//!   with `expires_at` per entry and `valid_until` of the list is stored
+//!   in the privileged state directory. At startup (and without a new list) the
+//!   process reconciles the target with it: expired and
+//!   orphaned entries disappear, even if the remote bouncer is not
+//!   reachable.
 
 use std::collections::BTreeSet;
 use std::net::IpAddr;
@@ -45,10 +45,10 @@ use crate::ipc::{
 };
 use crate::protect::{Deriver, ProtectSources};
 
-/// Obergrenze für `entries.json` (Bytes).
+/// Upper limit for `entries.json` (bytes).
 const MAX_STORED_BYTES: u64 = 256 * 1024 * 1024;
 
-/// Zeitlimit für einen Abgleich des Ziels.
+/// Time limit for a reconciliation of the target.
 const SYNC_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -65,14 +65,14 @@ struct StoredSet {
     entries: Vec<StoredEntry>,
 }
 
-/// Persistierte, zuletzt durchgesetzte Menge mit `expires_at` je Eintrag.
+/// Persisted, last enforced set with `expires_at` per entry.
 pub struct EntryStore {
     path: PathBuf,
     last: Option<StoredSet>,
 }
 
 impl EntryStore {
-    /// Speicher unter `<dir>/entries.json`.
+    /// Storage under `<dir>/entries.json`.
     #[must_use]
     pub fn new(dir: &Path) -> Self {
         Self {
@@ -101,8 +101,8 @@ impl EntryStore {
         }
     }
 
-    /// Die persistierte Menge, soweit die Liste noch gültig ist
-    /// (`valid_until`) und die Einträge nicht abgelaufen sind.
+    /// The persisted set, as far as the list is still valid
+    /// (`valid_until`) and the entries have not expired.
     #[must_use]
     pub fn load_valid(&self, now_ms: i64) -> Vec<(IpNet, i64)> {
         let Some(s) = self.read() else {
@@ -123,7 +123,7 @@ impl EntryStore {
             .collect()
     }
 
-    /// Persistiert die durchgesetzte Menge (nur bei Änderung).
+    /// Persists the enforced set (only on change).
     pub fn save(
         &mut self,
         valid_until_ms: i64,
@@ -153,19 +153,19 @@ impl EntryStore {
     }
 }
 
-/// Ergebnis eines Abgleichs.
+/// Result of a reconciliation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reconciled {
-    /// Zustand der Liste.
+    /// State of the list.
     pub status: ListStatus,
-    /// Das Ziel wurde aus der persistierten Menge abgeglichen (keine Liste im
-    /// Speicher).
+    /// The target was reconciled from the persisted set (no list in
+    /// memory).
     pub from_persisted: bool,
-    /// Dry-Run war wirksam.
+    /// Dry run was effective.
     pub dry: bool,
-    /// Bericht des Backends.
+    /// Report of the backend.
     pub report: Report,
-    /// Wegen der Obergrenze verdrängte Einträge.
+    /// Entries evicted because of the cap.
     pub evicted: usize,
 }
 
@@ -182,7 +182,7 @@ struct Inner {
     evicted: u64,
 }
 
-/// Kern des privilegierten Prozesses.
+/// Core of the privileged process.
 pub struct ApplyCore {
     inner: Mutex<Inner>,
     exec: Arc<dyn Exec>,
@@ -197,8 +197,8 @@ fn list_state(s: ListStatus) -> ListState {
 }
 
 impl ApplyCore {
-    /// Neuer Kern: liest Master-Schlüssel und Rollback-Zähler, bereitet
-    /// `apply_state_dir` vor und leitet die Schutzmenge das erste Mal ab.
+    /// New core: reads master key and rollback counter, prepares
+    /// `apply_state_dir` and derives the protection set for the first time.
     pub async fn new(
         cfg: &AgentConfig,
         backend: Arc<dyn Backend>,
@@ -238,17 +238,17 @@ impl ApplyCore {
         Ok(core)
     }
 
-    /// Leitet die Schutzmenge neu ab.
+    /// Derives the protection set anew.
     pub async fn refresh_protection(&self) {
-        // Der Zustand der Ableitung (letzter erfolgreicher Stand je Quelle)
-        // bleibt unter dem Lock; die Quellen sind schnell bzw. zeitbegrenzt.
+        // The state of the derivation (last successful state per source)
+        // remains under the lock; the sources are fast or time-limited.
         let mut g = self.inner.lock().await;
         let src = g.protect.clone();
         let derived = g.deriver.derive(&src, self.exec.as_ref()).await;
         g.engine.set_derived_protected(&derived);
     }
 
-    /// Die aktuell abgeleitete Schutzmenge nicht zurückgeben, nur Status.
+    /// Does not return the currently derived protection set, only status.
     pub async fn status(&self, now_ms: i64) -> StatusInfo {
         let g = self.inner.lock().await;
         Self::status_of(&g, now_ms)
@@ -269,14 +269,14 @@ impl ApplyCore {
         }
     }
 
-    /// Gleicht das Ziel ab.
+    /// Reconciles the target.
     ///
-    /// * Gültige Liste: Sollmenge der Liste (Obergrenze, Never-Block,
-    ///   Lücken-Ausschneiden), danach persistiert.
-    /// * Abgelaufene Liste: leer (alle eigenen Einträge werden entfernt).
-    /// * Keine Liste im Speicher (Start, noch kein Abruf): die persistierte
-    ///   Menge, soweit `valid_until` und `expires_at` es zulassen; alles
-    ///   andere im Ziel gilt als verwaist und wird entfernt.
+    /// * Valid list: target set of the list (cap, never-block,
+    ///   cutting out gaps), then persisted.
+    /// * Expired list: empty (all own entries are removed).
+    /// * No list in memory (start, no retrieval yet): the persisted set, as far as
+    ///   `valid_until` and `expires_at` allow; everything else in the target counts
+    ///   as orphaned and is removed.
     pub async fn reconcile(&self, now_ms: i64) -> Result<Reconciled> {
         let mut g = self.inner.lock().await;
         let view = g.engine.desired(now_ms);
@@ -308,9 +308,9 @@ impl ApplyCore {
             }
             ListStatus::Empty => {
                 from_persisted = true;
-                // Die persistierte Menge ist nicht vertrauenswürdiger als eine
-                // Liste: Präfixgrenzen, Never-Block, `max_wide_blocks` und die
-                // Obergrenze des Ziels gelten erneut.
+                // The persisted set is not more trustworthy than a list:
+                // prefix limits, never-block, `max_wide_blocks` and the cap of the
+                // target apply again.
                 let vetted = g.engine.vet_persisted(g.store.load_valid(now_ms));
                 let capped = cap_entries(&vetted, g.backend.max_entries());
                 evicted = vetted.len() - capped.len();
@@ -379,8 +379,8 @@ impl ApplyCore {
         })
     }
 
-    /// Ein Durchlauf der Hintergrundschleife: Schutzmenge neu ableiten,
-    /// abgleichen (entfernt auch abgelaufene Einträge ohne neue Liste).
+    /// One pass of the background loop: derive the protection set anew,
+    /// reconcile (also removes expired entries without a new list).
     pub async fn tick(&self, now_ms: i64) -> Result<Reconciled> {
         self.refresh_protection().await;
         self.reconcile(now_ms).await
@@ -439,7 +439,7 @@ impl ApplyCore {
         resp
     }
 
-    /// Verarbeitet eine Anfrage.
+    /// Processes a request.
     pub async fn handle_request(&self, req: Request, now_ms: i64) -> Response {
         match req.body {
             Some(request::Body::Forward(f)) => self.forward(f, now_ms).await,
@@ -454,7 +454,7 @@ impl ApplyCore {
     }
 }
 
-/// IPC-Handler des privilegierten Prozesses.
+/// IPC handler of the privileged process.
 pub struct ApplyHandler(pub Arc<ApplyCore>);
 
 impl Handler for ApplyHandler {
@@ -463,18 +463,18 @@ impl Handler for ApplyHandler {
     }
 }
 
-/// Läuft bis `shutdown` fertig ist: bindet die IPC, gleicht beim Start ab und
-/// danach im Intervall `interval_secs` (entfernt auch abgelaufene Einträge
-/// ohne neue Liste).
+/// Runs until `shutdown` is complete: binds the IPC, reconciles at startup and
+/// afterwards at the interval `interval_secs` (also removes expired entries
+/// without a new list).
 pub async fn run_apply_daemon(
     cfg: AgentConfig,
     backend: Arc<dyn Backend>,
     exec: Arc<dyn Exec>,
     shutdown: impl std::future::Future<Output = ()>,
 ) -> Result<()> {
-    // Das IP-Literal des Remote-Bouncers steht bereits in der Schutzmenge der
-    // Konfiguration (`never_block_nets`); aufgelöste Adressen meldet der
-    // unprivilegierte Prozess über die IPC.
+    // The IP literal of the remote bouncer is already in the protection set of the
+    // configuration (`never_block_nets`); the resolved addresses are reported by the
+    // unprivileged process via the IPC.
     let protect = ProtectSources::system(Vec::new());
     let core = Arc::new(ApplyCore::new(&cfg, backend, exec, protect).await?);
     let limits = crate::ipc::Limits {
@@ -482,8 +482,8 @@ pub async fn run_apply_daemon(
         io_timeout: Duration::from_secs(cfg.ipc.io_timeout_secs),
         idle_timeout: Duration::from_secs(cfg.ipc.io_timeout_secs.max(60)),
     };
-    // Start: Abgleich mit der persistierten Menge (verwaiste und abgelaufene
-    // Einträge entfernen), bevor die erste Liste eintrifft.
+    // Start: reconcile with the persisted set (remove orphaned and expired
+    // entries) before the first list arrives.
     if let Err(e) = core.reconcile(now_ms()).await {
         error!("initial sync failed: {e}");
     }

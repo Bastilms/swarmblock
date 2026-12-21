@@ -1,5 +1,5 @@
-//! Integrationstests: Client-Dienst, Bewertung, Verteilung, Verwaltung
-//! (echte TCP-Verbindungen, mTLS, Temp-Verzeichnis).
+//! Integration tests: client service, evaluation, distribution, management
+//! (real TCP connections, mTLS, temp directory).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::net::SocketAddr;
@@ -42,7 +42,7 @@ use tonic::transport::Channel;
 use tonic::{Code, Streaming};
 
 const ZONE: &str = "test";
-/// Nicht reservierte Test-Adresse.
+/// Non-reserved test address.
 const BAD_IP: &str = "45.33.32.156";
 
 struct TempDir(PathBuf);
@@ -76,7 +76,7 @@ fn test_policy() -> ZonePolicy {
     p.min_span_secs = 2;
     p.trust.initial_trust = 0.5;
     p.new_client_trust_threshold = 0.3;
-    // Validierung: peer.aggregate_max_score + max_trust * per_client_cap < t_local.
+    // Validation: peer.aggregate_max_score + max_trust * per_client_cap < t_local.
     p.per_client_cap = 0.5;
     p.peer.aggregate_max_score = 0.04;
     p
@@ -120,7 +120,7 @@ impl Env {
         Self::start_tuned(policy, service, allowlist, |_| {}).await
     }
 
-    /// Wie [`Self::start_with`]; `tune` passt die Master-Konfiguration an (z. B. Admin-Netze).
+    /// As [`Self::start_with`]; `tune` adjusts the master configuration (e.g. admin networks).
     async fn start_tuned(
         policy: ZonePolicy,
         service: ServiceConfig,
@@ -184,7 +184,7 @@ impl Env {
         self.clock.now_millis()
     }
 
-    /// Enrollt einen Teilnehmer (`pending`).
+    /// Enrolls a participant (`pending`).
     async fn enroll(&self, kind: ClientKind) -> TestClient {
         let text = create_enrollment_token(&self.cfg, ZONE, kind, Duration::from_secs(600))
             .await
@@ -242,7 +242,7 @@ impl Env {
         }
     }
 
-    /// Enrollt und gibt frei.
+    /// Enrolls and approves.
     async fn active(&self, kind: ClientKind) -> TestClient {
         let c = self.enroll(kind).await;
         self.admin
@@ -334,7 +334,7 @@ struct Sub {
 }
 
 impl Sub {
-    /// Liest die naechste Nachricht und wendet sie an.
+    /// Reads the next message and applies it.
     async fn step(&mut self) -> bool {
         let msg = match tokio::time::timeout(Duration::from_secs(10), self.stream.message()).await {
             Ok(Ok(Some(m))) => m,
@@ -359,7 +359,7 @@ impl Sub {
         true
     }
 
-    /// Liest, bis `pred` gilt.
+    /// Reads until `pred` holds.
     async fn until(&mut self, pred: impl Fn(&Self) -> bool) {
         while !pred(self) {
             assert!(self.step().await, "stream ended before condition was met");
@@ -420,7 +420,7 @@ fn adm() -> Actor {
     Actor::admin("admin-1")
 }
 
-// ------------------------------------------------------------ Hauptablauf
+// ------------------------------------------------------------ Main flow
 
 #[tokio::test]
 async fn two_clients_create_decision_and_subscriber_gets_signed_list() {
@@ -445,7 +445,7 @@ async fn two_clients_create_decision_and_subscriber_gets_signed_list() {
         .unwrap()
         .into_inner();
     assert_eq!((ack.accepted, ack.rejected), (1, 0));
-    // Ein Client allein erreicht k = 2 nicht.
+    // A single client does not reach k = 2.
     assert!(env
         .store
         .active_decisions(ZONE, now)
@@ -468,18 +468,18 @@ async fn two_clients_create_decision_and_subscriber_gets_signed_list() {
     assert_eq!(d.strike, 0);
     assert_eq!(d.decision_id.len(), 16);
 
-    // Der Subscriber erhaelt ein signiertes Delta, das der Empfaenger mit dem
-    // gepinnten Master-Schluessel akzeptiert.
+    // The subscriber receives a signed delta that the receiver accepts with the
+    // pinned master key.
     sub.until(|s| s.deltas >= 1).await;
     assert_eq!(sub.blocks(), vec![net(&format!("{BAD_IP}/32"))]);
 
-    // Ein spaeter verbundener Client bekommt die Entscheidung per Snapshot.
+    // A client connected later gets the decision via snapshot.
     let late = env.active(ClientKind::Client).await;
     let mut sub2 = env.subscribe(&late, ClientKind::Client).await;
     sub2.until(|s| s.snapshots == 1).await;
     assert_eq!(sub2.blocks(), vec![net(&format!("{BAD_IP}/32"))]);
 
-    // Weitere Signale erzeugen keine zweite Decision fuer dasselbe Ziel.
+    // Further signals do not create a second decision for the same target.
     api_b
         .push_signals(b.sign(&batch(
             now,
@@ -492,7 +492,7 @@ async fn two_clients_create_decision_and_subscriber_gets_signed_list() {
         1
     );
 
-    // Heartbeat setzt last_seen.
+    // Heartbeat sets last_seen.
     let hb = api_a
         .heartbeat(HeartbeatRequest {})
         .await
@@ -508,9 +508,9 @@ async fn two_clients_create_decision_and_subscriber_gets_signed_list() {
     assert_eq!(rec.last_seen, Some(now));
 }
 
-// ------------------------------------------------------- Einzel-Client-Modus
+// ------------------------------------------------------- Single-client mode
 
-/// Zone mit `k = 1`; ohne Schalter kann ein Client allein die Schwelle nicht erreichen.
+/// Zone with `k = 1`; without the switch a single client cannot reach the threshold.
 #[allow(clippy::field_reassign_with_default)]
 fn single_client_policy(allow: bool) -> ZonePolicy {
     let mut p = test_policy();
@@ -587,7 +587,7 @@ async fn policy_without_single_client_field_still_loads() {
     p.validate().unwrap();
 }
 
-// --------------------------------------------------------- Pruefreihenfolge
+// --------------------------------------------------------- Check order
 
 #[tokio::test]
 async fn bouncer_cannot_push_signals() {
@@ -601,7 +601,7 @@ async fn bouncer_cannot_push_signals() {
         .await
         .unwrap_err();
     assert_eq!(err.code(), Code::PermissionDenied);
-    // Heartbeat ist erlaubt.
+    // Heartbeat is allowed.
     env.api(&bouncer)
         .await
         .heartbeat(HeartbeatRequest {})
@@ -621,7 +621,7 @@ async fn replayed_batch_is_rejected() {
     assert_eq!(err.code(), Code::AlreadyExists);
 }
 
-/// Fuehrt SQL direkt gegen die Datenbank des Test-Masters aus (Fehlerinjektion).
+/// Executes SQL directly against the database of the test master (fault injection).
 async fn raw_sql(env: &Env, sql: &str) {
     use sqlx::sqlite::SqliteConnectOptions;
     use sqlx::{ConnectOptions, Connection};
@@ -653,7 +653,7 @@ async fn internal_failure_forgets_batch_id_so_retry_is_processed() {
         .await
         .unwrap();
 
-    // Das Schreiben der Decision schlaegt fehl (injizierter Datenbankfehler).
+    // Writing the decision fails (injected database error).
     raw_sql(
         &env,
         "CREATE TRIGGER inject_failure BEFORE INSERT ON decisions \
@@ -675,8 +675,8 @@ async fn internal_failure_forgets_batch_id_so_retry_is_processed() {
         .unwrap()
         .is_empty());
 
-    // Wiederholung desselben Batches: kein AlreadyExists, die Decision entsteht;
-    // das bereits erfasste Signal wird nicht doppelt gezaehlt (Duplikat).
+    // Repetition of the same batch: no AlreadyExists, the decision arises;
+    // the already recorded signal is not counted twice (duplicate).
     raw_sql(&env, "DROP TRIGGER inject_failure").await;
     let ack = api_b
         .push_signals(b.sign(&b_batch))
@@ -711,14 +711,14 @@ async fn duplicate_signal_id_is_dropped_per_client() {
         .unwrap()
         .into_inner();
     assert_eq!((ack.accepted, ack.rejected), (1, 0));
-    // Gleiche signal_id in neuem Batch desselben Clients und doppelt im selben Batch.
+    // Same signal_id in a new batch of the same client and twice in the same batch.
     let ack = api_a
         .push_signals(a.sign(&batch(now + 1, vec![s.clone(), s.clone()])))
         .await
         .unwrap()
         .into_inner();
     assert_eq!((ack.accepted, ack.rejected), (0, 2));
-    // Dieselbe signal_id eines anderen Clients ist kein Duplikat.
+    // The same signal_id of another client is not a duplicate.
     let ack = api_b
         .push_signals(b.sign(&batch(now + 2, vec![s])))
         .await
@@ -736,7 +736,7 @@ async fn bad_signature_and_foreign_key_id_are_rejected_without_touching_replay_s
     let b = batch(now, vec![sig(BAD_IP, "ssh-bruteforce", now)]);
     let mut api = env.api(&a).await;
 
-    // Signatur eines fremden Schluessels, key_id des Clients.
+    // Signature of a foreign key, key_id of the client.
     let mut forged = other.sign(&b);
     forged.key_id = a.key.key_id().as_bytes().to_vec();
     let err = api.push_signals(forged).await.unwrap_err();
@@ -747,7 +747,7 @@ async fn bad_signature_and_foreign_key_id_are_rejected_without_touching_replay_s
         .await
         .unwrap());
 
-    // Fremde key_id (gueltige Signatur des anderen Clients).
+    // Foreign key_id (valid signature of the other client).
     let err = api.push_signals(other.sign(&b)).await.unwrap_err();
     assert_eq!(err.code(), Code::Unauthenticated);
     assert!(!env
@@ -756,7 +756,7 @@ async fn bad_signature_and_foreign_key_id_are_rejected_without_touching_replay_s
         .await
         .unwrap());
 
-    // Manipulierter Payload bei gueltiger Signatur.
+    // Manipulated payload with valid signature.
     let mut tampered = a.sign(&b);
     tampered.payload.push(0);
     assert!(api.push_signals(tampered).await.is_err());
@@ -766,7 +766,7 @@ async fn bad_signature_and_foreign_key_id_are_rejected_without_touching_replay_s
         .await
         .unwrap());
 
-    // Derselbe Batch mit gueltiger Signatur wird danach angenommen.
+    // The same batch with a valid signature is accepted afterwards.
     let ack = api.push_signals(a.sign(&b)).await.unwrap().into_inner();
     assert_eq!(ack.accepted, 1);
     assert!(env
@@ -775,7 +775,7 @@ async fn bad_signature_and_foreign_key_id_are_rejected_without_touching_replay_s
         .await
         .unwrap());
 
-    // Missbrauch ist im Audit-Log vermerkt.
+    // The abuse is recorded in the audit log.
     let audit = env.store.list(50, None).await.unwrap();
     assert!(audit.iter().any(|e| e.action == "client.abuse"));
 }
@@ -794,7 +794,7 @@ async fn limits_are_enforced() {
     let now = env.now();
     let mut api = env.api(&a).await;
 
-    // zu viele Signale
+    // too many signals
     let many: Vec<Signal> = (0..4)
         .map(|i| sig(BAD_IP, "ssh-bruteforce", now + i))
         .collect();
@@ -804,7 +804,7 @@ async fn limits_are_enforced() {
         .unwrap_err();
     assert_eq!(err.code(), Code::InvalidArgument);
 
-    // zu grosser Payload (zaehlt als zweiter Aufruf im Burst)
+    // too large a payload (counts as a second call in the burst)
     let big = Signed {
         payload: vec![0; 5000],
         key_id: a.key.key_id().as_bytes().to_vec(),
@@ -813,7 +813,7 @@ async fn limits_are_enforced() {
     let err = api.push_signals(big).await.unwrap_err();
     assert_eq!(err.code(), Code::ResourceExhausted);
 
-    // Burst aufgebraucht
+    // burst used up
     let err = api
         .push_signals(a.sign(&batch(now, vec![sig(BAD_IP, "ssh-bruteforce", now)])))
         .await
@@ -821,7 +821,7 @@ async fn limits_are_enforced() {
     assert_eq!(err.code(), Code::ResourceExhausted);
 }
 
-// ------------------------------------------------------ Signal-Validierung
+// ------------------------------------------------------ Signal validation
 
 #[tokio::test]
 async fn reserved_addresses_and_unknown_scenarios_are_dropped() {
@@ -921,7 +921,7 @@ async fn independent_confirmation_raises_trust_of_earlier_reporter() {
         remote_addr: addr.parse().unwrap(),
         trust: 0.5,
     };
-    // Unabhaengige Subnetze: der spaetere Melder bestaetigt den frueheren.
+    // Independent subnetworks: the later reporter confirms the earlier one.
     env.state
         .process_batch(
             &ctx(&a, "198.18.1.1:1"),
@@ -953,7 +953,7 @@ async fn decision_for_address_of_own_active_client_is_suppressed() {
     let a = env.active(ClientKind::Client).await;
     let b = env.active(ClientKind::Client).await;
     let victim = env.active(ClientKind::Client).await;
-    // Die Adresse eines eigenen aktiven Clients (in der Praxis aus seiner Verbindung).
+    // The address of an own active client (in practice from its connection).
     env.state
         .note_client_ip(ZONE, &victim.client_id, BAD_IP.parse().unwrap());
     let now = env.now();
@@ -1035,8 +1035,8 @@ async fn admin_wide_block_cut_by_client_ip_keeps_all_parts_admin_wide_and_unshar
     assert_eq!(r.cut_out, vec![net("46.33.8.9/32")]);
     assert!(r.decisions.len() > 1);
     for d in &r.decisions {
-        // Auch schmale Teile eines breiten Blocks bleiben breite Admin-Blocks und
-        // verlassen den Master nie.
+        // Also narrow parts of a broad block remain broad admin blocks and
+        // never leave the master.
         assert_eq!(d.override_class, i32::from(OverrideClass::AdminWide));
         assert!(!d.shareable);
         assert_eq!(d.audit_id, r.audit_id.to_string());
@@ -1119,7 +1119,7 @@ async fn client_ip_table_overflow_is_reported_once_per_minute() {
     for i in 0..100_000 {
         env.state.note_client_ip(ZONE, &format!("c{i}"), ip);
     }
-    // Die Tabelle ist voll: der neue Client wird nicht gemerkt.
+    // The table is full: the new client is not remembered.
     assert!(!env.state.note_client_ip(ZONE, "overflow-1", ip));
     env.state.report_client_ip_overflow().await;
     let overflow_count = |entries: &[swarmblock_master::store::AuditEvent]| {
@@ -1129,7 +1129,7 @@ async fn client_ip_table_overflow_is_reported_once_per_minute() {
             .count()
     };
     assert_eq!(overflow_count(&env.store.list(200, None).await.unwrap()), 1);
-    // Weitere Verwerfung innerhalb der Minute: keine zweite Meldung.
+    // Further discard within the minute: no second report.
     env.state.note_client_ip(ZONE, "overflow-2", ip);
     env.state.report_client_ip_overflow().await;
     assert_eq!(overflow_count(&env.store.list(200, None).await.unwrap()), 1);
@@ -1161,7 +1161,7 @@ async fn last_addr_is_persisted_restored_and_signals_are_counted() {
     )
     .unwrap();
     fresh.restore_runtime().await.unwrap();
-    // Nach dem Laden ist die Adresse bekannt: erneutes Merken meldet keine Aenderung.
+    // After loading the address is known: remembering it again reports no change.
     assert!(!fresh.note_client_ip(ZONE, &a.client_id, "127.0.0.1".parse().unwrap()));
 
     let now = env.now();
@@ -1191,11 +1191,11 @@ async fn suspend_ends_running_subscribe_stream() {
         .suspend_client(&c.zone_id, &c.client_id, &op())
         .await
         .unwrap();
-    // Der Stream endet (Fehler oder Ende), ohne dass der Client etwas tut.
+    // The stream ends (error or end) without the client doing anything.
     let ended =
         tokio::time::timeout(Duration::from_secs(10), async { while sub.step().await {} }).await;
     assert!(ended.is_ok(), "stream must end after suspend");
-    // Neue Aufrufe auf der bestehenden Verbindung werden ebenfalls abgelehnt.
+    // New calls on the existing connection are rejected as well.
     let err = api.heartbeat(HeartbeatRequest {}).await.unwrap_err();
     assert_eq!(err.code(), Code::Unauthenticated);
 }
@@ -1210,12 +1210,12 @@ async fn removed_client_is_revoked_and_loses_access() {
         .remove_client(&c.zone_id, &c.client_id, &adm())
         .await
         .unwrap();
-    // bestehende Verbindung: Datensatz weg -> abgelehnt
+    // existing connection: record gone -> rejected
     assert_eq!(
         api.heartbeat(HeartbeatRequest {}).await.unwrap_err().code(),
         Code::Unauthenticated
     );
-    // Key-ID steht auf der Sperrliste
+    // Key ID is on the revocation list
     use swarmblock_master::store::{RevocationKind, RevocationStore};
     assert!(env
         .store
@@ -1224,12 +1224,12 @@ async fn removed_client_is_revoked_and_loses_access() {
         .unwrap());
 }
 
-// ------------------------------------------------------------ Manuelle Blocks
+// ------------------------------------------------------------ Manual blocks
 
 #[tokio::test]
 async fn manual_block_prefix_rules() {
     let env = Env::start().await;
-    // Operator: /24 ok, /16 abgelehnt
+    // Operator: /24 ok, /16 rejected
     let ok = env
         .admin
         .add_manual_block(
@@ -1246,7 +1246,7 @@ async fn manual_block_prefix_rules() {
         ok.decisions[0].override_class,
         i32::from(OverrideClass::None)
     );
-    // Schmale manuelle Blocks sind teilbar und gehen als Einzelquelle an Peers.
+    // Narrow manual blocks are divisible and go to peers as a single source.
     assert!(ok.decisions[0].shareable);
     assert!(ok.decisions[0].single_source);
     assert!(matches!(
@@ -1261,7 +1261,7 @@ async fn manual_block_prefix_rules() {
             .await,
         Err(AdminError::Prefix(_))
     ));
-    // Admin: /16 mit Begruendung und TTL ok
+    // Admin: /16 with reason and TTL ok
     let wide = env
         .admin
         .add_manual_block(
@@ -1281,7 +1281,7 @@ async fn manual_block_prefix_rules() {
         d.source,
         i32::from(swarmblock_proto::v1::DecisionSource::Manual)
     );
-    // /15 abgelehnt, auch fuer Admin
+    // /15 rejected, also for admin
     assert!(matches!(
         env.admin
             .add_manual_block(
@@ -1294,7 +1294,7 @@ async fn manual_block_prefix_rules() {
             .await,
         Err(AdminError::Prefix(_))
     ));
-    // ohne Begruendung, mit zu langer TTL, ohne TTL
+    // without reason, with too long a TTL, without TTL
     assert!(matches!(
         env.admin
             .add_manual_block(
@@ -1325,7 +1325,7 @@ async fn manual_block_prefix_rules() {
             .await,
         Err(AdminError::Invalid(_))
     ));
-    // Audit-Eintrag existiert
+    // Audit entry exists
     let audit = env.store.list(50, None).await.unwrap();
     assert!(audit
         .iter()
@@ -1342,7 +1342,7 @@ async fn manual_block_respects_wide_block_cap_and_allowlists() {
     allow.zones.insert(ZONE.into(), vec!["46.33.8.0/24".into()]);
     let env = Env::start_with(test_policy(), svc, allow).await;
 
-    // geschuetzter Bereich wird ausgeschnitten und gemeldet
+    // protected range is cut out and reported
     let r = env
         .admin
         .add_manual_block(
@@ -1360,7 +1360,7 @@ async fn manual_block_respects_wide_block_cap_and_allowlists() {
         let n = swarmblock_core::blocklist::ip_prefix_to_net(d.target.as_ref().unwrap()).unwrap();
         assert!(!n.contains(&net("46.33.8.0/24")) && !net("46.33.8.0/24").contains(&n));
     }
-    // Obergrenze breiter Blocks
+    // cap for broad blocks
     assert!(matches!(
         env.admin
             .add_manual_block(
@@ -1373,7 +1373,7 @@ async fn manual_block_respects_wide_block_cap_and_allowlists() {
             .await,
         Err(AdminError::TooManyWideBlocks)
     ));
-    // vollstaendig geschuetzt (eingebaute Liste)
+    // completely protected (built-in list)
     match env
         .admin
         .add_manual_block(
@@ -1388,7 +1388,7 @@ async fn manual_block_respects_wide_block_cap_and_allowlists() {
         Err(AdminError::FullyProtected(cut)) => assert_eq!(cut, vec![net("192.168.1.0/24")]),
         other => panic!("unexpected: {other:?}"),
     }
-    // unbekannte Zone
+    // unknown zone
     assert!(matches!(
         env.admin
             .add_manual_block(
@@ -1440,7 +1440,7 @@ async fn allow_lifts_block_for_subscribers() {
     sub.until(|s| s.deltas >= 1 && s.blocks().is_empty()).await;
     assert!(sub.blocks().is_empty());
 
-    // Allow verhindert neue automatische Decisions fuer das Ziel.
+    // An allow prevents new automatic decisions for the target.
     let a = env.active(ClientKind::Client).await;
     let b = env.active(ClientKind::Client).await;
     let now = env.now();
@@ -1460,7 +1460,7 @@ async fn allow_lifts_block_for_subscribers() {
     let active = env.store.active_decisions(ZONE, now).await.unwrap();
     assert!(active.iter().all(|d| d.action == i32::from(Action::Allow)));
 
-    // remove_decision entfernt die Allow-Decision wieder.
+    // remove_decision removes the allow decision again.
     assert!(env
         .admin
         .remove_decision(ZONE, &allow.decision.decision_id, &op())
@@ -1473,7 +1473,7 @@ async fn allow_lifts_block_for_subscribers() {
         .unwrap());
 }
 
-// ------------------------------------------------------------ Dry-Run
+// ------------------------------------------------------------ Dry run
 
 #[tokio::test]
 async fn dry_run_control_is_signed_and_accepted() {
@@ -1493,7 +1493,7 @@ async fn dry_run_control_is_signed_and_accepted() {
     };
     assert!(!status(&sub).active);
 
-    // Zone: nur Admin
+    // Zone: admin only
     assert!(matches!(
         env.admin
             .set_dry_run(&DryRunScope::Zone(ZONE.into()), true, None, &op())
@@ -1504,7 +1504,7 @@ async fn dry_run_control_is_signed_and_accepted() {
         .set_dry_run(&DryRunScope::Zone(ZONE.into()), true, None, &adm())
         .await
         .unwrap();
-    // Nach dem Wechsel liefert der Master eine neue Steuerinformation.
+    // After the change the master delivers new control information.
     loop {
         assert!(sub.step().await);
         let st = status(&sub);
@@ -1514,7 +1514,7 @@ async fn dry_run_control_is_signed_and_accepted() {
         }
     }
 
-    // Client-Schalter (Operator erlaubt), gebunden an die client_id.
+    // Client switch (operator allowed), bound to the client_id.
     env.admin
         .set_dry_run(&DryRunScope::Zone(ZONE.into()), false, None, &adm())
         .await
@@ -1539,7 +1539,7 @@ async fn dry_run_control_is_signed_and_accepted() {
         }
     }
 
-    // Master-global
+    // Master-wide
     env.admin
         .set_dry_run(&DryRunScope::Master, true, None, &adm())
         .await
@@ -1550,7 +1550,7 @@ async fn dry_run_control_is_signed_and_accepted() {
             break;
         }
     }
-    // Frist in der Vergangenheit wird abgelehnt.
+    // A deadline in the past is rejected.
     assert!(matches!(
         env.admin
             .set_dry_run(&DryRunScope::Master, true, Some(env.now() - 1), &adm())
@@ -1559,7 +1559,7 @@ async fn dry_run_control_is_signed_and_accepted() {
     ));
 }
 
-// ------------------------------------------------------------ Ablauf, Snapshots
+// ------------------------------------------------------------ Expiry, snapshots
 
 #[tokio::test]
 async fn expiry_produces_remove_delta() {
@@ -1581,7 +1581,7 @@ async fn expiry_produces_remove_delta() {
 
     env.clock.advance(61_000);
     assert_eq!(env.state.run_expire().await.unwrap(), 1);
-    // Weitere Laeufe finden nichts mehr.
+    // Further runs find nothing.
     assert_eq!(env.state.run_expire().await.unwrap(), 0);
     sub.until(|s| s.deltas >= 1).await;
     assert!(sub.blocks().is_empty());
@@ -1637,7 +1637,7 @@ async fn subscribe_with_cursor_gets_delta_or_snapshot_when_unchanged() {
         .await
         .unwrap()
         .into_inner();
-    // Cursor 1 ist aktuell: Snapshot erneuert die Gueltigkeit.
+    // Cursor 1 is current: snapshot renews the validity.
     let _ = stream.message().await.unwrap();
     let mut stream = api
         .subscribe(SubscribeRequest { from_version: 1 })
@@ -1649,7 +1649,7 @@ async fn subscribe_with_cursor_gets_delta_or_snapshot_when_unchanged() {
         m.message,
         Some(sync_message::Message::Snapshot(_))
     ));
-    // Veralteter Cursor 0 < aktuell, aber > 0 gibt es nicht; Cursor 1 + neue Aenderung -> Delta.
+    // Outdated cursor 0 < current, but > 0 does not exist; cursor 1 + new change -> delta.
     env.admin
         .add_manual_block(
             ZONE,
@@ -1672,7 +1672,7 @@ async fn subscribe_with_cursor_gets_delta_or_snapshot_when_unchanged() {
     let delta = BlocklistDelta::decode(d.payload.as_slice()).unwrap();
     assert_eq!((delta.from_version, delta.to_version), (1, 2));
     assert!(matches!(delta.ops[0].op, Some(delta_op::Op::Upsert(_))));
-    // Unbekannter (zu hoher) Cursor -> Snapshot
+    // Unknown (too high) cursor -> snapshot
     let mut stream = api
         .subscribe(SubscribeRequest { from_version: 99 })
         .await
@@ -1729,10 +1729,10 @@ async fn run_starts_listeners_and_shuts_down_on_signal() {
     assert!(res.is_ok(), "{res:?}");
 }
 
-// ------------------------------------------------------------ Metriken und Health
+// ------------------------------------------------------------ Metrics and health
 
 fn http_client() -> reqwest::Client {
-    // Nur http:// wird genutzt; der TLS-Provider muss trotzdem gesetzt sein.
+    // Only http:// is used; the TLS provider must still be set.
     let tls =
         tokio_rustls::rustls::ClientConfig::builder_with_provider(Arc::new(tls::crypto_provider()))
             .with_protocol_versions(&[&tokio_rustls::rustls::version::TLS13])
@@ -1754,7 +1754,7 @@ async fn metrics_endpoint_exposes_counters_without_ip_addresses_and_enforces_tok
     let a = env.active(ClientKind::Client).await;
     let b = env.active(ClientKind::Client).await;
     let bouncer = env.active(ClientKind::Bouncer).await;
-    // Dry-Run-Status fuer die Gauges.
+    // Dry-run status for the gauges.
     env.admin
         .set_dry_run(&DryRunScope::Master, true, None, &adm())
         .await
@@ -1778,7 +1778,7 @@ async fn metrics_endpoint_exposes_counters_without_ip_addresses_and_enforces_tok
         .unwrap()
         .into_inner();
     assert_eq!((ack.accepted, ack.rejected), (1, 1));
-    // Replay desselben Batches
+    // Replay of the same batch
     assert_eq!(
         api_a.push_signals(first).await.unwrap_err().code(),
         Code::AlreadyExists
@@ -1804,7 +1804,7 @@ async fn metrics_endpoint_exposes_counters_without_ip_addresses_and_enforces_tok
     ));
     let http = http_client();
 
-    // Token-Pflicht
+    // Token required
     let r = http.get(format!("{base}/metrics")).send().await.unwrap();
     assert_eq!(r.status(), 401);
     let r = http
@@ -1814,7 +1814,7 @@ async fn metrics_endpoint_exposes_counters_without_ip_addresses_and_enforces_tok
         .await
         .unwrap();
     assert_eq!(r.status(), 401);
-    // /healthz ohne Token, nur "ok"
+    // /healthz without token, only "ok"
     let r = http.get(format!("{base}/healthz")).send().await.unwrap();
     assert_eq!(r.status(), 200);
     assert_eq!(r.text().await.unwrap(), "ok");
@@ -1861,12 +1861,12 @@ async fn metrics_endpoint_exposes_counters_without_ip_addresses_and_enforces_tok
         text.contains(r#"swarmblock_dry_run_active{scope="master"} 1"#),
         "{text}"
     );
-    // Keine IP-Adressen in der Ausgabe.
+    // No IP addresses in the output.
     for ip in [BAD_IP, "45.33.32.157", "127.0.0.1"] {
         assert!(!text.contains(ip), "{ip} leaked in metrics output");
     }
 
-    // Ohne Token-Datei ist /metrics offen.
+    // Without token file /metrics is open.
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let open = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(swarmblock_master::metrics::serve_metrics(
@@ -1890,7 +1890,7 @@ async fn grpc_health_reports_serving_and_not_serving_on_shutdown() {
 
     let env = Env::start().await;
     let c = env.active(ClientKind::Client).await;
-    // Zweiter Client-Listener mit steuerbarem Shutdown.
+    // Second client listener with controllable shutdown.
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
@@ -1949,7 +1949,7 @@ async fn grpc_health_reports_serving_and_not_serving_on_shutdown() {
     assert_eq!(next.status, ServingStatus::NotServing as i32);
 }
 
-// ------------------------------------------------ Stream-Grenzen, Rate-Limits, Races
+// ------------------------------------------------ Stream limits, rate limits, races
 
 #[tokio::test]
 async fn oldest_stream_of_a_client_is_ended_above_the_per_client_limit() {
@@ -1961,7 +1961,7 @@ async fn oldest_stream_of_a_client_is_ended_above_the_per_client_limit() {
     second.until(|s| s.snapshots == 1).await;
     let mut third = env.subscribe(&c, ClientKind::Client).await;
     third.until(|s| s.snapshots == 1).await;
-    // Standard: 2 Streams je Client; der aelteste endet.
+    // Default: 2 streams per client; the oldest ends.
     let ended = tokio::time::timeout(Duration::from_secs(10), async {
         while first.step().await {}
     })
@@ -1989,7 +1989,7 @@ async fn total_stream_limit_yields_resource_exhausted() {
         .await
         .unwrap_err();
     assert_eq!(err.code(), Code::ResourceExhausted);
-    // Der bestehende Stream bleibt unberuehrt.
+    // The existing stream remains untouched.
     assert_eq!(env.state.sessions.active(ZONE, &a.client_id), 1);
 }
 
@@ -2018,7 +2018,7 @@ async fn subscribe_and_heartbeat_are_rate_limited_per_client() {
     assert_eq!(err.code(), Code::ResourceExhausted);
     let err = api.heartbeat(HeartbeatRequest {}).await.unwrap_err();
     assert_eq!(err.code(), Code::ResourceExhausted);
-    // Ein anderer Client ist nicht betroffen.
+    // Another client is not affected.
     let other = env.active(ClientKind::Client).await;
     env.api(&other)
         .await
@@ -2084,7 +2084,7 @@ async fn session_is_released_when_client_became_inactive_after_connect() {
     let c = env.active(ClientKind::Client).await;
     let mut api = env.api(&c).await;
     api.heartbeat(HeartbeatRequest {}).await.unwrap();
-    // Status ohne `terminate` aendern (wie ein Race zwischen Pruefung und Registrierung).
+    // Change status without `terminate` (like a race between check and registration).
     raw_sql(
         &env,
         &format!(
@@ -2126,11 +2126,39 @@ async fn oversized_batch_costs_no_verification_budget_and_no_replay_entry() {
         .has_seen_batch(&a.client_id, &big.batch_id)
         .await
         .unwrap());
-    // Das Pruefkosten-Budget (1) ist unberuehrt: ein gueltiger Batch wird angenommen.
+    // The check cost budget (1) is untouched: a valid batch is accepted.
     let ack = api
         .push_signals(a.sign(&batch(now, vec![sig(BAD_IP, "ssh-bruteforce", now)])))
         .await
         .unwrap()
         .into_inner();
     assert_eq!(ack.accepted, 1);
+}
+
+#[tokio::test]
+async fn client_approved_with_explicit_start_trust_decides_alone_in_single_client_zone() {
+    let env = Env::start_with(
+        single_client_policy(true),
+        ServiceConfig::default(),
+        AllowlistConfig::default(),
+    )
+    .await;
+    let c = env.enroll(ClientKind::Client).await;
+    env.admin
+        .approve_client_with(&c.zone_id, &c.client_id, &Actor::admin("adm"), Some(0.9))
+        .await
+        .unwrap();
+    let rec = env
+        .store
+        .get_client(ZONE, &c.client_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!((rec.trust - 0.9).abs() < 1e-12, "trust {}", rec.trust);
+
+    push_two_signals(&env, &c).await;
+    let decisions = env.store.active_decisions(ZONE, env.now()).await.unwrap();
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0].action, i32::from(Action::Block));
+    assert!(!decisions[0].shareable, "k = 1 verlaesst die Zone nie");
 }

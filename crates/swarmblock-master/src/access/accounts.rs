@@ -1,7 +1,7 @@
-//! Verwaltung der Access-Accounts (TECH_STACK 2.11, 2.12, 5.9, 6.7): anlegen, Tokens
-//! ausstellen und invalidieren, sperren, entfernen, Schluessel widerrufen. Alle
-//! schreibenden Aktionen sind master-weiten `admin`s vorbehalten und werden vor der
-//! Ausfuehrung im Audit-Log festgehalten (fail-closed).
+//! Management of access accounts (TECH_STACK 2.11, 2.12, 5.9, 6.7): create, issue
+//! tokens and invalidate them, block, remove, revoke keys. All
+//! write actions are reserved for master-wide `admin`s and are recorded in the audit log
+//! before execution (fail-closed).
 
 use std::sync::Arc;
 
@@ -19,25 +19,25 @@ use crate::store::{
 };
 use crate::util::hex;
 
-/// Ausgestelltes Token (Klartext nur hier und in der Antwort der Ausstellung).
+/// Issued token (plaintext only here and in the response to the issuance).
 #[derive(Debug, Clone)]
 pub struct IssuedAccessToken {
     /// Textform `swba1....`.
     pub token: String,
-    /// Ablaufzeitpunkt (Unix-ms).
+    /// Expiry point in time (Unix ms).
     pub expires_at: Millis,
 }
 
-/// Account samt Schluesseln, offenen Tokens, Verbindungen und Zaehlern.
+/// Account including keys, open tokens, connections and counters.
 #[derive(Debug, Clone)]
 pub struct AccountDetail {
     /// Account.
     pub account: AccessAccount,
-    /// Schluessel (auch widerrufene).
+    /// Keys (including revoked ones).
     pub keys: Vec<AccessKey>,
-    /// Zahl offener Tokens.
+    /// Number of open tokens.
     pub open_tokens: u64,
-    /// Key-IDs (hex) mit aktiver Verbindung.
+    /// Key IDs (hex) with an active connection.
     pub connected_keys: Vec<String>,
     /// Zaehler.
     pub stats: AccountStats,
@@ -53,8 +53,8 @@ fn require_admin(actor: &Actor) -> Result<(), AdminError> {
     }
 }
 
-/// Art des Handelnden fuer die Ereignisliste des Inhabers: Aktionen des Inhabers im Portal
-/// (`portal:<account>`) gegen die von Administratoren.
+/// Kind of the actor for the owner's event list: actions of the owner in the portal
+/// (`portal:<account>`) versus those of administrators.
 fn actor_kind(actor: &Actor) -> &'static str {
     if actor.name.starts_with("portal:") {
         "owner"
@@ -72,7 +72,7 @@ fn store_err(e: StoreError) -> AdminError {
 }
 
 impl<S: MasterStore> MasterState<S> {
-    /// Audit-Eintrag VOR der Aktion; scheitert er, wird nichts ausgefuehrt.
+    /// Audit entry BEFORE the action; if it fails, nothing is executed.
     pub(crate) async fn access_audit(
         &self,
         actor: &Actor,
@@ -100,10 +100,10 @@ impl<S: MasterStore> MasterState<S> {
         }
     }
 
-    /// Legt einen Account an. `login_identity` ist optional und wird nie im Klartext in
-    /// Datenbank, Audit oder API gespeichert (nur geheimer Hash, Maske und verschluesselte
-    /// Zustelladresse fuer Benachrichtigungen). Steht die
-    /// Identitaet auf der Sperrliste, braucht die Neuanlage `approve_banned`.
+    /// Creates an account. `login_identity` is optional and is never stored in plaintext in
+    /// database, audit or API (only a secret hash, mask and encrypted
+    /// delivery address for notifications). If the
+    /// identity is on the block list, creating it again requires `approve_banned`.
     pub async fn access_create_account(
         &self,
         actor: &Actor,
@@ -146,7 +146,7 @@ impl<S: MasterStore> MasterState<S> {
             serde_json::json!({ "identity": masked, "ban_override": banned }),
         )
         .await?;
-        // Sperrliste, Eindeutigkeit und Einfuegen laufen im Store in einer Transaktion.
+        // Block list, uniqueness and insertion run in the store in one transaction.
         self.store
             .create_access_account(&NewAccessAccount {
                 account_id: account_id.clone(),
@@ -167,7 +167,7 @@ impl<S: MasterStore> MasterState<S> {
                 ),
                 other => store_err(other),
             })?;
-        // Die Zustelladresse (verschluesselt) dient nur den Benachrichtigungen des Inhabers.
+        // The delivery address (encrypted) serves only the owner's notifications.
         if let Some(d) = delivery {
             let sealed = self.access_seal_contact(&account_id, &d).await?;
             self.store
@@ -180,7 +180,7 @@ impl<S: MasterStore> MasterState<S> {
             .ok_or(AdminError::NotFound)
     }
 
-    /// Der (einzige) aktivierte Community-Peer, dessen Schluessel ins Token kommt.
+    /// The (only) activated community peer whose key goes into the token.
     pub(crate) fn access_community_peer(&self) -> Result<Arc<PeerRecord>, AdminError> {
         let wanted = self.access.cfg.community_peer.as_deref();
         let mut found = self.peers.registry.all().into_iter().filter(|p| {
@@ -199,8 +199,8 @@ impl<S: MasterStore> MasterState<S> {
         }
     }
 
-    /// Stellt ein Enrollment-Token fuer den Account aus (einmalig, kurzlebig, an den
-    /// Account gebunden; offene Tokens sind pro Account begrenzt).
+    /// Issues an enrollment token for the account (one-time, short-lived, bound to the
+    /// account; open tokens are limited per account).
     pub async fn access_issue_token(
         &self,
         actor: &Actor,
@@ -266,7 +266,7 @@ impl<S: MasterStore> MasterState<S> {
         })
     }
 
-    /// Macht alle offenen Tokens eines Accounts unbrauchbar; liefert die Anzahl.
+    /// Makes all open tokens of an account unusable; returns the count.
     pub async fn access_invalidate_tokens(
         &self,
         actor: &Actor,
@@ -294,7 +294,7 @@ impl<S: MasterStore> MasterState<S> {
         Ok(n)
     }
 
-    /// Sperrt den Account (`suspended`): Verbindungen werden beendet und abgelehnt.
+    /// Suspends the account (`suspended`): connections are ended and rejected.
     pub async fn access_suspend(&self, actor: &Actor, account_id: &str) -> Result<(), AdminError> {
         require_admin(actor)?;
         self.require_access_enabled()?;
@@ -318,16 +318,16 @@ impl<S: MasterStore> MasterState<S> {
             .set_access_account_status(account_id, AccessStatus::Suspended, self.now())
             .await?;
         self.access_disconnect_account(account_id).await?;
-        // Eine laufende Portal-Sitzung endet mit der Sperre (der Inhaber kann sich danach
-        // wieder anmelden und sieht den Status, bekommt aber keine Tokens).
+        // A running portal session ends with the suspension (the owner can then
+        // sign in again and sees the status, but gets no tokens).
         self.access.end_portal_sessions(account_id);
         self.withdraw_account_decisions(account_id, "account_suspended")
             .await?;
         Ok(())
     }
 
-    /// Gibt einen gesperrten Account (`suspended`) wieder frei. Seine Verbindungen bauen
-    /// die kleinen Master selbst wieder auf; entfernte Accounts bleiben entfernt.
+    /// Releases a suspended account (`suspended`). Its connections are re-established
+    /// by the small masters themselves; removed accounts remain removed.
     pub async fn access_resume(&self, actor: &Actor, account_id: &str) -> Result<(), AdminError> {
         require_admin(actor)?;
         self.require_access_enabled()?;
@@ -354,8 +354,8 @@ impl<S: MasterStore> MasterState<S> {
         Ok(())
     }
 
-    /// Beendet alle Verbindungen des Accounts und nimmt seine Beitraege aus der
-    /// Quorum-Berechnung; seine Stimmen zaehlen danach nicht mehr, bis er freigegeben wird.
+    /// Ends all connections of the account and removes its contributions from the
+    /// quorum calculation; its votes do not count afterwards until it is released.
     async fn access_disconnect_account(&self, account_id: &str) -> Result<(), AdminError> {
         self.access.bar_account(account_id);
         for k in self.store.list_access_keys(account_id).await? {
@@ -364,8 +364,8 @@ impl<S: MasterStore> MasterState<S> {
         Ok(())
     }
 
-    /// Widerruft einen Schluessel samt Zertifikaten (Sperrliste), entfernt die Peer-Zeile
-    /// und beendet die Verbindung.
+    /// Revokes a key including certificates (revocation list), removes the peer row
+    /// and ends the connection.
     async fn access_revoke_key_inner(
         &self,
         key: &AccessKey,
@@ -393,8 +393,8 @@ impl<S: MasterStore> MasterState<S> {
         Ok(())
     }
 
-    /// Widerruft einen Schluessel des Accounts (Zertifikat und Schluessel auf die
-    /// Sperrliste, Verbindung getrennt).
+    /// Revokes a key of the account (certificate and key onto the revocation list,
+    /// connection disconnected).
     pub async fn access_revoke_key(
         &self,
         actor: &Actor,
@@ -421,8 +421,8 @@ impl<S: MasterStore> MasterState<S> {
         .await?;
         self.access_revoke_key_inner(&key, "access key revoked")
             .await?;
-        // Hat der Account danach keinen gueltigen Schluessel mehr, tragen seine Stimmen nicht
-        // mehr (ein neuer Schluessel gibt sie wieder frei).
+        // If the account then has no valid key any more, its votes no longer count
+        // (a new key makes them count again).
         let has_valid_key = self
             .store
             .list_access_keys(account_id)
@@ -434,8 +434,8 @@ impl<S: MasterStore> MasterState<S> {
             self.withdraw_account_decisions(account_id, "account_without_key")
                 .await?;
         }
-        // Widerruft ein Admin einen Schluessel, endet auch die Portal-Sitzung des Inhabers
-        // (er meldet sich neu an und sieht den Hinweis); der eigene Widerruf beendet sie nicht.
+        // If an admin revokes a key, the owner's portal session also ends
+        // (they sign in again and see the notice); the owner's own revocation does not end it.
         if actor_kind(actor) == "admin" {
             self.access.end_portal_sessions(account_id);
         }
@@ -444,9 +444,9 @@ impl<S: MasterStore> MasterState<S> {
         Ok(())
     }
 
-    /// Entfernt den Account: alle Schluessel und Zertifikate auf die Sperrliste, Tokens
-    /// ungueltig, Verbindungen getrennt, Identitaet geloescht. Mit `ban` bleibt ein
-    /// Sperreintrag mit dem Hash der kanonisierten Identitaet bestehen (bei Altaccounts ohne
+    /// Removes the account: all keys and certificates onto the revocation list, tokens
+    /// invalid, connections disconnected, identity deleted. With `ban` a
+    /// block entry with the hash of the canonicalized identity remains (for old accounts without
     /// Hash siehe [`Self::access_remove_with_identity`]).
     pub async fn access_remove(
         &self,
@@ -458,10 +458,10 @@ impl<S: MasterStore> MasterState<S> {
             .await
     }
 
-    /// Wie [`Self::access_remove`]; `login_identity` ist nur mit `ban` zulaessig und liefert
-    /// bei Altaccounts (ohne Hash seit der Umstellung auf den geheimen Hash, Migration 0014)
-    /// die Adresse, aus der der Sperrhash berechnet wird. Hat der Account einen Hash, muss
-    /// die Adresse zu ihm passen. Die Adresse gelangt nie in Audit, Log oder Datenbank.
+    /// As [`Self::access_remove`]; `login_identity` is only permitted with `ban` and supplies
+    /// for old accounts (without hash since the switch to the secret hash, migration 0014)
+    /// the address from which the block hash is computed. If the account has a hash, the
+    /// address must match it. The address never gets into audit, log or database.
     pub async fn access_remove_with_identity(
         &self,
         actor: &Actor,
@@ -525,9 +525,9 @@ impl<S: MasterStore> MasterState<S> {
         self.access_remove_inner(&account, ban_hash).await
     }
 
-    /// Traegt die Identitaet eines Altaccounts nach (Hash, Maske, Kontaktadresse), damit
-    /// Sperrliste und Portal-Login greifen. Nur fuer Accounts ohne Identitaet; die Adresse
-    /// wird nie im Klartext gespeichert oder auditiert.
+    /// Adds the identity of an old account (hash, mask, contact address), so that the
+    /// block list and portal login apply. Only for accounts without identity; the address
+    /// is never stored or audited in plaintext.
     pub async fn access_set_identity(
         &self,
         actor: &Actor,
@@ -593,11 +593,12 @@ impl<S: MasterStore> MasterState<S> {
             .ok_or(AdminError::NotFound)
     }
 
-    /// Hebt den Sperreintrag einer Adresse auf (nur `admin@master`). Entfernt den Eintrag
-    /// samt allen OIDC-Zuordnungen, danach sind Adresse und zugehoerige Anbieter-Konten wieder
-    /// anlegbar. Die Adresse wird zum Hash kanonisiert, nie gespeichert oder auditiert. Ohne
-    /// Sperreintrag: `NotFound`. Eine Wartezeit nach Selbstloeschung
-    /// (`access_reregister_cooldowns`) bleibt unberuehrt.
+    /// Lifts the block entry of an address (only `admin@master`). Removes the entry
+    /// including all OIDC assignments; afterwards the address and associated provider accounts can
+    /// be
+    /// created again. The address is canonicalized to the hash, never stored or audited. Without a
+    /// block entry: `NotFound`. A waiting time after self-deletion
+    /// (`access_reregister_cooldowns`) remains untouched.
     pub async fn access_unban(
         &self,
         actor: &Actor,
@@ -605,7 +606,7 @@ impl<S: MasterStore> MasterState<S> {
     ) -> Result<(), AdminError> {
         require_admin(actor)?;
         self.require_access_enabled()?;
-        // Pruefung und Aufhebung unter dem Statuslock; Sperreintraege entstehen nur dort.
+        // Check and lifting under the status lock; block entries are only created there.
         let _status = self.access.lock_status().await;
         let parsed = parse_email(login_identity, &self.access.rules).ok_or_else(|| {
             AdminError::Invalid("login_identity must look like local@domain".into())
@@ -614,7 +615,7 @@ impl<S: MasterStore> MasterState<S> {
         if !self.store.access_ban_exists(&hash).await? {
             return Err(AdminError::NotFound);
         }
-        // Nur ein Hash-Praefix, nie die Adresse (wie bei der Selbstloeschung).
+        // Only a hash prefix, never the address (as with self-deletion).
         let reference = hex(&hash[..8]);
         self.access_audit(
             actor,
@@ -627,18 +628,18 @@ impl<S: MasterStore> MasterState<S> {
         Ok(())
     }
 
-    /// Entfernt den Account auf Wunsch seines Inhabers (Portal): wie die Entfernung durch
-    /// einen Admin (Schluessel und Zertifikate auf die Sperrliste, Tokens ungueltig,
-    /// Verbindungen getrennt, Decisions zurueckgezogen, alle personenbezogenen Daten
-    /// geloescht), aber OHNE Sperreintrag. Ein gesperrter (`suspended`) Account kann sich
-    /// nicht selbst loeschen: sonst liesse sich eine laufende Sanktion durch Loeschen und
-    /// Neuregistrieren umgehen. Nach der Loeschung gilt fuer dieselbe Identitaet eine
-    /// Wartezeit (`[access.portal] reregister_cooldown`, eigener Eintrag mit Identitaets-HMAC,
-    /// kein Sperreintrag; er verfaellt von selbst).
+    /// Removes the account at the request of its owner (portal): like the removal by
+    /// an admin (keys and certificates onto the revocation list, tokens invalid,
+    /// connections disconnected, decisions withdrawn, all personal data
+    /// deleted), but WITHOUT a block entry. A blocked (`suspended`) account cannot
+    /// delete itself: otherwise a running sanction could be circumvented by deleting and
+    /// re-registering. After deletion a waiting time applies to the same identity
+    /// (`[access.portal] reregister_cooldown`, own entry with identity HMAC,
+    /// no block entry; it expires by itself).
     pub async fn access_self_delete(&self, account_id: &str) -> Result<(), AdminError> {
         self.require_access_enabled()?;
-        // Pruefung des Status und Entfernung laufen unter dem Statuslock, damit eine Sperre
-        // nicht zwischen Pruefung und Entfernung greifen kann.
+        // Check of the status and removal run under the status lock, so that a block
+        // cannot take effect between check and removal.
         let _status = self.access.lock_status().await;
         let account = self
             .store
@@ -661,7 +662,7 @@ impl<S: MasterStore> MasterState<S> {
             &format!("portal:{account_id}"),
             "access.account_self_deleted",
             Some(account_id.to_owned()),
-            // Nur ein Hash-Praefix, nie die Adresse.
+            // Only a hash prefix, never the address.
             serde_json::json!({
                 "cooldown_until_ms": until.filter(|_| account.identity_hash.is_some()),
                 "identity_ref": account.identity_hash.map(|h| hex(&h[..8])),
@@ -671,22 +672,22 @@ impl<S: MasterStore> MasterState<S> {
         if let (Some(h), Some(until)) = (&account.identity_hash, until) {
             self.store.put_access_cooldown(h, now, until).await?;
         }
-        // Ein OIDC-Konto unterliegt derselben Wartezeit (eigener Eintrag mit seinem Hash).
+        // An OIDC account is subject to the same waiting time (own entry with its hash).
         if let (Some(o), Some(until)) = (&account.oidc_identity_hash, until) {
             self.store.put_access_cooldown(o, now, until).await?;
         }
         self.access_remove_inner(&account, None).await
     }
 
-    /// Gemeinsamer Ablauf der Entfernung (Admin und Selbstloeschung); das Audit ist
-    /// bereits geschrieben.
+    /// Common flow of the removal (admin and self-deletion); the audit
+    /// has already been written.
     async fn access_remove_inner(
         &self,
         account: &AccessAccount,
         ban_hash: Option<[u8; 32]>,
     ) -> Result<(), AdminError> {
         let account_id = account.account_id.as_str();
-        // Ab hier zaehlen die Stimmen des Accounts nicht mehr (auch laufende Meldungen nicht).
+        // From here on the account's votes no longer count (even running reports do not).
         self.access.bar_account(account_id);
         self.access.end_portal_sessions(account_id);
         let now = self.now();
@@ -713,7 +714,7 @@ impl<S: MasterStore> MasterState<S> {
             }
         }
         self.store.invalidate_access_tokens(account_id, now).await?;
-        // Offene Anmelde-Links der Adresse, Kontaktadresse und Ereignisse gehen mit.
+        // Open sign-in links of the address, contact address and events go along.
         if let Some(h) = &account.identity_hash {
             self.store.delete_portal_links(h).await?;
         }
@@ -726,7 +727,7 @@ impl<S: MasterStore> MasterState<S> {
         Ok(())
     }
 
-    /// Account mit Schluesseln, Verbindungen und Zaehlern.
+    /// Account with keys, connections and counters.
     pub async fn access_account_detail(
         &self,
         account_id: &str,

@@ -1,19 +1,19 @@
-//! Cloudflare: IP-Liste einer Account-Rules-Liste.
+//! Cloudflare: IP list of an account rules list.
 //!
 //! API (Rules Lists):
 //! * `GET    /accounts/{account}/rules/lists/{list}/items?per_page=..&cursor=..`
-//! * `POST   /accounts/{account}/rules/lists/{list}/items` (Körper: Array von
-//!   `{"ip": "...", "comment": "..."}`; fügt hinzu)
-//! * `DELETE /accounts/{account}/rules/lists/{list}/items` (Körper:
+//! * `POST   /accounts/{account}/rules/lists/{list}/items` (body: array of
+//!   `{"ip": "...", "comment": "..."}`; adds)
+//! * `DELETE /accounts/{account}/rules/lists/{list}/items` (body:
 //!   `{"items": [{"id": "..."}]}`)
-//! * `GET    /accounts/{account}/rules/lists/bulk_operations/{id}` (Status der
-//!   asynchronen Operation: `pending`/`running`/`completed`/`failed`)
+//! * `GET    /accounts/{account}/rules/lists/bulk_operations/{id}` (status of the
+//!   asynchronous operation: `pending`/`running`/`completed`/`failed`)
 //!
-//! Als eigen gelten nur Einträge mit dem Kommentar `swarmblock`; sie allein
-//! werden gelesen, geschrieben und gelöscht. Fremde Einträge der Liste werden
-//! nie angefasst, aber gezählt und gewarnt (Metrik `foreign_entries`).
-//! Einträge, die nicht als IP/CIDR lesbar sind, werden ignoriert. Das API-Token wird vor jedem Abgleich neu
-//! aus der Datei gelesen (Rotation ohne Neustart).
+//! Only entries with the comment `swarmblock` count as own; only they are read,
+//! written and deleted. Foreign entries of the list are never touched,
+//! but counted and warned about (metric `foreign_entries`).
+//! Entries that cannot be read as IP/CIDR are ignored. The API token is re-read
+//! from the file before every reconciliation (rotation without restart).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -30,21 +30,21 @@ use super::{entry_text, parse_entry, Applied, Target};
 use crate::error::TargetError;
 use crate::fsutil::read_secret_file;
 
-/// Einträge je Seite beim Lesen.
+/// Entries per page when reading.
 const PAGE_SIZE: usize = 500;
-/// Einträge je Schreib-/Löschaufruf.
+/// Entries per write/delete call.
 const BATCH: usize = 500;
-/// Kommentar an eigenen Einträgen.
+/// Comment on own entries.
 const COMMENT: &str = "swarmblock";
-/// Höchstzahl gelesener Seiten (Schutz vor endloser Paginierung).
+/// Maximum number of pages read (protection against endless pagination).
 const MAX_PAGES: usize = 1000;
 
-/// Zeitverhalten (in Tests verkürzbar).
+/// Timing behavior (shortenable in tests).
 #[derive(Debug, Clone, Copy)]
 pub struct Timing {
-    /// Abstand der Statusabfragen einer asynchronen Operation.
+    /// Interval between status queries of an asynchronous operation.
     pub poll_interval: Duration,
-    /// Höchstzahl Statusabfragen.
+    /// Maximum number of status queries.
     pub max_polls: u32,
 }
 
@@ -57,7 +57,7 @@ impl Default for Timing {
     }
 }
 
-/// Cloudflare-Ziel.
+/// Cloudflare target.
 #[derive(Debug)]
 pub struct Cloudflare {
     name: String,
@@ -74,7 +74,7 @@ pub struct Cloudflare {
 
 impl Cloudflare {
     #[allow(clippy::too_many_arguments)]
-    /// Neues Ziel.
+    /// New target.
     #[must_use]
     pub fn new(
         name: &str,
@@ -119,7 +119,7 @@ impl Cloudflare {
         )
     }
 
-    /// Führt eine Anfrage aus und prüft das Cloudflare-Hüllformat.
+    /// Performs a request and checks the Cloudflare envelope format.
     async fn call(
         &self,
         token: &str,
@@ -294,7 +294,7 @@ impl Target for Cloudflare {
 
     async fn apply(&self, add: &[IpNet], remove: &[IpNet]) -> Result<Applied, TargetError> {
         let token = self.token()?;
-        // Erst entfernen (schafft Platz), dann hinzufügen.
+        // First remove (creates room), then add.
         let remove_ids: Vec<String> = {
             let ids = self
                 .ids
@@ -331,7 +331,7 @@ impl Target for Cloudflare {
     }
 }
 
-/// Prozentkodierung für Query-Werte.
+/// Percent-encoding for query values.
 fn urlencode(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
@@ -430,7 +430,7 @@ mod tests {
             "GET",
             "/accounts/acc1/rules/lists/bulk_operations/op-del",
             move |_| {
-                // erst "running", dann "completed"
+                // first "running", then "completed"
                 let n = p2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 let st = if n == 0 { "running" } else { "completed" };
                 (200, json!({"success": true, "result": {"status": st}}))
@@ -455,7 +455,7 @@ mod tests {
         assert_eq!((r.added, r.removed, r.unchanged), (2, 2, 1));
 
         let reqs = srv.requests();
-        // Authentifizierung ohne Token in URL
+        // Authentication without token in URL
         assert!(reqs
             .iter()
             .all(|r| r.header("authorization") == Some("Bearer cf-secret-token")));
@@ -479,7 +479,7 @@ mod tests {
             .collect();
         assert_eq!(ips, ["3.3.3.3", "2001:db8::1"].into_iter().collect());
         assert_eq!(body[0]["comment"], "swarmblock");
-        // Reihenfolge: Löschen vor Hinzufügen
+        // Order: delete before add
         let pos = |m: &str| {
             reqs.iter()
                 .position(|r| r.method == m && !r.path.contains("bulk"))
@@ -520,7 +520,7 @@ mod tests {
             "{e}"
         );
         assert!(!e.contains("cf-secret-token"));
-        // 403 wird nicht wiederholt
+        // 403 is not retried
         assert_eq!(srv2.requests().len(), 1);
     }
 

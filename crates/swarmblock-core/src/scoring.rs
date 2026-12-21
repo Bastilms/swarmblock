@@ -1,46 +1,45 @@
-//! Scoring-Modell (TECH_STACK 5.3 bis 5.6): reine Domänenlogik ohne IO.
+//! Scoring model (TECH_STACK 5.3 to 5.6): pure domain logic without IO.
 //!
-//! Zeit wird immer als Parameter übergeben ([`UnixSecs`], Sekunden seit
-//! Unix-Epoche); das Modul liest keine Uhr und ist deterministisch testbar.
+//! Time is always passed in as a parameter ([`UnixSecs`], seconds since the
+//! Unix epoch); the module reads no clock and is deterministically testable.
 //!
-//! Bausteine:
-//! * [`ZonePolicy`] - Konfiguration mit Defaults und Validierung.
-//! * [`KTracker`] - Quorum-`k` aus der Zahl aktiver Clients, mit Hysterese.
-//! * [`ScoreBoard`] - Beobachtungen, Dedup, Score, Decision-Vorschläge,
-//!   harte Schlüsselobergrenze.
-//! * [`next_ttl`] - exponentieller Backoff.
-//! * [`aggregate_prefixes`] - Präfix-Aggregation (nie breiter /24 bzw. /64).
-//! * [`TrustLedger`] - Client-Reputation.
+//! Building blocks:
+//! * [`ZonePolicy`] - configuration with defaults and validation.
+//! * [`KTracker`] - quorum `k` from the number of active clients, with hysteresis.
+//! * [`ScoreBoard`] - observations, dedup, score, decision proposals,
+//!   hard key cap.
+//! * [`next_ttl`] - exponential backoff.
+//! * [`aggregate_prefixes`] - prefix aggregation (never wider than /24 or /64).
+//! * [`TrustLedger`] - client reputation.
 //!
-//! # Definitionen
+//! # Definitions
 //!
-//! * Score eines Schlüssels:
+//! * Score of a key:
 //!   `Σ_c min(cap, Σ_s count_s * w_s * 0.5^(age_s / half_life_s)) * trust(c)`
-//!   über Beobachtungen im Fenster; `trust(c)` wird auf `[0, max_trust]`
-//!   begrenzt. Nur Clients mit Beitrag > 0 zählen als `distinct_clients`.
-//! * `confidence`: Clients werden zu Unabhängigkeitsgruppen zusammengefasst
-//!   (gleiches Client-Subnetz ODER gleiches bekanntes ASN, transitiv).
-//!   `confidence = 1 - (Score der stärksten Gruppe / Gesamtscore)` in
-//!   `[0, 1]`: 0, wenn alles aus einer Gruppe stammt; nähert sich 1 bei
-//!   vielen gleich starken, unabhängigen Gruppen.
-//! * Hysterese (`KTracker`): Wechsel auf eine höhere Stufe sofort, sobald
-//!   `active >= Stufen-Minimum`. Wechsel nach unten erst, wenn `active`
-//!   mindestens `k_hysteresis` unter dem Minimum der aktuellen Stufe liegt
-//!   (`min - active >= k_hysteresis`); dann gilt die höchste Stufe, deren
-//!   Minimum `<= active` ist.
-//! * Blockumfang: Gezählt wird immer pro [`aggregation_key`] (IPv6: /64).
-//!   Bei IPv6 wird das /64 nur vorgeschlagen, wenn ALLE beitragenden
-//!   Szenarien `Slash64` sind; sonst gilt `Single`. Bei `Single` enthält
-//!   [`DecisionProposal::targets`] alle im Fenster beobachteten, beitragenden
-//!   Einzeladressen (/128) des Schlüssels, dedupliziert und sortiert. Es sind
-//!   höchstens `max_targets_per_key` Adressen (Auswahl nach höchstem
-//!   Beitrag, Tie-Break nach Adresse). Jeder Beobachtungseintrag hält
-//!   höchstens `max_targets_per_key` Adressen mit Meldungszähler; sein Beitrag
-//!   wird anteilig nach Meldungen je Adresse verteilt (Score/Zählung bleiben
-//!   pro /64 und Dedup-Bucket unverändert). Werden Adressen verworfen oder
-//!   gekürzt, ist
-//!   [`DecisionProposal::targets_truncated`] gesetzt. Nie werden größere
-//!   Netze als das /64 vorgeschlagen.
+//!   over the observations in the window; `trust(c)` is limited to `[0, max_trust]`.
+//!   Only clients with a contribution > 0 count as `distinct_clients`.
+//! * `confidence`: clients are grouped into independence groups
+//!   (same client subnet OR same known ASN, transitive).
+//!   `confidence = 1 - (score of the strongest group / total score)` in
+//!   `[0, 1]`: 0 if everything comes from one group; approaches 1 with
+//!   many equally strong, independent groups.
+//! * Hysteresis (`KTracker`): switching to a higher tier happens immediately as soon as
+//!   `active >= tier minimum`. Switching down only happens when `active`
+//!   is at least `k_hysteresis` below the minimum of the current tier
+//!   (`min - active >= k_hysteresis`); then the highest tier whose
+//!   minimum is `<= active` applies.
+//! * Block scope: counting is always per [`aggregation_key`] (IPv6: /64).
+//!   For IPv6 the /64 is only proposed if ALL contributing scenarios are
+//!   `Slash64`; otherwise `Single` applies. For `Single`,
+//!   [`DecisionProposal::targets`] contains all contributing individual
+//!   addresses (/128) of the key observed in the window, deduplicated and sorted.
+//!   There are at most `max_targets_per_key` addresses (selected by highest
+//!   contribution, tie-break by address). Each observation entry holds at most
+//!   `max_targets_per_key` addresses with a report counter; its contribution is
+//!   distributed proportionally according to reports per address (score and count
+//!   remain unchanged per /64 and dedup bucket). If addresses are discarded or
+//!   truncated, [`DecisionProposal::targets_truncated`] is set. Networks larger
+//!   than the /64 are never proposed.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::IpAddr;
@@ -50,23 +49,23 @@ use serde::{Deserialize, Serialize};
 
 use crate::net::{aggregation_key, normalize_ip};
 
-/// Sekunden seit Unix-Epoche.
+/// Seconds since the Unix epoch.
 pub type UnixSecs = i64;
 
-/// Größter zulässiger Dauerwert in Sekunden (rund 10 Jahre); verhindert
-/// Überläufe.
+/// Largest permissible duration value in seconds (about 10 years); prevents
+/// overflows.
 const MAX_SECS: u64 = 315_360_000;
 
-/// Fehler des Scoring-Moduls.
+/// Errors of the scoring module.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum ScoringError {
-    /// Policy verletzt eine Invariante.
+    /// Policy violates an invariant.
     #[error("ungültige Policy: {0}")]
     InvalidPolicy(String),
-    /// Szenario ist in der Policy nicht definiert.
+    /// Scenario is not defined in the policy.
     #[error("unbekanntes Szenario: {0}")]
     UnknownScenario(String),
-    /// Ein Gleitkommawert ist nicht endlich (NaN/Inf).
+    /// A floating-point value is not finite (NaN/Inf).
     #[error("nicht endlicher Wert: {0}")]
     NonFinite(&'static str),
 }
@@ -87,53 +86,53 @@ fn finite_or_zero(v: f64) -> f64 {
 // Policy
 // ---------------------------------------------------------------------------
 
-/// Sperrumfang eines Szenarios (relevant bei IPv6).
+/// Block scope of a scenario (relevant for IPv6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BlockScope {
-    /// Nur die Einzeladresse sperren.
+    /// Block only the individual address.
     #[default]
     Single,
-    /// Das gesamte /64 (IPv6) sperren.
+    /// Block the entire /64 (IPv6).
     Slash64,
 }
 
-/// Parameter eines Szenarios.
+/// Parameters of a scenario.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScenarioPolicy {
-    /// Basisgewicht `w_s` (> 0).
+    /// Base weight `w_s` (> 0).
     pub weight: f64,
-    /// Halbwertszeit des Decays in Sekunden.
+    /// Half-life of the decay in seconds.
     pub half_life_secs: u64,
-    /// Sperrumfang.
+    /// Block scope.
     #[serde(default)]
     pub block_scope: BlockScope,
 }
 
-/// Trust-Parameter (5.4).
+/// Trust parameters (5.4).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TrustPolicy {
-    /// Start-Trust eines neuen Clients.
+    /// Starting trust of a new client.
     pub initial_trust: f64,
-    /// Zuwachs pro zählender Bestätigung (gleicher Betreiber).
+    /// Increase per counting confirmation (same operator).
     pub gain_per_confirmation: f64,
-    /// Faktor auf den Zuwachs bei Bestätigung durch anderen Betreiber.
+    /// Factor on the increase for a confirmation by another operator.
     pub other_operator_factor: f64,
-    /// Maximaler Zuwachs pro Zeitraum und Client.
+    /// Maximum increase per period and client.
     pub gain_cap_per_period: f64,
-    /// Länge des Zeitraums in Sekunden (feste Raster-Perioden).
+    /// Length of the period in seconds (fixed grid periods).
     pub period_secs: u64,
-    /// Höchstzahl zählender Bestätigungen pro bestätigender Quelle
-    /// (`client_id`) je Zeitraum und bestätigtem Client.
+    /// Maximum number of counting confirmations per confirming source
+    /// (`client_id`) per period and per confirmed client.
     pub max_confirmations_per_source: u32,
-    /// Sperrfrist nach Anomalie in Sekunden (kein Trust-Zuwachs).
+    /// Blocking period after an anomaly in seconds (no trust increase).
     pub lockout_secs: u64,
-    /// Trust-Abzug pro Anomalie.
+    /// Trust deduction per anomaly.
     pub penalty: f64,
-    /// `true`: Bestätigung zählt nur bei anderem Subnetz UND anderem ASN;
-    /// `false`: Subnetz ODER ASN genügt.
+    /// `true`: a confirmation only counts if it comes from a different subnet AND a
+    /// different ASN; `false`: subnet OR ASN suffices.
     pub require_both: bool,
 }
 
@@ -153,88 +152,88 @@ impl Default for TrustPolicy {
     }
 }
 
-/// Zonen-Policy (5.3 bis 5.6). Alle Dauern in Sekunden.
+/// Zone policy (5.3 to 5.6). All durations in seconds.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ZonePolicy {
-    /// Score-Schwelle `T_local`.
+    /// Score threshold `T_local`.
     pub t_local: f64,
-    /// Stufen `(min_active_clients, k)`, aufsteigend; erste Stufe ab 0.
+    /// Tiers `(min_active_clients, k)`, ascending; first tier from 0.
     pub k_tiers: Vec<(u32, u32)>,
-    /// Hysterese in Clients (siehe Moduldoku).
+    /// Hysteresis in clients (see module documentation).
     pub k_hysteresis: u32,
-    /// Bewertungsfenster.
+    /// Evaluation window.
     pub window_secs: u64,
-    /// Mindestverteilung der Beobachtungen im Fenster.
+    /// Minimum distribution of the observations within the window.
     pub min_span_secs: u64,
-    /// Deckel des Beitrags eines Clients (vor Trust-Gewichtung).
+    /// Cap on a client's contribution (before trust weighting).
     pub per_client_cap: f64,
-    /// Länge eines Dedup-Buckets.
+    /// Length of a dedup bucket.
     pub dedup_bucket_secs: u64,
-    /// Zählende Meldungen je `(client, key, scenario, bucket)`.
+    /// Counting reports per `(client, key, scenario, bucket)`.
     pub max_count_per_bucket: u32,
-    /// Szenario-Tabelle.
+    /// Scenario table.
     pub scenarios: BTreeMap<String, ScenarioPolicy>,
-    /// Basis-TTL der ersten Decision.
+    /// Base TTL of the first decision.
     pub ttl_base_secs: u64,
-    /// Maximale TTL.
+    /// Maximum TTL.
     pub ttl_max_secs: u64,
-    /// Backoff-Faktor (>= 2; Standard 4: 1 h, 4 h, 16 h).
+    /// Backoff factor (>= 2; default 4: 1 h, 4 h, 16 h).
     pub backoff_factor: u32,
-    /// Ab diesem Trust gilt ein Client als "nicht neu" (Sybil-Schutz).
+    /// From this trust on, a client counts as "not new" (Sybil protection).
     pub new_client_trust_threshold: f64,
-    /// Obergrenze des Trusts.
+    /// Cap on trust.
     pub max_trust: f64,
-    /// Trust-Parameter.
+    /// Trust parameters.
     pub trust: TrustPolicy,
-    /// Mindestzahl Einzel-IPs mit Decision je Präfix für Aggregation.
+    /// Minimum number of individual IPs with a decision per prefix for aggregation.
     pub min_distinct_ips_per_prefix: u32,
-    /// Faktor auf `t_local` für die Summen-Schwelle der Aggregation.
+    /// Factor on `t_local` for the sum threshold of the aggregation.
     pub prefix_threshold_factor: f64,
-    /// Harte Obergrenze für Schlüssel pro Board.
+    /// Hard cap on keys per board.
     pub max_keys: usize,
-    /// Mindest-`k` und Mindestzahl Clients für ein volles Quorum
-    /// (`single_source = false`); laut 5.3 mindestens 2.
+    /// Minimum `k` and minimum number of clients for a full quorum
+    /// (`single_source = false`); per 5.3 at least 2.
     pub full_quorum_k: u32,
-    /// Höchstzahl vorgeschlagener Einzeladressen je Schlüssel (>= 1).
+    /// Maximum number of proposed individual addresses per key (>= 1).
     pub max_targets_per_key: usize,
-    /// Einzel-Client-Modus (Opt-in, Standard `false`): Ein einzelner lokaler
-    /// Client darf allein eine Decision auslösen (nur sinnvoll für Zonen mit
-    /// einem Host). Dafür muss `max_trust * per_client_cap >= t_local` gelten;
-    /// die Kopplung `aggregate_max_score + max_trust * per_client_cap < t_local`
-    /// entfällt. Fremdsignale (Peer-Aggregate) zählen in diesem Modus nie zum
-    /// Score, unabhängig von der Anzahl lokaler Clients. Solche Decisions haben `k = 1`, sind nicht
-    /// `shareable` und verlassen die Zone nie. Wächst die Zone in eine
-    /// `k_tiers`-Stufe mit `k >= 2`, lösen einzelne Clients nichts mehr aus.
+    /// Single-client mode (opt-in, default `false`): a single local client may
+    /// trigger a decision on its own (only sensible for zones with one host).
+    /// For this, `max_trust * per_client_cap >= t_local` must hold; the coupling
+    /// `aggregate_max_score + max_trust * per_client_cap < t_local` does not apply.
+    /// Foreign signals (peer aggregates) never count towards the score in this
+    /// mode, regardless of the number of local clients. Such decisions have `k = 1`,
+    /// are not `shareable` and never leave the zone. If the zone grows into a
+    /// `k_tiers` tier with `k >= 2`, single clients no longer trigger anything.
     pub allow_single_client: bool,
-    /// Bewertung fremder Decisions von Peers (5.7, Quorum auf Peer-Ebene).
+    /// Evaluation of foreign decisions from peers (5.7, quorum at peer level).
     pub peer: PeerPolicy,
 }
 
-/// Quorum auf Peer-Ebene je Zone (5.7): wann fremde Decisions von Peers in
-/// diese Zone übernommen werden.
+/// Quorum at peer level per zone (5.7): when foreign decisions from peers are
+/// adopted into this zone.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PeerPolicy {
-    /// Mindestzahl unabhängiger Stimmen (Betreiber bzw. Origin-Master) ohne
+    /// Minimum number of independent votes (operator or origin master) without
     /// `single_source`.
     pub k_peer: u32,
-    /// Schwelle `T_peer` für die Summe der gewichteten Beiträge.
+    /// Threshold `T_peer` for the sum of the weighted contributions.
     pub t_peer: f64,
-    /// Höchstgewicht eines Beitrags mit `single_source = true`.
+    /// Maximum weight of a contribution with `single_source = true`.
     pub single_source_weight: f64,
-    /// Zeitfenster, in dem Beiträge zusammen zählen.
+    /// Time window within which contributions count together.
     pub window_secs: u64,
-    /// Höchste TTL übernommener Peer-Decisions dieser Zone.
+    /// Highest TTL of adopted peer decisions of this zone.
     pub max_ttl_secs: u64,
-    /// Höchstzahl gleichzeitig gesammelter Beiträge (Speicherbegrenzung).
+    /// Maximum number of contributions collected at the same time (memory limit).
     pub max_entries: usize,
-    /// Lokaler Score desselben Ziels wird zur Summe addiert.
+    /// The local score of the same target is added to the sum.
     pub include_local_score: bool,
-    /// Gewicht eines Aggregats (Faktor auf `trust(peer)`), siehe
+    /// Weight of an aggregate (factor on `trust(peer)`), see
     /// [`ScoreBoard::evaluate_with_external`].
     pub aggregate_weight: f64,
-    /// Obergrenze des gesamten Fremd-Aggregat-Beitrags je Ziel im lokalen Score.
+    /// Upper limit on the entire foreign aggregate contribution per target in the local score.
     pub aggregate_max_score: f64,
 }
 
@@ -255,10 +254,10 @@ impl Default for PeerPolicy {
 }
 
 impl PeerPolicy {
-    /// Prüft die Invarianten.
+    /// Checks the invariants.
     ///
     /// # Errors
-    /// [`ScoringError::InvalidPolicy`] bzw. [`ScoringError::NonFinite`].
+    /// [`ScoringError::InvalidPolicy`] or [`ScoringError::NonFinite`].
     pub fn validate(&self) -> Result<(), ScoringError> {
         check_pos("peer.t_peer", self.t_peer)?;
         if !self.single_source_weight.is_finite() {
@@ -293,7 +292,7 @@ impl PeerPolicy {
 impl Default for ZonePolicy {
     fn default() -> Self {
         let mut scenarios = BTreeMap::new();
-        // Platzhalter-Szenarien; echte Tabelle kommt aus der Zonen-Konfiguration.
+        // Placeholder scenarios; the real table comes from the zone configuration.
         scenarios.insert(
             "ssh-bruteforce".to_owned(),
             ScenarioPolicy {
@@ -361,10 +360,10 @@ fn check_secs(name: &str, v: u64) -> Result<(), ScoringError> {
 }
 
 impl ZonePolicy {
-    /// Prüft alle Invarianten.
+    /// Checks all invariants.
     ///
     /// # Errors
-    /// [`ScoringError::InvalidPolicy`] bzw. [`ScoringError::NonFinite`].
+    /// [`ScoringError::InvalidPolicy`] or [`ScoringError::NonFinite`].
     pub fn validate(&self) -> Result<(), ScoringError> {
         check_pos("t_local", self.t_local)?;
         check_pos("per_client_cap", self.per_client_cap)?;
@@ -389,7 +388,7 @@ impl ZonePolicy {
             return Err(ScoringError::NonFinite("prefix_threshold_factor"));
         }
 
-        // k-Stufen
+        // k tiers
         let Some(first) = self.k_tiers.first() else {
             return Err(invalid("k_tiers darf nicht leer sein"));
         };
@@ -466,10 +465,10 @@ impl ZonePolicy {
         self.peer.validate()?;
         let single_client_max = self.max_trust * self.per_client_cap;
         if self.allow_single_client {
-            // Einzel-Client-Modus: Ein Client muss die Schwelle allein erreichen können,
-            // sonst bleibt der Schalter wirkungslos. Fremdsignale werden bei < 2 lokalen
-            // Clients in der Bewertung ignoriert, auch bei zwei oder mehr lokalen Clients
-            // (siehe `evaluate_with_external`).
+            // Single-client mode: a client must be able to reach the threshold on its
+            // own, otherwise the switch has no effect. Foreign signals are ignored with
+            // fewer than 2 local clients in the evaluation, even with two or more local
+            // clients (see `evaluate_with_external`).
             if single_client_max < self.t_local {
                 return Err(invalid(&format!(
                     "allow_single_client: max_trust * per_client_cap ({single_client_max}) muss >= t_local ({}) sein; per_client_cap oder max_trust erhöhen bzw. t_local senken",
@@ -477,9 +476,9 @@ impl ZonePolicy {
                 )));
             }
         } else if self.peer.aggregate_max_score + single_client_max >= self.t_local {
-            // Fremd-Aggregate dürfen zusammen mit dem stärksten einzelnen lokalen Client
-            // (`per_client_cap * max_trust`) die Schwelle nie erreichen: Ein Fremdsignal
-            // ersetzt so nie die lokale Evidenz.
+            // Foreign aggregates must never reach the threshold together with the
+            // strongest single local client (`per_client_cap * max_trust`): a foreign
+            // signal thus never replaces local evidence.
             return Err(invalid(&format!(
                 "peer.aggregate_max_score ({}) + max_trust * per_client_cap ({}) muss < t_local ({}) sein",
                 self.peer.aggregate_max_score, single_client_max, self.t_local
@@ -503,7 +502,7 @@ impl ZonePolicy {
 // KTracker
 // ---------------------------------------------------------------------------
 
-/// Leitet das Quorum `k` aus der Zahl aktiver Clients ab (mit Hysterese).
+/// Derives the quorum `k` from the number of active clients (with hysteresis).
 #[derive(Debug, Clone)]
 pub struct KTracker {
     tiers: Vec<(u32, u32)>,
@@ -512,10 +511,10 @@ pub struct KTracker {
 }
 
 impl KTracker {
-    /// Erzeugt einen Tracker auf der untersten Stufe.
+    /// Creates a tracker at the lowest tier.
     ///
     /// # Errors
-    /// Bei ungültigen Stufen (leer, nicht aufsteigend, erste Stufe != 0,
+    /// For invalid tiers (empty, not ascending, first tier != 0, `k == 0`).
     /// `k == 0`).
     pub fn new(tiers: Vec<(u32, u32)>, hysteresis: u32) -> Result<Self, ScoringError> {
         let p = ZonePolicy {
@@ -534,14 +533,14 @@ impl KTracker {
         self.tiers.iter().rposition(|t| t.0 <= active).unwrap_or(0)
     }
 
-    /// Aktuelles `k`.
+    /// Current `k`.
     #[must_use]
     pub fn k(&self) -> u32 {
         self.tiers.get(self.idx).map_or(1, |t| t.1)
     }
 
-    /// Aktualisiert die Stufe anhand der Zahl aktiver Clients und gibt `k`
-    /// zurück. Regel: siehe Moduldokumentation (Hysterese).
+    /// Updates the tier based on the number of active clients and returns `k`.
+    /// Rule: see the module documentation (hysteresis).
     pub fn update(&mut self, active: u32) -> u32 {
         let target = self.plain_index(active);
         if target > self.idx {
@@ -560,11 +559,11 @@ impl KTracker {
 // Backoff
 // ---------------------------------------------------------------------------
 
-/// Nächste TTL (Sekunden) und Strike.
+/// Next TTL (seconds) and strike.
 ///
-/// `previous_strike = None`: erste Decision (`ttl_base`, Strike 0).
-/// `Some(s)`: Strike `s + 1`, TTL `ttl_base * backoff_factor^(s+1)`,
-/// gedeckelt auf `ttl_max`.
+/// `previous_strike = None`: first decision (`ttl_base`, strike 0).
+/// `Some(s)`: strike `s + 1`, TTL `ttl_base * backoff_factor^(s+1)`,
+/// capped at `ttl_max`.
 #[must_use]
 pub fn next_ttl(previous_strike: Option<u32>, policy: &ZonePolicy) -> (u64, u32) {
     let strike = previous_strike.map_or(0, |s| s.saturating_add(1));
@@ -580,109 +579,108 @@ pub fn next_ttl(previous_strike: Option<u32>, policy: &ZonePolicy) -> (u64, u32)
 }
 
 // ---------------------------------------------------------------------------
-// Beobachtungen und ScoreBoard
+// Observations and ScoreBoard
 // ---------------------------------------------------------------------------
 
-/// Eine Beobachtung eines Clients.
+/// One observation of a client.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Observation {
-    /// Melder.
+    /// Reporter.
     pub client_id: String,
-    /// Aktueller Trust des Melders (wird auf `[0, max_trust]` begrenzt).
+    /// Current trust of the reporter (limited to `[0, max_trust]`).
     pub client_trust: f64,
-    /// Subnetz des Clients (/24 bzw. /48).
+    /// Subnet of the client (/24 or /48).
     pub client_subnet: IpNet,
-    /// ASN des Clients, falls bekannt.
+    /// ASN of the client, if known.
     pub client_asn: Option<u32>,
-    /// Szenario.
+    /// Scenario.
     pub scenario: String,
-    /// Gemeldete IP.
+    /// Reported IP.
     pub target: IpAddr,
-    /// Zeitpunkt der Beobachtung.
+    /// Time of the observation.
     pub observed_at: UnixSecs,
 }
 
-/// Ergebnis von [`ScoreBoard::observe`].
+/// Result of [`ScoreBoard::observe`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ObserveReport {
-    /// `false`, wenn die Meldung wegen des Dedup-Limits nicht zählte.
+    /// `false` if the report did not count because of the dedup limit.
     pub counted: bool,
-    /// Wegen der Schlüsselobergrenze verdrängte Schlüssel.
+    /// Keys evicted because of the key cap.
     pub evicted_keys: usize,
 }
 
-/// Ergebnis von [`ScoreBoard::prune`].
+/// Result of [`ScoreBoard::prune`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PruneReport {
-    /// Entfernte Beobachtungseinträge.
+    /// Removed observation entries.
     pub removed_entries: usize,
-    /// Entfernte (leere) Schlüssel.
+    /// Removed (empty) keys.
     pub removed_keys: usize,
 }
 
-/// Vorschlag für eine Decision.
+/// Proposal for a decision.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DecisionProposal {
-    /// Zu sperrende Netze (nie leer): bei `Single` die beitragenden
-    /// Einzeladressen (sortiert, dedupliziert), sonst das /64 bzw. die
-    /// IPv4-Adresse.
+    /// Networks to block (never empty): for `Single` the contributing individual
+    /// addresses (sorted, deduplicated), otherwise the /64 or the IPv4 address.
     pub targets: Vec<IpNet>,
-    /// Die Liste wurde auf `max_targets_per_key` gekürzt.
+    /// The list was truncated to `max_targets_per_key`.
     pub targets_truncated: bool,
-    /// Beitragende Szenarien (sortiert).
+    /// Contributing scenarios (sorted).
     pub scenarios: Vec<String>,
     /// Score.
     pub score: f64,
-    /// Unabhängigkeits-Anteil, siehe Moduldoku.
+    /// Independence share, see module documentation.
     pub confidence: f64,
-    /// TTL in Sekunden.
+    /// TTL in seconds.
     pub ttl_secs: u64,
-    /// Strike (0 = erste Decision).
+    /// Strike (0 = first decision).
     pub strike: u32,
-    /// Darf die Zone verlassen (`k >= 2`).
+    /// May leave the zone (`k >= 2`).
     pub shareable: bool,
-    /// Volles Diversitäts-Quorum nicht erfüllt.
+    /// Full diversity quorum not met.
     pub single_source: bool,
 }
 
-/// Ergebnis von [`ScoreBoard::evaluate`].
+/// Result of [`ScoreBoard::evaluate`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Evaluation {
-    /// Score (endlich).
+    /// Score (finite).
     pub score: f64,
-    /// Clients mit positivem Beitrag.
+    /// Clients with a positive contribution.
     pub distinct_clients: u32,
-    /// Nur `score >= t_local` (ohne Quorum/Spanne/Trust-Prüfung).
+    /// Only `score >= t_local` (without quorum/spread/trust check).
     pub meets_threshold: bool,
-    /// Aktuelles `k` der Zone.
+    /// Current `k` of the zone.
     pub k: u32,
-    /// Verteilung der beitragenden Beobachtungen in Sekunden.
+    /// Distribution of the contributing observations in seconds.
     pub span_secs: u64,
-    /// Mindestens ein Beitrag von einem Client über der Neuling-Schwelle.
+    /// At least one contribution from a client above the newcomer threshold.
     pub trusted_contributor: bool,
-    /// Vorschlag, falls alle Bedingungen erfüllt sind.
+    /// Proposal, if all conditions are met.
     pub decision: Option<DecisionProposal>,
 }
 
-/// Exportierbare Zusammenfassung eines Schlüssels je Szenario (TECH_STACK 5.10:
-/// nur Präfix, Szenario, Zeitfenster und Zähler; keine Client-IDs).
+/// Exportable summary of a key per scenario (TECH_STACK 5.10:
+/// only prefix, scenario, time window and counters; no client IDs).
 #[derive(Debug, Clone, PartialEq)]
 pub struct AggregateSummary {
-    /// Zähl-Schlüssel (IPv4 /32, IPv6 /64).
+    /// Counting key (IPv4 /32, IPv6 /64).
     pub key: IpNet,
-    /// Szenario.
+    /// Scenario.
     pub scenario: String,
-    /// Erste Beobachtung im Fenster.
+    /// First observation in the window.
     pub first_seen: UnixSecs,
-    /// Letzte Beobachtung im Fenster.
+    /// Last observation in the window.
     pub last_seen: UnixSecs,
-    /// Anzahl verschiedener Clients des Szenarios (ohne Identitäten).
+    /// Number of distinct clients of the scenario (without identities).
     pub distinct_clients: u32,
-    /// Summe der Meldungen im Fenster.
+    /// Sum of the reports in the window.
     pub count: u32,
-    /// Gesamtscore des Schlüssels (nur zur Sortierung/Filterung).
+    /// Total score of the key (only for sorting/filtering).
     pub score: f64,
-    /// Volles Diversitäts-Quorum nicht erfüllt.
+    /// Full diversity quorum not met.
     pub single_source: bool,
 }
 
@@ -701,16 +699,16 @@ struct Entry {
     trust: f64,
     subnet: IpNet,
     asn: Option<u32>,
-    /// Gemeldete Einzeladressen mit Anzahl der Meldungen je Adresse (höchstens
-    /// `max_targets_per_key` Adressen je Eintrag).
+    /// Reported individual addresses with the number of reports per address (at most
+    /// `max_targets_per_key` addresses per entry).
     targets: BTreeMap<IpAddr, u32>,
-    /// Weitere Adressen wurden wegen der Obergrenze nicht gespeichert.
+    /// Further addresses were not stored because of the cap.
     targets_overflow: bool,
 }
 
 impl Entry {
-    /// Merkt eine Zieladresse; bei voller Menge wird nur das Überlauf-Flag
-    /// gesetzt (Speicher bleibt durch `max_targets_per_key` begrenzt).
+    /// Records a target address; when the set is full, only the overflow flag is set
+    /// (memory remains limited by `max_targets_per_key`).
     fn record_target(&mut self, ip: IpAddr, max: usize) {
         if let Some(n) = self.targets.get_mut(&ip) {
             *n = n.saturating_add(1);
@@ -750,16 +748,16 @@ struct Analysis {
     trusted: bool,
     confidence: f64,
     scenarios: BTreeSet<String>,
-    /// Alle beitragenden Szenarien sind `Slash64` (und es gibt mindestens eins).
+    /// All contributing scenarios are `Slash64` (and there is at least one).
     all_slash64: bool,
-    /// Beitrag je beobachteter Einzeladresse (nur beitragende Clients).
+    /// Contribution per observed individual address (only contributing clients).
     addr_contrib: BTreeMap<IpAddr, f64>,
-    /// Mindestens ein beitragender Eintrag hat Adressen verworfen.
+    /// At least one contributing entry has discarded addresses.
     targets_overflow: bool,
     last_seen: UnixSecs,
 }
 
-/// Bewertungstafel einer Zone.
+/// Scoreboard of a zone.
 #[derive(Debug, Clone)]
 pub struct ScoreBoard {
     policy: ZonePolicy,
@@ -784,10 +782,10 @@ fn find(parent: &mut [usize], i: usize) -> usize {
 }
 
 impl ScoreBoard {
-    /// Erzeugt ein Board.
+    /// Creates a board.
     ///
     /// # Errors
-    /// Wenn die Policy ungültig ist.
+    /// If the policy is invalid.
     pub fn new(policy: ZonePolicy) -> Result<Self, ScoringError> {
         policy.validate()?;
         let ktracker = KTracker::new(policy.k_tiers.clone(), policy.k_hysteresis)?;
@@ -800,27 +798,27 @@ impl ScoreBoard {
         })
     }
 
-    /// Verwendete Policy.
+    /// Policy used.
     #[must_use]
     pub fn policy(&self) -> &ZonePolicy {
         &self.policy
     }
 
-    /// Anzahl gespeicherter Schlüssel.
+    /// Number of stored keys.
     #[must_use]
     pub fn key_count(&self) -> usize {
         self.keys.len()
     }
 
-    /// Summe aller Verdrängungen seit Erzeugung.
+    /// Sum of all evictions since creation.
     #[must_use]
     pub fn evictions_total(&self) -> u64 {
         self.evictions_total
     }
 
-    /// Fasst Schlüssel mit `score >= min_score` je Szenario zu exportierbaren
-    /// Aggregaten zusammen (höchstens `max`, stärkste zuerst). Enthält keine
-    /// Client-IDs, Subnetze oder ASNs der Melder.
+    /// Combines keys with `score >= min_score` per scenario into exportable
+    /// aggregates (at most `max`, strongest first). Contains no client IDs, subnets
+    /// or ASNs of the reporters.
     pub fn export_aggregates(
         &mut self,
         now: UnixSecs,
@@ -882,16 +880,16 @@ impl ScoreBoard {
         out
     }
 
-    /// Zähl-Schlüssel einer IP (IPv6: /64).
+    /// Counting key of an IP (IPv6: /64).
     #[must_use]
     pub fn key_for(ip: IpAddr) -> IpNet {
         aggregation_key(ip)
     }
 
-    /// Erfasst eine Beobachtung.
+    /// Records an observation.
     ///
     /// # Errors
-    /// Unbekanntes Szenario oder nicht endlicher Trust.
+    /// Unknown scenario or non-finite trust.
     pub fn observe(&mut self, obs: &Observation) -> Result<ObserveReport, ScoringError> {
         if !obs.client_trust.is_finite() {
             return Err(ScoringError::NonFinite("client_trust"));
@@ -919,8 +917,8 @@ impl ScoreBoard {
         let state = self.keys.entry(key).or_default();
         let counted = match state.entries.get_mut(&ek) {
             Some(e) => {
-                // Adressen werden unabhängig von der Zählgrenze gemerkt; nur
-                // Score und Zählung bleiben durch `max_count` begrenzt.
+                // Addresses are recorded independently of the counting limit; only
+                // score and count remain limited by `max_count`.
                 e.record_target(target, max_targets);
                 if e.count >= max_count {
                     false
@@ -958,8 +956,7 @@ impl ScoreBoard {
         })
     }
 
-    /// Entfernt Beobachtungen außerhalb des Fensters und abgelaufene
-    /// Strike-Einträge.
+    /// Removes observations outside the window and expired strike entries.
     pub fn prune(&mut self, now: UnixSecs) -> PruneReport {
         let window = secs_i64(self.policy.window_secs);
         let mut report = PruneReport::default();
@@ -979,7 +976,7 @@ impl ScoreBoard {
         report
     }
 
-    /// Merkt eine ausgegebene Decision (Strike/Ablauf) für den Backoff.
+    /// Records an issued decision (strike/expiry) for the backoff.
     pub fn commit_decision(&mut self, proposal: &DecisionProposal, now: UnixSecs) {
         let Some(first) = proposal.targets.first() else {
             return;
@@ -1005,20 +1002,20 @@ impl ScoreBoard {
         );
     }
 
-    /// Bewertet einen Schlüssel (siehe Moduldoku). `active_clients` ist die
-    /// Zahl der Clients im Status `active`.
+    /// Evaluates a key (see module documentation). `active_clients` is the number
+    /// of clients in status `active`.
     pub fn evaluate(&mut self, key: IpNet, now: UnixSecs, active_clients: u32) -> Evaluation {
         self.evaluate_with_external(key, now, active_clients, 0.0)
     }
 
-    /// Wie [`Self::evaluate`], zusätzlich fließt ein bereits gewichteter und
-    /// gedeckelter Beitrag fremder Aggregate (`external_score`, Fremdsignale
-    /// 5.7) in den Score ein. Der Beitrag erhöht nur den Score: `k` (verschiedene
-    /// lokale Clients), Zeitspanne und vertrauenswürdiger Beitrag werden
-    /// ausschließlich aus lokalen Beobachtungen bestimmt, ein Fremdsignal kann
-    /// daher nie allein eine Decision auslösen. Im Einzel-Client-Modus
-    /// (`allow_single_client`) wird `external_score` unabhängig von der Anzahl
-    /// lokaler Clients ignoriert. Nicht endliche/negative Werte zählen als 0.
+    /// Like [`Self::evaluate`], but additionally an already weighted and capped
+    /// contribution of foreign aggregates (`external_score`, foreign signals 5.7)
+    /// flows into the score. The contribution only increases the score: `k` (distinct
+    /// local clients), time span and trustworthy contribution are determined
+    /// exclusively from local observations; a foreign signal can therefore never
+    /// alone trigger a decision. In single-client mode (`allow_single_client`)
+    /// `external_score` is ignored regardless of the number of local clients.
+    /// Non-finite/negative values count as 0.
     pub fn evaluate_with_external(
         &mut self,
         key: IpNet,
@@ -1030,8 +1027,8 @@ impl ScoreBoard {
         let empty = KeyState::default();
         let state = self.keys.get(&key).unwrap_or(&empty);
         let mut a = self.analyze(state, now);
-        // Im Einzel-Client-Modus zählt ein Fremdsignal nie zum Score, auch nicht
-        // bei zwei oder mehr lokalen Clients (keine Obergrenze gegenüber `t_local`).
+        // In single-client mode a foreign signal never counts towards the score,
+        // not even with two or more local clients (no cap relative to `t_local`).
         let external_allowed = !self.policy.allow_single_client;
         if a.distinct > 0 && external_allowed {
             a.score = finite_or_zero(a.score + finite_or_zero(external_score).max(0.0));
@@ -1133,7 +1130,7 @@ impl ScoreBoard {
             }
         }
 
-        // Beiträge je Client.
+        // Contributions per client.
         let mut counted: Vec<(&str, f64, &ClientAgg)> = Vec::new();
         for (id, agg) in &clients {
             let trust = finite_or_zero(agg.trust).clamp(0.0, max_trust);
@@ -1162,7 +1159,7 @@ impl ScoreBoard {
             u64::try_from(max_last.saturating_sub(min_first)).unwrap_or(0)
         };
 
-        // Unabhängigkeitsgruppen (gleiches Subnetz oder gleiches ASN).
+        // Independence groups (same subnet or same ASN).
         let n = counted.len();
         let mut parent: Vec<usize> = (0..n).collect();
         for i in 0..n {
@@ -1188,7 +1185,7 @@ impl ScoreBoard {
             0.0
         };
 
-        // Szenarien/Adressen nur aus beitragenden Clients.
+        // Scenarios/addresses only from contributing clients.
         let counted_ids: BTreeSet<&str> = counted.iter().map(|c| c.0).collect();
         let mut scenarios = BTreeSet::new();
         let mut any_single = false;
@@ -1207,7 +1204,7 @@ impl ScoreBoard {
             let decay = 0.5_f64.powf(age as f64 / sc.half_life_secs as f64);
             let raw = finite_or_zero(f64::from(e.count) * sc.weight * decay);
             targets_overflow |= e.targets_overflow;
-            // Beitrag des Eintrags anteilig nach Meldungen je Adresse.
+            // Contribution of the entry, proportionally according to reports per address.
             let reports: f64 = e.targets.values().map(|n| f64::from(*n)).sum();
             if reports > 0.0 {
                 for (ip, n) in &e.targets {
@@ -1234,8 +1231,8 @@ impl ScoreBoard {
         }
     }
 
-    /// Verdrängt bei Erreichen von `max_keys` die Schlüssel mit niedrigstem
-    /// Score (Batch bis auf 90 %), damit der Aufwand amortisiert bleibt.
+    /// Evicts, when `max_keys` is reached, the keys with the lowest score (batch
+    /// down to 90 %), so that the effort stays amortized.
     fn evict_for_insert(&mut self, now: UnixSecs) -> usize {
         let max = self.policy.max_keys;
         if self.keys.len() < max {
@@ -1261,17 +1258,17 @@ impl ScoreBoard {
 }
 
 // ---------------------------------------------------------------------------
-// Präfix-Aggregation
+// Prefix aggregation
 // ---------------------------------------------------------------------------
 
-/// Aggregiert Einzel-IP-Decisions `(IpNet /32 bzw. /128, Score)` zu /24
-/// (IPv4) bzw. /64 (IPv6).
+/// Aggregates individual IP decisions `(IpNet /32 or /128, score)` into /24
+/// (IPv4) or /64 (IPv6).
 ///
-/// Ein Präfix wird nur ausgegeben, wenn es mindestens
-/// `min_distinct_ips_per_prefix` verschiedene Einzel-IPs enthält UND deren
-/// Summen-Score `>= t_local * prefix_threshold_factor` ist. Eingaben, die
-/// keine Einzeladressen sind (breitere Netze), werden ignoriert; die
-/// Ausgabe ist nie breiter als /24 bzw. /64. Einträge mit nicht endlichem Score werden ignoriert.
+/// A prefix is only output if it contains at least `min_distinct_ips_per_prefix`
+/// different individual IPs AND their total score is `>= t_local *
+/// prefix_threshold_factor`. Inputs that are not individual addresses (wider
+/// networks) are ignored; the output is never wider than /24 or /64. Entries with a
+/// non-finite score are ignored.
 #[must_use]
 pub fn aggregate_prefixes(decisions: &[(IpNet, f64)], policy: &ZonePolicy) -> Vec<IpNet> {
     let mut groups: BTreeMap<IpNet, BTreeMap<IpAddr, f64>> = BTreeMap::new();
@@ -1313,46 +1310,46 @@ pub fn aggregate_prefixes(decisions: &[(IpNet, f64)], policy: &ZonePolicy) -> Ve
 // Trust
 // ---------------------------------------------------------------------------
 
-/// Identität eines Clients für die Trust-Bewertung.
+/// Identity of a client for the trust evaluation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientInfo {
-    /// Client-ID.
+    /// Client ID.
     pub client_id: String,
-    /// Subnetz (/24 bzw. /48).
+    /// Subnet (/24 or /48).
     pub subnet: IpNet,
-    /// ASN, falls bekannt.
+    /// ASN, if known.
     pub asn: Option<u32>,
-    /// Betreiber.
+    /// Operator.
     pub operator_id: String,
 }
 
-/// Anlass eines Trust-Abzugs.
+/// Reason for a trust deduction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PenaltyReason {
-    /// Fehlalarm / Allowlist-Treffer.
+    /// False alarm / allowlist match.
     FalsePositive,
-    /// Rate-Limit-Verstoß.
+    /// Rate-limit violation.
     RateLimitViolation,
-    /// Wiederholt ungültige Signaturen.
+    /// Repeatedly invalid signatures.
     InvalidSignature,
 }
 
-/// Ergebnis von [`TrustLedger::confirm`].
+/// Result of [`TrustLedger::confirm`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ConfirmOutcome {
-    /// Trust um diesen Betrag gestiegen.
+    /// Trust increased by this amount.
     Gained(f64),
-    /// Bestätigung vom selben Client.
+    /// Confirmation from the same client.
     SameClient,
-    /// Gleiches Subnetz/ASN (je nach `require_both`): zählt nicht.
+    /// Same subnet/ASN (depending on `require_both`): does not count.
     NotIndependent,
-    /// Sperrfrist nach Anomalie aktiv.
+    /// Blocking period after an anomaly is active.
     Locked,
-    /// `max_trust` bereits erreicht.
+    /// `max_trust` already reached.
     AtMaxTrust,
-    /// Quellen-Deckel erreicht.
+    /// Source cap reached.
     SourceCapReached,
-    /// Zeitraum-Deckel erreicht.
+    /// Period cap reached.
     PeriodCapReached,
 }
 
@@ -1366,7 +1363,7 @@ struct TrustState {
     last_penalty: Option<(PenaltyReason, UnixSecs)>,
 }
 
-/// Trust-Konto je Client.
+/// Trust account per client.
 #[derive(Debug, Clone)]
 pub struct TrustLedger {
     policy: ZonePolicy,
@@ -1374,10 +1371,10 @@ pub struct TrustLedger {
 }
 
 impl TrustLedger {
-    /// Erzeugt ein Ledger.
+    /// Creates a ledger.
     ///
     /// # Errors
-    /// Wenn die Policy ungültig ist.
+    /// If the policy is invalid.
     pub fn new(policy: &ZonePolicy) -> Result<Self, ScoringError> {
         policy.validate()?;
         Ok(Self {
@@ -1397,7 +1394,7 @@ impl TrustLedger {
         }
     }
 
-    /// Aktueller Trust (Start-Trust, falls unbekannt).
+    /// Current trust (starting trust, if unknown).
     #[must_use]
     pub fn trust(&self, client_id: &str) -> f64 {
         self.clients
@@ -1405,9 +1402,9 @@ impl TrustLedger {
             .map_or(self.policy.trust.initial_trust, |s| s.trust)
     }
 
-    /// Setzt den Trust eines Clients (z. B. aus der Persistenz); Wert wird auf
-    /// `[0, max_trust]` begrenzt, nicht endliche Werte zählen als 0. Sperrfrist
-    /// und Zeitraum-Zähler bleiben unberührt.
+    /// Sets the trust of a client (e.g. from persistence); the value is limited to
+    /// `[0, max_trust]`, non-finite values count as 0. Blocking period and period
+    /// counters remain unaffected.
     pub fn set_trust(&mut self, client_id: &str, trust: f64, now: UnixSecs) {
         let trust = if trust.is_finite() {
             trust.clamp(0.0, self.policy.max_trust)
@@ -1421,7 +1418,7 @@ impl TrustLedger {
             .trust = trust;
     }
 
-    /// Letzter Abzug (Grund, Zeitpunkt).
+    /// Last deduction (reason, time).
     #[must_use]
     pub fn last_penalty(&self, client_id: &str) -> Option<(PenaltyReason, UnixSecs)> {
         self.clients.get(client_id).and_then(|s| s.last_penalty)
@@ -1437,7 +1434,7 @@ impl TrustLedger {
         }
     }
 
-    /// `confirming` bestätigt eine Meldung von `confirmed`.
+    /// `confirming` confirms a report from `confirmed`.
     pub fn confirm(
         &mut self,
         confirmed: &ClientInfo,
@@ -1493,8 +1490,7 @@ impl TrustLedger {
         ConfirmOutcome::Gained(gain)
     }
 
-    /// Senkt den Trust und startet die Sperrfrist. Gibt den neuen Trust
-    /// zurück.
+    /// Lowers the trust and starts the blocking period. Returns the new trust value.
     pub fn penalize(&mut self, client_id: &str, reason: PenaltyReason, now: UnixSecs) -> f64 {
         let penalty = self.policy.trust.penalty;
         let lock = secs_i64(self.policy.trust.lockout_secs);
@@ -1618,7 +1614,7 @@ mod tests {
         let mut p = ZonePolicy::default();
         p.peer.aggregate_max_score = 0.2; // 0.2 + 1.8 = 2.0 < 3.0
         p.validate().unwrap();
-        p.peer.aggregate_max_score = 1.2; // 1.2 + 1.8 = 3.0, nicht < t_local
+        p.peer.aggregate_max_score = 1.2; // 1.2 + 1.8 = 3.0, not < t_local
         let err = p.validate().unwrap_err().to_string();
         assert!(
             err.contains("aggregate_max_score") && err.contains("t_local"),
@@ -1626,7 +1622,7 @@ mod tests {
         );
         p.peer.aggregate_max_score = 50.0;
         assert!(p.validate().is_err());
-        // t_local abgesenkt: dieselbe Aggregat-Grenze ist nun zu hoch.
+        // t_local lowered: the same aggregate limit is now too high.
         let mut p = ZonePolicy::default();
         p.t_local = 2.5;
         assert!(p.validate().is_err());
@@ -1635,14 +1631,14 @@ mod tests {
     #[test]
     fn allow_single_client_defaults_off_and_old_policies_load() {
         assert!(!ZonePolicy::default().allow_single_client);
-        // Das Laden alter JSON-Policies ohne Feld prüft der Master-Test
+        // Loading old JSON policies without the field is checked by the master test
         // `policy_without_single_client_field_still_loads`.
         ZonePolicy::default().validate().unwrap();
     }
 
     #[test]
     fn allow_single_client_validation() {
-        // Schalter an, Standardwerte: 0.9 * 2.0 = 1.8 < 3.0 -> wirkungslos -> Fehler.
+        // Switch on, default values: 0.9 * 2.0 = 1.8 < 3.0 -> ineffective -> error.
         let mut p = ZonePolicy::default();
         p.allow_single_client = true;
         let err = p.validate().unwrap_err().to_string();
@@ -1650,13 +1646,13 @@ mod tests {
             err.contains("allow_single_client") && err.contains("per_client_cap"),
             "{err}"
         );
-        // Passende Werte: 0.9 * 4.0 = 3.6 >= 3.0; die Aggregat-Kopplung entfällt.
+        // Matching values: 0.9 * 4.0 = 3.6 >= 3.0; the aggregate coupling does not apply.
         p.per_client_cap = 4.0;
         p.validate().unwrap();
-        // Dieselben Werte ohne Schalter bleiben verboten.
+        // The same values without the switch remain forbidden.
         p.allow_single_client = false;
         assert!(p.validate().is_err());
-        // Knapp darunter bleibt ein Fehler.
+        // Just below that remains an error.
         p.allow_single_client = true;
         p.t_local = 3.7;
         assert!(p.validate().is_err());
@@ -1702,7 +1698,7 @@ mod tests {
         p.per_client_cap = 2.0; // 0.9 * 2.0 >= 1.5
         let mut b = ScoreBoard::new(p.clone()).unwrap();
         let t = "203.0.113.5";
-        // Ein lokaler Client allein liefert < t_local (ein Treffer, Trust 0.5).
+        // A single local client alone yields < t_local (one hit, trust 0.5).
         b.observe(&obs(1, 0.5, "ssh", t, 0)).unwrap();
         b.observe(&obs(1, 0.5, "ssh", t, 400)).unwrap();
         let own = b.evaluate(key(t), 500, 2).score;
@@ -1713,7 +1709,7 @@ mod tests {
             "Fremdscore darf nicht zählen"
         );
         assert!(ev.decision.is_none());
-        // Auch mit zwei lokalen Clients zählt der Fremdscore im Modus nicht.
+        // Even with two local clients the foreign score does not count in this mode.
         b.observe(&obs(2, 0.5, "ssh", t, 400)).unwrap();
         let own2 = b.evaluate(key(t), 500, 2).score;
         let ev = b.evaluate_with_external(key(t), 500, 2, 5.0);
@@ -1780,9 +1776,9 @@ mod tests {
 
     // ---- Score ----
 
-    /// Board ohne `ZonePolicy::validate`: viele Tests brauchen absichtlich einen
-    /// einzelnen Client oberhalb von `t_local` (um `k`/Spanne/Trust zu pruefen),
-    /// was die Kopplung `aggregate_max_score` <-> `t_local` verbietet.
+    /// Board without `ZonePolicy::validate`: many tests deliberately need a single
+    /// client above `t_local` (to check `k`/spread/trust), which is forbidden by the
+    /// coupling `aggregate_max_score` <-> `t_local`.
     fn board(p: ZonePolicy) -> ScoreBoard {
         let ktracker = KTracker::new(p.k_tiers.clone(), p.k_hysteresis).unwrap();
         ScoreBoard {
@@ -1851,18 +1847,18 @@ mod tests {
         p.t_local = 100.0;
         let mut b = board(p);
         let t = "203.0.113.5";
-        // Ohne lokale Beobachtung: Fremdsignal allein bewirkt nichts.
+        // Without a local observation: a foreign signal alone has no effect.
         let ev = b.evaluate_with_external(key(t), 1_000, 10, 1_000.0);
         assert_eq!(ev.score, 0.0);
         assert!(!ev.meets_threshold && ev.decision.is_none());
-        // Ein einzelner lokaler Client erreicht k = 2 nie, auch nicht mit Fremdscore.
+        // A single local client never reaches k = 2, not even with a foreign score.
         for i in 0..5 {
             b.observe(&obs(1, 0.9, "ssh", t, i * 120)).unwrap();
         }
         let ev = b.evaluate_with_external(key(t), 600, 10, 1_000.0);
         assert!(ev.meets_threshold);
         assert!(ev.decision.is_none());
-        // Mit zwei lokalen Clients und Zeitspanne hebt der Fremdscore ueber die Schwelle.
+        // With two local clients and a time span, the foreign score lifts it above the threshold.
         for i in 0..5 {
             b.observe(&obs(2, 0.9, "ssh", t, i * 120)).unwrap();
         }
@@ -1870,7 +1866,7 @@ mod tests {
         assert!(!local.meets_threshold && local.decision.is_none());
         let with = b.evaluate_with_external(key(t), 600, 10, 1_000.0);
         assert!(with.decision.is_some());
-        // Nicht endliche und negative Werte zaehlen als 0.
+        // Non-finite and negative values count as 0.
         for bad in [f64::NAN, f64::INFINITY, -5.0] {
             let ev = b.evaluate_with_external(key(t), 600, 10, bad);
             assert!((ev.score - local.score).abs() < 1e-9);
@@ -1937,7 +1933,7 @@ mod tests {
         let ev2 = b.evaluate(key(t), H, 1);
         assert_eq!(ev2.score, 0.0, "außerhalb des Fensters");
         assert!(ev2.score.is_finite());
-        // Zukunfts-Zeitstempel: Alter wird auf 0 geklemmt.
+        // Future timestamp: age is clamped to 0.
         let ev3 = b.evaluate(key(t), -500, 1);
         assert!((ev3.score - 0.8).abs() < 1e-9);
     }
@@ -1955,9 +1951,9 @@ mod tests {
         assert_eq!(counted, 3);
         let ev = b.evaluate(key(t), 20, 1);
         assert!((ev.score - 1.0).abs() < 0.01, "{}", ev.score);
-        // anderer Bucket zählt wieder
+        // different bucket counts again
         assert!(b.observe(&obs(1, 0.5, "ssh", t, 130)).unwrap().counted);
-        // anderes Szenario ebenfalls
+        // different scenario likewise
         assert!(b.observe(&obs(1, 0.5, "web", t, 20)).unwrap().counted);
     }
 
@@ -1999,8 +1995,8 @@ mod tests {
 
     #[test]
     fn single_source_below_full_quorum_threshold() {
-        // Zone verlangt Mindest-k 3 für volles Quorum; k = 2 reicht für
-        // eine Decision, aber nicht für ein volles Quorum.
+        // The zone requires a minimum k of 3 for a full quorum; k = 2 suffices for
+        // a decision, but not for a full quorum.
         let mut p = policy();
         p.full_quorum_k = 3;
         let mut b = board(p);
@@ -2013,7 +2009,7 @@ mod tests {
     fn confidence_reflects_independence() {
         let mut b = board(policy());
         let t = "203.0.113.5";
-        // Zwei Clients im selben Subnetz: eine Gruppe -> confidence 0.
+        // Two clients in the same subnet: one group -> confidence 0.
         let mut o1 = obs(1, 0.9, "ssh", t, 0);
         let mut o2 = obs(2, 0.9, "ssh", t, 400);
         o2.client_subnet = o1.client_subnet;
@@ -2021,7 +2017,7 @@ mod tests {
         b.observe(&o2).unwrap();
         let d = b.evaluate(key(t), 500, 10).decision.unwrap();
         assert!(d.confidence.abs() < 1e-9);
-        // Gleiches ASN verbindet ebenfalls.
+        // The same ASN also connects them.
         let t2 = "203.0.113.6";
         o1.target = ip(t2);
         o2.target = ip(t2);
@@ -2031,7 +2027,7 @@ mod tests {
         b.observe(&o2).unwrap();
         let d = b.evaluate(key(t2), 500, 10).decision.unwrap();
         assert!(d.confidence.abs() < 1e-9);
-        // Unabhängige Clients: 2 gleiche Gruppen -> 0.5.
+        // Independent clients: 2 equal groups -> 0.5.
         let t3 = "203.0.113.7";
         b.observe(&obs(5, 0.9, "ssh", t3, 0)).unwrap();
         b.observe(&obs(6, 0.9, "ssh", t3, 400)).unwrap();
@@ -2050,7 +2046,7 @@ mod tests {
         let mut b = board(policy());
         let a1 = "2001:db8:1:2::1";
         let a2 = "2001:db8:1:2::ffff";
-        // Zwei Clients, zwei Adressen im selben /64 zählen zusammen.
+        // Two clients, two addresses in the same /64 count together.
         b.observe(&obs(1, 0.9, "ssh", a1, 0)).unwrap();
         b.observe(&obs(2, 0.9, "ssh", a2, 400)).unwrap();
         let k = key(a1);
@@ -2066,7 +2062,7 @@ mod tests {
         );
         assert!(!d.targets_truncated);
 
-        // Nur Szenario Slash64: ein /64.
+        // Only scenario Slash64: one /64.
         let b6 = "2001:db8:7:8::5";
         b.observe(&obs(1, 0.9, "web", b6, 0)).unwrap();
         b.observe(&obs(2, 0.9, "web", "2001:db8:7:8::6", 400))
@@ -2096,8 +2092,8 @@ mod tests {
         p.max_targets_per_key = 2;
         let mut b = board(p);
         let k = "2001:db8:5:5::1";
-        // ::1 und ::3 erhalten mehr Beitrag (zwei Clients), ::2 nur einen.
-        // Verschiedene Dedup-Buckets, damit jede Adresse erhalten bleibt.
+        // ::1 and ::3 get more contribution (two clients), ::2 only one.
+        // Different dedup buckets, so that every address is retained.
         let a3 = "2001:db8:5:5::3";
         b.observe(&obs(1, 0.9, "ssh", a3, 0)).unwrap();
         b.observe(&obs(2, 0.9, "ssh", a3, 400)).unwrap();
@@ -2117,7 +2113,7 @@ mod tests {
     fn one_client_many_addresses_in_same_bucket_all_targeted() {
         let mut b = board(policy());
         let k = "2001:db8:6:6::1";
-        // Client 1: fünf Adressen im selben Bucket; Client 2 liefert Quorum.
+        // Client 1: five addresses in the same bucket; client 2 provides the quorum.
         for i in 1..=5 {
             b.observe(&obs(
                 1,
@@ -2133,7 +2129,7 @@ mod tests {
         assert_eq!(d.targets.len(), 5);
         assert!(!d.targets_truncated);
 
-        // Score wie bei einer einzelnen Adresse (Zählung pro /64 + Bucket).
+        // Score like that of a single address (counting per /64 + bucket).
         let mut b2 = board(policy());
         for i in 1..=5 {
             b2.observe(&obs(1, 0.9, "ssh", k, i64::from(i))).unwrap();
@@ -2182,7 +2178,7 @@ mod tests {
         let mut p = policy();
         p.max_keys = 10;
         let mut b = board(p);
-        // Hoher Score
+        // High score
         for c in 1..=3 {
             b.observe(&obs(c, 0.9, "ssh", "198.51.100.1", 0)).unwrap();
         }
@@ -2235,7 +2231,7 @@ mod tests {
         b.commit_decision(&d2, 600);
         let d3 = b.evaluate(key(t), 700, 6).decision.unwrap();
         assert_eq!((d3.strike, d3.ttl_secs), (2, 16 * 3_600));
-        // Lange nach Ablauf + ttl_max vergessen.
+        // Forgotten long after expiry + ttl_max.
         let far = 600 + 4 * 3_600 + 8 * 86_400;
         b.prune(far);
         b.observe(&obs(1, 0.9, "ssh", t, far)).unwrap();
@@ -2244,25 +2240,25 @@ mod tests {
         assert_eq!(d.strike, 0);
     }
 
-    // ---- Präfix-Aggregation ----
+    // ---- Prefix aggregation ----
 
     #[test]
     fn prefix_aggregation_rules() {
-        let p = ZonePolicy::default(); // min 5 IPs, Schwelle 3.0 * 2.0 = 6.0
+        let p = ZonePolicy::default(); // min 5 IPs, threshold 3.0 * 2.0 = 6.0
         let v4: Vec<(IpNet, f64)> = (1..=5)
             .map(|i| (net(&format!("192.0.2.{i}/32")), 1.5))
             .collect();
         assert_eq!(aggregate_prefixes(&v4, &p), vec![net("192.0.2.0/24")]);
 
-        // zu wenige IPs
+        // too few IPs
         assert!(aggregate_prefixes(&v4[..4], &p).is_empty());
-        // Score zu niedrig
+        // score too low
         let low: Vec<_> = v4.iter().map(|(n, _)| (*n, 1.0)).collect();
         assert!(aggregate_prefixes(&low, &p).is_empty());
-        // Duplikate zählen nicht doppelt
+        // duplicates do not count twice
         let dup: Vec<_> = std::iter::repeat_n((net("192.0.2.1/32"), 5.0), 6).collect();
         assert!(aggregate_prefixes(&dup, &p).is_empty());
-        // NaN zählt 0
+        // NaN counts as 0
         let mut nan = v4.clone();
         nan[0].1 = f64::NAN;
         assert!(aggregate_prefixes(&nan, &p).is_empty());
@@ -2273,7 +2269,7 @@ mod tests {
             .collect();
         assert_eq!(aggregate_prefixes(&v6, &p), vec![net("2001:db8:1:2::/64")]);
 
-        // Breitere Eingaben werden ignoriert, Ausgabe nie breiter.
+        // Wider inputs are ignored, output is never wider.
         let wide = vec![(net("10.0.0.0/16"), 100.0), (net("2001:db8::/32"), 100.0)];
         assert!(aggregate_prefixes(&wide, &p).is_empty());
         let mut all = v4.clone();
@@ -2333,8 +2329,8 @@ mod tests {
     #[test]
     fn trust_asn_only_and_require_both() {
         let a = ci("a", "10.0.1.0/24", Some(1), "op");
-        let b = ci("b", "10.0.1.0/24", Some(2), "op"); // gleiches Subnetz, anderes ASN
-        let c = ci("c", "10.0.9.0/24", None, "op"); // anderes Subnetz, ASN unbekannt
+        let b = ci("b", "10.0.1.0/24", Some(2), "op"); // same subnet, different ASN
+        let c = ci("c", "10.0.9.0/24", None, "op"); // other subnet, ASN unknown
         let mut l = ledger();
         assert!(matches!(l.confirm(&a, &b, 0), ConfirmOutcome::Gained(_)));
         let mut p = ZonePolicy::default();
@@ -2358,7 +2354,7 @@ mod tests {
         assert!(matches!(l.confirm(&a, &b, 1), ConfirmOutcome::Gained(_)));
         assert_eq!(l.confirm(&a, &b, 2), ConfirmOutcome::SourceCapReached);
         let c = ci("c", "10.0.3.0/24", Some(3), "op");
-        // 0.04 gewonnen, Rest 0.01 -> teilweise
+        // 0.04 won, remainder 0.01 -> partial
         let ConfirmOutcome::Gained(g) = l.confirm(&a, &c, 3) else {
             panic!("kein Zuwachs");
         };
@@ -2366,7 +2362,7 @@ mod tests {
         let d = ci("d", "10.0.4.0/24", Some(4), "op");
         assert_eq!(l.confirm(&a, &d, 4), ConfirmOutcome::PeriodCapReached);
         assert!((l.trust("a") - 0.15).abs() < 1e-12);
-        // Neuer Zeitraum: wieder möglich.
+        // New period: possible again.
         assert!(matches!(
             l.confirm(&a, &b, 86_400 + 1),
             ConfirmOutcome::Gained(_)

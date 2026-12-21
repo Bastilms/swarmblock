@@ -1,5 +1,5 @@
-//! Verbindung zur Admin-API: Konfiguration, Token-Quellen, gepinnte CA, TLS 1.3
-//! mit ausschliesslich X25519MLKEM768.
+//! Connection to the admin API: configuration, token sources, pinned CA, TLS 1.3
+//! with exclusively X25519MLKEM768.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13,18 +13,18 @@ use serde_json::Value;
 
 use crate::cli::Cli;
 
-/// Umgebungsvariable mit dem API-Token.
+/// Environment variable with the API token.
 pub const TOKEN_ENV: &str = "SWARMBLOCK_TOKEN";
 
-/// Inhalt von `ctl.toml`.
+/// Content of `ctl.toml`.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FileConfig {
-    /// URL der Admin-API.
+    /// URL of the admin API.
     pub url: Option<String>,
-    /// CA-Zertifikat.
+    /// CA certificate.
     pub ca: Option<PathBuf>,
-    /// Token-Datei.
+    /// Token file.
     pub token_file: Option<PathBuf>,
 }
 
@@ -35,7 +35,7 @@ fn expand_home(p: &Path) -> PathBuf {
     }
 }
 
-/// Laedt die Konfigurationsdatei (fehlt die Standarddatei, ist sie leer).
+/// Loads the configuration file (if the default file is missing, it is empty).
 pub fn load_file_config(explicit: Option<&Path>) -> anyhow::Result<FileConfig> {
     let (path, required) = match explicit {
         Some(p) => (expand_home(p), true),
@@ -71,7 +71,7 @@ fn check_private(_path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Liest das Token: stdin, sonst Umgebungsvariable, sonst Datei.
+/// Reads the token: stdin, otherwise environment variable, otherwise file.
 pub fn read_token(cli: &Cli, file: &FileConfig) -> anyhow::Result<String> {
     let raw = if cli.token_stdin {
         let mut line = String::new();
@@ -98,13 +98,13 @@ pub fn read_token(cli: &Cli, file: &FileConfig) -> anyhow::Result<String> {
     Ok(token)
 }
 
-/// Liest ein CA-Zertifikat (PEM oder DER) als DER.
+/// Reads a CA certificate (PEM or DER) as DER.
 pub fn load_ca(path: &Path) -> anyhow::Result<Vec<u8>> {
     let data = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
     ca_from_bytes(&data)
 }
 
-/// PEM oder DER nach DER.
+/// PEM or DER to DER.
 pub fn ca_from_bytes(data: &[u8]) -> anyhow::Result<Vec<u8>> {
     let Ok(text) = std::str::from_utf8(data) else {
         return Ok(data.to_vec());
@@ -120,7 +120,7 @@ pub fn ca_from_bytes(data: &[u8]) -> anyhow::Result<Vec<u8>> {
     STANDARD.decode(b64).context("invalid PEM certificate")
 }
 
-/// TLS-Konfiguration: TLS 1.3, nur X25519MLKEM768, gepinnte CA, keine Wiederaufnahme.
+/// TLS configuration: TLS 1.3, only X25519MLKEM768, pinned CA, no session resumption.
 pub fn tls_config(ca_der: &[u8]) -> anyhow::Result<rustls::ClientConfig> {
     let mut roots = rustls::RootCertStore::empty();
     roots
@@ -139,7 +139,7 @@ pub fn tls_config(ca_der: &[u8]) -> anyhow::Result<rustls::ClientConfig> {
     Ok(cfg)
 }
 
-/// Client der Admin-API.
+/// Client of the admin API.
 pub struct ApiClient {
     http: reqwest::Client,
     base: String,
@@ -155,7 +155,7 @@ impl std::fmt::Debug for ApiClient {
 }
 
 impl ApiClient {
-    /// Baut den Client aus Argumenten und Konfigurationsdatei.
+    /// Builds the client from arguments and the configuration file.
     pub fn from_cli(cli: &Cli) -> anyhow::Result<Self> {
         let file = load_file_config(cli.config.as_deref())?;
         let url = cli
@@ -173,7 +173,7 @@ impl ApiClient {
         Self::new(&url, &load_ca(&ca)?, token)
     }
 
-    /// Baut den Client direkt.
+    /// Builds the client directly.
     pub fn new(url: &str, ca_der: &[u8], token: String) -> anyhow::Result<Self> {
         if !url.starts_with("https://") {
             bail!("the admin API url must start with https://");
@@ -190,7 +190,7 @@ impl ApiClient {
         })
     }
 
-    /// Fuehrt einen Aufruf aus; `Null` bei leerer Antwort.
+    /// Performs a call; `Null` on an empty response.
     pub async fn call(
         &self,
         method: Method,
@@ -203,9 +203,9 @@ impl ApiClient {
         self.send(method, path, body).await
     }
 
-    /// Wie [`ApiClient::call`], aber mit bereits serialisiertem JSON-Body, der Geheimnisse
-    /// enthaelt (der eigene Puffer wird nach dem Senden genullt; die vom HTTP-Client
-    /// gehaltene Kopie liegt ausserhalb unserer Kontrolle).
+    /// Like [`ApiClient::call`], but with an already serialized JSON body that contains secrets
+    /// (the own buffer is zeroed after sending; the copy held by the HTTP client lies
+    /// outside our control).
     pub async fn call_secret(
         &self,
         method: Method,

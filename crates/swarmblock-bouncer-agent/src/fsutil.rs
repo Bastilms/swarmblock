@@ -1,15 +1,15 @@
-//! Dateisystem-Helfer: private Verzeichnisse, atomares Schreiben, Secret- und
-//! Vertrauensdateien. Die Rechteprüfungen gelten auf Unix; unter Windows
-//! bestimmen die ACLs der Installation den Zugriff (siehe README).
+//! Filesystem helpers: private directories, atomic writing, secret and trust files.
+//! The permission checks apply on Unix; under Windows the ACLs of the installation
+//! determine access (see README).
 
 use std::io::{Read, Write};
 use std::path::Path;
 
 use crate::error::{AgentError, Result};
 
-/// Obergrenze für Secret-Dateien (Token).
+/// Upper limit for secret files (token).
 const MAX_SECRET_FILE: u64 = 64 * 1024;
-/// Obergrenze für Schlüssel-/CA-Dateien.
+/// Upper limit for key/CA files.
 pub const MAX_TRUST_FILE: u64 = 256 * 1024;
 
 #[cfg(unix)]
@@ -43,7 +43,7 @@ mod sys {
             .open(path)
     }
 
-    /// `forbidden`: Rechtebits, die nicht gesetzt sein dürfen.
+    /// `forbidden`: permission bits that must not be set.
     pub fn check_meta(file: &std::fs::File, path: &Path, forbidden: u32, hint: &str) -> Result<()> {
         let bad = |m: String| AgentError::Config(format!("file {}: {m}", path.display()));
         let meta = file.metadata()?;
@@ -63,9 +63,9 @@ mod sys {
         Ok(())
     }
 
-    /// Verzeichnis des eigenen Benutzers mit genau Modus 0700; fehlt es, wird
-    /// es (samt Eltern) angelegt. Fremde Verzeichnisse und Symlinks werden
-    /// nicht angepasst, sondern abgelehnt.
+    /// Directory of the own user with exactly mode 0700; if it is missing, it is
+    /// created (with parents). Foreign directories and symlinks are not adjusted
+    /// but rejected.
     pub fn owned_private_dir(path: &Path) -> Result<()> {
         use std::os::unix::fs::DirBuilderExt;
         let bad = |m: String| AgentError::Config(format!("directory {}: {m}", path.display()));
@@ -99,9 +99,9 @@ mod sys {
         Ok(())
     }
 
-    /// Ausführbare Datei, die ein privilegierter Prozess startet: Eigentümer
-    /// root (oder eigener Benutzer), nicht für Gruppe/Andere schreibbar; keine
-    /// Elternverzeichnis darf für Andere schreibbar sein (außer mit Sticky-Bit).
+    /// Executable that a privileged process starts: owner root (or own user),
+    /// not writable for group/others; no parent directory may be writable for
+    /// others (except with sticky bit).
     pub fn check_exec(path: &Path) -> Result<()> {
         let bad = |m: String| AgentError::Config(format!("program {}: {m}", path.display()));
         let real =
@@ -192,31 +192,30 @@ mod sys {
     pub const TRUST_FORBIDDEN: u32 = 0;
 }
 
-/// Legt `path` (rekursiv) an; unter Unix mit Rechten 0700.
+/// Creates `path` (recursively); under Unix with rights 0700.
 pub fn ensure_private_dir(path: &Path) -> Result<()> {
     sys::private_dir(path)
 }
 
-/// Zustandsverzeichnis des privilegierten Prozesses: wird (falls fehlend)
-/// mit 0700 angelegt; ein vorhandenes Verzeichnis muss dem effektiven Benutzer
-/// gehören, Modus 0700 haben und darf kein Symlink sein (sonst Fehler; kein
-/// stilles `chmod` auf fremde Verzeichnisse). Unter Windows gilt die ACL der
-/// Installation.
+/// State directory of the privileged process: if missing, it is created with
+/// 0700; an existing directory must belong to the effective user and have
+/// mode 0700 and must not be a symlink (otherwise an error; no silent `chmod` on
+/// foreign directories). Under Windows the ACL of the installation applies.
 pub fn ensure_owned_private_dir(path: &Path) -> Result<()> {
     sys::owned_private_dir(path)
 }
 
-/// Prüft ein vom privilegierten Prozess gestartetes Programm (Eigentümer
-/// root bzw. eigener Benutzer, nicht gruppen-/weltschreibbar, Elternverzeichnisse
-/// nicht weltschreibbar). Unter Windows ohne Prüfung.
+/// Checks a program started by the privileged process (owner root or own user,
+/// not group/world-writable, parent directories not world-writable).
+/// Under Windows without check.
 pub fn check_exec_path(path: &Path) -> Result<()> {
     sys::check_exec(path)
 }
 
-/// Liest eine Zustandsdatei des privilegierten Prozesses: kein Symlink
-/// (`O_NOFOLLOW`), reguläre Datei, Eigentümer root bzw. eigener Benutzer,
-/// nicht gruppen-/weltschreibbar, höchstens `max` Bytes. `Ok(None)`, wenn die
-/// Datei fehlt.
+/// Reads a state file of the privileged process: no symlink
+/// (`O_NOFOLLOW`), regular file, owner root or own user,
+/// not group/world-writable, at most `max` bytes. `Ok(None)` if the
+/// file is missing.
 pub fn read_state_file(path: &Path, max: u64) -> Result<Option<Vec<u8>>> {
     match sys::open_nofollow(path) {
         Ok(mut file) => {
@@ -244,8 +243,8 @@ pub fn read_state_file(path: &Path, max: u64) -> Result<Option<Vec<u8>>> {
     }
 }
 
-/// Schreibt `data` atomar (temporäre Datei im selben Verzeichnis, `fsync`,
-/// `rename`); unter Unix erhält die Datei die Rechte `mode`.
+/// Writes `data` atomically (temporary file in the same directory, `fsync`,
+/// `rename`); under Unix the file keeps the permissions `mode`.
 pub fn write_atomic(path: &Path, data: &[u8], mode: u32) -> Result<()> {
     let dir = path
         .parent()
@@ -290,23 +289,23 @@ fn read_limited(path: &Path, max: u64, forbidden: u32, hint: &str) -> Result<Vec
     Ok(data)
 }
 
-/// Liest eine Secret-Datei (Text): kein Symlink, reguläre Datei,
-/// Eigentümer root oder eigener Benutzer, keine Rechte für Gruppe/Andere
-/// (höchstens 0600), UTF-8, höchstens 64 KiB.
+/// Reads a secret file (text): no symlink, regular file,
+/// owner root or own user, no rights for group/others
+/// (at most 0600), UTF-8, at most 64 KiB.
 pub fn read_secret_file(path: &Path) -> Result<String> {
     let data = read_limited(path, MAX_SECRET_FILE, sys::SECRET_FORBIDDEN, "use 0600")?;
     String::from_utf8(data)
         .map_err(|_| AgentError::Config(format!("secret file {}: not valid UTF-8", path.display())))
 }
 
-/// Wie [`read_secret_file`], liefert die Rohbytes (binäre Secret-Dateien).
+/// Like [`read_secret_file`], returns the raw bytes (binary secret files).
 pub fn read_secret_bytes(path: &Path) -> Result<Vec<u8>> {
     read_limited(path, MAX_SECRET_FILE, sys::SECRET_FORBIDDEN, "use 0600")
 }
 
-/// Liest eine öffentliche, aber integritätskritische Datei (Master-Schlüssel,
-/// gepinnte CA): kein Symlink, reguläre Datei, Eigentümer root oder eigener
-/// Benutzer, nicht für Gruppe/Andere schreibbar.
+/// Reads a public but integrity-critical file (master key,
+/// pinned CA): no symlink, regular file, owner root or own
+/// user, not writable for group/others.
 pub fn read_trusted_file(path: &Path) -> Result<Vec<u8>> {
     read_limited(
         path,
@@ -316,7 +315,7 @@ pub fn read_trusted_file(path: &Path) -> Result<Vec<u8>> {
     )
 }
 
-/// Temporäres Verzeichnis für Tests.
+/// Temporary directory for tests.
 #[cfg(test)]
 pub struct TempDir(pub std::path::PathBuf);
 
@@ -388,18 +387,18 @@ mod tests {
             0o700
         );
         ensure_owned_private_dir(&d).unwrap();
-        // fremder Modus: Fehler, kein stilles chmod
+        // foreign mode: error, no silent chmod
         std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(ensure_owned_private_dir(&d).is_err());
         assert_eq!(
             std::fs::metadata(&d).unwrap().permissions().mode() & 0o777,
             0o755
         );
-        // Symlink: Fehler
+        // symlink: error
         let link = t.path().join("link");
         std::os::unix::fs::symlink(&d, &link).unwrap();
         assert!(ensure_owned_private_dir(&link).is_err());
-        // Datei statt Verzeichnis
+        // file instead of directory
         let f = t.path().join("file");
         std::fs::write(&f, "x").unwrap();
         assert!(ensure_owned_private_dir(&f).is_err());
@@ -434,7 +433,7 @@ mod tests {
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o757)).unwrap();
         assert!(check_exec_path(&p).is_err());
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-        // weltschreibbares Elternverzeichnis ohne Sticky-Bit
+        // world-writable parent directory without sticky bit
         std::fs::set_permissions(t.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
         assert!(check_exec_path(&p).is_err());
         std::fs::set_permissions(t.path(), std::fs::Permissions::from_mode(0o1777)).unwrap();

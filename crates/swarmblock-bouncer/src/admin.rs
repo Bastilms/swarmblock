@@ -1,7 +1,7 @@
-//! Verwaltung per CLI: Enrollment-Tokens und Widerruf der Bouncer-Agents
-//! (`swarmblock-bouncer agent …`) sowie Pull-Tokens für Reverse-Proxys
-//! (`swarmblock-bouncer pull-token …`). Die Funktionen liefern den Ausgabetext;
-//! der Daemon sieht Änderungen sofort (siehe `agents` und `pull_tokens`).
+//! Management via the CLI: enrollment tokens and revocation of the bouncer agents
+//! (`swarmblock-bouncer agent …`) as well as pull tokens for reverse proxies
+//! (`swarmblock-bouncer pull-token …`). The functions return the output text;
+//! the daemon sees changes immediately (see `agents` and `pull_tokens`).
 
 use std::fmt::Write;
 use std::time::Duration;
@@ -16,17 +16,17 @@ use crate::enroll::read_zone;
 use crate::error::{BouncerError, Result};
 use crate::pull_tokens::TokenStore;
 
-/// Standard-Gültigkeit eines Enrollment-Tokens.
+/// Default validity of an enrollment token.
 pub const DEFAULT_ENROLL_TTL: Duration = Duration::from_secs(3600);
-/// Standard-Gültigkeit eines Pull-Tokens.
+/// Default validity of a pull token.
 pub const DEFAULT_PULL_TTL: Duration = Duration::from_secs(90 * 86_400);
-/// Längste Gültigkeit eines Enrollment-Tokens.
+/// Longest validity of an enrollment token.
 pub const MAX_ENROLL_TTL: Duration = Duration::from_secs(7 * 86_400);
-/// Längste Gültigkeit eines Pull-Tokens.
+/// Longest validity of a pull token.
 pub const MAX_PULL_TTL: Duration = Duration::from_secs(366 * 86_400);
 
-/// Parst eine Dauer: Zahl mit Einheit `s`, `m`, `h`, `d` (ohne Einheit:
-/// Sekunden).
+/// Parses a duration: number with unit `s`, `m`, `h`, `d` (without unit:
+/// seconds).
 pub fn parse_ttl(text: &str) -> Result<Duration> {
     let t = text.trim();
     let bad = || BouncerError::Config(format!("invalid duration {text:?} (use e.g. 30m, 12h, 7d)"));
@@ -56,9 +56,9 @@ fn check_max(what: &str, ttl: Duration, max: Duration) -> Result<()> {
     Ok(())
 }
 
-/// `agent token create`: legt ein Einmal-Token an und liefert den Text des
-/// Enrollment-Tokens (Zone, CA-Fingerprint und hybride Key-ID des
-/// Pull-Endpunkts, Endpunkt). Legt die PKI des Agent-Listeners bei Bedarf an.
+/// `agent token create`: creates a one-time token and returns the text of the
+/// enrollment token (zone, CA fingerprint and hybrid key ID of the pull endpoint,
+/// endpoint). Creates the PKI of the agent listener if needed.
 pub fn agent_token_create(cfg: &BouncerConfig, name: &str, ttl: Duration) -> Result<String> {
     check_max("enrollment token", ttl, MAX_ENROLL_TTL)?;
     let a = cfg.agent_pull.as_ref().ok_or_else(|| {
@@ -150,7 +150,7 @@ pub fn agent_revoke(cfg: &BouncerConfig, id_or_name: &str) -> Result<String> {
     ))
 }
 
-/// `pull-token create`: liefert `(token, Beschreibung)`.
+/// `pull-token create`: returns `(token, description)`.
 pub fn pull_token_create(
     cfg: &BouncerConfig,
     name: &str,

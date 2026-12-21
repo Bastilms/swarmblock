@@ -1,11 +1,10 @@
-//! Echte Client-IP der Admin-API (TECH_STACK 5.1, 5.9) und Quell-IP-Filter.
-//!
-//! Die Client-IP ist die Adresse des TCP-Peers. Nur wenn der Peer in
-//! `admin_trusted_proxies` steht, wird `X-Forwarded-For` von rechts nach links
-//! ausgewertet: vertrauenswuerdige Hops werden uebersprungen, die erste nicht
-//! vertrauenswuerdige Adresse gilt. Ein ungueltiger Eintrag verwirft den Header
-//! (es gilt die Peer-IP) und wird gezaehlt. Danach prueft der Filter die IP gegen
-//! `admin_allowed_sources` (403, bevor ein Token geprueft wird).
+//! Real client IP of the admin API and source IP filter (TECH_STACK 5.1 "What counts as a
+//! signal at all (spoofing exclusion)", 5.9 "Admin access, roles and sessions").
+//! The client IP is the address of the TCP peer. Only if the peer is listed in
+//! `admin_trusted_proxies` is `X-Forwarded-For` evaluated from right to left:
+//! trusted hops are skipped, and the first untrusted address applies. An invalid entry discards
+//! the header (the peer IP applies) and is counted. After that, the filter checks the IP against
+//! `admin_allowed_sources` (403, before a token is checked).
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -20,16 +19,16 @@ use swarmblock_core::net::normalize_ip;
 use super::auth::{ApiState, ClientAddr};
 use super::error::ApiError;
 
-/// Echte Client-IP einer Anfrage (nach der Trusted-Proxy-Auswertung).
+/// Real client IP of a request (after trusted-proxy evaluation).
 #[derive(Debug, Clone, Copy)]
 pub struct RealIp(pub IpAddr);
 
-/// Ergebnis der Auswertung.
+/// Result of the evaluation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Resolved {
-    /// Echte Client-IP (normalisiert).
+    /// Real client IP (normalized).
     pub ip: IpAddr,
-    /// `X-Forwarded-For` eines vertrauten Proxys war ungueltig (Peer-IP verwendet).
+    /// `X-Forwarded-For` of a trusted proxy was invalid (peer IP used).
     pub invalid_header: bool,
 }
 
@@ -37,7 +36,7 @@ fn contains(nets: &[IpNet], ip: IpAddr) -> bool {
     nets.iter().any(|n| n.contains(&ip))
 }
 
-/// Bestimmt die echte Client-IP aus Peer-Adresse und `X-Forwarded-For`.
+/// Determines the real client IP from the peer address and `X-Forwarded-For`.
 #[must_use]
 pub fn resolve_client_ip(peer: IpAddr, headers: &HeaderMap, trusted: &[IpNet]) -> Resolved {
     let peer = normalize_ip(peer);
@@ -48,7 +47,7 @@ pub fn resolve_client_ip(peer: IpAddr, headers: &HeaderMap, trusted: &[IpNet]) -
     if trusted.is_empty() || !contains(trusted, peer) {
         return direct;
     }
-    // Alle Header-Zeilen in Reihenfolge zu einer Liste zusammenfassen.
+    // Combine all header lines in order into one list.
     let mut entries: Vec<&str> = Vec::new();
     for value in headers.get_all("x-forwarded-for") {
         let Ok(text) = value.to_str() else {
@@ -74,12 +73,12 @@ pub fn resolve_client_ip(peer: IpAddr, headers: &HeaderMap, trusted: &[IpNet]) -
             };
         }
     }
-    // Kein Header oder nur vertrauenswuerdige Hops: Peer-IP.
+    // No header or only trusted hops: peer IP.
     direct
 }
 
-/// Middleware: setzt [`RealIp`] und lehnt Quell-IPs ausserhalb von
-/// `admin_allowed_sources` mit 403 ab.
+/// Middleware: sets [`RealIp`] and rejects source IPs outside
+/// `admin_allowed_sources` with 403.
 pub async fn source_filter(
     State(st): State<Arc<ApiState>>,
     mut req: Request,
@@ -91,8 +90,8 @@ pub async fn source_filter(
         .map_or(IpAddr::from([0, 0, 0, 0]), |a| a.0.ip());
     let resolved = resolve_client_ip(peer, req.headers(), &st.trusted_proxies);
     if resolved.invalid_header {
-        // Mit der Proxy-Adresse weiterzumachen liesse einen Angreifer die Auth-Sperre der
-        // Proxy-IP ausloesen (alle Nutzer dahinter waeren ausgesperrt): ablehnen, ohne zu zaehlen.
+        // Continuing with the proxy address would let an attacker trigger the auth block of the
+        // proxy IP (all users behind it would be locked out): reject without counting.
         crate::metrics::api_xff_invalid();
         tracing::warn!("admin api: invalid X-Forwarded-For from trusted proxy; request rejected");
         return ApiError::bad_request("invalid X-Forwarded-For header").into_response();
@@ -132,7 +131,7 @@ mod tests {
         let h = headers(&["198.51.100.9"]);
         let r = resolve_client_ip(ip("192.0.2.1"), &h, &[]);
         assert_eq!(r.ip, ip("192.0.2.1"));
-        // Peer ist kein vertrauter Proxy
+        // Peer is not a trusted proxy
         let r = resolve_client_ip(ip("192.0.2.1"), &h, &nets(&["10.0.0.0/8"]));
         assert_eq!(r.ip, ip("192.0.2.1"));
         assert!(!r.invalid_header);
@@ -143,7 +142,7 @@ mod tests {
         let trusted = nets(&["10.0.0.0/8"]);
         let r = resolve_client_ip(ip("10.0.0.5"), &headers(&["198.51.100.9"]), &trusted);
         assert_eq!(r.ip, ip("198.51.100.9"));
-        // Kein Header: Peer.
+        // No header: peer.
         let r = resolve_client_ip(ip("10.0.0.5"), &HeaderMap::new(), &trusted);
         assert_eq!(r.ip, ip("10.0.0.5"));
     }
@@ -151,8 +150,8 @@ mod tests {
     #[test]
     fn spoofed_left_entries_are_ignored_and_trusted_hops_skipped() {
         let trusted = nets(&["10.0.0.0/8"]);
-        // Angreifer sendet "1.1.1.1"; der vertraute Proxy haengt die echte Adresse an,
-        // ein zweiter vertrauter Hop haengt sich selbst an.
+        // Attacker sends "1.1.1.1"; the trusted proxy appends the real address,
+        // a second trusted hop appends itself.
         let h = headers(&["1.1.1.1, 2.2.2.2", "198.51.100.9, 10.0.0.7"]);
         let r = resolve_client_ip(ip("10.0.0.5"), &h, &trusted);
         assert_eq!(r.ip, ip("198.51.100.9"));
@@ -177,8 +176,8 @@ mod tests {
             assert_eq!(r.ip, ip("10.0.0.5"), "{bad}");
             assert!(r.invalid_header, "{bad}");
         }
-        // Ein ungueltiger Eintrag links der ersten nicht vertrauten Adresse wird nicht
-        // ausgewertet.
+        // An invalid entry to the left of the first untrusted address is not
+        // evaluated.
         let r = resolve_client_ip(ip("10.0.0.5"), &headers(&["junk, 198.51.100.9"]), &trusted);
         assert_eq!(r.ip, ip("198.51.100.9"));
     }

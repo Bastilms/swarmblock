@@ -1,30 +1,30 @@
--- Fremde Decisions von Peers (Meilenstein 7b, TECH_STACK 5.7 "Mehrstufigkeit"):
--- getrennt von den lokalen Decisions, mit Herkunft. `enforced = 1`: als
--- Decision (source = peer) in `decisions` uebernommen und verteilt;
--- `enforced = 0`: nur beobachtet (receive_mode = observe), nie verteilt.
+-- Foreign decisions from peers (milestone 7b, TECH_STACK 5.7 "Layering"):
+-- kept separate from the local decisions, with origin. `enforced = 1`: adopted
+-- as a decision (source = peer) into `decisions` and distributed;
+-- `enforced = 0`: only observed (receive_mode = observe), never distributed.
 CREATE TABLE peer_decisions (
     id                 INTEGER PRIMARY KEY AUTOINCREMENT,
     zone_id            TEXT NOT NULL,
     origin_master_id   TEXT NOT NULL,
     remote_decision_id BLOB NOT NULL,
-    -- Absender des ausloesenden Beitrags (direkter Peer).
+    -- Sender of the triggering contribution (direct peer).
     peer_id            TEXT NOT NULL,
-    -- JSON-Liste aller beteiligten Peer-/Origin-IDs (fuer den Not-Aus).
+    -- JSON list of all involved peer/origin IDs (for the emergency stop).
     contributors_json  TEXT NOT NULL,
-    -- ID der lokalen Decision in `decisions` (nur bei enforced = 1).
+    -- ID of the local decision in `decisions` (only with enforced = 1).
     local_decision_id  BLOB,
     enforced           INTEGER NOT NULL CHECK (enforced IN (0, 1)),
     target             TEXT NOT NULL,
-    -- Abgedeckte Adress-Einheiten (siehe Quellen-Limit).
+    -- Covered address units (see source limit).
     covered            INTEGER NOT NULL,
     created_at         INTEGER NOT NULL,
     expires_at         INTEGER NOT NULL,
     removed_at         INTEGER,
     removed_reason     TEXT,
     confirmed_at       INTEGER,
-    -- Verifizierte Decision (Origin + Kette) fuer die Weiterleitung.
+    -- Verified decision (origin + chain) for forwarding.
     foreign_decision   BLOB NOT NULL,
-    -- Lokal gespeicherte Fassung (DecisionBody).
+    -- Locally stored version (DecisionBody).
     body               BLOB NOT NULL,
     UNIQUE (zone_id, origin_master_id, remote_decision_id)
 ) STRICT;

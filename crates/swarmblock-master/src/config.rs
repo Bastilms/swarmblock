@@ -1,5 +1,5 @@
-//! Master-Konfiguration: TOML-Datei, ueberschreibbar per Umgebungsvariablen
-//! mit Praefix `SWARMBLOCK_` (verschachtelt mit `__`, z. B.
+//! Master configuration: TOML file, overridable by environment variables
+//! with prefix `SWARMBLOCK_` (nested with `__`, e.g.
 //! `SWARMBLOCK_LIMITS__ENROLL_BURST=2`).
 
 use std::net::{IpAddr, SocketAddr};
@@ -16,24 +16,24 @@ use crate::access::portal::MAX_LINKS_PER_ADDRESS;
 use crate::access::{parse_email, CanonRules};
 use crate::keystore::PassphraseSource;
 
-/// Standard-Umgebungsvariable fuer die Keystore-Passphrase.
+/// Default environment variable for the keystore passphrase.
 pub const DEFAULT_PASSPHRASE_ENV: &str = "SWARMBLOCK_KEYSTORE_PASSPHRASE";
-/// Passphrase der Keystore-Datei, die [`MasterConfig::for_tests`] anlegt (nur Tests).
+/// Passphrase of the keystore file that [`MasterConfig::for_tests`] creates (tests only).
 pub const TEST_PASSPHRASE: &str = "correct horse battery staple";
-/// Name der SQLite-Datei im Datenverzeichnis.
+/// Name of the SQLite file in the data directory.
 pub const DB_FILE_NAME: &str = "master.db";
 
-/// Groesste akzeptierte `community.allowlist_file` (eine Zeile je Netz; grosszuegig bemessen,
-/// damit grosse Listen gehen, ein wachsendes oder falsches Ziel aber nicht den Speicher fuellt).
+/// Largest accepted `community.allowlist_file` (one line per network; generously sized,
+/// so that large lists work, but a growing or wrong target does not fill memory).
 const MAX_ALLOWLIST_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
-/// Konfigurationsfehler.
+/// Configuration error.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
-    /// Laden/Deserialisieren fehlgeschlagen.
+    /// Loading/deserialization failed.
     #[error("cannot load configuration: {0}")]
     Load(Box<figment::Error>),
-    /// Validierung fehlgeschlagen.
+    /// Validation failed.
     #[error("invalid configuration: {0}")]
     Invalid(String),
 }
@@ -42,7 +42,7 @@ fn invalid<T>(msg: impl Into<String>) -> Result<T, ConfigError> {
     Err(ConfigError::Invalid(msg.into()))
 }
 
-/// Parst eine Dauer wie `90s`, `15m`, `12h`, `7d` (ganze Zahl + Einheit).
+/// Parses a duration such as `90s`, `15m`, `12h`, `7d` (integer + unit).
 pub fn parse_duration(text: &str) -> Result<Duration, String> {
     let text = text.trim();
     let split = text
@@ -131,44 +131,44 @@ fn default_metrics_listen() -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], 9464))
 }
 
-/// Keystore-Konfiguration.
+/// Keystore configuration.
 #[derive(Debug, Clone, Deserialize)]
 pub struct KeystoreConfig {
-    /// Verzeichnis des Keystores (Default: `<data_dir>/keys`).
+    /// Directory of the keystore (default: `<data_dir>/keys`).
     pub dir: Option<PathBuf>,
-    /// Name der Umgebungsvariable mit der Passphrase.
+    /// Name of the environment variable holding the passphrase.
     pub passphrase_env: Option<String>,
-    /// Datei mit der Passphrase (nicht lesbar fuer Gruppe/Andere).
+    /// File with the passphrase (not readable by group/others).
     pub passphrase_file: Option<PathBuf>,
 }
 
 /// Limits.
 #[derive(Debug, Clone, Deserialize)]
 pub struct LimitsConfig {
-    /// Enrollment-Versuche pro Minute und Quell-IP (Dauerrate).
+    /// Enrollment attempts per minute and source IP (sustained rate).
     #[serde(default = "default_enroll_per_minute")]
     pub enroll_per_minute: u32,
-    /// Enrollment-Burst pro Quell-IP.
+    /// Enrollment burst per source IP.
     #[serde(default = "default_enroll_burst")]
     pub enroll_burst: u32,
-    /// Fehlgeschlagene Authentifizierungen der Admin-API pro Minute und Quell-IP.
+    /// Failed authentications of the admin API per minute and source IP.
     #[serde(default = "default_api_auth_fail_per_minute")]
     pub api_auth_fail_per_minute: u32,
-    /// Burst fehlgeschlagener Authentifizierungen je Quell-IP (danach Sperre).
+    /// Burst of failed authentications per source IP (afterwards blocked).
     #[serde(default = "default_api_auth_fail_burst")]
     pub api_auth_fail_burst: u32,
-    /// Fehlgeschlagene Logins pro Minute je Benutzername, gezaehlt nur fuer Quell-Adressen,
-    /// von denen sich der Benutzer in den letzten 30 Tagen nicht erfolgreich angemeldet hat.
+    /// Failed logins per minute per user name, counted only for source addresses
+    /// from which the user has not logged in successfully in the last 30 days.
     #[serde(default = "default_api_auth_name_fail_per_minute")]
     pub api_auth_name_fail_per_minute: u32,
-    /// Burst solcher Fehlversuche je Benutzername (danach sind neue Quell-Adressen fuer
-    /// diesen Namen gesperrt; bekannte Adressen bleiben nutzbar).
+    /// Burst of such failed attempts per user name (afterwards new source addresses are
+    /// blocked for this name; known addresses remain usable).
     #[serde(default = "default_api_auth_name_fail_burst")]
     pub api_auth_name_fail_burst: u32,
-    /// Schreibende Admin-API-Aufrufe pro Minute und Token bzw. Quell-IP.
+    /// Write admin API calls per minute and token or source IP.
     #[serde(default = "default_api_write_per_minute")]
     pub api_write_per_minute: u32,
-    /// Burst schreibender Admin-API-Aufrufe.
+    /// Burst of write admin API calls.
     #[serde(default = "default_api_write_burst")]
     pub api_write_burst: u32,
 }
@@ -192,126 +192,126 @@ fn d_secs(s: u64) -> Duration {
     Duration::from_secs(s)
 }
 
-/// Konfigurierbare Allowlist (global und je Zone): IP-Adressen oder CIDR-Netze.
+/// Configurable allowlist (global and per zone): IP addresses or CIDR networks.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct AllowlistConfig {
-    /// Gilt fuer alle Zonen.
+    /// Applies to all zones.
     #[serde(default)]
     pub global: Vec<String>,
-    /// Zusaetzlich je Zone.
+    /// Additionally per zone.
     #[serde(default)]
     pub zones: std::collections::BTreeMap<String, Vec<String>>,
 }
 
-/// Konfiguration des Client-Dienstes, der Bewertung, der Verteilung und der
-/// Hintergrundjobs (Tabelle `[service]`).
+/// Configuration of the client service, evaluation, distribution and
+/// background jobs (table `[service]`).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct ServiceConfig {
-    /// Maximale Groesse des signierten Batch-Payloads in Bytes.
+    /// Maximum size of the signed batch payload in bytes.
     pub max_push_bytes: usize,
-    /// Maximale Signale pro Batch.
+    /// Maximum signals per batch.
     pub max_signals_per_batch: usize,
-    /// `PushSignals`-Aufrufe pro Minute und Client (Dauerrate).
+    /// `PushSignals` calls per minute and client (sustained rate).
     pub push_per_minute: u32,
-    /// Burst der `PushSignals`-Aufrufe pro Client.
+    /// Burst of `PushSignals` calls per client.
     pub push_burst: u32,
-    /// Pruefkosten-Budget: Signaturpruefungen pro Minute und Client.
+    /// Verification cost budget: signature verifications per minute and client.
     pub verify_per_minute: u32,
-    /// Burst des Pruefkosten-Budgets.
+    /// Burst of the verification cost budget.
     pub verify_burst: u32,
-    /// Mindestabstand zwischen zwei Missbrauchsmeldungen (Trust-Abzug, Audit) je Client.
+    /// Minimum interval between two abuse reports (trust deduction, audit) per client.
     #[serde(deserialize_with = "de_duration")]
     pub abuse_report_interval: Duration,
-    /// Zulaessige Abweichung von `observed_at` zur Master-Zeit (+/-).
+    /// Permitted deviation of `observed_at` from master time (+/-).
     #[serde(deserialize_with = "de_duration")]
     pub signal_window: Duration,
-    /// Hoechste zulaessige `severity` eines Signals.
+    /// Highest permitted `severity` of a signal.
     pub max_severity: u32,
-    /// Allowlist-Treffer pro Batch, ab denen der Client Trust verliert.
+    /// Allowlist hits per batch from which the client loses trust.
     pub abuse_allowlist_hits: u32,
-    /// Gueltigkeit (`valid_until`) von Snapshots, Deltas und Steuerinformation.
+    /// Validity (`valid_until`) of snapshots, deltas and control information.
     #[serde(deserialize_with = "de_duration")]
     pub blocklist_valid_for: Duration,
-    /// Intervall, in dem ein Stream den Snapshot erneuert (muss < `blocklist_valid_for` sein).
+    /// Interval in which a stream renews the snapshot (must be < `blocklist_valid_for`).
     #[serde(deserialize_with = "de_duration")]
     pub snapshot_renew_interval: Duration,
-    /// Intervall der Steuerinformation und der Statuspruefung laufender Streams.
+    /// Interval of the control information and the status check of running streams.
     #[serde(deserialize_with = "de_duration")]
     pub control_interval: Duration,
-    /// Maximale Decisions in einem Snapshot (niedrigste Scores entfallen zuerst).
+    /// Maximum decisions in a snapshot (lowest scores are dropped first).
     pub snapshot_max_entries: usize,
-    /// Kapazitaet des Decision-Busses je Zone.
+    /// Capacity of the decision bus per zone.
     pub bus_capacity: usize,
-    /// Maximale TTL manueller Blocks/Allows.
+    /// Maximum TTL of manual blocks/allows.
     #[serde(deserialize_with = "de_duration")]
     pub manual_max_ttl: Duration,
-    /// Maximale TTL breiter Admin-Blocks (`ADMIN_WIDE`).
+    /// Maximum TTL of broad admin blocks (`ADMIN_WIDE`).
     #[serde(deserialize_with = "de_duration")]
     pub admin_wide_max_ttl: Duration,
-    /// Maximale Zahl gleichzeitig aktiver breiter Admin-Blocks (Aktionen, nicht
-    /// Teil-Decisions) je Zone.
+    /// Maximum number of concurrently active broad admin blocks (actions, not
+    /// partial decisions) per zone.
     pub max_admin_wide_blocks: usize,
-    /// Kuerzeste Praefixlaenge ohne Admin-Ausnahme (IPv4); nur 24..=32.
+    /// Shortest prefix length without admin exception (IPv4); only 24..=32.
     pub prefix_width_v4: u8,
-    /// Kuerzeste Praefixlaenge ohne Admin-Ausnahme (IPv6); nur 64..=128.
+    /// Shortest prefix length without admin exception (IPv6); only 64..=128.
     pub prefix_width_v6: u8,
-    /// Absolute Untergrenze fuer Admin-Blocks (IPv4); nur 16..=`prefix_width_v4`.
+    /// Absolute floor for admin blocks (IPv4); only 16..=`prefix_width_v4`.
     pub admin_floor_v4: u8,
-    /// Absolute Untergrenze fuer Admin-Blocks (IPv6); nur 32..=`prefix_width_v6`.
+    /// Absolute floor for admin blocks (IPv6); only 32..=`prefix_width_v6`.
     pub admin_floor_v6: u8,
-    /// Hoechstzahl der Teilpraefixe, in die ein manueller Block zerlegt werden darf.
+    /// Maximum number of partial prefixes into which a manual block may be split.
     pub max_block_parts: usize,
-    /// Intervall: abgelaufene Decisions entfernen.
+    /// Interval: remove expired decisions.
     #[serde(deserialize_with = "de_duration")]
     pub expire_interval: Duration,
-    /// Intervall: Decision-Log kompaktieren.
+    /// Interval: compact the decision log.
     #[serde(deserialize_with = "de_duration")]
     pub compact_interval: Duration,
-    /// Intervall: Aufraeumen (Replay-Zustand, Strikes, ScoreBoards, Audit).
+    /// Interval: cleanup (replay state, strikes, score boards, audit).
     #[serde(deserialize_with = "de_duration")]
     pub prune_interval: Duration,
-    /// Intervall: Trust-Werte in die Datenbank zurueckschreiben.
+    /// Interval: write trust values back to the database.
     #[serde(deserialize_with = "de_duration")]
     pub trust_flush_interval: Duration,
-    /// Aufbewahrung gesehener Batch-IDs (muss >= 2 x `signal_window` sein).
+    /// Retention of seen batch IDs (must be >= 2 x `signal_window`).
     #[serde(deserialize_with = "de_duration")]
     pub seen_batch_retention: Duration,
-    /// Fenster, in dem eine bereits gesehene `signal_id` desselben Clients als Duplikat verworfen wird.
+    /// Window in which an already seen `signal_id` of the same client is discarded as a duplicate.
     #[serde(deserialize_with = "de_duration")]
     pub signal_dedup_window: Duration,
-    /// Maximal gemerkte `signal_id`s je Client (aelteste entfallen zuerst).
+    /// Maximum remembered `signal_id`s per client (oldest are dropped first).
     pub signal_dedup_capacity: usize,
-    /// Aufbewahrung der Strikes nach Ablauf der letzten Decision.
+    /// Retention of strikes after expiry of the last decision.
     #[serde(deserialize_with = "de_duration")]
     pub strike_retention: Duration,
-    /// Aufbewahrung der Audit-Ereignisse.
+    /// Retention of audit events.
     #[serde(deserialize_with = "de_duration")]
     pub audit_retention: Duration,
-    /// Gleichzeitige Subscribe-Streams je Client (darueber wird der aelteste beendet).
+    /// Concurrent subscribe streams per client (above this the oldest is ended).
     pub max_streams_per_client: usize,
-    /// Gleichzeitige Subscribe-Streams insgesamt (darueber `resource_exhausted`).
+    /// Concurrent subscribe streams in total (above this `resource_exhausted`).
     pub max_streams_total: usize,
-    /// `Subscribe`-Aufrufe pro Minute und Client (Dauerrate).
+    /// `Subscribe` calls per minute and client (sustained rate).
     pub subscribe_per_minute: u32,
-    /// Burst der `Subscribe`-Aufrufe pro Client.
+    /// Burst of `Subscribe` calls per client.
     pub subscribe_burst: u32,
-    /// `Heartbeat`-Aufrufe pro Minute und Client (Dauerrate).
+    /// `Heartbeat` calls per minute and client (sustained rate).
     pub heartbeat_per_minute: u32,
-    /// Burst der `Heartbeat`-Aufrufe pro Client.
+    /// Burst of `Heartbeat` calls per client.
     pub heartbeat_burst: u32,
-    /// Mindestabstand zwischen zwei Zertifikatserneuerungen eines Clients/Bouncers.
+    /// Minimum interval between two certificate renewals of a client/bouncer.
     #[serde(deserialize_with = "de_duration")]
     pub cert_renew_min_interval: Duration,
-    /// Wie lange nach einer Erneuerung die vorherige Zertifikats-Seriennummer noch
-    /// gilt (spaetestens bis zur ersten Verbindung mit der neuen Seriennummer).
+    /// How long after a renewal the previous certificate serial number remains
+    /// valid (at the latest until the first connection with the new serial number).
     #[serde(deserialize_with = "de_duration")]
     pub prev_cert_grace: Duration,
-    /// Das Serverzertifikat des Masters wird neu ausgestellt, sobald seine
-    /// Restlaufzeit unter diesen Wert faellt.
+    /// The master's server certificate is reissued as soon as its
+    /// remaining lifetime falls below this value.
     #[serde(deserialize_with = "de_duration")]
     pub server_cert_renew_before: Duration,
-    /// Intervall der Pruefung des Serverzertifikats (zusaetzlich zur Pruefung beim Start).
+    /// Interval for checking the server certificate (in addition to the check at startup).
     #[serde(deserialize_with = "de_duration")]
     pub server_cert_check_interval: Duration,
 }
@@ -438,7 +438,7 @@ impl ServiceConfig {
         Ok(())
     }
 
-    /// Praefixgrenzen fuer Decisions (nur engere Werte als die Standards sind erlaubt).
+    /// Prefix limits for decisions (only narrower values than the defaults are allowed).
     pub fn prefix_limits(&self) -> Result<swarmblock_core::net::PrefixLimits, ConfigError> {
         swarmblock_core::net::PrefixLimits::new(
             self.prefix_width_v4,
@@ -450,90 +450,91 @@ impl ServiceConfig {
     }
 }
 
-/// Peering (Master <-> Master, TECH_STACK 1.3, 5.2, 5.7), Tabelle `[peer]`. Der
-/// Peer-Listener selbst wird ueber `peer_listen` (oberste Ebene) aktiviert.
+/// Peering (master <-> master, TECH_STACK 1.3 "Data flows", 5.2 "Signal integrity and origin",
+/// 5.7 "Local decision authority and peer evaluation"), table `[peer]`. The
+/// peer listener itself is enabled via `peer_listen` (top level).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct PeerConfig {
-    /// Oeffentlicher `host:port` des Peer-Listeners (Pflicht fuer `peer export`).
+    /// Public `host:port` of the peer listener (required for `peer export`).
     pub public_endpoint: Option<String>,
-    /// TLS-Servername im Peer-Angebot (Standard: erster Eintrag aus `server_names`).
+    /// TLS server name in the peer offer (default: first entry of `server_names`).
     pub tls_server_name: Option<String>,
-    /// Hoechstzahl Hops einer eingehenden Decision (Hop-Limit, 5.7); mehr wird verworfen.
+    /// Maximum number of hops of an incoming decision (hop limit, 5.7); more is discarded.
     pub hop_limit: usize,
-    /// Gueltigkeitsdauer ausgehender Huellen (`valid_until - valid_from`).
+    /// Validity period of outgoing envelopes (`valid_until - valid_from`).
     #[serde(deserialize_with = "de_duration")]
     pub envelope_validity: Duration,
-    /// Zulaessige Vorlaufzeit von `valid_from` gegenueber der eigenen Uhr.
+    /// Permitted lead time of `valid_from` relative to the own clock.
     #[serde(deserialize_with = "de_duration")]
     pub clock_skew_tolerance: Duration,
-    /// Hoechste Groesse einer Peer-Nachricht (Payload) in Bytes (Obergrenze fuer
-    /// `rate_limits.max_message_bytes` je Peer).
+    /// Maximum size of a peer message (payload) in bytes (cap for
+    /// `rate_limits.max_message_bytes` per peer).
     pub max_message_bytes: usize,
-    /// Standard-Rate-Limit je Peer: Nachrichten pro Minute (Dauerrate).
+    /// Default rate limit per peer: messages per minute (sustained rate).
     pub messages_per_minute: u32,
-    /// Standard-Burst je Peer.
+    /// Default burst per peer.
     pub message_burst: u32,
-    /// Standard-Pruefkosten-Budget je Peer: Signaturpruefungen pro Minute.
+    /// Default verification cost budget per peer: signature verifications per minute.
     pub verify_per_minute: u32,
-    /// Burst des Pruefkosten-Budgets.
+    /// Burst of the verification cost budget.
     pub verify_burst: u32,
-    /// Kleinste Wartezeit zwischen zwei Verbindungsversuchen (Backoff).
+    /// Smallest waiting time between two connection attempts (backoff).
     #[serde(deserialize_with = "de_duration")]
     pub dial_backoff_min: Duration,
-    /// Groesste Wartezeit zwischen zwei Verbindungsversuchen.
+    /// Largest waiting time between two connection attempts.
     #[serde(deserialize_with = "de_duration")]
     pub dial_backoff_max: Duration,
-    /// Aufbewahrung der Eingangsablage `peer_inbox`.
+    /// Retention of the `peer_inbox` incoming queue.
     #[serde(deserialize_with = "de_duration")]
     pub inbox_retention: Duration,
-    /// Mindestabstand zwischen zwei Audit-Eintraegen je Peer und Verwerfungsgrund.
+    /// Minimum interval between two audit entries per peer and rejection reason.
     #[serde(deserialize_with = "de_duration")]
     pub audit_throttle: Duration,
-    /// Standard-Quellen-Limit je Peer: neu uebernommene Decisions pro Stunde (5.7).
+    /// Default source limit per peer: newly adopted decisions per hour (5.7).
     pub source_max_new_per_hour: u32,
-    /// Standard-Quellen-Limit je Peer: abgedeckte Adress-Einheiten aktiver
-    /// Decisions (IPv4 /32 = 1, /24 = 256; IPv6 hoechstens 256 je Eintrag).
+    /// Default source limit per peer: covered address units of active
+    /// decisions (IPv4 /32 = 1, /24 = 256; IPv6 at most 256 per entry).
     pub source_max_covered: u64,
-    /// Trust-Abzug eines Peers, wenn eine von ihm uebernommene Decision lokal
-    /// verworfen oder entfernt wird.
+    /// Trust deduction of a peer if a decision adopted from it is
+    /// discarded or removed locally.
     pub trust_penalty: f64,
-    /// Trust-Zuwachs eines Peers je lokal bestaetigter Decision.
+    /// Trust increase of a peer per locally confirmed decision.
     pub trust_gain: f64,
-    /// Obergrenze des automatischen Trust-Zuwachses.
+    /// Cap of the automatic trust increase.
     pub trust_cap: f64,
-    /// Untergrenze des automatischen Trust-Abzugs.
+    /// Floor of the automatic trust deduction.
     pub trust_floor: f64,
-    /// Abstand des periodischen Abgleichs ausgehender Decisions an Peers.
+    /// Interval of the periodic sync of outgoing decisions to peers.
     #[serde(deserialize_with = "de_duration")]
     pub forward_interval: Duration,
-    /// Aufbewahrung zurueckgezogener bzw. abgelaufener fremder Decisions
-    /// (Dedup, Auditierbarkeit).
+    /// Retention of withdrawn or expired foreign decisions
+    /// (dedup, auditability).
     #[serde(deserialize_with = "de_duration")]
     pub decision_retention: Duration,
-    /// Hoechstzahl Zeilen je Peer in der Eingangsablage `peer_inbox`; darueber
-    /// werden die aeltesten Zeilen des Peers verdraengt.
+    /// Maximum number of rows per peer in the `peer_inbox` incoming queue; above this
+    /// the peer's oldest rows are evicted.
     pub inbox_max_rows_per_peer: usize,
-    /// Hoechstzahl gleichzeitig gesammelter Quorum-Beitraege je direktem Absender
-    /// und Zone; weitere Beitraege dieses Absenders werden abgelehnt.
+    /// Maximum number of concurrently collected quorum contributions per direct sender
+    /// and zone; further contributions from this sender are rejected.
     pub quorum_max_per_sender: usize,
-    /// Hoechstzahl gleichzeitig gesammelter Quorum-Beitraege je Stimme
-    /// (`operator_id` bzw. Ursprungs-Master) und Zone.
+    /// Maximum number of concurrently collected quorum contributions per vote
+    /// (`operator_id` or origin master) and zone.
     pub quorum_max_per_voter: usize,
-    /// Mindestabstand zwischen zwei Trust-Abzuegen je Peer wegen eingehender
-    /// Decisions, die lokal verworfen werden (Allowlist, eigener Client, lokales Allow).
+    /// Minimum interval between two trust deductions per peer due to incoming
+    /// decisions that are discarded locally (allowlist, own client, local allow).
     #[serde(deserialize_with = "de_duration")]
     pub trust_penalty_interval: Duration,
-    /// Hoechstzahl Eintraege eines eingehenden `AggregateBatch` (groessere werden
-    /// vor der Signaturpruefung verworfen) und eines ausgehenden Batches.
+    /// Maximum number of entries of an incoming `AggregateBatch` (larger ones are
+    /// discarded before signature verification) and of an outgoing batch.
     pub aggregate_max_batch: usize,
-    /// Hoechstzahl gleichzeitig gehaltener Fremd-Aggregate je Peer (Speicherlimit).
+    /// Maximum number of concurrently held foreign aggregates per peer (memory limit).
     pub aggregate_max_entries_per_peer: usize,
-    /// Mindestabstand zwischen zwei ausgehenden Aggregat-Sendungen je Peer.
+    /// Minimum interval between two outgoing aggregate transmissions per peer.
     #[serde(deserialize_with = "de_duration")]
     pub aggregate_send_interval: Duration,
-    /// Wie lange die Revocation einer (noch) unbekannten Decision als Tombstone
-    /// gemerkt wird, damit eine verspaetet eintreffende Decision abgelehnt wird.
+    /// How long the revocation of a (still) unknown decision is kept as a tombstone,
+    /// so that a late-arriving decision is rejected.
     #[serde(deserialize_with = "de_duration")]
     pub revocation_tombstone_ttl: Duration,
 }
@@ -663,94 +664,94 @@ impl PeerConfig {
     }
 }
 
-/// Community-Rolle (TECH_STACK 2.4, 5.8), Tabelle `[community]`: der Master stellt
-/// ein Schluesselverzeichnis seiner Sub-Master aus, verteilt es an Peers mit Rolle
-/// `downstream_submaster` und bildet das Unabhaengigkeits-Quorum `k_c` samt
-/// Canary-Stufe und Dispute-Behandlung. `auto_dispute` gilt auch auf Sub-Mastern.
+/// Community role (TECH_STACK 2.4 "Community master", 5.8), table `[community]`: the master
+/// issues a key directory of its sub-masters and distributes it to peers with role
+/// `downstream_submaster`, and forms the independence quorum `k_c` together with the
+/// canary stage and dispute handling. `auto_dispute` also applies on sub-masters.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CommunityConfig {
-    /// Rolle `community` aktiv.
+    /// Role `community` active.
     pub enabled: bool,
-    /// Gueltigkeitsdauer eines ausgestellten Verzeichnisses; nach der Haelfte
-    /// wird es neu ausgestellt.
+    /// Validity period of an issued directory; after half of it
+    /// it is reissued.
     #[serde(deserialize_with = "de_duration")]
     pub directory_validity: Duration,
-    /// Mindestzahl unabhaengiger Betreiber (`operator_id`) ohne `single_source`.
+    /// Minimum number of independent operators (`operator_id`) without `single_source`.
     pub k_c: u32,
-    /// Schwelle `t_c` fuer die Summe der gewichteten Stimmen.
+    /// Threshold `t_c` for the sum of the weighted votes.
     pub t_c: f64,
-    /// Zeitfenster, in dem Beitraege zusammen zaehlen.
+    /// Time window in which contributions count together.
     #[serde(deserialize_with = "de_duration")]
     pub window: Duration,
-    /// Hoechstgewicht einer einzelnen Stimme (muss kleiner als `t_c` sein: kein
-    /// Einzelner bildet allein ein Quorum).
+    /// Maximum weight of a single vote (must be less than `t_c`: no
+    /// single party alone forms a quorum).
     pub max_weight_per_vote: f64,
-    /// Hoechstgewicht eines Beitrags mit `single_source = true`.
+    /// Maximum weight of a contribution with `single_source = true`.
     pub single_source_weight: f64,
-    /// Hoechstzahl gleichzeitig gesammelter Kandidaten-Beitraege (Speichergrenze).
+    /// Maximum number of concurrently collected candidate contributions (memory limit).
     pub max_candidates: usize,
-    /// Hoechstzahl gleichzeitig aktiver Community-Decisions (Speichergrenze).
+    /// Maximum number of concurrently active community decisions (memory limit).
     pub max_decisions: usize,
-    /// Hoechste TTL einer Community-Decision.
+    /// Maximum TTL of a community decision.
     #[serde(deserialize_with = "de_duration")]
     pub max_ttl: Duration,
-    /// Beobachtungszeit der Canary-Stufe (`action = observe`) vor der Hochstufung
-    /// (mindestens 10 Minuten; gerechnet ab der nachweislichen Zustellung an einen
-    /// Canary-Peer, sofern `canary_required`).
+    /// Observation period of the canary stage (`action = observe`) before promotion
+    /// (at least 10 minutes; counted from the verified delivery to a
+    /// canary peer, if `canary_required`).
     #[serde(deserialize_with = "de_duration")]
     pub canary_period: Duration,
-    /// Hochstufung nur, wenn mindestens ein Canary-Peer die Observe-Fassung nachweislich
-    /// erhalten hat (Versandprotokoll); sonst wird gewartet und alarmiert.
+    /// Promotion only if at least one canary peer has demonstrably received the observe
+    /// version (dispatch log); otherwise it waits and raises an alarm.
     pub canary_required: bool,
-    /// Untergrenze fuer `canary_period`. Nur Tests setzen sie programmatisch kleiner;
-    /// aus der Konfigurationsdatei ist sie nicht setzbar.
+    /// Floor for `canary_period`. Only tests set it smaller programmatically;
+    /// it cannot be set from the configuration file.
     #[serde(skip)]
     pub canary_period_min: Duration,
-    /// Zeitlich begrenzte Verteilungspause nach einem einzelnen Dispute.
+    /// Time-limited distribution pause after a single dispute.
     #[serde(deserialize_with = "de_duration")]
     pub dispute_pause: Duration,
-    /// Hoechste Gesamtdauer der Pause je Decision, gerechnet ab dem ersten Dispute
-    /// (weitere Disputes verlaengern die Pause nicht darueber hinaus).
+    /// Maximum total duration of the pause per decision, counted from the first dispute
+    /// (further disputes do not extend the pause beyond this).
     #[serde(deserialize_with = "de_duration")]
     pub dispute_pause_max: Duration,
-    /// Mindest-Trust eines Sub-Masters, dessen Dispute die Decision pausieren darf
-    /// (niedrigerer Trust: der Dispute wird abgelehnt).
+    /// Minimum trust of a sub-master whose disputes may pause the decision
+    /// (lower trust: the dispute is rejected).
     pub dispute_min_trust: f64,
-    /// Mindestzahl unabhaengiger Betreiber, die ein Dispute-Quorum bilden (zieht die
-    /// Decision zurueck); zugleich die Zahl bestaetigender Meldungen, nach der ein
-    /// Dispute als falsch gilt. Zwischen 2 und `k_c`: weniger Disputer als Melder
-    /// duerfen eine Decision nicht zurueckziehen.
+    /// Minimum number of independent operators forming a dispute quorum (withdraws the
+    /// decision); also the number of confirming reports after which a dispute counts as
+    /// false. Between 2 and `k_c`: fewer disputers than reporters
+    /// must not withdraw a decision.
     pub k_dispute: u32,
-    /// Schwelle fuer die Summe der gewichteten Disputes eines Dispute-Quorums bzw.
-    /// der Bestaetigungen (muss groesser als `max_weight_per_vote` sein).
+    /// Threshold for the sum of the weighted disputes of a dispute quorum or
+    /// of the confirmations (must be greater than `max_weight_per_vote`).
     pub t_dispute: f64,
-    /// Hoechstzahl Disputes je `operator_id` und Stunde.
+    /// Maximum number of disputes per `operator_id` and hour.
     pub dispute_max_per_hour: u32,
-    /// Sub-Master: bei lokalem Allowlist-/Allow-Treffer einer empfangenen
-    /// Community-Decision automatisch einen Dispute senden.
+    /// Sub-master: on a local allowlist/allow match of a received
+    /// community decision, automatically send a dispute.
     pub auto_dispute: bool,
-    /// Community-Allowlist (CIDR-Liste; Schutz vor Abschneiden, 5.8): Adressen daraus
-    /// werden nie zu Community-Decisions.
+    /// Community allowlist (CIDR list; protection against cutting, 5.8): addresses from it
+    /// never become community decisions.
     pub allowlist: Vec<String>,
-    /// Datei mit weiteren Netzen der Community-Allowlist (eine CIDR je Zeile,
-    /// `#` beginnt einen Kommentar). Wird periodisch neu gelesen.
+    /// File with further networks of the community allowlist (one CIDR per line,
+    /// `#` starts a comment). It is re-read periodically.
     pub allowlist_file: Option<std::path::PathBuf>,
-    /// Hoechstzahl neu entstehender Community-Decisions je Stunde (insgesamt).
+    /// Maximum number of newly created community decisions per hour (in total).
     pub max_new_per_hour: u32,
-    /// Hoechstzahl neu entstehender Community-Decisions je Stunde, an denen ein
-    /// Betreiber (`operator_id`) beteiligt ist.
+    /// Maximum number of newly created community decisions per hour in which an
+    /// operator (`operator_id`) is involved.
     pub max_new_per_operator_per_hour: u32,
-    /// Hoechstzahl abgedeckter Adress-Einheiten aller aktiven Community-Decisions
+    /// Maximum number of covered address units of all active community decisions
     /// (IPv4 /32 = 1, /24 = 256).
     pub max_covered_addresses: u64,
-    /// Sperrzeit fuer ein Ziel nach dem Rueckzug durch ein Dispute-Quorum: neue
-    /// Kandidaten dafuer werden abgelehnt.
+    /// Block period for a target after withdrawal by a dispute quorum: new
+    /// candidates for it are rejected.
     #[serde(deserialize_with = "de_duration")]
     pub withdraw_cooldown: Duration,
-    /// Beitragende (Sub-Master der beteiligten Betreiber) einer per Dispute-Quorum
-    /// zurueckgezogenen, nicht bestaetigten Decision erhalten einen (gedrosselten)
-    /// Trust-Abzug.
+    /// Contributors (sub-masters of the participating operators) of a decision
+    /// withdrawn by dispute quorum that was not confirmed receive a (throttled)
+    /// trust deduction.
     pub penalize_contributors_on_withdraw: bool,
 }
 
@@ -881,17 +882,17 @@ impl CommunityConfig {
         Ok(())
     }
 
-    /// Ist die Community-Allowlist ungepflegt (weder `allowlist` noch `allowlist_file`)?
-    /// Dann schuetzt nur die eingebaute Liste reservierter/privater Netze.
+    /// Is the community allowlist unmaintained (neither `allowlist` nor `allowlist_file`)?
+    /// Then only the built-in list of reserved/private networks protects.
     #[must_use]
     pub fn allowlist_unconfigured(&self) -> bool {
         self.allowlist.is_empty() && self.allowlist_file.is_none()
     }
 
-    /// Alle Netze der Community-Allowlist (Liste und Datei).
+    /// All networks of the community allowlist (list and file).
     ///
     /// # Errors
-    /// Ungueltiger Eintrag oder nicht lesbare Datei.
+    /// Invalid entry or unreadable file.
     pub fn allowlist_nets(&self) -> Result<Vec<ipnet::IpNet>, ConfigError> {
         let mut entries = self.allowlist.clone();
         if let Some(path) = &self.allowlist_file {
@@ -913,7 +914,7 @@ impl CommunityConfig {
     }
 }
 
-/// Parst eine CIDR-Liste (einzelne Adressen sind als /32 bzw. /128 erlaubt).
+/// Parses a CIDR list (single addresses are allowed as /32 or /128).
 fn parse_nets(name: &str, list: &[String]) -> Result<Vec<ipnet::IpNet>, ConfigError> {
     list.iter()
         .map(|n| {
@@ -924,100 +925,100 @@ fn parse_nets(name: &str, list: &[String]) -> Result<Vec<ipnet::IpNet>, ConfigEr
         .collect()
 }
 
-/// Access-Master-Rolle (TECH_STACK 2.12), Tabelle `[access]`: nimmt Signale kleiner
-/// Master auf (Account = Zaehleinheit), stellt Enrollment-Tokens aus und meldet erst
-/// das Quorum-Ergebnis an die Community. Nur zusammen mit einem Peer der Rolle
-/// `upstream_community` sinnvoll.
+/// Access master role (TECH_STACK 2.12 "Access master"), table `[access]`: accepts signals of small
+/// masters (account = counting unit), issues enrollment tokens and reports the
+/// quorum result to the community only. Only useful together with a peer of the role
+/// `upstream_community`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AccessConfig {
-    /// Rolle `access` aktiv.
+    /// Role `access` active.
     pub enabled: bool,
-    /// Zone, in der die Beitraege der Accounts bewertet werden (wird angelegt).
+    /// Zone in which the contributions of the accounts are evaluated (is created).
     pub zone_id: String,
-    /// Oeffentlicher `host:port` des Client-/Datenpfad-Listeners (`grpc_listen`), ueber den
-    /// kleine Master nach dem Join verbinden (kommt in die Join-Antwort).
+    /// Public `host:port` of the client/data path listener (`grpc_listen`) through which
+    /// small masters connect after joining (goes into the join response).
     pub data_endpoint: String,
-    /// Peer-ID des Community-Masters, dessen Schluessel in die Tokens kommt; ohne
-    /// Angabe muss genau ein aktivierter `upstream_community`-Peer existieren.
+    /// Peer ID of the community master whose key goes into the tokens; if not given,
+    /// exactly one enabled `upstream_community` peer must exist.
     pub community_peer: Option<String>,
-    /// Gueltigkeit eines Enrollment-Tokens.
+    /// Validity of an enrollment token.
     #[serde(deserialize_with = "de_duration")]
     pub token_ttl: Duration,
-    /// Untergrenze fuer `token_ttl`. Nur Tests setzen sie programmatisch kleiner; aus der
-    /// Konfigurationsdatei ist sie nicht setzbar.
+    /// Floor for `token_ttl`. Only tests set it smaller programmatically; from the
+    /// configuration file it cannot be set.
     #[serde(skip)]
     pub token_ttl_min: Duration,
-    /// Anteil der Gesamtlaufzeit, bei dessen Unterschreiten der kleine Master sein
-    /// `small_setup`-Zertifikat erneuert. Nur Tests aendern ihn; aus der
-    /// Konfigurationsdatei ist er nicht setzbar.
+    /// Share of the total lifetime below which the small master renews its
+    /// `small_setup` certificate. Only tests change it; it cannot be set from the
+    /// configuration file.
     #[serde(skip)]
     pub renew_fraction: f64,
-    /// Hoechstzahl offener (nicht eingeloester) Tokens je Account.
+    /// Maximum number of open (not redeemed) tokens per account.
     pub max_open_tokens: u32,
-    /// Hoechstzahl registrierter (nicht widerrufener) Schluessel je Account.
+    /// Maximum number of registered (not revoked) keys per account.
     pub max_keys_per_account: u32,
-    /// Karenzzeit neuer Schluessel: bis dahin nur Minimalgewicht.
+    /// Grace period of new keys: until then only minimum weight.
     #[serde(deserialize_with = "de_duration")]
     pub key_grace: Duration,
-    /// Trust-Gewicht eines Schluessels in der Karenzzeit (Minimalgewicht).
+    /// Trust weight of a key during the grace period (minimum weight).
     pub grace_weight: f64,
-    /// Start-Trust eines neuen Accounts.
+    /// Starting trust of a new account.
     pub initial_trust: f64,
-    /// Deckel des Account-Trusts.
+    /// Cap of the account trust.
     pub max_trust: f64,
-    /// Mindestzahl unabhaengiger Accounts fuer ein Quorum ohne `single_source` (>= 2).
+    /// Minimum number of independent accounts for a quorum without `single_source` (>= 2).
     pub min_accounts: u32,
-    /// Rate-Limit je Account: Decisions pro Minute.
+    /// Rate limit per account: decisions per minute.
     pub account_decisions_per_minute: u32,
-    /// Rate-Limit je Account: Burst.
+    /// Rate limit per account: burst.
     pub account_decision_burst: u32,
-    /// Quellen-Limit je Account: neue Ziele pro Stunde.
+    /// Source limit per account: new targets per hour.
     pub account_new_targets_per_hour: u32,
-    /// Aufbewahrungsdauer der Sperreintraege (`access_bans`); nicht gesetzt: unbefristet.
+    /// Retention period of the block entries (`access_bans`); not set: unlimited.
     #[serde(deserialize_with = "de_opt_duration")]
     pub ban_retention: Option<Duration>,
-    /// ASN-Bonus je Stimme (Haken; ohne ASN-Datenbank wirkungslos, Standard 0).
+    /// ASN bonus per vote (hook; without an ASN database it has no effect, default 0).
     pub asn_bonus: f64,
-    /// Oeffentliches Portal fuer Selbstregistrierung und Token-Ausgabe (`[access.portal]`).
+    /// Public portal for self-registration and token issuance (`[access.portal]`).
     pub portal: PortalConfig,
 }
 
-/// Verschluesselung der Verbindung zum SMTP-Relay.
+/// Encryption of the connection to the SMTP relay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SmtpTls {
-    /// Klartext-Verbindung, dann `STARTTLS` (Pflicht; ohne Erfolg wird nicht gesendet).
+    /// Plaintext connection, then `STARTTLS` (mandatory; without success nothing is sent).
     Starttls,
-    /// Implizites TLS (SMTPS, meist Port 465).
+    /// Implicit TLS (SMTPS, usually port 465).
     Implicit,
 }
 
-/// SMTP-Relay des Betreibers (`[access.portal.smtp]`). Die Verbindung ist immer
-/// verschluesselt; das Zertifikat des Relays wird immer geprueft (Web-PKI-Wurzeln, dazu
-/// optional `ca_file`). TLS 1.3 mit `X25519MLKEM768` wird bevorzugt, ein klassischer
-/// Fallback ist erlaubt (5.11, best effort).
+/// SMTP relay of the operator (`[access.portal.smtp]`). The connection is always
+/// encrypted; the relay's certificate is always checked (web PKI roots, plus
+/// optionally `ca_file`). TLS 1.3 with `X25519MLKEM768` is preferred, a classical
+/// fallback is allowed (5.11, best effort).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SmtpConfig {
-    /// Hostname des Relays (zugleich der im Zertifikat erwartete Name).
+    /// Host name of the relay (also the name expected in the certificate).
     pub host: String,
     /// Port.
     pub port: u16,
-    /// `starttls` oder `implicit`.
+    /// `starttls` or `implicit`.
     pub tls: SmtpTls,
-    /// Benutzername (Anmeldung per `PLAIN`/`LOGIN` ueber die verschluesselte Verbindung).
+    /// User name (login via `PLAIN`/`LOGIN` over the encrypted connection).
     #[serde(default)]
     pub username: Option<String>,
-    /// Datei mit dem Passwort (Rechte 0600, keine Rechte fuer Gruppe/Andere).
+    /// File with the password (permissions 0600, no rights for group/others).
     #[serde(default)]
     pub password_file: Option<PathBuf>,
-    /// Absenderadresse (`From`), z. B. `swarmblock <noreply@example.org>`.
+    /// Sender address (`From`), e.g. `swarmblock <noreply@example.org>`.
     pub from: String,
-    /// Zusaetzliche Vertrauensanker (PEM) fuer ein Relay mit privater CA.
+    /// Additional trust anchors (PEM) for a relay with a private CA.
     #[serde(default)]
     pub ca_file: Option<PathBuf>,
-    /// Zeitlimit je SMTP-Vorgang.
+    /// Time limit per SMTP operation.
     #[serde(default = "default_smtp_timeout", deserialize_with = "de_duration")]
     pub timeout: Duration,
 }
@@ -1030,43 +1031,43 @@ fn default_oidc_scopes() -> Vec<String> {
     vec!["openid".to_owned(), "email".to_owned()]
 }
 
-/// OIDC-Anbieter fuer den Login am Access-Portal (`[[access.portal.oidc]]`, beliebig viele).
-/// Nur Anbieter mit OIDC-Discovery (Google, Microsoft Entra, GitLab, Keycloak, ...). GitHub
-/// gehoert nicht dazu: es bietet fuer Benutzeranmeldungen kein OIDC, nur OAuth2.
+/// OIDC providers for login at the access portal (`[[access.portal.oidc]]`, any number).
+/// Only providers with OIDC discovery (Google, Microsoft Entra, GitLab, Keycloak, ...). GitHub
+/// does not belong here: it offers no OIDC for user logins, only OAuth2.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OidcProviderConfig {
-    /// Slug `[a-z0-9-]` (1 bis 32 Zeichen): eindeutig, Teil der URLs
-    /// (`/oidc/<name>/start`, Callback `{public_url}/oidc/<name>/callback`) und Knopfbeschriftung.
+    /// Slug `[a-z0-9-]` (1 to 32 characters): unique, part of the URLs
+    /// (`/oidc/<name>/start`, callback `{public_url}/oidc/<name>/callback`) and button label.
     pub name: String,
-    /// Issuer-URL (`https://...`); unter ihr liegt `.well-known/openid-configuration`.
+    /// Issuer URL (`https://...`); `.well-known/openid-configuration` is located under it.
     pub issuer_url: String,
-    /// Client-ID bei diesem Anbieter.
+    /// Client ID at this provider.
     pub client_id: String,
-    /// Datei mit dem Client-Secret (eine Zeile; nur reguläre Datei, begrenzte Größe). Das
-    /// Secret steht nie in der Konfiguration, in Logs oder im Audit.
+    /// File with the client secret (one line; regular file only, limited size). The
+    /// secret is never stored in the configuration, in logs or in the audit.
     pub client_secret_file: PathBuf,
-    /// Angeforderte Scopes; `openid` ist Pflicht, `email` nötig für die Anmeldung.
+    /// Requested scopes; `openid` is required, `email` is needed for the login.
     #[serde(default = "default_oidc_scopes")]
     pub scopes: Vec<String>,
-    /// Erlaubte E-Mail-Domains dieses Anbieters: Domains genau wie geschrieben (`example.com`,
-    /// ohne Subdomains), oder allein `"*"` für alle Domains. Pflichtfeld, kein Standardwert.
-    /// `"*"` nur für Anbieter, die Adressen wirklich prüfen (z. B. Google für gmail.com).
+    /// Allowed e-mail domains of this provider: domains exactly as written (`example.com`,
+    /// without subdomains), or only `"*"` for all domains. Required field, no default value.
+    /// `"*"` only for providers that really verify addresses (e.g. Google for gmail.com).
     pub allowed_email_domains: Vec<String>,
-    /// Vertraut diesem Anbieter, dass er Adressen prüft, auch wenn er `email_verified` nicht oder
-    /// als `false` liefert (z. B. Microsoft Entra ID). Nur mit konkreter Domain-Liste, nie mit
-    /// `"*"`; nur für eigene Firmen-Tenants gedacht.
+    /// Trusts this provider to verify addresses, even if it does not return `email_verified` or
+    /// returns it as `false` (e.g. Microsoft Entra ID). Only with a concrete domain list,
+    /// never with `"*"`; intended only for own company tenants.
     #[serde(default)]
     pub trust_unverified_email: bool,
-    /// Verbindet sich dieser Anbieter ueber die Umgebungsvariablen `HTTP(S)_PROXY` (Standard:
-    /// aus, direkte Verbindung). Mit einem Proxy loest der Proxy die Zieladressen auf; der
-    /// Schutz gegen interne Adressen (SSRF) liegt dann beim Proxy, nicht beim Master.
+    /// Whether this provider connects via the environment variables `HTTP(S)_PROXY` (default:
+    /// off, direct connection). With a proxy, the proxy resolves the target addresses; the
+    /// protection against internal addresses (SSRF) then lies with the proxy, not the master.
     #[serde(default)]
     pub use_proxy: bool,
 }
 
-/// Normalisiert eine Domain wie die E-Mail-Adressen (IDNA, Kleinschreibung); `None`, wenn sie
-/// keine gültige Domain ist.
+/// Normalizes a domain like the e-mail addresses (IDNA, lowercase); `None` if it is
+/// not a valid domain.
 pub(crate) fn normalize_email_domain(raw: &str) -> Option<String> {
     parse_email(&format!("user@{raw}"), &CanonRules::default()).map(|p| p.domain)
 }
@@ -1169,80 +1170,82 @@ impl OidcProviderConfig {
     }
 }
 
-/// Oeffentliches Access-Portal (TECH_STACK 2.12, 5.9, 5.11), Tabelle `[access.portal]`:
-/// eigener HTTPS-Listener mit serverseitig gerendertem HTML ohne JavaScript.
+/// Public access portal (TECH_STACK 2.12 "Access master", 5.9 "Admin access, roles and sessions",
+/// 5.11 "Post-quantum security"), table `[access.portal]`:
+/// own HTTPS listener with server-rendered HTML without JavaScript.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PortalConfig {
-    /// Portal einschalten (nur zusammen mit `[access] enabled`).
+    /// Enable the portal (only together with `[access] enabled`).
     pub enabled: bool,
-    /// Adresse des oeffentlichen Listeners.
+    /// Address of the public listener.
     pub listen: SocketAddr,
-    /// Oeffentliche Adresse (`https://host[:port]`, ohne Pfad): Basis der Links in den
-    /// E-Mails und einziger erlaubter `Origin` schreibender Anfragen.
+    /// Public address (`https://host[:port]`, without path): base of the links in the
+    /// e-mails and the only allowed `Origin` of write requests.
     pub public_url: String,
-    /// Serverzertifikat (PEM-Kette, Leaf zuerst) der oeffentlichen Web-PKI.
+    /// Server certificate (PEM chain, leaf first) from the public web PKI.
     pub cert_file: Option<PathBuf>,
-    /// Privater Schluessel (PEM, PKCS#8) zum Zertifikat.
+    /// Private key (PEM, PKCS#8) for the certificate.
     pub key_file: Option<PathBuf>,
-    /// Vertrauenswuerdige Reverse-Proxys (CIDR): nur deren `X-Forwarded-For` zaehlt.
+    /// Trusted reverse proxies (CIDR): only their `X-Forwarded-For` counts.
     pub trusted_proxies: Vec<String>,
-    /// Gueltigkeit eines Anmelde-Links.
+    /// Validity of a login link.
     #[serde(deserialize_with = "de_duration")]
     pub link_ttl: Duration,
-    /// Hoechstdauer einer Portal-Sitzung.
+    /// Maximum duration of a portal session.
     #[serde(deserialize_with = "de_duration")]
     pub session_ttl: Duration,
-    /// Leerlauf-Timeout einer Portal-Sitzung.
+    /// Idle timeout of a portal session.
     #[serde(deserialize_with = "de_duration")]
     pub session_idle: Duration,
-    /// Domains, bei denen Punkte im lokalen Teil bedeutungslos sind (Kanonisierung);
-    /// `googlemail.com` gilt immer als Alias von `gmail.com`.
+    /// Domains for which dots in the local part are meaningless (canonicalization);
+    /// `googlemail.com` always counts as an alias of `gmail.com`.
     pub dot_insensitive_domains: Vec<String>,
-    /// `+tag` im lokalen Teil gilt bei allen Domains als Alias (Kanonisierung, TECH_STACK 6.7).
-    /// Achtung: E-Mail-Identitaeten verhindern Sybil-Angriffe grundsaetzlich nicht (eine eigene
-    /// Domain mit Catch-All liefert beliebig viele Adressen); der Schutz kommt aus Quorum
-    /// und Trust (5.8), nicht aus der Kanonisierung.
+    /// `+tag` in the local part is an alias for all domains (canonicalization,
+    /// TECH_STACK 6.7 "Access account").
+    /// Note: e-mail identities do not prevent Sybil attacks in principle (an own
+    /// domain with catch-all yields arbitrarily many addresses); the protection comes from quorum
+    /// and trust (5.8), not from canonicalization.
     pub plus_insensitive: bool,
-    /// Wartezeit nach einer Selbstloeschung, bevor sich dieselbe Identitaet neu registrieren
-    /// kann (`0s` = keine Wartezeit). Verhindert, dass sich ein Account durch Loeschen und
-    /// Neuanlegen von Zaehlern und Karenzzeiten loest.
+    /// Waiting time after a self-deletion before the same identity can register again
+    /// (`0s` = no waiting time). Prevents an account from resetting its counters and grace
+    /// periods by deleting and re-creating itself.
     #[serde(deserialize_with = "de_duration")]
     pub reregister_cooldown: Duration,
-    /// Datei mit Wegwerf-Domains (eine je Zeile, `#` Kommentar); Subdomains sind mit erfasst.
+    /// File with disposable domains (one per line, `#` comment); subdomains are included.
     pub disposable_domains_file: Option<PathBuf>,
-    /// Abstand der Pruefung von Zertifikats- und Wegwerf-Datei auf Aenderungen.
+    /// Interval for checking the certificate and disposable-domain files for changes.
     #[serde(deserialize_with = "de_duration")]
     pub reload_interval: Duration,
-    /// Gleichzeitige Verbindungen insgesamt.
+    /// Concurrent connections in total.
     pub max_connections: usize,
-    /// Gleichzeitige Verbindungen je Client-IP (IPv6: /64).
+    /// Concurrent connections per client IP (IPv6: /64).
     pub max_connections_per_ip: usize,
-    /// Gleichzeitig gemerkte Portal-Sitzungen.
+    /// Concurrently remembered portal sessions.
     pub max_sessions: usize,
-    /// Laenge der Warteschlange ausgehender E-Mails.
+    /// Length of the queue of outgoing e-mails.
     pub mail_queue: usize,
-    /// Anmelde-Links je Client-IP (IPv6: /64) und Stunde.
+    /// Login links per client IP (IPv6: /64) and hour.
     pub link_ip_per_hour: u32,
-    /// Anmelde-Links je Ziel-Adresse und Stunde.
+    /// Login links per target address and hour.
     pub link_address_per_hour: u32,
-    /// Anmelde-Links je Ziel-Domain und Stunde: nur Alarmschwelle (Metrik + gedrosselte
-    /// Warnung), sperrt nie (grosse Anbieter haben legitim viele Nutzer); `0` = aus.
+    /// Login links per target domain and hour: alarm threshold only (metric + throttled
+    /// warning), never blocks (large providers legitimately have many users); `0` = off.
     pub link_domain_per_hour: u32,
-    /// Anmelde-Links je Client-Netz (IPv4 /24, IPv6 /48) und Stunde.
+    /// Login links per client network (IPv4 /24, IPv6 /48) and hour.
     pub link_net_per_hour: u32,
-    /// Ausgehende Anmelde-Mails insgesamt je Stunde (Benachrichtigungen zaehlen mit, werden
-    /// aber nie abgewiesen).
+    /// Outgoing login e-mails in total per hour (notifications count, but are
+    /// never rejected).
     pub mail_per_hour: u32,
-    /// Ausgestellte Enrollment-Tokens je Account und Stunde.
+    /// Enrollment tokens issued per account and hour.
     pub token_account_per_hour: u32,
-    /// Ausgestellte Enrollment-Tokens je Client-IP und Stunde.
+    /// Enrollment tokens issued per client IP and hour.
     pub token_ip_per_hour: u32,
-    /// Anfragen je Client-IP und Minute (alle Seiten).
+    /// Requests per client IP and minute (all pages).
     pub request_ip_per_minute: u32,
-    /// SMTP-Relay fuer die Anmelde-Links und Benachrichtigungen.
+    /// SMTP relay for the login links and notifications.
     pub smtp: Option<SmtpConfig>,
-    /// OIDC-Anbieter (`[[access.portal.oidc]]`); keiner = kein OIDC-Login.
+    /// OIDC providers (`[[access.portal.oidc]]`); none = no OIDC login.
     pub oidc: Vec<OidcProviderConfig>,
 }
 
@@ -1282,12 +1285,12 @@ impl Default for PortalConfig {
 }
 
 impl PortalConfig {
-    /// Geparste `trusted_proxies`.
+    /// Parsed `trusted_proxies`.
     pub fn trusted_proxy_nets(&self) -> Result<Vec<ipnet::IpNet>, ConfigError> {
         parse_nets("access.portal.trusted_proxies", &self.trusted_proxies)
     }
 
-    /// Erlaubter `Origin` schreibender Anfragen (`public_url`).
+    /// Allowed `Origin` of write requests (`public_url`).
     #[must_use]
     pub fn origin(&self) -> &str {
         &self.public_url
@@ -1489,87 +1492,87 @@ impl AccessConfig {
     }
 }
 
-/// Konfiguration des Masters.
+/// Configuration of the master.
 #[derive(Debug, Clone, Deserialize)]
 pub struct MasterConfig {
-    /// Master-ID (`[a-z0-9-]{1,64}`).
+    /// Master ID (`[a-z0-9-]{1,64}`).
     pub master_id: String,
-    /// Datenverzeichnis (SQLite-DB, Keystore).
+    /// Data directory (SQLite DB, keystore).
     pub data_dir: PathBuf,
-    /// Listener fuer den Client-/Bouncer-Datenpfad (Strict-mTLS).
+    /// Listener for the client/bouncer data path (strict mTLS).
     pub grpc_listen: SocketAddr,
-    /// Listener fuer das Enrollment.
+    /// Listener for enrollment.
     pub enroll_listen: SocketAddr,
-    /// Listener der REST-Admin-API (TLS, Token-Authentifizierung). Nicht-Loopback-
-    /// Adressen nur, wenn sie in `admin_allowed_networks` liegen.
+    /// Listener of the REST admin API (TLS, token authentication). Non-loopback
+    /// addresses only if they lie in `admin_allowed_networks`.
     #[serde(default = "default_admin_listen")]
     pub admin_listen: SocketAddr,
-    /// Netze (CIDR), in denen eine Nicht-Loopback-Adresse von `admin_listen` liegen darf.
+    /// Networks (CIDR) in which a non-loopback address of `admin_listen` may lie.
     #[serde(default)]
     pub admin_allowed_networks: Vec<String>,
-    /// Erlaubte `Origin`-Werte schreibender Admin-API-Anfragen (z. B. `https://panel.example.com`).
+    /// Allowed `Origin` values of write admin API requests (e.g. `https://panel.example.com`).
     #[serde(default)]
     pub admin_allowed_origins: Vec<String>,
-    /// Vertrauenswuerdige Reverse-Proxys (CIDR) der Admin-API: nur von diesen direkten
-    /// Peers wird `X-Forwarded-For` ausgewertet (von rechts nach links). Default: leer.
+    /// Trusted reverse proxies (CIDR) of the admin API: `X-Forwarded-For` is evaluated (right
+    /// to left) only for requests from these direct peers. Default: empty.
     #[serde(default)]
     pub admin_trusted_proxies: Vec<String>,
-    /// Quell-IPs (CIDR, nach der Trusted-Proxy-Auswertung), die die Admin-API nutzen
-    /// duerfen; alle anderen erhalten 403 vor der Token-Pruefung. Leer = nur Loopback
-    /// und `admin_allowed_networks`.
+    /// Source IPs (CIDR, after trusted-proxy evaluation) that may use the admin API;
+    /// all others receive 403 before the token check. Empty = only loopback
+    /// and `admin_allowed_networks`.
     #[serde(default)]
     pub admin_allowed_sources: Vec<String>,
-    /// Verzeichnis mit dem gebauten Webpanel (`web/dist`). Wenn gesetzt, liefert der
-    /// Admin-Listener die statischen Dateien unter `/` aus (SPA-Fallback auf
-    /// `index.html` fuer Pfade ausserhalb von `/api/`).
+    /// Directory with the built web panel (`web/dist`). If set, the
+    /// admin listener serves the static files under `/` (SPA fallback to
+    /// `index.html` for paths outside `/api/`).
     #[serde(default)]
     pub admin_panel_dir: Option<PathBuf>,
-    /// Listener fuer `/metrics` und `/healthz` (HTTP). Nicht-Loopback-Adressen nur,
-    /// wenn sie in `admin_allowed_networks` liegen.
+    /// Listener for `/metrics` and `/healthz` (HTTP). Non-loopback addresses only
+    /// if they lie in `admin_allowed_networks`.
     #[serde(default = "default_metrics_listen")]
     pub metrics_listen: SocketAddr,
-    /// Datei mit dem Bearer-Token fuer `/metrics` (nicht lesbar fuer Gruppe/Andere);
-    /// wenn gesetzt, ist das Token Pflicht.
+    /// File with the bearer token for `/metrics` (not readable by group/others);
+    /// if set, the token is mandatory.
     #[serde(default)]
     pub metrics_token_file: Option<PathBuf>,
-    /// Listener fuer Master-zu-Master-Verbindungen (Peering, eigener Port). Ohne
-    /// Angabe ist das Peering aus (kein Listener, keine ausgehenden Verbindungen).
+    /// Listener for master-to-master connections (peering, own port). Without
+    /// a setting, peering is off (no listener, no outgoing connections).
     #[serde(default)]
     pub peer_listen: Option<SocketAddr>,
-    /// Peering-Einstellungen.
+    /// Peering settings.
     #[serde(default)]
     pub peer: PeerConfig,
-    /// Community-Rolle (Schluesselverzeichnis).
+    /// Community role (key directory).
     #[serde(default)]
     pub community: CommunityConfig,
-    /// Access-Master-Rolle.
+    /// Access master role.
     #[serde(default)]
     pub access: AccessConfig,
-    /// Oeffentlicher `host:port` des Enrollment-Listeners (kommt ins Token).
+    /// Public `host:port` of the enrollment listener (goes into the token).
     pub enroll_public_endpoint: String,
-    /// DNS-Namen und IP-Adressen im Serverzertifikat.
+    /// DNS names and IP addresses in the server certificate.
     pub server_names: Vec<String>,
     /// Keystore.
     pub keystore: KeystoreConfig,
-    /// Gueltigkeit ausgestellter Client-/Bouncer-Zertifikate.
+    /// Validity of issued client/bouncer certificates.
     #[serde(default = "default_cert_validity", deserialize_with = "de_duration")]
     pub cert_validity_client: Duration,
-    /// Timeout fuer TLS- und Bindungs-Handshake.
+    /// Timeout for the TLS and binding handshake.
     #[serde(
         default = "default_handshake_timeout",
         deserialize_with = "de_duration"
     )]
     pub handshake_timeout: Duration,
-    /// Maximal gleichzeitige Handshakes je Listener.
+    /// Maximum concurrent handshakes per listener.
     #[serde(default = "default_max_handshakes")]
     pub max_concurrent_handshakes: usize,
     /// Limits.
     #[serde(default)]
     pub limits: LimitsConfig,
-    /// Client-Dienst, Bewertung, Verteilung, Hintergrundjobs.
+    /// Client service, evaluation, distribution, background jobs.
     #[serde(default)]
     pub service: ServiceConfig,
-    /// Konfigurierbare Allowlists.
+    /// Configurable allowlists.
     #[serde(default)]
     pub allowlist: AllowlistConfig,
 }
@@ -1588,18 +1591,19 @@ pub(crate) fn valid_dns_name(name: &str) -> bool {
 }
 
 impl MasterConfig {
-    /// Test-Hilfe (crate-uebergreifend genutzt, deshalb nicht hinter `cfg(test)`; nicht
-    /// fuer den Produktivbetrieb): vollstaendige Konfiguration mit Standardwerten, alle
-    /// Listener auf `127.0.0.1:0` und gelockerten Rate-Limits. Die Keystore-Passphrase
-    /// ([`TEST_PASSPHRASE`]) liegt mit Modus 0600 in der Datei `<data_dir>.passphrase`
-    /// neben dem Datenverzeichnis (das Verzeichnis des `data_dir` muss existieren).
-    /// Einzelne Felder werden per `MasterConfig { feld: wert, ..MasterConfig::for_tests(..) }`
-    /// ueberschrieben, damit neue Felder die Tests nicht brechen.
+    /// Test helper (used across crates, therefore not behind `cfg(test)`; not
+    /// for production operation): complete configuration with default values, all
+    /// listeners on `127.0.0.1:0` and relaxed rate limits. The keystore passphrase
+    /// ([`TEST_PASSPHRASE`]) is stored with mode 0600 in the file `<data_dir>.passphrase`
+    /// next to the data directory (the directory of the `data_dir` must exist).
+    /// Individual fields are overridden via
+    /// `MasterConfig { field: value, ..MasterConfig::for_tests(..) }`,
+    /// so that new fields do not break the tests.
     ///
     /// # Panics
-    /// Wenn die Passphrase-Datei nicht geschrieben werden kann.
+    /// If the passphrase file cannot be written.
     #[must_use]
-    #[allow(clippy::expect_used)] // Test-Hilfe: Fehler beim Anlegen der Datei sind fatal
+    #[allow(clippy::expect_used)] // Test helper: errors when creating the file are fatal
     pub fn for_tests(master_id: &str, data_dir: PathBuf) -> Self {
         use std::os::unix::fs::PermissionsExt;
         let mut pass = data_dir.clone().into_os_string();
@@ -1646,7 +1650,7 @@ impl MasterConfig {
         }
     }
 
-    /// Laedt die Konfiguration aus `path` (TOML) und ueberlagert `SWARMBLOCK_*`.
+    /// Loads the configuration from `path` (TOML) and overlays `SWARMBLOCK_*`.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         let figment = Figment::new().merge(Toml::file(path)).merge(
             Env::prefixed("SWARMBLOCK_")
@@ -1656,7 +1660,7 @@ impl MasterConfig {
         Self::from_figment(&figment)
     }
 
-    /// Extrahiert und validiert die Konfiguration.
+    /// Extracts and validates the configuration.
     pub fn from_figment(figment: &Figment) -> Result<Self, ConfigError> {
         let mut cfg: Self = figment
             .extract()
@@ -1668,7 +1672,7 @@ impl MasterConfig {
         Ok(cfg)
     }
 
-    /// Validiert die Konfiguration.
+    /// Validates the configuration.
     pub fn validate(&self) -> Result<(), ConfigError> {
         let id_ok = (1..=MAX_ID_LEN).contains(&self.master_id.len())
             && self
@@ -1681,7 +1685,7 @@ impl MasterConfig {
         if self.data_dir.as_os_str().is_empty() {
             return invalid("data_dir must not be empty");
         }
-        // Port 0 (Betriebssystem waehlt einen freien Port) kollidiert nie.
+        // Port 0 (the operating system picks a free port) never collides.
         let clash = |a: SocketAddr, b: SocketAddr| a == b && a.port() != 0;
         if clash(self.grpc_listen, self.enroll_listen) {
             return invalid("grpc_listen and enroll_listen must differ");
@@ -1814,7 +1818,7 @@ impl MasterConfig {
         Ok(())
     }
 
-    /// Geparste `admin_allowed_networks`.
+    /// Parsed `admin_allowed_networks`.
     pub fn admin_networks(&self) -> Result<Vec<ipnet::IpNet>, ConfigError> {
         self.admin_allowed_networks
             .iter()
@@ -1828,12 +1832,12 @@ impl MasterConfig {
             .collect()
     }
 
-    /// Geparste `admin_trusted_proxies`.
+    /// Parsed `admin_trusted_proxies`.
     pub fn admin_trusted_proxy_nets(&self) -> Result<Vec<ipnet::IpNet>, ConfigError> {
         parse_nets("admin_trusted_proxies", &self.admin_trusted_proxies)
     }
 
-    /// Wirksame Quell-Netze der Admin-API: `admin_allowed_sources`, sonst Loopback
+    /// Effective source networks of the admin API: `admin_allowed_sources`, otherwise loopback
     /// plus `admin_allowed_networks`.
     pub fn admin_source_nets(&self) -> Result<Vec<ipnet::IpNet>, ConfigError> {
         if !self.admin_allowed_sources.is_empty() {
@@ -1853,13 +1857,13 @@ impl MasterConfig {
         Ok(nets)
     }
 
-    /// Pfad der SQLite-Datenbank.
+    /// Path of the SQLite database.
     #[must_use]
     pub fn db_path(&self) -> PathBuf {
         self.data_dir.join(DB_FILE_NAME)
     }
 
-    /// Verzeichnis des Keystores.
+    /// Directory of the keystore.
     #[must_use]
     pub fn keystore_dir(&self) -> PathBuf {
         self.keystore
@@ -1868,7 +1872,7 @@ impl MasterConfig {
             .unwrap_or_else(|| self.data_dir.join("keys"))
     }
 
-    /// Passphrasen-Quelle des Keystores.
+    /// Passphrase source of the keystore.
     #[must_use]
     pub fn passphrase_source(&self) -> PassphraseSource {
         match (
@@ -1881,8 +1885,8 @@ impl MasterConfig {
         }
     }
 
-    /// TLS-Servername, den ein Peer fuer diesen Master erwartet (`peer.tls_server_name`,
-    /// sonst der erste Eintrag aus `server_names`).
+    /// TLS server name a peer expects for this master (`peer.tls_server_name`,
+    /// otherwise the first entry of `server_names`).
     #[must_use]
     pub fn peer_tls_server_name(&self) -> String {
         self.peer
@@ -1892,7 +1896,7 @@ impl MasterConfig {
             .unwrap_or_default()
     }
 
-    /// DNS-Namen und IP-Adressen fuer das Serverzertifikat.
+    /// DNS names and IP addresses for the server certificate.
     #[must_use]
     pub fn server_sans(&self) -> (Vec<String>, Vec<IpAddr>) {
         let mut dns = Vec::new();
@@ -1929,7 +1933,7 @@ passphrase_file = "/tmp/pass"
     #[test]
     fn access_ban_retention_is_optional_and_validated() {
         let access = "[access]\nenabled = true\ndata_endpoint = \"master.example.com:7443\"\n";
-        // `peer_listen` ist ein Schluessel auf oberster Ebene (vor den Tabellen).
+        // `peer_listen` is a top-level key (before the tables).
         let head = BASE.replace("[keystore]", "peer_listen = \"127.0.0.1:7445\"\n[keystore]");
         let c = load(&format!("{head}{access}")).unwrap();
         assert_eq!(c.access.ban_retention, None);
@@ -1989,7 +1993,7 @@ passphrase_file = "/tmp/pass"
         assert_eq!((p.mail_per_hour, p.link_net_per_hour), (500, 60));
         assert_eq!(p.link_domain_per_hour, 60, "alert threshold only");
         assert_eq!(p.smtp.as_ref().unwrap().timeout, Duration::from_secs(30));
-        // Ohne die Access-Rolle ist das Portal ein Fehler.
+        // Without the access role the portal is an error.
         assert!(load(&format!("{head}{ok}")).is_err());
         for (what, bad) in [
             (
@@ -2064,7 +2068,7 @@ passphrase_file = "/tmp/pass"
         ] {
             assert!(load(&format!("{head}{access}{bad}")).is_err(), "{what}");
         }
-        // Die Domain-Schwelle darf aus sein, die Wartezeit auch.
+        // The domain threshold may be off, and the waiting time too.
         let off = ok.replace(
             "enabled = true\nlisten",
             "enabled = true\nlink_domain_per_hour = 0\nreregister_cooldown = \"0s\"\nplus_insensitive = false\nlisten",
@@ -2072,7 +2076,7 @@ passphrase_file = "/tmp/pass"
         let c = load(&format!("{head}{access}{off}")).unwrap();
         assert_eq!(c.access.portal.link_domain_per_hour, 0);
         assert!(c.access.portal.reregister_cooldown.is_zero() && !c.access.portal.plus_insensitive);
-        // Standard: ausgeschaltet; die Tabelle darf fehlen.
+        // Default: off; the table may be missing.
         assert!(
             !load(&format!("{head}{access}"))
                 .unwrap()
@@ -2087,7 +2091,7 @@ passphrase_file = "/tmp/pass"
         let c = load(&format!("{BASE}[community]\nk_c = 4\nt_c = 2.0\n")).unwrap();
         assert_eq!(c.community.k_c, 4);
         assert!(c.community.auto_dispute);
-        // Kein Einzelner darf allein ein Quorum bilden.
+        // No single party may form a quorum alone.
         for bad in [
             "k_c = 1",
             "max_weight_per_vote = 1.0",
@@ -2124,10 +2128,10 @@ passphrase_file = "/tmp/pass"
         let zero = format!("{BASE}[allowlist.zones]\nzone-a = [\"0.0.0.0/0\"]\n");
         let err = load(&zero).unwrap_err().to_string();
         assert!(err.contains("allowlist.zones.zone-a"), "{err}");
-        // Unterhalb der Admin-Untergrenze (IPv4 /16): verboten.
+        // Below the admin floor (IPv4 /16): forbidden.
         let wide = format!("{BASE}[allowlist]\nglobal = [\"45.0.0.0/8\"]\n");
         assert!(load(&wide).is_err());
-        // Standardbreite und Admin-Breite bis zur Untergrenze (IPv4 /16, IPv6 /32): erlaubt.
+        // Default width and admin width down to the floor (IPv4 /16, IPv6 /32): allowed.
         let ok = format!(
             "{BASE}[allowlist]\nglobal = [\"45.33.32.0/24\", \"45.0.0.0/16\", \"2606:4700::/32\"]\n"
         );
@@ -2145,7 +2149,7 @@ passphrase_file = "/tmp/pass"
         assert_eq!(c.withdraw_cooldown, Duration::from_secs(86_400));
         assert!(c.penalize_contributors_on_withdraw);
         assert!(c.allowlist_unconfigured());
-        // Gueltige Anpassungen.
+        // Valid adjustments.
         let ok = load(&format!(
             "{BASE}[community]\nk_c = 4\nk_dispute = 2\nt_dispute = 0.7\ncanary_period = \"10m\"\n\
              allowlist = [\"1.1.1.1/32\"]\n"
@@ -2153,7 +2157,7 @@ passphrase_file = "/tmp/pass"
         .unwrap()
         .community;
         assert!(!ok.allowlist_unconfigured());
-        // `canary_period_min` ist nicht per Konfigurationsdatei setzbar.
+        // `canary_period_min` cannot be set via the configuration file.
         assert!(load(&format!("{BASE}[community]\ncanary_period_min = \"1s\"\n")).is_err());
     }
 
@@ -2195,7 +2199,7 @@ passphrase_file = "/tmp/pass"
             "metrics_listen = \"10.0.0.2:9464\"\nadmin_allowed_networks = [\"10.0.0.0/24\"]\nmetrics_token_file = \"/etc/swarmblock/metrics.token\"\n{BASE}"
         ))
         .is_ok());
-        // Nicht-Loopback ohne Token ist ein Startfehler.
+        // Non-loopback without token is a startup error.
         assert!(load(&format!(
             "metrics_listen = \"10.0.0.2:9464\"\nadmin_allowed_networks = [\"10.0.0.0/24\"]\n{BASE}"
         ))

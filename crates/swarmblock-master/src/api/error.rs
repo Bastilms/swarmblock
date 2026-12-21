@@ -1,4 +1,4 @@
-//! Fehlerantworten der Admin-API: generisch, ohne interne Details.
+//! Error responses of the admin API: generic, without internal details.
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -10,11 +10,11 @@ use crate::admin::AdminError;
 use crate::error::MasterError;
 use crate::store::StoreError;
 
-/// Maximale Laenge (Bytes) des Hinweistexts.
+/// Maximum length (bytes) of the hint text.
 const MAX_MESSAGE_LEN: usize = 300;
 
-/// Kuerzt `s` auf hoechstens `max` Bytes an einer Zeichengrenze (kein Panic bei
-/// Mehrbyte-Zeichen).
+/// Truncates `s` to at most `max` bytes at a character boundary (no panic at
+/// multi-byte characters).
 fn truncate_at_char_boundary(s: &mut String, max: usize) {
     if s.len() <= max {
         return;
@@ -28,21 +28,21 @@ fn truncate_at_char_boundary(s: &mut String, max: usize) {
     s.truncate(cut);
 }
 
-/// Fehlerkoerper.
+/// Error body.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct ErrorBody {
-    /// Maschinenlesbarer Code.
+    /// Machine-readable code.
     pub error: &'static str,
-    /// Kurzer, unkritischer Hinweis (nur bei Eingabefehlern).
+    /// Short, harmless hint (only for input errors).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
-    /// Durch Allowlists vollstaendig geschuetzte Netze (nur bei `target_protected`,
-    /// nur fuer Rollen ab `operator`, die alle schreibenden Endpunkte erreichen).
+    /// Networks completely protected by allowlists (only for `target_protected`,
+    /// only for roles from `operator` on, which reach all writing endpoints).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub protected: Option<Vec<String>>,
 }
 
-/// Fehler eines Endpunkts.
+/// Error of an endpoint.
 #[derive(Debug)]
 pub struct ApiError {
     status: StatusCode,
@@ -82,7 +82,7 @@ impl ApiError {
         Self::new(StatusCode::FORBIDDEN, "forbidden")
     }
 
-    /// 422 `target_protected`; `protected` ist bereits fuer den Aufrufer gefiltert.
+    /// 422 `target_protected`; `protected` is already filtered for the caller.
     #[must_use]
     pub fn target_protected(protected: Vec<String>) -> Self {
         let mut err = Self::new(StatusCode::UNPROCESSABLE_ENTITY, "target_protected")
@@ -91,12 +91,12 @@ impl ApiError {
         err
     }
 
-    /// 422 `admin_block_fragmented`: die Allowlist-Aenderung wuerde den `admin_wide`-Block
-    /// `decision_id` in zu viele Teile zerlegen; sie wird vollstaendig abgelehnt.
+    /// 422 `admin_block_fragmented`: the allowlist change would split the `admin_wide` block
+    /// `decision_id` into too many parts, or leave no part of it at all; it is rejected in full.
     #[must_use]
     pub fn admin_block_fragmented(decision_id: &str) -> Self {
         Self::new(StatusCode::UNPROCESSABLE_ENTITY, "admin_block_fragmented").with_message(
-            format!("allowlist change would split admin_wide decision {decision_id} into too many parts; nothing was changed"),
+            format!("allowlist change would split or fully remove admin_wide decision {decision_id} (too many parts or no part left); nothing was changed"),
         )
     }
 
@@ -112,7 +112,7 @@ impl ApiError {
         Self::new(StatusCode::TOO_MANY_REQUESTS, "rate_limited")
     }
 
-    /// 503 mit `Retry-After` (Server ueberlastet).
+    /// 503 with `Retry-After` (server overloaded).
     #[must_use]
     pub fn unavailable(retry_after_secs: u32) -> Self {
         let mut e = Self::new(StatusCode::SERVICE_UNAVAILABLE, "unavailable");
@@ -120,32 +120,32 @@ impl ApiError {
         e
     }
 
-    /// 400 mit Hinweis.
+    /// 400 with hint.
     #[must_use]
     pub fn bad_request(message: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, "invalid_request").with_message(message)
     }
 
-    /// 422 mit Hinweis.
+    /// 422 with hint.
     #[must_use]
     pub fn unprocessable(message: impl Into<String>) -> Self {
         Self::new(StatusCode::UNPROCESSABLE_ENTITY, "unprocessable").with_message(message)
     }
 
-    /// 409 mit Hinweis.
+    /// 409 with hint.
     #[must_use]
     pub fn conflict(message: impl Into<String>) -> Self {
         Self::new(StatusCode::CONFLICT, "conflict").with_message(message)
     }
 
-    /// 500 (Ursache wird nur geloggt).
+    /// 500 (the cause is only logged).
     #[must_use]
     pub fn internal(cause: &dyn std::fmt::Display) -> Self {
         tracing::error!(error = %cause, "admin api internal error");
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
     }
 
-    /// HTTP-Status.
+    /// HTTP status.
     #[must_use]
     pub fn status(&self) -> StatusCode {
         self.status
@@ -197,6 +197,7 @@ impl From<AdminError> for ApiError {
             AdminError::InvalidState(m) => Self::conflict(m),
             AdminError::Forbidden(_) => Self::forbidden(),
             AdminError::Invalid(m) => Self::bad_request(m),
+            AdminError::InvalidValue(m) => Self::unprocessable(m),
             AdminError::Prefix(e) => Self::bad_request(e.to_string()),
             AdminError::TooManyWideBlocks => Self::conflict("limit of wide admin blocks reached"),
             AdminError::FullyProtected(nets) => {
@@ -213,7 +214,7 @@ mod tests {
 
     #[test]
     fn truncation_respects_char_boundaries() {
-        // Mehrbyte-Zeichen ueber der Grenze: Byte 300 liegt mitten im Zeichen.
+        // A multi-byte character straddles the limit: byte 300 is in its middle.
         for pad in [297, 298, 299, 300, 301] {
             let mut s = "a".repeat(pad);
             s.push_str("\u{00e4}\u{20ac}\u{1F600}xyz");

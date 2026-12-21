@@ -1,4 +1,4 @@
-//! Start des privilegierten Enforcer-Prozesses.
+//! Start of the privileged enforcer process.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -15,13 +15,13 @@ use crate::error::{ClientError, Result};
 use crate::fsutil::ensure_private_dir;
 use crate::ipc::Server;
 
-/// Name der Zustandsdatei im Zustandsverzeichnis des Enforcers.
+/// Name of the state file in the enforcer's state directory.
 pub const STATE_FILE: &str = "blocklist-state";
 
-/// Bit von `CAP_NET_ADMIN` in `CapEff`.
+/// Bit of `CAP_NET_ADMIN` in `CapEff`.
 pub const CAP_NET_ADMIN_BIT: u32 = 12;
 
-/// Aus `/proc/self/status` gelesene Rechte.
+/// Capabilities read from `/proc/self/status`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Privileges {
     /// Effektive UID.
@@ -31,7 +31,7 @@ pub struct Privileges {
 }
 
 impl Privileges {
-    /// Parst `/proc/self/status`.
+    /// Parses `/proc/self/status`.
     #[must_use]
     pub fn parse(status: &str) -> Option<Self> {
         let mut euid = None;
@@ -49,13 +49,13 @@ impl Privileges {
         })
     }
 
-    /// Ob `CAP_NET_ADMIN` wirksam ist.
+    /// Whether `CAP_NET_ADMIN` is effective.
     #[must_use]
     pub fn has_net_admin(&self) -> bool {
         self.cap_eff & (1 << CAP_NET_ADMIN_BIT) != 0
     }
 
-    /// Verlangt `CAP_NET_ADMIN`; warnt bei Ausführung als root.
+    /// Requires `CAP_NET_ADMIN`; warns when run as root.
     pub fn require_net_admin(&self) -> Result<()> {
         if !self.has_net_admin() {
             return Err(ClientError::Privilege(
@@ -72,7 +72,7 @@ impl Privileges {
         Ok(())
     }
 
-    /// Liest die Rechte des laufenden Prozesses.
+    /// Reads the capabilities of the running process.
     pub fn current() -> Result<Self> {
         let text = std::fs::read_to_string("/proc/self/status")
             .map_err(|e| ClientError::Privilege(format!("cannot read /proc/self/status: {e}")))?;
@@ -95,7 +95,7 @@ fn build_backend(cfg: &EnforcerConfig) -> Backend {
     }
 }
 
-/// Startet den Enforcer und läuft bis SIGINT/SIGTERM.
+/// Starts the enforcer and runs until SIGINT/SIGTERM.
 pub async fn run(config_path: &Path) -> Result<()> {
     let cfg = EnforcerConfig::load(config_path)?;
     Privileges::current()?.require_net_admin()?;

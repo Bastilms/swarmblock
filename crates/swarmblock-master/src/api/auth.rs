@@ -1,5 +1,5 @@
-//! Authentifizierung (API-Token), Autorisierung (Rolle und Geltungsbereich),
-//! Origin-Pruefung und Rate-Limits der Admin-API.
+//! Authentication (API token), authorization (role and scope),
+//! origin check and rate limits of the admin API.
 
 use std::net::{IpAddr, SocketAddr};
 use std::num::NonZeroU32;
@@ -26,25 +26,25 @@ use crate::state::MasterState;
 use crate::store::{ApiRole, ApiScope, ApiTokenStore, Millis, SqliteStore, UserStore};
 use crate::users::UserKey;
 
-/// Mindestabstand zwischen zwei `last_used_at`-Schreibzugriffen je Token.
+/// Minimum interval between two `last_used_at` writes per token.
 const TOUCH_INTERVAL_MS: i64 = 60_000;
-/// Ab dieser Zahl getrackter Schluessel werden die Schreib-Limiter aufgeraeumt.
+/// From this number of tracked keys on, the write limiters are cleaned up.
 const CLEANUP_THRESHOLD: usize = 10_000;
 
-/// Name des Session-Cookies (`__Host-`: nur Secure, Path=/, ohne Domain).
+/// Name of the session cookie (`__Host-`: only Secure, Path=/, no domain).
 pub const SESSION_COOKIE: &str = "__Host-swb_session";
-/// Header mit dem CSRF-Token schreibender Session-Anfragen.
+/// Header with the CSRF token of write session requests.
 pub const CSRF_HEADER: &str = "x-csrf-token";
-/// Absolute Lebensdauer einer Session.
+/// Absolute lifetime of a session.
 pub const SESSION_ABSOLUTE_MS: Millis = 8 * 60 * 60 * 1000;
-/// Inaktivitaet, nach der eine Session ablaeuft.
+/// Inactivity after which a session expires.
 pub const SESSION_IDLE_MS: Millis = 30 * 60 * 1000;
-/// Mindestabstand zwischen zwei `last_seen`-Schreibzugriffen je Session.
+/// Minimum interval between two `last_seen` writes per session.
 const SESSION_TOUCH_MS: Millis = 60_000;
-/// Gleichzeitige Argon2-Berechnungen (je 64 MiB Speicher).
+/// Concurrent Argon2 computations (64 MiB of memory each).
 const HASH_CONCURRENCY: usize = 4;
 
-/// Quell-Adresse der TLS-Verbindung (vom Listener je Verbindung gesetzt).
+/// Source address of the TLS connection (set by the listener per connection).
 #[derive(Debug, Clone, Copy)]
 pub struct ClientAddr(pub SocketAddr);
 
@@ -58,21 +58,21 @@ fn limiter<K: std::hash::Hash + Eq + Clone>(per_minute: u32, burst: u32) -> Opti
     ))
 }
 
-/// Zustand der Admin-API.
+/// State of the admin API.
 pub struct ApiState {
-    /// Gemeinsamer Master-Zustand.
+    /// Shared master state.
     pub master: Arc<MasterState<SqliteStore>>,
-    /// Verwaltungsfunktionen.
+    /// Administration functions.
     pub admin: Admin<SqliteStore>,
-    /// Oeffentlicher Enrollment-Endpunkt (kommt in Enrollment-Tokens).
+    /// Public enrollment endpoint (comes in enrollment tokens).
     pub enroll_endpoint: String,
-    /// Erlaubte `Origin`-Werte schreibender Anfragen.
+    /// Allowed `Origin` values of write requests.
     pub origins: Vec<String>,
-    /// Vertrauenswuerdige Reverse-Proxys (`admin_trusted_proxies`).
+    /// Trusted reverse proxies (`admin_trusted_proxies`).
     pub trusted_proxies: Vec<ipnet::IpNet>,
-    /// Erlaubte Quell-Netze (`admin_allowed_sources`, sonst Loopback + `admin_allowed_networks`).
+    /// Allowed sources (`admin_allowed_sources`, else loopback + `admin_allowed_networks`).
     pub allowed_sources: Vec<ipnet::IpNet>,
-    /// Verzeichnis des Webpanels (kanonisch), falls konfiguriert.
+    /// Directory of the web panel (canonical), if configured.
     pub panel_dir: Option<std::path::PathBuf>,
     keystore: FileKeyStore,
     user_key: tokio::sync::OnceCell<UserKey>,
@@ -83,7 +83,7 @@ pub struct ApiState {
 }
 
 impl ApiState {
-    /// Erzeugt den Zustand aus Master-Zustand und Konfiguration.
+    /// Creates the state from master state and configuration.
     pub fn new(
         master: Arc<MasterState<SqliteStore>>,
         cfg: &MasterConfig,
@@ -147,7 +147,7 @@ impl ApiState {
         }))
     }
 
-    /// Schluessel der TOTP-Geheimnisse (wird beim ersten Zugriff aus dem Keystore
+    /// Key of the TOTP secrets (loaded from the key store or created on first access).
     /// geladen bzw. erzeugt).
     pub async fn user_key(&self) -> Result<&UserKey, crate::error::MasterError> {
         self.user_key
@@ -155,13 +155,13 @@ impl ApiState {
             .await
     }
 
-    /// Ist die Anmeldung als `name` (leer bei ungueltigem Namen) von `ip` gesperrt?
+    /// Is login as `name` (empty for an invalid name) blocked from `ip`?
     pub(super) fn login_locked(&self, name: &str, ip: IpAddr) -> bool {
         self.guard
             .login_locked(name, ip, Instant::now(), self.master.now())
     }
 
-    /// Zaehlt einen Login-Versuch vor dem Hashen; `None`: Budget erschoepft (Sperre).
+    /// Counts a login attempt before hashing; `None`: budget exhausted (block).
     pub(super) fn reserve_login(&self, name: &str, ip: IpAddr) -> Option<Reservation> {
         let r = self
             .guard
@@ -173,24 +173,24 @@ impl ApiState {
         r
     }
 
-    /// Gibt die Zaehlung eines Versuchs zurueck, der kein Fehlversuch war (503).
+    /// Returns the count of an attempt that was not a failed attempt (503).
     pub(super) fn login_refund(&self, r: &Reservation) {
         self.guard.refund(r, Instant::now());
     }
 
-    /// Gibt die Zaehlung eines erfolgreichen Logins zurueck und merkt die Adresse.
+    /// Returns the count of a successful login and records the address.
     pub(super) fn login_succeeded(&self, r: &Reservation) {
         self.guard.succeed(r, Instant::now(), self.master.now());
     }
 
-    /// Ist `Origin` einer der konfigurierten Werte?
+    /// Is `Origin` one of the configured values?
     pub(super) fn origin_allowed(&self, origin: &axum::http::HeaderValue) -> bool {
         origin
             .to_str()
             .is_ok_and(|o| self.origins.iter().any(|a| a == o))
     }
 
-    /// Loescht abgelaufene Sessions.
+    /// Deletes expired sessions.
     pub async fn prune_sessions(&self) {
         let now = self.master.now();
         if let Err(e) = self
@@ -207,9 +207,9 @@ impl ApiState {
         self.guard.ip_locked(ip, Instant::now())
     }
 
-    /// Zaehlt einen fehlgeschlagenen Versuch der Quell-IP; ist das Budget erschoepft,
-    /// wird die IP fuer 60 s gesperrt (auch gueltige Tokens werden dann nicht
-    /// mehr geprueft).
+    /// Counts a failed attempt from the source IP; if the budget is exhausted,
+    /// the IP is blocked for 60 s (valid tokens are then not checked either
+    /// anymore).
     pub(super) fn register_failure(&self, ip: IpAddr) -> ApiError {
         if !self.guard.charge_ip(ip, Instant::now()) {
             tracing::warn!(%ip, "admin api: too many failed authentications, source locked");
@@ -220,7 +220,7 @@ impl ApiState {
         ApiError::unauthorized()
     }
 
-    /// Raeumt die Limiter auf (periodisch aufgerufen).
+    /// Cleans up the limiters (called periodically).
     pub fn cleanup(&self) {
         if self.write_token.len() > CLEANUP_THRESHOLD / 10 {
             self.write_token.retain_recent();
@@ -232,17 +232,17 @@ impl ApiState {
     }
 }
 
-/// Art der Authentifizierung.
+/// Kind of authentication.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthKind {
-    /// API-Token (`Authorization: Bearer`).
+    /// API token (`Authorization: Bearer`).
     Token,
-    /// Browser-Session (Cookie).
+    /// Browser session (cookie).
     Session,
 }
 
 impl AuthKind {
-    /// Textform (`token`, `session`).
+    /// Text form (`token`, `session`).
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -252,31 +252,31 @@ impl AuthKind {
     }
 }
 
-/// Authentifizierter Aufrufer.
+/// Authenticated caller.
 #[derive(Debug, Clone)]
 pub struct Principal {
-    /// Schluessel fuer das Schreib-Rate-Limit (Token-ID bzw. `user:<name>`).
+    /// Key for the write rate limit (token ID or `user:<name>`).
     pub limit_key: String,
-    /// Art der Authentifizierung.
+    /// Kind of authentication.
     pub kind: AuthKind,
-    /// Ablauf des Tokens bzw. der Session (Unix-ms).
+    /// Expiry of the token or session (Unix ms).
     pub expires_at: Millis,
-    /// CSRF-Token (nur Sessions).
+    /// CSRF token (sessions only).
     pub csrf_token: Option<String>,
-    /// Hash der Session-ID (nur Sessions).
+    /// Hash of the session ID (sessions only).
     pub session_hash: Option<[u8; 32]>,
-    /// Token- bzw. Benutzername (Audit-Akteur).
+    /// Token or user name (audit actor).
     pub name: String,
-    /// Rolle.
+    /// Role.
     pub role: ApiRole,
-    /// Geltungsbereich.
+    /// Scope.
     pub scope: ApiScope,
-    /// Echte Client-IP der Anfrage (nach der Trusted-Proxy-Auswertung).
+    /// Real client IP of the request (after trusted-proxy evaluation).
     pub source_ip: IpAddr,
 }
 
 impl Principal {
-    /// Mindestrolle (403).
+    /// Minimum role (403).
     pub fn require(&self, min: ApiRole) -> Result<(), ApiError> {
         if self.role >= min {
             Ok(())
@@ -285,8 +285,8 @@ impl Principal {
         }
     }
 
-    /// Zugriff auf eine Zone: ausserhalb des Geltungsbereichs 404 (die Existenz anderer
-    /// Zonen wird nicht verraten), sonst Mindestrolle (403).
+    /// Access to a zone: outside the scope 404 (the existence of other
+    /// zones is not revealed), otherwise minimum role (403).
     pub fn require_zone(&self, zone_id: &str, min: ApiRole) -> Result<(), ApiError> {
         if crate::store::validate_id(zone_id).is_err() || !self.scope.covers_zone(zone_id) {
             return Err(ApiError::not_found());
@@ -294,7 +294,7 @@ impl Principal {
         self.require(min)
     }
 
-    /// Master-weiter Geltungsbereich mit Mindestrolle (zonengebundene Tokens: 403).
+    /// Master-wide scope with minimum role (zone-bound tokens: 403).
     pub fn require_master(&self, min: ApiRole) -> Result<(), ApiError> {
         if self.scope == ApiScope::Master && self.role >= min {
             Ok(())
@@ -303,7 +303,7 @@ impl Principal {
         }
     }
 
-    /// Nur `admin@master`.
+    /// Only `admin@master`.
     pub fn require_master_admin(&self) -> Result<(), ApiError> {
         if self.role == ApiRole::Admin && self.scope == ApiScope::Master {
             Ok(())
@@ -312,7 +312,7 @@ impl Principal {
         }
     }
 
-    /// Handelnder fuer die Verwaltungsfunktionen (nur fuer `operator` und `admin`).
+    /// Acting party for the administration functions (only for `operator` and `admin`).
     #[must_use]
     pub fn actor(&self) -> Actor {
         Actor {
@@ -326,19 +326,19 @@ impl Principal {
         }
     }
 
-    /// Ist der Aufrufer master-weit?
+    /// Is the caller master-wide?
     #[must_use]
     pub fn is_master_scope(&self) -> bool {
         self.scope == ApiScope::Master
     }
 }
 
-/// Extractor: authentifiziert die Anfrage (Bearer-Token oder Session-Cookie);
-/// schreibende Anfragen unterliegen zusaetzlich Rate-Limit und Origin-Pruefung,
-/// Session-Anfragen ausserdem der CSRF-Pruefung.
+/// Extractor: authenticates the request (bearer token or session cookie);
+/// write requests are additionally subject to rate limit and origin check,
+/// session requests additionally to the CSRF check.
 pub struct Auth(pub Principal);
 
-/// Extractor: echte Client-IP (nach der Trusted-Proxy-Auswertung).
+/// Extractor: real client IP (after trusted-proxy evaluation).
 pub struct SourceIp(pub IpAddr);
 
 fn is_write(m: &Method) -> bool {
@@ -370,7 +370,7 @@ impl FromRequestParts<Arc<ApiState>> for SourceIp {
     }
 }
 
-/// Wert des Session-Cookies. `Err(())`, wenn der Cookie mehrfach vorkommt.
+/// Value of the session cookie. `Err(())` if the cookie occurs more than once.
 fn session_cookie(parts: &Parts) -> Result<Option<&str>, ()> {
     let mut found = None;
     for h in parts.headers.get_all(COOKIE) {
@@ -411,8 +411,8 @@ impl FromRequestParts<Arc<ApiState>> for Auth {
                 }
                 super::session::authenticate(st, value, ip).await?
             }
-            // Ganz ohne Credentials (z. B. `/me` des Panels vor dem Login): 401, ohne
-            // das Fehlversuchs-Budget der IP zu belasten.
+            // Without any credentials at all (e.g. `/me` of the panel before login): 401, without
+            // charging the IP's failed-attempt budget.
             None if !parts.headers.contains_key(AUTHORIZATION) => {
                 return Err(ApiError::unauthorized())
             }
@@ -427,7 +427,7 @@ impl FromRequestParts<Arc<ApiState>> for Auth {
             }
             match parts.headers.get(ORIGIN) {
                 Some(origin) if !st.origin_allowed(origin) => return Err(ApiError::forbidden()),
-                // Sessions: der Browser sendet bei schreibenden Anfragen immer `Origin`.
+                // Sessions: the browser always sends `Origin` on write requests.
                 None if principal.kind == AuthKind::Session => return Err(ApiError::forbidden()),
                 _ => {}
             }
@@ -466,7 +466,7 @@ async fn authenticate_token(
         .get_api_token(&token_id)
         .await
         .map_err(|e| ApiError::internal(&e))?;
-    // Immer hashen und konstantzeitig vergleichen (auch bei unbekannter ID).
+    // Always hash and compare in constant time (also for an unknown ID).
     let presented = blake3::Hash::from(hash_secret(&secret));
     let stored = blake3::Hash::from(record.as_ref().map_or([0u8; 32], |r| r.hash));
     let hash_ok = presented == stored;
@@ -497,8 +497,8 @@ async fn authenticate_token(
 }
 
 impl ApiState {
-    /// Prueft eine Session anhand des Cookie-Werts (Absolut- und Idle-Ablauf,
-    /// gesperrter Benutzer); Fehlschlaege zaehlen hier nicht als Fehlversuch.
+    /// Checks a session by cookie value (absolute and idle expiry,
+    /// blocked user); failures are not counted as failed attempts here.
     pub(super) async fn session_principal(
         &self,
         hash: [u8; 32],
@@ -514,10 +514,10 @@ impl ApiState {
         let Some(rec) = rec.filter(|r| {
             !r.disabled && r.expires_at > now && now.saturating_sub(r.last_seen) < SESSION_IDLE_MS
         }) else {
-            // Abgelaufene Sessions werden beim naechsten Aufraeumen geloescht. Eine
-            // formal gueltige, aber unbekannte oder abgelaufene Session-ID zaehlt nicht
-            // als Fehlversuch (Raten ist bei 256 Bit aussichtslos; Panel-Nutzer mit
-            // altem Cookie wuerden sich sonst selbst sperren).
+            // Expired sessions are deleted at the next cleanup. A
+            // formally valid but unknown or expired session ID does not count
+            // as a failed attempt (guessing is hopeless with 256 bits; panel users
+            // with an old cookie would otherwise lock themselves out).
             return Err(ApiError::unauthorized());
         };
         if now.saturating_sub(rec.last_seen) >= SESSION_TOUCH_MS {

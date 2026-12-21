@@ -1,5 +1,5 @@
-//! Kryptografische Identitaet des Masters (aus Keystore und State geladen)
-//! und die daraus gebauten Transport-Acceptor.
+//! Cryptographic identity of the master (loaded from key store and state)
+//! and the transport acceptors built from it.
 
 use std::net::IpAddr;
 use std::sync::{Arc, RwLock};
@@ -26,32 +26,32 @@ use crate::keystore::KeyStore;
 use crate::store::{AuditLog, NewAuditEvent, StateStore};
 use crate::util::now_millis;
 
-/// State-Schluessel: Master-ID.
+/// State key: master ID.
 pub const STATE_MASTER_ID: &str = "master_id";
-/// State-Schluessel: Serverzertifikat (DER, base64).
+/// State key: server certificate (DER, base64).
 pub const STATE_SERVER_CERT: &str = "server_cert_der_b64";
 
-/// Aktuelles Serverzertifikat samt TLS-Schluessel.
+/// Current server certificate including the TLS key.
 struct ServerMaterial {
     cert_der: Vec<u8>,
     tls_key: Zeroizing<Vec<u8>>,
 }
 
-/// Geladene Master-Identitaet.
+/// Loaded master identity.
 ///
-/// Serverzertifikat und TLS-Schluessel sind zur Laufzeit austauschbar
-/// ([`Self::install_server_cert`]): Die TLS-Konfigurationen der Listener holen sich
-/// das Zertifikat bei jedem neuen Handshake aus [`ReloadableServerCert`]
-/// (Hot-Reload ohne Neustart); bestehende Verbindungen behalten ihr Zertifikat.
+/// Server certificate and TLS key are replaceable at runtime
+/// ([`Self::install_server_cert`]): the TLS configurations of the listeners fetch
+/// the certificate from [`ReloadableServerCert`] on every new handshake
+/// (hot reload without restart); existing connections keep their certificate.
 pub struct MasterIdentity {
-    /// Master-CA.
+    /// Master CA.
     pub ca: Arc<CertificateAuthority>,
-    /// Hybrider Signaturschluessel.
+    /// Hybrid signature key.
     pub signing_key: Arc<HybridKeyPair>,
     server: RwLock<ServerMaterial>,
-    /// Serverzertifikat fuer Strict-, Peer- und Admin-Listener.
+    /// Server certificate for the strict, peer and admin listeners.
     tls_cert: Arc<ReloadableServerCert>,
-    /// Serverzertifikat fuers Enrollment (Kette inkl. CA-Zertifikat).
+    /// Server certificate for enrollment (chain incl. the CA certificate).
     enroll_cert: Arc<ReloadableServerCert>,
 }
 
@@ -62,7 +62,7 @@ impl std::fmt::Debug for MasterIdentity {
 }
 
 impl MasterIdentity {
-    /// Laedt CA, Signaturschluessel, TLS-Schluessel und Serverzertifikat.
+    /// Loads CA, signature key, TLS key and server certificate.
     pub async fn load(
         keystore: &dyn KeyStore,
         state: &dyn StateStore,
@@ -86,7 +86,7 @@ impl MasterIdentity {
         let server_cert_der = STANDARD
             .decode(cert_b64)
             .map_err(|_| MasterError::Invalid("stored server certificate corrupt".into()))?;
-        // Kette inkl. CA-Zertifikat im Enrollment: der Client pinnt die CA per Fingerprint.
+        // Chain incl. CA certificate in enrollment: the client pins the CA by fingerprint.
         let tls_cert = ReloadableServerCert::new(&server_cert_der, &tls_key, Vec::new())?;
         let enroll_cert =
             ReloadableServerCert::new(&server_cert_der, &tls_key, vec![ca.cert_der().to_vec()])?;
@@ -102,13 +102,13 @@ impl MasterIdentity {
         })
     }
 
-    /// Oeffentlicher hybrider Master-Schluessel.
+    /// Public hybrid master key.
     #[must_use]
     pub fn public_key(&self) -> &HybridPublicKey {
         self.signing_key.public_key()
     }
 
-    /// Aktuelles Serverzertifikat (Leaf, DER).
+    /// Current server certificate (leaf, DER).
     #[must_use]
     pub fn server_cert_der(&self) -> Vec<u8> {
         self.server
@@ -118,7 +118,7 @@ impl MasterIdentity {
             .clone()
     }
 
-    /// Aktueller privater TLS-Schluessel (PKCS#8).
+    /// Current private TLS key (PKCS#8).
     #[must_use]
     pub fn tls_key(&self) -> Zeroizing<Vec<u8>> {
         self.server
@@ -128,15 +128,15 @@ impl MasterIdentity {
             .clone()
     }
 
-    /// Austauschbares Serverzertifikat (Strict-, Peer- und Admin-Listener).
+    /// Replaceable server certificate (strict, peer and admin listeners).
     #[must_use]
     pub fn tls_cert(&self) -> Arc<ReloadableServerCert> {
         self.tls_cert.clone()
     }
 
-    /// Uebernimmt ein neues Serverzertifikat samt Schluessel: Alle neuen Handshakes
-    /// auf allen Listenern und alle neuen ausgehenden Peer-Verbindungen nutzen es.
-    /// Passen Zertifikat und Schluessel nicht zusammen, bleibt alles unveraendert.
+    /// Takes over a new server certificate including key: all new handshakes
+    /// on all listeners and all new outgoing peer connections use it.
+    /// If certificate and key do not match, everything remains unchanged.
     pub fn install_server_cert(&self, cert_der: &[u8], tls_key: &[u8]) -> Result<(), MasterError> {
         let mut server = self
             .server
@@ -149,7 +149,7 @@ impl MasterIdentity {
         Ok(())
     }
 
-    /// Acceptor fuer den Datenpfad (Pflicht-mTLS, Schluessel vom `resolver`).
+    /// Acceptor for the data path (mandatory mTLS, key from the `resolver`).
     pub fn strict_acceptor(
         &self,
         resolver: Arc<dyn PeerResolver>,
@@ -165,9 +165,9 @@ impl MasterIdentity {
         ))
     }
 
-    /// Acceptor fuer den Peer-Listener: Client-Zertifikat Pflicht, geprueft vom
-    /// dynamischen Verifier gegen die in `source` gepinnten Peer-CAs; die
-    /// Kanalbindung nutzt den gepinnten Schluessel aus `resolver`.
+    /// Acceptor for the peer listener: client certificate mandatory, checked by the
+    /// dynamic verifier against the peer CAs pinned in `source`; the
+    /// channel binding uses the pinned key from `resolver`.
     pub fn peer_acceptor(
         &self,
         source: Arc<dyn PeerCaSource>,
@@ -184,9 +184,9 @@ impl MasterIdentity {
         ))
     }
 
-    /// TLS-Client-Konfiguration fuer ausgehende Peer-Verbindungen: eigenes
-    /// Master-Zertifikat als Client-Zertifikat, Server nur gegen die gepinnte
-    /// Peer-CA. Nutzt das zum Aufrufzeitpunkt aktuelle Zertifikat.
+    /// TLS client configuration for outgoing peer connections: own
+    /// master certificate as client certificate, server accepted only against the pinned
+    /// peer CA. Uses the certificate current at the time of the call.
     pub fn peer_client_config(
         &self,
         peer_ca_der: &[u8],
@@ -205,7 +205,7 @@ impl MasterIdentity {
         )?)
     }
 
-    /// Acceptor fuer das Enrollment (ohne Client-Zertifikat).
+    /// Acceptor for enrollment (without client certificate).
     pub fn enrollment_acceptor(&self, cfg: &MasterConfig) -> Result<BindingAcceptor, MasterError> {
         let tls_cfg =
             tls::enrollment_server_config_reloadable(self.ca.cert_der(), self.enroll_cert.clone())?;
@@ -237,20 +237,20 @@ impl MasterIdentity {
     }
 }
 
-/// Angaben, die zum Neuausstellen des Serverzertifikats noetig sind.
+/// Details needed to reissue the server certificate.
 pub struct ServerCertIssuer {
-    /// Schluesselspeicher (hier wird der neue TLS-Schluessel abgelegt).
+    /// Key store (where the new TLS key is stored).
     pub keystore: Arc<dyn KeyStore>,
-    /// Master-ID (Identitaet im Zertifikat).
+    /// Master ID (identity in the certificate).
     pub master_id: String,
-    /// DNS-Namen im Zertifikat.
+    /// DNS names in the certificate.
     pub dns_names: Vec<String>,
-    /// IP-Adressen im Zertifikat.
+    /// IP addresses in the certificate.
     pub ip_sans: Vec<IpAddr>,
 }
 
 impl ServerCertIssuer {
-    /// Aus der Konfiguration.
+    /// From the configuration.
     #[must_use]
     pub fn from_config(cfg: &MasterConfig) -> Self {
         let (dns_names, ip_sans) = cfg.server_sans();
@@ -263,14 +263,13 @@ impl ServerCertIssuer {
     }
 }
 
-/// Stellt das Serverzertifikat mit derselben CA und einem neuen TLS-Schluessel neu
-/// aus, wenn seine Restlaufzeit unter `renew_before` liegt (oder es bereits
-/// abgelaufen ist). Reihenfolge: neuer Schluessel im Keystore, dann Zertifikat in
-/// der Datenbank, dann Hot-Reload der Listener, dann Audit `master.server_cert_renewed`.
-/// Bricht der Prozess nach dem Schluessel ab, passt das gespeicherte Zertifikat nicht
-/// mehr zum Schluessel; [`ensure_peer_capable_cert`] stellt dann beim naechsten Start neu
-/// aus. Peers und Clients pinnen CA und hybriden Schluessel, nicht das Leaf. Liefert
-/// `true`, wenn neu ausgestellt wurde.
+/// Reissues the server certificate with the same CA and a new TLS key
+/// if its remaining lifetime is below `renew_before` (or it has already
+/// expired). Order: new key in the key store, then certificate in the
+/// database, then hot reload of the listeners, then audit `master.server_cert_renewed`.
+/// If the process aborts after the key, the stored certificate no longer matches
+/// the key; [`ensure_peer_capable_cert`] then reissues at the next start. Peers and
+/// clients pin CA and hybrid key, not the leaf. Returns `true` if it was reissued.
 pub async fn renew_server_cert_if_due<S: StateStore + AuditLog>(
     identity: &MasterIdentity,
     issuer: &ServerCertIssuer,
@@ -319,18 +318,17 @@ pub async fn renew_server_cert_if_due<S: StateStore + AuditLog>(
     Ok(true)
 }
 
-/// Migration (Peering): Das Master-Zertifikat muss als TLS-Server UND -Client
-/// nutzbar sein (EKU serverAuth + clientAuth) und zum gespeicherten TLS-Schluessel
-/// passen. Fehlt eine EKU (Zertifikat aus einer Version vor dem Peering) oder passt
-/// das Paar nicht zusammen (z. B. nach einem unterbrochenen frueheren Lauf), wird
-/// mit neuem TLS-Schluessel ein neues Zertifikat ausgestellt (gleiche CA, gleiche
-/// Namen aus `server_names`). Clients und Peers pinnen die CA, nicht das Leaf;
-/// bestehende Verbindungen bleiben unberuehrt, der Master wird beim naechsten
-/// Start (also bei jedem `run`) migriert. Liefert `true`, wenn neu ausgestellt wurde.
+/// Migration (peering): the master certificate must be usable as TLS server AND
+/// client (EKU serverAuth + clientAuth) and match the stored TLS key. If an EKU is
+/// missing (certificate from a version before peering) or the pair does not match
+/// (e.g. after an interrupted earlier run), a new certificate is issued with a
+/// new TLS key (same CA, same names from `server_names`). Clients and peers pin the
+/// CA, not the leaf; existing connections remain untouched, and the master is migrated
+/// at the next start (so at every `run`). Returns `true` if it was reissued.
 ///
-/// Reihenfolge bei der Neuausstellung: erst der neue Schluessel, dann das Zertifikat.
-/// Bricht der Prozess dazwischen ab, passt das alte Zertifikat nicht mehr zum
-/// Schluessel; der naechste Lauf stellt dann erneut aus.
+/// Order of reissuing: first the new key, then the certificate.
+/// If the process aborts in between, the old certificate no longer matches the
+/// key; the next run then reissues.
 pub async fn ensure_peer_capable_cert<S: StateStore + AuditLog>(
     cfg: &MasterConfig,
     keystore: &dyn KeyStore,
@@ -384,7 +382,7 @@ pub async fn ensure_peer_capable_cert<S: StateStore + AuditLog>(
     Ok(true)
 }
 
-/// Resolver fuer den Enrollment-Modus (dort ungenutzt): lehnt alles ab.
+/// Resolver for enrollment mode (unused there): rejects everything.
 struct NoResolver;
 
 #[async_trait]

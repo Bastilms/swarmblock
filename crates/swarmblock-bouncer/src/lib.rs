@@ -1,6 +1,6 @@
-//! swarmblock Remote-Bouncer: bezieht die signierte Blockliste vom Master,
-//! prüft jede Nachricht selbst und gleicht Ziel-Backends (Cloudflare, AWS WAF,
-//! OPNsense) sowie einen optionalen Pull-Endpunkt damit ab.
+//! swarmblock remote bouncer: obtains the signed blocklist from the master,
+//! checks every message itself and reconciles target backends (Cloudflare, AWS WAF,
+//! OPNsense) as well as an optional pull endpoint with it.
 
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used)]

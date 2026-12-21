@@ -22,7 +22,10 @@ export function endpoints(c: ApiClient) {
     stats: (zone: string) => c.request<T.StatsView>('GET', `${z(zone)}/stats`),
 
     clients: (zone: string) => c.request<T.ClientView[]>('GET', `${z(zone)}/clients`),
-    approveClient: (zone: string, id: string) => c.request('POST', `${z(zone)}/clients/${e(id)}/approve`),
+    approveClient: (zone: string, id: string, trust?: number) =>
+      c.request('POST', `${z(zone)}/clients/${e(id)}/approve`, {
+        body: { trust } satisfies T.ApproveClientRequest,
+      }),
     suspendClient: (zone: string, id: string) => c.request('POST', `${z(zone)}/clients/${e(id)}/suspend`),
     removeClient: (zone: string, id: string) => c.request('DELETE', `${z(zone)}/clients/${e(id)}`),
     clientDryRun: (zone: string, id: string, enabled: boolean, until_ms?: number) =>

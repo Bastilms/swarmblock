@@ -1,18 +1,17 @@
-//! Der unprivilegierte Prozess des Agents (`swarmblock-bouncer-agent run`):
-//! holt per mTLS plus Kanalbindung (Snapshot bei Start/Lücke/Auffrischung, sonst
-//! Deltas ab der Version des privilegierten Prozesses), reicht die ORIGINAL
-//! signierten Nachrichten an den privilegierten Prozess weiter und
-//! schreibt die Metriken. Er prüft nichts selbst und hält keine Rechte am Ziel.
+//! The unprivileged process of the agent (`swarmblock-bouncer-agent run`):
+//! fetches via mTLS plus channel binding (snapshot at start/gap/refresh, otherwise
+//! deltas from the version of the privileged process), forwards the ORIGINAL signed
+//! messages to the privileged process and writes the metrics. It checks nothing
+//! itself and holds no rights on the target.
 //!
-//! * Die Prüfung (hybride Signatur, Zone, Version, `valid_until`, Präfixgrenzen,
-//!   Never-Block …) und das Anwenden übernimmt der privilegierte Prozess
-//!   (`crate::apply`); ungültige Nachrichten verwirft er, der letzte gültige
-//!   Stand bleibt bis zu seinem `valid_until`.
-//! * Fehler beim Abruf lösen exponentielles Backoff mit Jitter aus; der
-//!   privilegierte Prozess gleicht (u. a. Ablauf) im festen Intervall
-//!   unabhängig davon ab.
-//! * Metrik und Alarm „Bouncer nicht synchron“ (TECH_STACK 2.7): optionale
-//!   Textdatei im Prometheus-Format (`[metrics] textfile`).
+//! * The check (hybrid signature, zone, version, `valid_until`, prefix limits,
+//!   never-block …) and the application are performed by the privileged process
+//!   (`crate::apply`); invalid messages are discarded, the last valid state remains
+//!   until its `valid_until`.
+//! * Retrieval errors trigger exponential backoff with jitter; the privileged
+//!   process reconciles (incl. expiry) at a fixed interval, independently of that.
+//! * Metric and alert "bouncer out of sync" (TECH_STACK 2.7): optional text file in
+//!   Prometheus format (`[metrics] textfile`).
 
 use std::fmt::Write;
 use std::net::IpAddr;
@@ -33,7 +32,7 @@ use crate::fetch::{endpoint_addrs, Source};
 use crate::fsutil::{read_trusted_file, write_atomic};
 use crate::ipc::{ForwardKind, ListState, Outcome, StatusInfo};
 
-/// Aktuelle Zeit in Unix-Millisekunden.
+/// Current time in Unix milliseconds.
 #[must_use]
 pub fn now_ms() -> i64 {
     SystemTime::now()
@@ -41,7 +40,7 @@ pub fn now_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
-/// Zufälliger Faktor 0,5..1,0 auf `d`.
+/// Random factor 0.5..1.0 on `d`.
 fn jittered(d: Duration) -> Duration {
     let mut b = [0u8; 4];
     if aws_lc_rs::rand::fill(&mut b).is_err() {
@@ -51,15 +50,15 @@ fn jittered(d: Duration) -> Duration {
     d.mul_f64(0.5 + 0.5 * frac)
 }
 
-/// Wartezeit nach `fails` aufeinanderfolgenden Fehlern (ohne Jitter).
+/// Waiting time after `fails` consecutive errors (without jitter).
 #[must_use]
 pub fn backoff(min: Duration, max: Duration, fails: u32) -> Duration {
     let shift = fails.saturating_sub(1).min(20);
     min.saturating_mul(1u32 << shift).min(max)
 }
 
-/// Baut das konfigurierte Backend. `pf` nur auf Unix, `windows_firewall` nur
-/// auf Windows.
+/// Builds the configured backend. `pf` only on Unix, `windows_firewall` only
+/// on Windows.
 pub fn build_backend(cfg: &AgentConfig) -> Result<Arc<dyn Backend>> {
     let exec = Arc::new(SystemExec::default());
     match &cfg.backend {
@@ -86,29 +85,29 @@ pub fn build_backend(cfg: &AgentConfig) -> Result<Arc<dyn Backend>> {
     }
 }
 
-/// Lädt den gepinnten Master-Schlüssel.
+/// Loads the pinned master key.
 pub fn load_master_key(cfg: &AgentConfig) -> Result<HybridPublicKey> {
     let data = read_trusted_file(&cfg.master_public_key_file)?;
     HybridPublicKey::from_bytes(&data)
         .map_err(|e| AgentError::Config(format!("invalid master public key: {e}")))
 }
 
-/// Eingaben der Metrik „Bouncer nicht synchron“.
+/// Inputs of the metric "bouncer out of sync".
 #[derive(Debug, Clone)]
 pub struct SyncView {
-    /// Status des privilegierten Prozesses (`None`: nicht erreichbar).
+    /// Status of the privileged process (`None`: not reachable).
     pub status: Option<StatusInfo>,
-    /// Letzter erfolgreicher Abruf (Unix-Millisekunden, 0 = nie).
+    /// Last successful retrieval (Unix milliseconds, 0 = never).
     pub last_pull_ok_ms: i64,
-    /// Jetzt (Unix-Millisekunden).
+    /// Now (Unix milliseconds).
     pub now_ms: i64,
-    /// Nach dieser Zeit ohne erfolgreichen Abruf gilt der Agent als nicht
-    /// synchron.
+    /// After this time without a successful retrieval, the agent counts as not in
+    /// sync.
     pub stale_after: Duration,
 }
 
 impl SyncView {
-    /// Gründe, aus denen der Agent nicht synchron ist (leer = synchron).
+    /// Reasons why the agent is not in sync (empty = in sync).
     #[must_use]
     pub fn problems(&self) -> Vec<&'static str> {
         let mut p = Vec::new();
@@ -133,7 +132,7 @@ impl SyncView {
         p
     }
 
-    /// Prometheus-Text (Format 0.0.4).
+    /// Prometheus text (format 0.0.4).
     #[must_use]
     pub fn render(&self) -> String {
         let mut o = String::new();
@@ -202,7 +201,7 @@ impl SyncView {
     }
 }
 
-/// Der unprivilegierte Agent.
+/// The unprivileged agent.
 pub struct Agent {
     cfg: AgentConfig,
     source: Arc<dyn Source>,
@@ -212,8 +211,8 @@ pub struct Agent {
 }
 
 impl Agent {
-    /// Neuer Agent mit Quelle (Pull-Endpunkt) und Verbindung zum
-    /// privilegierten Prozess.
+    /// New agent with source (pull endpoint) and connection to the privileged
+    /// process.
     #[must_use]
     pub fn new(cfg: AgentConfig, source: Arc<dyn Source>, applier: Arc<dyn Applier>) -> Self {
         Self {
@@ -225,14 +224,14 @@ impl Agent {
         }
     }
 
-    /// Letzter erfolgreicher Abruf (Unix-Millisekunden, 0 = nie).
+    /// Last successful retrieval (Unix milliseconds, 0 = never).
     #[must_use]
     pub fn last_pull_ok_ms(&self) -> i64 {
         self.last_pull_ok_ms
     }
 
-    /// Meldet die aufgelösten Adressen des Pull-Endpunkts an den privilegierten
-    /// Prozess (sie ergänzen dort die Never-Block-Menge).
+    /// Reports the resolved addresses of the pull endpoint to the privileged
+    /// process (they supplement the never-block set there).
     async fn report_endpoints(&self) {
         let Ok((host, _)) = self.cfg.pull_endpoint() else {
             return;
@@ -254,8 +253,8 @@ impl Agent {
         }
     }
 
-    /// Holt und reicht neue Daten weiter. `Err`: Abruf oder Weitergabe
-    /// fehlgeschlagen bzw. Snapshot verworfen (der bisherige Stand bleibt).
+    /// Fetches and forwards new data. `Err`: retrieval or forwarding failed, or the
+    /// snapshot was discarded (the previous state remains).
     pub async fn poll(&mut self, now_ms: i64) -> Result<()> {
         self.source.maintain().await;
         self.report_endpoints().await;
@@ -297,8 +296,8 @@ impl Agent {
         Ok(())
     }
 
-    /// Schreibt die Metriken (falls konfiguriert) und meldet den Alarm
-    /// „nicht synchron“ im Log.
+    /// Writes the metrics (if configured) and reports the alert "not in sync" in the
+    /// log.
     pub async fn report(&self, now_ms: i64) -> SyncView {
         let status = self.applier.status().await.ok();
         let stale = Duration::from_secs(
@@ -327,7 +326,7 @@ impl Agent {
         view
     }
 
-    /// Hauptschleife bis `shutdown` fertig ist.
+    /// Main loop until `shutdown` is complete.
     pub async fn run(mut self, shutdown: impl std::future::Future<Output = ()>) {
         tokio::pin!(shutdown);
         let interval = Duration::from_secs(self.cfg.interval_secs);
@@ -408,21 +407,21 @@ mod tests {
         assert!(view(Some(healthy()), now - 10_000, now)
             .problems()
             .is_empty());
-        // Abruf zu lange her
+        // retrieval too long ago
         assert!(!view(Some(healthy()), now - 200_000, now)
             .problems()
             .is_empty());
-        // nie abgerufen
+        // never retrieved
         assert!(!view(Some(healthy()), 0, now).problems().is_empty());
-        // Abgleich fehlgeschlagen
+        // reconciliation failed
         let mut s = healthy();
         s.sync_failing = true;
         assert!(!view(Some(s), now, now).problems().is_empty());
-        // Liste abgelaufen / leer
+        // list expired / empty
         let mut s = healthy();
         s.list_state = ListState::Expired as i32;
         assert!(!view(Some(s), now, now).problems().is_empty());
-        // Prozess nicht erreichbar
+        // process not reachable
         assert!(!view(None, now, now).problems().is_empty());
     }
 

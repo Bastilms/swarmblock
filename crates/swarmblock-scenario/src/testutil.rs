@@ -1,10 +1,10 @@
-//! Test-Helfer.
+//! Test helpers.
 
 use prost::Message;
 use swarmblock_core::crypto::{HybridKeyPair, CTX_SCENARIO_SET};
 use swarmblock_proto::v1::Signed;
 
-/// Szenario-Beispiele: sshd (Freitext) und nginx (strukturiert, XFF).
+/// Scenario examples: sshd (free text) and nginx (structured, XFF).
 pub const SSHD_TOML: &str = r#"
 version = 1
 issued_at = 1760000000
@@ -37,7 +37,7 @@ severity = 4
 unambiguous = true
 "#;
 
-/// Signiert `toml` als Szenario-Paket (prost-kodiertes `Signed`).
+/// Signs `toml` as a scenario package (prost-encoded `Signed`).
 pub fn sign_package(key: &HybridKeyPair, toml: &str) -> Vec<u8> {
     let payload = toml.as_bytes().to_vec();
     let sig = key.sign(CTX_SCENARIO_SET, &payload).unwrap();

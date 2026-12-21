@@ -1,4 +1,4 @@
-//! SQLite-Implementierung (Small-Modus) ueber `sqlx`, WAL-Modus.
+//! SQLite implementation (small mode) via `sqlx`, WAL mode.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -21,14 +21,15 @@ use super::{
     AccessStatus, AccessStore, AccessVote, AllowlistStore, ApiRole, ApiScope, ApiTokenRecord,
     ApiTokenStore, AuditEvent, AuditFilter, AuditLog, CertRenewal, Change, Changes, ChangesResult,
     ClientKind, ClientRecord, ClientStatus, ClientStore, CommunityDecisionRecord,
-    CommunityDelivery, CommunityEventRecord, CommunityStore, CommunityUsage, DecisionStore,
-    Expired, InboxEntry, Millis, NewAccessAccount, NewApiToken, NewAuditEvent, NewClient,
-    NewCommunityDecision, NewCommunityEvent, NewInboxEntry, NewPeerDecision, NewPeerRevocation,
-    NewRevocationTombstone, NewSession, NewUser, PeerDecisionRecord, PeerDecisionStore, PeerRecord,
-    PeerRevocationRecord, PeerSeq, PeerSourceUsage, PeerStore, PortalEvent, PortalLink,
-    ReceiveMode, RedeemedToken, ReplayStore, Result, Revocation, RevocationKind, RevocationStore,
-    SessionRecord, Snapshot, StateStore, StoreError, StoredKeyDirectory, Strike, StrikeStore,
-    TokenStore, TrustLevel, UserRecord, UserStore, ZoneRecord, ZoneStore,
+    CommunityDelivery, CommunityEventRecord, CommunityStore, CommunityUsage, DecisionReplacement,
+    DecisionStore, Expired, InboxEntry, Millis, NewAccessAccount, NewApiToken, NewAuditEvent,
+    NewClient, NewCommunityDecision, NewCommunityEvent, NewInboxEntry, NewPeerDecision,
+    NewPeerRevocation, NewRevocationTombstone, NewSession, NewUser, PeerDecisionRecord,
+    PeerDecisionStore, PeerRecord, PeerRevocationRecord, PeerSeq, PeerSourceUsage, PeerStore,
+    PortalEvent, PortalLink, ReceiveMode, RedeemedToken, ReplayStore, Result, Revocation,
+    RevocationKind, RevocationStore, SessionRecord, Snapshot, StateStore, StoreError,
+    StoredKeyDirectory, Strike, StrikeStore, TokenStore, TrustLevel, UserRecord, UserStore,
+    ZoneRecord, ZoneStore,
 };
 
 const MAX_TEXT_LEN: usize = 256;
@@ -41,15 +42,15 @@ const MAX_STATE_VALUE_LEN: usize = 4096;
 const MAX_BODY_LEN: usize = 64 * 1024;
 const DECISION_ID_LEN: usize = 16;
 
-/// Optionen des [`SqliteStore`].
+/// Options of the [`SqliteStore`].
 #[derive(Debug, Clone)]
 pub struct SqliteOptions {
-    /// Anzahl je Zone vorgehaltener Log-Versionen; aeltere Cursor erhalten
-    /// `NeedSnapshot` (nach `compact_log`).
+    /// Number of log versions kept per zone; older cursors receive
+    /// `NeedSnapshot` (after `compact_log`).
     pub log_retention_versions: u64,
-    /// Maximale Verbindungen im Pool.
+    /// Maximum connections in the pool.
     pub max_connections: u32,
-    /// Wartezeit bei gesperrter Datenbank.
+    /// Wait time when the database is locked.
     pub busy_timeout: Duration,
 }
 
@@ -63,7 +64,7 @@ impl Default for SqliteOptions {
     }
 }
 
-/// SQLite-basierter Store (implementiert alle Store-Traits).
+/// SQLite-based store (implements all store traits).
 #[derive(Debug, Clone)]
 pub struct SqliteStore {
     pool: SqlitePool,
@@ -71,8 +72,8 @@ pub struct SqliteStore {
 }
 
 impl SqliteStore {
-    /// Oeffnet (und erzeugt bei Bedarf mit Rechten 0600) die Datenbankdatei,
-    /// aktiviert WAL und fuehrt die Migrationen aus.
+    /// Opens (and, if needed, creates with mode 0600) the database file,
+    /// enables WAL and runs the migrations.
     pub async fn open(path: &Path, options: SqliteOptions) -> Result<Self> {
         ensure_private_file(path)?;
         let connect = SqliteConnectOptions::new()
@@ -89,7 +90,7 @@ impl SqliteStore {
         Self::finish(pool, options.log_retention_versions).await
     }
 
-    /// In-Memory-Datenbank (eine einzige Verbindung); fuer Tests.
+    /// In-memory database (a single connection); for tests.
     pub async fn open_in_memory(options: SqliteOptions) -> Result<Self> {
         let connect = SqliteConnectOptions::from_str("sqlite::memory:")?.foreign_keys(true);
         let pool = SqlitePoolOptions::new()
@@ -110,7 +111,7 @@ impl SqliteStore {
         })
     }
 
-    /// Schliesst den Pool.
+    /// Closes the pool.
     pub async fn close(&self) {
         self.pool.close().await;
     }
@@ -136,7 +137,7 @@ fn ensure_private_file(_path: &Path) -> Result<()> {
     Ok(())
 }
 
-// ---------------------------------------------------------------- Helfer
+// ---------------------------------------------------------------- Helpers
 
 fn to_i64(v: u64) -> Result<i64> {
     i64::try_from(v).map_err(|_| StoreError::InvalidInput("value out of range"))
@@ -203,7 +204,7 @@ fn parse_revocation_kind(s: &str) -> Result<RevocationKind> {
     }
 }
 
-/// Kanonische Textform `ip/len` eines Ziels (validiert Laenge und Praefix).
+/// Canonical text form `ip/len` of a target (validates length and prefix).
 fn target_string(p: &IpPrefix) -> Result<String> {
     let (ip, max) = match p.addr.len() {
         4 => {
@@ -269,9 +270,9 @@ fn decode_body(bytes: &[u8]) -> Result<DecisionBody> {
     DecisionBody::decode(bytes).map_err(|_| StoreError::Corrupt("decision body"))
 }
 
-/// Vergibt die naechste Version der Zone. Muss die erste (schreibende)
-/// Anweisung einer Transaktion sein, damit der Schreibzugriff sofort
-/// serialisiert wird.
+/// Assigns the next version of the zone. Must be the first (writing)
+/// statement of a transaction, so that write access is serialized
+/// immediately.
 async fn next_version(tx: &mut Transaction<'_, Sqlite>, zone_id: &str) -> Result<u64> {
     let row =
         sqlx::query("UPDATE zones SET version = version + 1 WHERE zone_id = ?1 RETURNING version")
@@ -286,7 +287,7 @@ fn is_unique_violation(e: &sqlx::Error) -> bool {
     matches!(e, sqlx::Error::Database(d) if d.is_unique_violation())
 }
 
-// ------------------------------------------------------------------ Zonen
+// ------------------------------------------------------------------ Zones
 
 #[async_trait]
 impl ZoneStore for SqliteStore {
@@ -757,62 +758,109 @@ fn action_str(a: Action) -> &'static str {
     }
 }
 
+/// Checks what a decision needs before it is stored (see [`DecisionStore::put_decision`]).
+fn check_decision(zone_id: &str, body: &DecisionBody) -> Result<(String, Action)> {
+    validate_id(zone_id)?;
+    if body.decision_id.len() != DECISION_ID_LEN {
+        return Err(StoreError::InvalidInput("decision_id must be 16 bytes"));
+    }
+    let target = target_string(
+        body.target
+            .as_ref()
+            .ok_or(StoreError::InvalidInput("decision target missing"))?,
+    )?;
+    let action =
+        Action::try_from(body.action).map_err(|_| StoreError::InvalidInput("decision action"))?;
+    if action == Action::Unspecified {
+        return Err(StoreError::InvalidInput("decision action unspecified"));
+    }
+    if body.expires_at_ms <= 0 {
+        return Err(StoreError::InvalidInput("decision expires_at"));
+    }
+    Ok((target, action))
+}
+
+/// Stores a checked decision in the open transaction: next version of the zone, upsert of the
+/// row and a log entry `upsert`.
+async fn store_decision_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    zone_id: &str,
+    mut body: DecisionBody,
+    target: &str,
+    action: Action,
+) -> Result<DecisionBody> {
+    let version = next_version(tx, zone_id).await?;
+    body.zone_id = zone_id.to_owned();
+    body.version = version;
+    let encoded = body.encode_to_vec();
+    if encoded.len() > MAX_BODY_LEN {
+        return Err(StoreError::InvalidInput("decision too large"));
+    }
+    let version_i = to_i64(version)?;
+    sqlx::query(
+        "INSERT INTO decisions (zone_id, decision_id, version, body, target, action, expires_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+         ON CONFLICT (zone_id, decision_id) DO UPDATE SET version = excluded.version, \
+         body = excluded.body, target = excluded.target, action = excluded.action, \
+         expires_at = excluded.expires_at, removed_at = NULL",
+    )
+    .bind(zone_id)
+    .bind(&body.decision_id)
+    .bind(version_i)
+    .bind(&encoded)
+    .bind(target)
+    .bind(action_str(action))
+    .bind(body.expires_at_ms)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO decision_log (zone_id, version, op, decision_id) VALUES (?1, ?2, 'upsert', ?3)",
+    )
+    .bind(zone_id)
+    .bind(version_i)
+    .bind(&body.decision_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(body)
+}
+
+/// Removes a decision in the open transaction: next version of the zone and a log entry
+/// `remove`. Returns the version or `None` if no such decision is active. With
+/// `require_unexpired`, a decision whose expiry is at or before `now` also counts as inactive.
+async fn remove_decision_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    zone_id: &str,
+    decision_id: &[u8],
+    now: Millis,
+    require_unexpired: bool,
+) -> Result<Option<u64>> {
+    let res = sqlx::query(
+        "UPDATE decisions SET removed_at = ?3 \
+         WHERE zone_id = ?1 AND decision_id = ?2 AND removed_at IS NULL \
+         AND (?4 = 0 OR expires_at > ?3)",
+    )
+    .bind(zone_id)
+    .bind(decision_id)
+    .bind(now)
+    .bind(i64::from(require_unexpired))
+    .execute(&mut **tx)
+    .await?;
+    if res.rows_affected() == 0 {
+        return Ok(None);
+    }
+    let version = next_version(tx, zone_id).await?;
+    log_remove(tx, zone_id, decision_id, version).await?;
+    Ok(Some(version))
+}
+
 #[async_trait]
 impl DecisionStore for SqliteStore {
-    async fn put_decision(&self, zone_id: &str, mut body: DecisionBody) -> Result<DecisionBody> {
-        validate_id(zone_id)?;
-        if body.decision_id.len() != DECISION_ID_LEN {
-            return Err(StoreError::InvalidInput("decision_id must be 16 bytes"));
-        }
-        let target = target_string(
-            body.target
-                .as_ref()
-                .ok_or(StoreError::InvalidInput("decision target missing"))?,
-        )?;
-        let action = Action::try_from(body.action)
-            .map_err(|_| StoreError::InvalidInput("decision action"))?;
-        if action == Action::Unspecified {
-            return Err(StoreError::InvalidInput("decision action unspecified"));
-        }
-        if body.expires_at_ms <= 0 {
-            return Err(StoreError::InvalidInput("decision expires_at"));
-        }
-
+    async fn put_decision(&self, zone_id: &str, body: DecisionBody) -> Result<DecisionBody> {
+        let (target, action) = check_decision(zone_id, &body)?;
         let mut tx = self.pool.begin().await?;
-        let version = next_version(&mut tx, zone_id).await?;
-        body.zone_id = zone_id.to_owned();
-        body.version = version;
-        let encoded = body.encode_to_vec();
-        if encoded.len() > MAX_BODY_LEN {
-            return Err(StoreError::InvalidInput("decision too large"));
-        }
-        let version_i = to_i64(version)?;
-        sqlx::query(
-            "INSERT INTO decisions (zone_id, decision_id, version, body, target, action, expires_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
-             ON CONFLICT (zone_id, decision_id) DO UPDATE SET version = excluded.version, \
-             body = excluded.body, target = excluded.target, action = excluded.action, \
-             expires_at = excluded.expires_at, removed_at = NULL",
-        )
-        .bind(zone_id)
-        .bind(&body.decision_id)
-        .bind(version_i)
-        .bind(&encoded)
-        .bind(&target)
-        .bind(action_str(action))
-        .bind(body.expires_at_ms)
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query(
-            "INSERT INTO decision_log (zone_id, version, op, decision_id) VALUES (?1, ?2, 'upsert', ?3)",
-        )
-        .bind(zone_id)
-        .bind(version_i)
-        .bind(&body.decision_id)
-        .execute(&mut *tx)
-        .await?;
+        let stored = store_decision_tx(&mut tx, zone_id, body, &target, action).await?;
         tx.commit().await?;
-        Ok(body)
+        Ok(stored)
     }
 
     async fn remove_decision(
@@ -826,22 +874,44 @@ impl DecisionStore for SqliteStore {
             return Err(StoreError::InvalidInput("decision_id must be 16 bytes"));
         }
         let mut tx = self.pool.begin().await?;
-        let res = sqlx::query(
-            "UPDATE decisions SET removed_at = ?3 \
-             WHERE zone_id = ?1 AND decision_id = ?2 AND removed_at IS NULL",
-        )
-        .bind(zone_id)
-        .bind(decision_id)
-        .bind(now)
-        .execute(&mut *tx)
-        .await?;
-        if res.rows_affected() == 0 {
-            return Ok(None);
-        }
-        let version = next_version(&mut tx, zone_id).await?;
-        log_remove(&mut tx, zone_id, decision_id, version).await?;
+        let version = remove_decision_tx(&mut tx, zone_id, decision_id, now, false).await?;
         tx.commit().await?;
-        Ok(Some(version))
+        Ok(version)
+    }
+
+    async fn replace_decision(
+        &self,
+        zone_id: &str,
+        decision_id: &[u8],
+        parts: Vec<DecisionBody>,
+        now: Millis,
+    ) -> Result<Option<DecisionReplacement>> {
+        validate_id(zone_id)?;
+        if decision_id.len() != DECISION_ID_LEN {
+            return Err(StoreError::InvalidInput("decision_id must be 16 bytes"));
+        }
+        // Everything is checked before the first write.
+        let mut checked = Vec::with_capacity(parts.len());
+        for part in parts {
+            let (target, action) = check_decision(zone_id, &part)?;
+            checked.push((part, target, action));
+        }
+        let mut tx = self.pool.begin().await?;
+        let Some(removed_version) =
+            remove_decision_tx(&mut tx, zone_id, decision_id, now, true).await?
+        else {
+            // Not (or no longer) active: nothing is stored, the transaction is rolled back.
+            return Ok(None);
+        };
+        let mut stored = Vec::with_capacity(checked.len());
+        for (part, target, action) in checked {
+            stored.push(store_decision_tx(&mut tx, zone_id, part, &target, action).await?);
+        }
+        tx.commit().await?;
+        Ok(Some(DecisionReplacement {
+            removed_version,
+            stored,
+        }))
     }
 
     async fn bump_version(&self, zone_id: &str) -> Result<u64> {
@@ -875,10 +945,10 @@ impl DecisionStore for SqliteStore {
         net: &ipnet::IpNet,
     ) -> Result<Vec<DecisionBody>> {
         validate_id(zone_id)?;
-        // Kandidaten: Allow-Decisions (immer), Decisions mit Praefixlaenge <= der des
-        // Ziels (moegliche Obernetze) und fuer IPv4 Ziele mit demselben Textpraefix
-        // der vollstaendigen Oktette (moegliche Teilnetze). Fuer IPv6 kommen alle
-        // IPv6-Ziele in Frage. Die genaue Pruefung folgt unten.
+        // Candidates: allow decisions (always), decisions with a prefix length <= that of the
+        // target (possible supernets) and, for IPv4 targets, those with the same text prefix
+        // of the complete octets (possible subnets). For IPv6 all IPv6 targets qualify.
+        // The exact check follows below.
         let (like, v6) = match net {
             ipnet::IpNet::V4(n) => {
                 let octets = n.network().octets();
@@ -976,7 +1046,7 @@ impl DecisionStore for SqliteStore {
         .fetch_all(&mut *tx)
         .await?;
 
-        // Je Decision zaehlt nur der letzte Log-Eintrag.
+        // Only the last log entry counts per decision.
         let mut last: HashMap<Vec<u8>, usize> = HashMap::new();
         for (i, r) in rows.iter().enumerate() {
             last.insert(r.try_get("decision_id")?, i);
@@ -1041,7 +1111,7 @@ impl DecisionStore for SqliteStore {
     async fn compact_log(&self) -> Result<u64> {
         let retention = to_i64(self.log_retention)?;
         let mut tx = self.pool.begin().await?;
-        // Schreibend beginnen (Sperre), dann pro Zone kompaktieren.
+        // Start a write (lock), then compact per zone.
         let zones = sqlx::query(
             "UPDATE zones SET compacted_through = max(compacted_through, version - ?1) \
              WHERE version - ?1 > compacted_through RETURNING zone_id, compacted_through",
@@ -1059,7 +1129,7 @@ impl DecisionStore for SqliteStore {
                 .execute(&mut *tx)
                 .await?
                 .rows_affected();
-            // Tombstones, die kein Cursor mehr braucht.
+            // Tombstones that no cursor needs anymore.
             sqlx::query(
                 "DELETE FROM decisions WHERE zone_id = ?1 AND removed_at IS NOT NULL AND version <= ?2",
             )
@@ -1241,7 +1311,7 @@ impl AuditLog for SqliteStore {
         if let Some(z) = &filter.zone {
             validate_id(z)?;
         }
-        // Zone-IDs bestehen nur aus [a-z0-9-]: kein LIKE-Platzhalter im Muster.
+        // Zone IDs consist only of [a-z0-9-]: no LIKE wildcard in the pattern.
         let zone_like = filter.zone.as_ref().map(|z| format!("{z}/%"));
         sqlx::query(
             "SELECT id, at, actor, action, target, details_json FROM audit_events \
@@ -1289,7 +1359,7 @@ impl AuditLog for SqliteStore {
     }
 }
 
-// ------------------------------------------------------------ Master-State
+// ------------------------------------------------------------ Master state
 
 #[async_trait]
 impl StateStore for SqliteStore {
@@ -1320,7 +1390,7 @@ impl StateStore for SqliteStore {
     }
 }
 
-// ------------------------------------------------------------- API-Tokens
+// ------------------------------------------------------------- API tokens
 
 fn api_token_from_row(row: &SqliteRow) -> Result<ApiTokenRecord> {
     let hash: Vec<u8> = row.try_get("hash")?;
@@ -1412,7 +1482,7 @@ impl ApiTokenStore for SqliteStore {
     }
 }
 
-// ----------------------------------------------------- Benutzer und Sessions
+// ----------------------------------------------------- Users and sessions
 
 fn user_from_row(row: &SqliteRow) -> Result<UserRecord> {
     let role: String = row.try_get("role")?;
@@ -1441,8 +1511,8 @@ fn session_hash_from(row: &SqliteRow) -> Result<[u8; 32]> {
         .map_err(|_| StoreError::Corrupt("session hash length"))
 }
 
-/// `LastAdmin`, wenn `name` ein aktiver `admin@master` ist und kein anderer aktiver
-/// `admin@master` existiert (innerhalb der Transaktion des Aufrufers).
+/// `LastAdmin` if `name` is an active `admin@master` and no other active
+/// `admin@master` exists (within the caller's transaction).
 async fn ensure_other_admin(tx: &mut sqlx::SqliteConnection, name: &str) -> Result<()> {
     let is_active_admin: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM users \
@@ -1928,8 +1998,8 @@ impl PeerStore for SqliteStore {
             .bind(peer_id)
             .execute(&mut *tx)
             .await?;
-        // Der Rollback-Zaehler des Schluesselverzeichnisses gehoert zum gepinnten
-        // Schluessel und endet mit dem Peer.
+        // The rollback counter of the key directory belongs to the pinned
+        // key and ends with the peer.
         sqlx::query("DELETE FROM key_directories WHERE issuer_master_id = ?1")
             .bind(peer_id)
             .execute(&mut *tx)
@@ -2089,7 +2159,7 @@ impl PeerStore for SqliteStore {
         };
         let old: f64 = row.try_get("trust_score")?;
         let new = if delta >= 0.0 {
-            // Zuwachs nie ueber den Deckel hinaus, nie eine Senkung.
+            // Increase never beyond the cap, never a reduction.
             if old >= max {
                 old
             } else {
@@ -2187,7 +2257,7 @@ impl PeerStore for SqliteStore {
         .bind(t.expires_at)
         .execute(&mut *tx)
         .await?;
-        // Aelteste Tombstones dieses Absenders verdraengen.
+        // Displace the oldest tombstones of this sender.
         sqlx::query(
             "DELETE FROM revocation_tombstones WHERE source_peer_id = ?1 AND id NOT IN \
              (SELECT id FROM revocation_tombstones WHERE source_peer_id = ?1 \
@@ -2548,7 +2618,7 @@ fn community_from_row(row: &SqliteRow) -> Result<CommunityDecisionRecord> {
         canary_until: row.try_get("canary_until")?,
         promoted_at: row.try_get("promoted_at")?,
         expires_at: row.try_get("expires_at")?,
-        // REAL wird als f64 gelesen; Score/Konfidenz sind f32-Werte.
+        // REAL is read as f64; score/confidence are f32 values.
         score: row.try_get::<f64, _>("score")? as f32,
         confidence: row.try_get::<f64, _>("confidence")? as f32,
         scenarios: json("scenarios_json")?,
@@ -2906,7 +2976,7 @@ impl CommunityStore for SqliteStore {
     }
 }
 
-// ----------------------------------------------------------- Access-Master
+// ----------------------------------------------------------- Access master
 
 fn fixed32(v: Vec<u8>, what: &'static str) -> Result<[u8; 32]> {
     <[u8; 32]>::try_from(v).map_err(|_| StoreError::Corrupt(what))
@@ -2960,11 +3030,11 @@ impl AccessStore for SqliteStore {
         if let Some(m) = &a.identity_masked {
             check_text(m, MAX_TEXT_LEN, "masked identity")?;
         }
-        // Sperrliste und Einfuegen in einer Transaktion: eine Entfernung mit Sperreintrag
-        // zwischen Pruefung und Anlage kann nicht mehr uebergangen werden.
+        // Block list and insert in one transaction: a removal with block entry
+        // between check and creation can no longer be bypassed.
         let mut tx = self.pool.begin().await?;
         if !a.approve_banned {
-            // Sperre ueber die E-Mail-Identitaet ODER das OIDC-Konto (je eigener Hash).
+            // Block via the e-mail identity OR the OIDC account (each with its own hash).
             let banned_email = match &a.identity_hash {
                 Some(h) => sqlx::query(
                     "SELECT 1 FROM access_bans WHERE identity_hash = ?1 \
@@ -3114,8 +3184,8 @@ impl AccessStore for SqliteStore {
         }
         let now = link.created_at;
         let mut tx = self.pool.begin().await?;
-        // Je Adresse bleiben die juengsten `max_per_address - 1` (Platz fuer den neuen Link);
-        // aeltere weichen. Abgelaufene Links der Adresse gehen zuerst.
+        // Per address the newest `max_per_address - 1` remain (room for the new link);
+        // older ones give way. Expired links of the address go first.
         sqlx::query("DELETE FROM access_portal_links WHERE email_hash = ?1 AND expires_at <= ?2")
             .bind(link.email_hash.as_slice())
             .bind(now)
@@ -3138,7 +3208,7 @@ impl AccessStore for SqliteStore {
                 .await?,
         )?;
         if n >= i64::from(max_total) {
-            // Zuerst abgelaufene Links, dann die aeltesten gueltigen.
+            // First expired links, then the oldest valid ones.
             sqlx::query("DELETE FROM access_portal_links WHERE expires_at <= ?1")
                 .bind(now)
                 .execute(&mut *tx)
@@ -3385,7 +3455,7 @@ impl AccessStore for SqliteStore {
     ) -> Result<bool> {
         validate_id(account_id)?;
         let res = if status == AccessStatus::Removed {
-            // Datenminimierung: bei Entfernung bleibt nur der Tombstone.
+            // Data minimization: on removal only the tombstone remains.
             sqlx::query(
                 "UPDATE access_accounts SET status = 'removed', removed_at = ?2, \
                  login_identity_hash = NULL, login_identity_masked = NULL, \
@@ -3529,8 +3599,8 @@ impl AccessStore for SqliteStore {
             .map(|r| access_key_from_row(&r))
             .transpose()?;
         match &existing {
-            // Neubeitritt desselben, nicht widerrufenen Schluessels: das Limit gilt
-            // unveraendert (der Schluessel zaehlt schon).
+            // Re-join of the same, not revoked key: the limit applies
+            // unchanged (the key already counts).
             Some(e) if e.account_id == account && e.revoked_at.is_none() => {}
             Some(_) => return Err(StoreError::AlreadyExists),
             None => {
@@ -3555,13 +3625,13 @@ impl AccessStore for SqliteStore {
         .bind(now)
         .execute(&mut *tx)
         .await?;
-        // Genau diese Zeile muss geaendert worden sein: sonst hat das Token ein anderer
-        // Aufruf verbraucht, und es entsteht kein Schluessel.
+        // Exactly this row must have been changed: otherwise another call has
+        // consumed the token and no key is created.
         if res.rows_affected() != 1 {
             return Err(StoreError::TokenInvalid);
         }
         let (stored, rejoined) = if let Some(mut e) = existing {
-            // Neues Zertifikat; die bisherigen Seriennummern gelten nicht mehr.
+            // New certificate; the previous serial numbers no longer apply.
             let res = sqlx::query(
                 "UPDATE access_keys SET cert_serial = ?2, prev_cert_serial = NULL, \
                  cert_renewed_at = NULL WHERE key_id = ?1 AND revoked_at IS NULL",
@@ -3748,8 +3818,8 @@ impl AccessStore for SqliteStore {
             return Err(StoreError::InvalidInput("ban reason"));
         }
         let mut tx = self.pool.begin().await?;
-        // Eine erneute Sperre verkuerzt nie: NULL (unbefristet) gewinnt, sonst das spaetere Ende.
-        // Abgelaufene alte Eintraege liegen in der Vergangenheit und verlieren gegen die neue Frist.
+        // A renewed block never shortens: NULL (unlimited) wins, otherwise the later end.
+        // Expired old entries lie in the past and lose against the new deadline.
         sqlx::query(
             "INSERT INTO access_bans (identity_hash, created_at, expires_at, reason) \
              VALUES (?1, ?2, ?3, ?4) ON CONFLICT (identity_hash) DO UPDATE SET \
@@ -3765,7 +3835,7 @@ impl AccessStore for SqliteStore {
         .execute(&mut *tx)
         .await?;
         if let Some(oidc) = oidc_identity_hash {
-            // Mehrere OIDC-Hashes je Sperre; ein Hash gibt die anderen nicht frei.
+            // Several OIDC hashes per block; one hash does not release the others.
             sqlx::query(
                 "INSERT INTO access_ban_oidc (ban_key, oidc_identity_hash) VALUES (?1, ?2) \
                  ON CONFLICT (ban_key, oidc_identity_hash) DO NOTHING",
@@ -4125,7 +4195,7 @@ mod tests {
         s.add_access_ban(&identity, None, 1_000, Some(2_000), "short")
             .await
             .unwrap();
-        // Ein abgelaufener, noch nicht bereinigter Eintrag zaehlt als vorhanden.
+        // An expired, not yet cleaned-up entry counts as present.
         assert!(s.access_ban_exists(&identity).await.unwrap());
         s.remove_access_ban(&identity).await.unwrap();
         assert!(!s.access_ban_exists(&identity).await.unwrap());

@@ -1,15 +1,15 @@
--- Access-Portal (TECH_STACK 2.12, 5.10, 6.7), Meilenstein 7c3b Teil 1.
+-- Access portal (TECH_STACK 2.12, 5.10, 6.7), milestone 7c3b part 1.
 --
--- 1. Der Identitaets-Hash wird ein HMAC (BLAKE3 keyed) mit einem geheimen Schluessel aus
---    dem Keystore (Sicherheitsbefund F4: ein ungesalzener Hash laesst sich bei bekanntem
---    Datenbankinhalt per Woerterbuch auf Adressen zurueckrechnen). Die bisherigen Hashes
---    (ungesalzen, aus Admin-Anlagen) sind damit nie wieder vergleichbar:
---      * Konten verlieren den Hash und werden mit `identity_hash_legacy = 1` gekennzeichnet
---        (die maskierte Anzeige bleibt); sie sind fuer das Portal-Login nicht auffindbar.
---      * Sperreintraege (`access_bans`) mit altem Hash koennen nie mehr treffen und werden
---        entfernt; Sperren muessen mit dem neuen Hash neu gesetzt werden (Entfernen mit
---        Sperre).
---    Der Vorgang wird im Audit-Log festgehalten (nur Zahlen), falls etwas betroffen ist.
+-- 1. The identity hash becomes an HMAC (BLAKE3 keyed) with a secret key from
+--    the key store (security finding F4: an unsalted hash can be reversed to addresses
+--    by dictionary attack if the database content is known). The previous hashes
+--    (unsalted, from admin creation) can thus never be compared again:
+--      * accounts lose the hash and are marked with `identity_hash_legacy = 1`
+--        (the masked display remains); they cannot be found for portal login.
+--      * block entries (`access_bans`) with the old hash can never match and are
+--        removed; blocks must be set again with the new hash (removal with
+--        block).
+--    The process is recorded in the audit log (numbers only) if anything was affected.
 INSERT INTO audit_events (at, actor, action, target, details_json)
 SELECT CAST(strftime('%s', 'now') AS INTEGER) * 1000, 'migration',
        'access.identity_hash_migrated', NULL,
@@ -27,14 +27,14 @@ UPDATE access_accounts SET identity_hash_legacy = 1, login_identity_hash = NULL
     WHERE login_identity_hash IS NOT NULL;
 DELETE FROM access_bans;
 
--- 2. Kontakt-Adresse des Inhabers fuer Benachrichtigungen (5.10: nur Daten, die fuer
---    Login und Benachrichtigung noetig sind): verschluesselt (AES-256-GCM, Schluessel aus
---    dem Keystore), nie im Klartext in Datenbank, Logs, Audit oder API.
+-- 2. Contact address of the holder for notifications (5.10: only data needed for
+--    login and notification): encrypted (AES-256-GCM, key from
+--    the key store), never in plain text in the database, logs, audit or API.
 ALTER TABLE access_accounts ADD COLUMN contact_sealed BLOB;
 
--- 3. Anmelde-Links des Portals: nur der Hash des Tokens (>= 256 Bit), kurzlebig, einmalig.
---    `email_hash` ist der HMAC der kanonisierten Adresse (je Adresse gilt nur der
---    juengste Link); die Zustelladresse liegt verschluesselt und verschwindet mit dem Link.
+-- 3. Login links of the portal: only the hash of the token (>= 256 bits), short-lived, single use.
+--    `email_hash` is the HMAC of the canonicalized address (per address only the
+--    newest link applies); the delivery address is encrypted and disappears with the link.
 CREATE TABLE access_portal_links (
     token_hash   BLOB PRIMARY KEY CHECK (length(token_hash) = 32),
     email_hash   BLOB NOT NULL CHECK (length(email_hash) = 32),
@@ -46,8 +46,8 @@ CREATE TABLE access_portal_links (
 CREATE INDEX access_portal_links_email ON access_portal_links (email_hash);
 CREATE INDEX access_portal_links_expires ON access_portal_links (expires_at);
 
--- 4. Ereignisse eines Accounts (Hinweise im Portal): nur Art und Akteur-Kategorie, nie
---    Adressen, Tokens oder IPs. Je Account werden die juengsten Eintraege behalten.
+-- 4. Events of an account (hints in the portal): only kind and actor category, never
+--    addresses, tokens or IPs. The newest entries are kept per account.
 CREATE TABLE access_portal_events (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     account_id TEXT NOT NULL REFERENCES access_accounts (account_id),

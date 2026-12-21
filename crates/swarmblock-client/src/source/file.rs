@@ -1,28 +1,28 @@
-//! Datei-Tailer mit Rotations-/Truncate-Erkennung und persistenten Offsets.
+//! File tailer with rotation/truncate detection and persistent offsets.
 //!
-//! * Geöffnet wird mit `O_NOFOLLOW|O_NONBLOCK` (Symlinks werden abgelehnt,
-//!   FIFOs blockieren nicht); danach werden per `fstat` am Handle nur reguläre
-//!   Dateien akzeptiert.
-//! * `SourceTrust::LocalFile` nur, wenn root oder die eigene Prozess-UID
-//!   Eigentümer ist und weder `g+w` noch `o+w` gesetzt ist; sonst wird die
-//!   Datei weiter gelesen, aber mit [`SourceTrust::LocalFileUntrusted`]
-//!   markiert (keine lokale Sofortsperre) und die Begründung protokolliert.
-//! * Erster Start ohne gespeicherten Offset: Lesebeginn am Dateiende (keine
-//!   Wiedergabe alter Logs). Erscheint die Datei erst später, oder wechselt der
-//!   Inode (Rotation), wird die neue Datei ab Anfang gelesen; der Rest der alten
-//!   Datei wird vorher noch ausgelesen (eine unterbrochene letzte Zeile ohne
-//!   `\n` geht dabei verloren). Wechselte der Inode während das Programm stand,
-//!   wird ebenfalls ab Anfang der neuen Datei gelesen. Ist die Datei kleiner als
-//!   der Offset (Truncate), geht es bei 0 weiter.
-//! * Zeilen länger als `max_line_len` werden verworfen (Warnung, Zähler). Im
-//!   CRI-Format wird dabei auch der Assembler informiert: eine überlange
-//!   Rohzeile (`P`-Teil) setzt ihren Strom in den Verwerfen-Zustand, sodass
-//!   alle Teile bis einschließlich des nächsten `F` entfallen und der Rest
-//!   nie als eigenständige Zeile erscheint.
-//! * Im CRI-Format gilt der Zeitstempel der Zeile als Ereigniszeit (nicht die
-//!   Lesezeit); Zeilen älter als `max_line_age` werden verworfen und gezählt,
-//!   Zeitstempel weiter als 60 s in der Zukunft durch die Lesezeit ersetzt.
-//! * Der persistierte Offset zeigt hinter die letzte vollständige Zeile.
+//! * Opened with `O_NOFOLLOW|O_NONBLOCK` (symlinks are rejected,
+//!   FIFOs do not block); afterwards only regular files are accepted,
+//!   checked via `fstat` on the handle.
+//! * `SourceTrust::LocalFile` only if root or the own process UID is the
+//!   owner and neither `g+w` nor `o+w` is set; otherwise the file is still read,
+//!   but marked with [`SourceTrust::LocalFileUntrusted`]
+//!   (no local immediate block) and the reason is logged.
+//! * First start without a stored offset: reading begins at the end of the file (no
+//!   replay of old logs). If the file appears only later, or the inode
+//!   changes (rotation), the new file is read from the beginning; the rest of the old
+//!   file is still read beforehand (an interrupted last line without
+//!   `\n` is lost in the process). If the inode changed while the program was
+//!   running, reading also begins at the start of the new file. If the file is smaller than
+//!   the offset (truncate), it continues at 0.
+//! * Lines longer than `max_line_len` are discarded (warning, counter). In the
+//!   CRI format the assembler is also informed: an overlong raw line
+//!   (`P` part) puts its stream into the discard state, so that
+//!   all parts up to and including the next `F` are dropped, and the rest
+//!   never appears as an independent line.
+//! * In the CRI format the line's timestamp counts as the event time (not the
+//!   read time); lines older than `max_line_age` are discarded and counted,
+//!   timestamps more than 60 s in the future are replaced by the read time.
+//! * The persisted offset points behind the last complete line.
 
 use std::collections::BTreeMap;
 use std::io::SeekFrom;
@@ -44,38 +44,38 @@ use crate::error::{ClientError, Result};
 use crate::state::{OffsetRecord, OffsetStore};
 
 const READ_CHUNK: usize = 64 * 1024;
-/// Obergrenze für den CRI-Zeilenkopf (`<ts> stderr P `).
+/// Upper limit for the CRI line header (`<ts> stderr P `).
 const CRI_HEAD_MAX: usize = 64;
 const MAX_BYTES_PER_POLL: u64 = 8 * 1024 * 1024;
 
-/// Konfiguration des Tailers.
+/// Configuration of the tailer.
 #[derive(Debug, Clone)]
 pub struct FileTailerConfig {
-    /// Pfad der Logdatei (absolut).
+    /// Path of the log file (absolute).
     pub path: PathBuf,
-    /// Maximale Zeilenlänge in Bytes.
+    /// Maximum line length in bytes.
     pub max_line_len: usize,
-    /// Fallback-Intervall, falls `notify` keine Ereignisse liefert.
+    /// Fallback interval in case `notify` delivers no events.
     pub poll_interval: Duration,
-    /// Abweichende Quellkennung (Standard: `file:<pfad>`); der Offset-Schlüssel
-    /// bleibt `file:<pfad>`.
+    /// Deviating source identifier (default: `file:<path>`); the offset key
+    /// remains `file:<path>`.
     pub source_id: Option<String>,
-    /// Feste Vertrauensstufe statt der aus Eigentümer/Rechten abgeleiteten
-    /// (Container-Logs: [`SourceTrust::Container`]).
+    /// Fixed trust level instead of the one derived from owner/permissions
+    /// (container logs: [`SourceTrust::Container`]).
     pub trust: Option<SourceTrust>,
-    /// Datei im CRI-Format (`<ts> <stream> <F|P> <text>`, siehe
-    /// [`super::cri`]); sonst Rohtext.
+    /// File in CRI format (`<ts> <stream> <F|P> <text>`, see
+    /// [`super::cri`]); otherwise raw text.
     pub cri: bool,
-    /// Ohne gespeicherten Offset am Dateianfang beginnen (für Dateien, die
-    /// erst nach dem Start entstanden sind) statt am Ende.
+    /// Start at the beginning of the file without a stored offset (for files that
+    /// were created only after the start) instead of at the end.
     pub from_start: bool,
-    /// Höchstalter einer CRI-Zeile (nach deren Zeitstempel); ältere werden
-    /// verworfen. Ohne Wirkung für Rohtext-Dateien.
+    /// Maximum age of a CRI line (by its timestamp); older ones are
+    /// discarded. No effect for raw text files.
     pub max_line_age: Duration,
 }
 
 impl FileTailerConfig {
-    /// Standardwerte: 8 KiB Zeilenlimit, 1 s Fallback-Intervall.
+    /// Default values: 8 KiB line limit, 1 s fallback interval.
     #[must_use]
     pub fn new(path: PathBuf) -> Self {
         Self {
@@ -91,7 +91,7 @@ impl FileTailerConfig {
     }
 }
 
-/// Tailer für eine Datei.
+/// Tailer for a file.
 pub struct FileTailer<S: OffsetStore> {
     cfg: FileTailerConfig,
     store: Arc<S>,
@@ -119,8 +119,8 @@ struct Opened {
     trust: SourceTrust,
 }
 
-/// Vertrauensstufe aus Eigentümer und Rechten: `LocalFile` nur, wenn root oder
-/// die eigene Prozess-UID Eigentümer ist und weder `g+w` noch `o+w` gesetzt ist.
+/// Trust level from owner and permissions: `LocalFile` only if root or
+/// the own process UID is the owner and neither `g+w` nor `o+w` is set.
 fn trust_for(path: &std::path::Path, meta: &std::fs::Metadata) -> SourceTrust {
     let (uid, mode) = (meta.uid(), meta.mode());
     let euid = crate::fsutil::process_euid();
@@ -144,8 +144,8 @@ fn trust_for(path: &std::path::Path, meta: &std::fs::Metadata) -> SourceTrust {
 }
 
 async fn open_regular(path: &std::path::Path) -> Result<Option<Opened>> {
-    // O_NOFOLLOW: kein Folgen von Symlinks; O_NONBLOCK: das Öffnen eines FIFOs
-    // blockiert nicht. Danach per fstat am Handle nur reguläre Dateien.
+    // O_NOFOLLOW: do not follow symlinks; O_NONBLOCK: opening a FIFO
+    // does not block. Afterwards, only regular files via fstat on the handle.
     let file = match File::options()
         .read(true)
         .custom_flags(crate::fsutil::o_nofollow_nonblock())
@@ -179,7 +179,7 @@ async fn open_regular(path: &std::path::Path) -> Result<Option<Opened>> {
 }
 
 impl<S: OffsetStore> FileTailer<S> {
-    /// Erzeugt einen Tailer (öffnet erst beim ersten `poll_once`).
+    /// Creates a tailer (only opens on the first `poll_once`).
     #[must_use]
     pub fn new(cfg: FileTailerConfig, store: Arc<S>) -> Self {
         let key = format!("file:{}", cfg.path.display());
@@ -205,13 +205,13 @@ impl<S: OffsetStore> FileTailer<S> {
         }
     }
 
-    /// Anzahl wegen Überlänge verworfener Zeilen.
+    /// Number of lines discarded because they were overlong.
     #[must_use]
     pub fn dropped_too_long(&self) -> u64 {
         self.dropped_too_long
     }
 
-    /// Anzahl wegen zu hohen Alters (Zeitstempel) verworfener Zeilen.
+    /// Number of lines discarded because they were too old (timestamp).
     #[must_use]
     pub fn dropped_too_old(&self) -> u64 {
         self.dropped_too_old
@@ -234,8 +234,8 @@ impl<S: OffsetStore> FileTailer<S> {
         Ok(())
     }
 
-    /// Größte rohe Zeile; im CRI-Format kommt der Kopf (Zeitstempel, Strom,
-    /// Marker) hinzu, das Limit des Textes prüft der Assembler.
+    /// Largest raw line; in CRI format the header (timestamp, stream,
+    /// marker) is added, the assembler checks the limit of the text.
     fn raw_limit(&self) -> usize {
         self.cfg.max_line_len + if self.cfg.cri { CRI_HEAD_MAX } else { 0 }
     }
@@ -265,7 +265,7 @@ impl<S: OffsetStore> FileTailer<S> {
         Ok(())
     }
 
-    /// Liest alle neu hinzugekommenen vollständigen Zeilen.
+    /// Reads all newly added complete lines.
     pub async fn poll_once(&mut self) -> Result<Vec<LogLine>> {
         if !self.initialized {
             self.initialize().await?;
@@ -275,7 +275,7 @@ impl<S: OffsetStore> FileTailer<S> {
         match tokio::fs::symlink_metadata(&self.cfg.path).await {
             Ok(m) if m.is_file() => {
                 if self.file.is_some() && m.ino() != self.inode {
-                    // Rotation: Rest der alten Datei lesen, dann neue ab Anfang.
+                    // Rotation: read the rest of the old file, then the new one from the beginning.
                     self.read_available(&mut out).await?;
                     self.file = None;
                 }
@@ -375,8 +375,8 @@ impl<S: OffsetStore> FileTailer<S> {
         }
     }
 
-    /// Informiert den CRI-Assembler über die gerade verworfene (überlange)
-    /// Rohzeile in `self.partial`, bevor sie gekürzt wird.
+    /// Informs the CRI assembler about the overlong raw line that is being discarded
+    /// in `self.partial`, before it is truncated.
     fn discard_cri_raw(&mut self) {
         if let Some(cri) = &mut self.cri {
             cri.discard_raw(&self.partial[..self.partial.len().min(CRI_HEAD_MAX)]);
@@ -438,7 +438,7 @@ impl<S: OffsetStore> FileTailer<S> {
         });
     }
 
-    /// Läuft, bis `shutdown` gesetzt wird oder der Empfänger von `tx` fehlt.
+    /// Runs until `shutdown` is set or the receiver of `tx` is missing.
     pub async fn run(mut self, tx: mpsc::Sender<LogLine>, mut shutdown: watch::Receiver<bool>) {
         let (nt, mut nrx) = mpsc::channel::<()>(1);
         let _watcher = self.start_watcher(nt);
@@ -598,7 +598,7 @@ mod tests {
         t.poll_once().await.unwrap();
         append(&path, &format!("{}\nok\n", "x".repeat(50)));
         assert_eq!(texts(&t.poll_once().await.unwrap()), ["ok"]);
-        // Überlange Zeile über mehrere Polls verteilt.
+        // Overlong line distributed over several polls.
         append(&path, &"y".repeat(30));
         assert!(t.poll_once().await.unwrap().is_empty());
         append(&path, &format!("{}\nfine\n", "z".repeat(30)));
@@ -632,7 +632,7 @@ mod tests {
         let store = Arc::new(Store::open_in_memory().await.unwrap());
         let mut t = cri_tailer(&path, store).await;
         t.poll_once().await.unwrap();
-        // Wie containerd: 16 KiB-P-Teil, danach kurzer F-Rest mit Angreifertext.
+        // Like containerd: a 16 KiB P part, followed by a short F remainder with attacker text.
         let attack = "Failed password for root from 203.0.113.9 port 22 ssh2";
         append(&path, &cri_line("F", "before"));
         append(&path, &cri_line("P", &"A".repeat(16 * 1024)));
@@ -650,7 +650,7 @@ mod tests {
         let store = Arc::new(Store::open_in_memory().await.unwrap());
         let mut t = cri_tailer(&path, store).await;
         t.poll_once().await.unwrap();
-        // Überlanger P-Teil ohne Zeilenende (über Polls verteilt).
+        // Overlong P part without line ending (distributed over polls).
         let big = cri_line("P", &"B".repeat(16 * 1024));
         append(&path, &big[..big.len() - 1]);
         assert!(t.poll_once().await.unwrap().is_empty());
@@ -659,7 +659,7 @@ mod tests {
         append(&path, &cri_line("F", "Failed password for root"));
         append(&path, &cri_line("F", "ok"));
         assert_eq!(texts(&t.poll_once().await.unwrap()), ["ok"]);
-        // Überlanger F-Teil nach angefangener Zeile verwirft die ganze Zeile.
+        // Overlong F part after a partial line discards the whole line.
         append(&path, &cri_line("P", "start "));
         append(&path, &cri_line("F", &"C".repeat(16 * 1024)));
         append(&path, &cri_line("F", "fine"));
@@ -681,10 +681,10 @@ mod tests {
         let l = t.poll_once().await.unwrap();
         assert_eq!(texts(&l), ["recent", "future"]);
         let now = OffsetDateTime::now_utc();
-        // Originalzeit bleibt erhalten (vor ca. 2 Minuten) ...
+        // Original time is preserved (about 2 minutes ago) ...
         assert!(now - l[0].received_at > time::Duration::seconds(110));
         assert!(now - l[0].received_at < time::Duration::seconds(130));
-        // ... ein Zeitstempel in der fernen Zukunft wird durch die Lesezeit ersetzt.
+        // ... a timestamp in the distant future is replaced by the read time.
         assert!(l[1].received_at <= now);
         assert!(now - l[1].received_at < time::Duration::seconds(10));
         assert_eq!(t.dropped_too_old(), 1);

@@ -1,5 +1,5 @@
-//! Zertifikatsverwaltung (TECH_STACK 2.2/2.3/3): Master-CA, Identitäten als
-//! genau ein SAN-URI, Ausstellung aus CSR (klassische Ed25519-Zertifikate).
+//! Certificate management (TECH_STACK 2.2/2.3/3): master CA, identities as
+//! exactly one SAN URI, issuance from CSR (classical Ed25519 certificates).
 
 use std::net::IpAddr;
 use std::time::Duration;
@@ -17,37 +17,37 @@ use x509_parser::prelude::{FromDer, X509Certificate};
 use zeroize::Zeroizing;
 
 const URI_PREFIX: &str = "urn:swarmblock:";
-/// Maximale Länge einer ID.
+/// Maximum length of an ID.
 pub const MAX_ID_LEN: usize = 64;
 
-/// Fehler der PKI-Funktionen.
+/// Errors of the PKI functions.
 #[derive(Debug, Error)]
 pub enum PkiError {
-    /// Ungültige ID (erlaubt: `[a-z0-9-]`, 1..=64 Zeichen).
+    /// Invalid ID (allowed: `[a-z0-9-]`, 1..=64 characters).
     #[error("invalid id")]
     InvalidId,
-    /// Ungültige Identitäts-URI.
+    /// Invalid identity URI.
     #[error("invalid identity uri")]
     InvalidIdentityUri,
-    /// Zertifikat enthält keine swarmblock-URI.
+    /// Certificate contains no swarmblock URI.
     #[error("certificate has no swarmblock identity")]
     NoIdentity,
-    /// Zertifikat enthält mehr als eine swarmblock-URI.
+    /// Certificate contains more than one swarmblock URI.
     #[error("certificate has multiple swarmblock identities")]
     MultipleIdentities,
-    /// Die Identität hat nicht die für diese Operation erlaubte Art.
+    /// The identity does not have the kind permitted for this operation.
     #[error("identity kind not allowed for this operation")]
     WrongIdentityKind,
-    /// CSR ungültig, falsche Signatur oder nicht Ed25519.
+    /// CSR invalid, wrong signature, or not Ed25519.
     #[error("invalid csr")]
     InvalidCsr,
-    /// Zertifikat nicht parsbar.
+    /// Certificate not parseable.
     #[error("invalid certificate")]
     InvalidCertificate,
-    /// Gültigkeitsdauer nicht darstellbar.
+    /// Validity period not representable.
     #[error("invalid validity")]
     InvalidValidity,
-    /// Fehler im Zertifikatsgenerator.
+    /// Error in the certificate generator.
     #[error("certificate generation failed")]
     Generation,
 }
@@ -64,29 +64,29 @@ fn validate_id(id: &str) -> Result<(), PkiError> {
     }
 }
 
-/// Aus dem Zertifikat abgeleitete Identität.
+/// Identity derived from the certificate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Identity {
-    /// Client-Daemon einer Zone.
+    /// Client daemon of a zone.
     Client {
         /// Zone.
         zone_id: String,
         /// Client.
         client_id: String,
     },
-    /// Bouncer einer Zone.
+    /// Bouncer of a zone.
     Bouncer {
         /// Zone.
         zone_id: String,
         /// Bouncer.
         bouncer_id: String,
     },
-    /// Kleines Setup (Account).
+    /// Small setup (account).
     SmallSetup {
         /// Account.
         account_id: String,
     },
-    /// Master (Serverzertifikat).
+    /// Master (server certificate).
     Master {
         /// Master.
         master_id: String,
@@ -94,7 +94,7 @@ pub enum Identity {
 }
 
 impl Identity {
-    /// Validiert alle IDs.
+    /// Validates all IDs.
     pub fn validate(&self) -> Result<(), PkiError> {
         match self {
             Self::Client { zone_id, client_id } => {
@@ -113,7 +113,7 @@ impl Identity {
         }
     }
 
-    /// Kodiert als SAN-URI.
+    /// Encodes as SAN URI.
     pub fn to_uri(&self) -> Result<String, PkiError> {
         self.validate()?;
         Ok(match self {
@@ -131,7 +131,7 @@ impl Identity {
         })
     }
 
-    /// Parst eine SAN-URI strikt.
+    /// Parses a SAN URI strictly.
     pub fn from_uri(uri: &str) -> Result<Self, PkiError> {
         let rest = uri
             .strip_prefix(URI_PREFIX)
@@ -156,7 +156,7 @@ impl Identity {
     }
 }
 
-/// Extrahiert die Identität aus einem Zertifikat (genau eine swarmblock-URI).
+/// Extracts the identity from a certificate (exactly one swarmblock URI).
 pub fn identity_from_cert_der(der: &[u8]) -> Result<Identity, PkiError> {
     let (rest, cert) = X509Certificate::from_der(der).map_err(|_| PkiError::InvalidCertificate)?;
     if !rest.is_empty() {
@@ -180,42 +180,42 @@ pub fn identity_from_cert_der(der: &[u8]) -> Result<Identity, PkiError> {
     found.ok_or(PkiError::NoIdentity)
 }
 
-/// Seriennummer des Zertifikats (Bytes, big-endian).
+/// Serial number of the certificate (bytes, big-endian).
 pub fn cert_serial(der: &[u8]) -> Result<Vec<u8>, PkiError> {
     let (_, cert) = X509Certificate::from_der(der).map_err(|_| PkiError::InvalidCertificate)?;
     Ok(cert.raw_serial().to_vec())
 }
 
-/// Gültigkeitsfenster eines Zertifikats (Unix-Millisekunden).
+/// Validity window of a certificate (Unix milliseconds).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CertValidity {
-    /// Beginn der Gültigkeit.
+    /// Start of validity.
     pub not_before_ms: i64,
-    /// Ende der Gültigkeit.
+    /// End of validity.
     pub not_after_ms: i64,
 }
 
 impl CertValidity {
-    /// Gesamtlaufzeit in Millisekunden.
+    /// Total lifetime in milliseconds.
     #[must_use]
     pub fn total_ms(&self) -> i64 {
         self.not_after_ms.saturating_sub(self.not_before_ms)
     }
 
-    /// Restlaufzeit zum Zeitpunkt `now_ms` (negativ, wenn abgelaufen).
+    /// Remaining lifetime at time `now_ms` (negative if expired).
     #[must_use]
     pub fn remaining_ms(&self, now_ms: i64) -> i64 {
         self.not_after_ms.saturating_sub(now_ms)
     }
 
-    /// Ist das Zertifikat zum Zeitpunkt `now_ms` abgelaufen?
+    /// Has the certificate expired at time `now_ms`?
     #[must_use]
     pub fn is_expired(&self, now_ms: i64) -> bool {
         now_ms >= self.not_after_ms
     }
 }
 
-/// Gültigkeitsfenster des Zertifikats (`notBefore`, `notAfter`).
+/// Validity window of the certificate (`notBefore`, `notAfter`).
 pub fn cert_validity(der: &[u8]) -> Result<CertValidity, PkiError> {
     let (rest, cert) = X509Certificate::from_der(der).map_err(|_| PkiError::InvalidCertificate)?;
     if !rest.is_empty() {
@@ -231,7 +231,7 @@ pub fn cert_validity(der: &[u8]) -> Result<CertValidity, PkiError> {
 fn random_serial() -> Result<SerialNumber, PkiError> {
     let mut bytes = [0u8; 16];
     aws_lc_rs::rand::fill(&mut bytes).map_err(|_| PkiError::Generation)?;
-    // Positiv (oberstes Bit 0) und nicht null (oberstes Bit 1 der zweiten Hälfte).
+    // Positive (top bit 0) and not zero (top bit 1 of the second half).
     bytes[0] &= 0x7f;
     bytes[0] |= 0x40;
     Ok(SerialNumber::from_slice(&bytes))
@@ -266,7 +266,7 @@ fn leaf_params(
     Ok(params)
 }
 
-/// Master-CA (Ed25519).
+/// Master CA (Ed25519).
 pub struct CertificateAuthority {
     cert_der: Vec<u8>,
     key_pkcs8: Zeroizing<Vec<u8>>,
@@ -281,7 +281,7 @@ impl std::fmt::Debug for CertificateAuthority {
 }
 
 impl CertificateAuthority {
-    /// Erzeugt eine neue CA (Pfadlänge 0, keyCertSign/cRLSign).
+    /// Creates a new CA (path length 0, keyCertSign/cRLSign).
     pub fn generate(master_id: &str) -> Result<Self, PkiError> {
         validate_id(master_id)?;
         let key = KeyPair::generate_for(&PKCS_ED25519).map_err(|_| PkiError::Generation)?;
@@ -301,7 +301,7 @@ impl CertificateAuthority {
         Self::from_der(&cert_der, &key_pkcs8)
     }
 
-    /// Importiert eine CA aus DER-Zertifikat und PKCS#8-Schlüssel.
+    /// Imports a CA from a DER certificate and a PKCS#8 key.
     pub fn from_der(cert_der: &[u8], key_pkcs8: &[u8]) -> Result<Self, PkiError> {
         let key = KeyPair::try_from(&PrivatePkcs8KeyDer::from(key_pkcs8))
             .map_err(|_| PkiError::InvalidCertificate)?;
@@ -317,18 +317,18 @@ impl CertificateAuthority {
         })
     }
 
-    /// CA-Zertifikat (DER).
+    /// CA certificate (DER).
     pub fn cert_der(&self) -> &[u8] {
         &self.cert_der
     }
 
-    /// CA-Schlüssel (PKCS#8, DER).
+    /// CA key (PKCS#8, DER).
     pub fn key_pkcs8(&self) -> &Zeroizing<Vec<u8>> {
         &self.key_pkcs8
     }
 
-    /// Stellt aus einem CSR ein Clientzertifikat aus. Alle vom CSR angefragten
-    /// Namen/Extensions werden ignoriert; nur `identity` wird eingetragen.
+    /// Issues a client certificate from a CSR. All names and extensions requested
+    /// by the CSR are ignored; only `identity` is entered.
     pub fn issue_from_csr(
         &self,
         csr_der: &[u8],
@@ -350,10 +350,10 @@ impl CertificateAuthority {
         Ok(cert.der().to_vec())
     }
 
-    /// Stellt ein Zertifikat für einen Master aus. Liefert `(cert_der, key_pkcs8)`.
-    /// Das Zertifikat trägt serverAuth UND clientAuth (EKU), damit der Master es
-    /// sowohl als TLS-Server als auch als TLS-Client bei Peer-Verbindungen
-    /// (Master zu Master, TECH_STACK 3) nutzen kann.
+    /// Issues a certificate for a master. Returns `(cert_der, key_pkcs8)`.
+    /// The certificate carries serverAuth AND clientAuth (EKU), so that the master
+    /// can use it both as TLS server and as TLS client in peer connections
+    /// (master to master, TECH_STACK 3).
     pub fn issue_server_cert(
         &self,
         identity: &Identity,
@@ -388,7 +388,7 @@ impl CertificateAuthority {
     }
 }
 
-/// Trägt das Zertifikat sowohl serverAuth als auch clientAuth (EKU)?
+/// Does the certificate carry both serverAuth and clientAuth (EKU)?
 #[must_use]
 pub fn cert_supports_mutual_tls(der: &[u8]) -> bool {
     let Ok((rest, cert)) = X509Certificate::from_der(der) else {
@@ -403,7 +403,7 @@ pub fn cert_supports_mutual_tls(der: &[u8]) -> bool {
     )
 }
 
-/// Gehört der öffentliche Schlüssel des Zertifikats zum privaten PKCS#8-Schlüssel?
+/// Does the public key of the certificate belong to the private PKCS#8 key?
 #[must_use]
 pub fn cert_matches_key(der: &[u8], key_pkcs8: &[u8]) -> bool {
     let Ok((rest, cert)) = X509Certificate::from_der(der) else {
@@ -418,8 +418,8 @@ pub fn cert_matches_key(der: &[u8], key_pkcs8: &[u8]) -> bool {
     rcgen::PublicKeyData::der_bytes(&key) == cert.public_key().subject_public_key.data.as_ref()
 }
 
-/// Prüft ein CA-Zertifikat (DER): parsebar, CA-Flag (basicConstraints) gesetzt und
-/// aktuell gültig. Für das Pinnen fremder Master-CAs (Peer-Import).
+/// Checks a CA certificate (DER): parseable, CA flag (basicConstraints) set, and
+/// currently valid. For pinning foreign master CAs (peer import).
 pub fn validate_ca_certificate(der: &[u8]) -> Result<(), PkiError> {
     let (rest, cert) = X509Certificate::from_der(der).map_err(|_| PkiError::InvalidCertificate)?;
     if !rest.is_empty() || !cert.is_ca() || !cert.validity().is_valid() {
@@ -438,15 +438,15 @@ fn parse_csr(csr_der: &[u8]) -> Result<CertificateSigningRequestParams, PkiError
     Ok(csr)
 }
 
-/// Prüft eine CSR (Struktur, Selbstsignatur, Ed25519-Schlüssel), ohne etwas
-/// auszustellen.
+/// Checks a CSR (structure, self-signature, Ed25519 key) without issuing
+/// anything.
 pub fn validate_csr(csr_der: &[u8]) -> Result<(), PkiError> {
     parse_csr(csr_der).map(drop)
 }
 
-/// Erzeugt lokal einen Ed25519-Schlüssel und einen CSR. Der `identity_hint`
-/// landet nur als unverbindlicher CSR-Inhalt; der Master ignoriert ihn.
-/// Liefert `(csr_der, key_pkcs8)`.
+/// Locally generates an Ed25519 key and a CSR. The `identity_hint`
+/// only ends up as non-binding CSR content; the master ignores it.
+/// Returns `(csr_der, key_pkcs8)`.
 pub fn generate_csr(identity_hint: &Identity) -> Result<(Vec<u8>, Zeroizing<Vec<u8>>), PkiError> {
     let uri = identity_hint.to_uri()?;
     let key = KeyPair::generate_for(&PKCS_ED25519).map_err(|_| PkiError::Generation)?;
@@ -483,7 +483,7 @@ mod tests {
             Err(PkiError::InvalidCsr)
         ));
         assert!(matches!(validate_csr(&[]), Err(PkiError::InvalidCsr)));
-        // Signatur verfaelscht (letztes Byte)
+        // Signature tampered with (last byte)
         let mut bad = csr.clone();
         *bad.last_mut().unwrap() ^= 0x01;
         assert!(matches!(validate_csr(&bad), Err(PkiError::InvalidCsr)));
@@ -598,7 +598,7 @@ mod tests {
         let der = ca.issue_from_csr(&csr, &client(), DAY).unwrap();
         assert_eq!(identity_from_cert_der(&der).unwrap(), client());
         assert_eq!(cert_serial(&der).unwrap().len(), 16);
-        // Import/Export der CA
+        // Import/export of the CA
         let ca2 = CertificateAuthority::from_der(ca.cert_der(), ca.key_pkcs8()).unwrap();
         let der2 = ca2.issue_from_csr(&csr, &client(), DAY).unwrap();
         assert_ne!(cert_serial(&der).unwrap(), cert_serial(&der2).unwrap());
@@ -614,7 +614,7 @@ mod tests {
         let der = ca.issue_from_csr(&csr, &client(), DAY).unwrap();
         assert_eq!(identity_from_cert_der(&der).unwrap(), client());
         assert!(!der.windows(4).any(|w| w == b"evil"));
-        // Master-Identität darf nicht per CSR ausgestellt werden.
+        // Master identity must not be issued via CSR.
         assert!(ca.issue_from_csr(&csr, &evil, DAY).is_err());
     }
 
@@ -666,12 +666,12 @@ mod tests {
         )
         .unwrap();
         assert!(!v.is_expired(now));
-        // 5 Minuten Rückdatierung plus ein Tag
+        // 5 minutes backdating plus one day
         assert!((v.total_ms() - (86_400_000 + 300_000)).abs() < 5_000);
         assert!((v.remaining_ms(now) - 86_400_000).abs() < 5_000);
         assert!(v.is_expired(v.not_after_ms));
         assert!(cert_validity(b"junk").is_err());
-        // Die CA ist zehn Jahre gültig.
+        // The CA is valid for ten years.
         let ca_v = cert_validity(ca.cert_der()).unwrap();
         assert!(ca_v.remaining_ms(now) > 3_600 * 86_400_000_i64 - 86_400_000);
     }

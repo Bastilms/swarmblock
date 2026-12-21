@@ -67,7 +67,7 @@ async fn migrations_run_and_are_idempotent() {
         .unwrap();
     s.create_zone("zone-a", "{}", 1).await.unwrap();
     s.close().await;
-    // erneutes Oeffnen: Migrationen bereits angewendet, Daten vorhanden
+    // reopen: migrations already applied, data present
     let s = SqliteStore::open(&t.path(), SqliteOptions::default())
         .await
         .unwrap();
@@ -112,7 +112,7 @@ async fn token_redeem_once_only() {
     s.create_token(&h, "zone-a", ClientKind::Bouncer, 1_000, "admin")
         .await
         .unwrap();
-    // erster Versuch klappt (Zone kommt aus dem Datensatz), zweiter nicht
+    // first attempt succeeds (zone comes from the record), the second does not
     assert_eq!(
         s.redeem_token(&h, 10).await.unwrap(),
         RedeemedToken {
@@ -124,12 +124,12 @@ async fn token_redeem_once_only() {
         s.redeem_token(&h, 11).await,
         Err(StoreError::TokenInvalid)
     ));
-    // unbekannt
+    // unknown
     assert!(matches!(
         s.redeem_token(&hash(9), 10).await,
         Err(StoreError::TokenInvalid)
     ));
-    // abgelaufen (expires_at == now gilt als abgelaufen)
+    // expired (expires_at == now counts as expired)
     let h2 = hash(2);
     s.create_token(&h2, "zone-a", ClientKind::Client, 1_000, "admin")
         .await
@@ -138,7 +138,7 @@ async fn token_redeem_once_only() {
         s.redeem_token(&h2, 1_000).await,
         Err(StoreError::TokenInvalid)
     ));
-    // widerrufen
+    // revoked
     let h3 = hash(3);
     s.create_token(&h3, "zone-a", ClientKind::Client, 1_000, "admin")
         .await
@@ -150,7 +150,7 @@ async fn token_redeem_once_only() {
         s.redeem_token(&h3, 10).await,
         Err(StoreError::TokenInvalid)
     ));
-    // Aufraeumen
+    // cleanup
     assert_eq!(s.prune_tokens(2_000).await.unwrap(), 3);
 }
 
@@ -202,14 +202,14 @@ async fn client_lifecycle() {
         s.add_client(&new).await,
         Err(StoreError::AlreadyExists)
     ));
-    // gleicher Key unter anderer ID: ebenfalls abgelehnt
+    // same key under another ID: also rejected
     let mut dup = new.clone();
     dup.client_id = "client-2".into();
     assert!(matches!(
         s.add_client(&dup).await,
         Err(StoreError::AlreadyExists)
     ));
-    // ungueltiger Key
+    // invalid key
     let mut bad = new.clone();
     bad.client_id = "client-3".into();
     bad.hybrid_public_key = vec![1, 2, 3];
@@ -251,7 +251,7 @@ async fn client_lifecycle() {
     assert_eq!(c.prev_cert_serial, None);
     assert_eq!(c.last_seen, Some(777));
 
-    // Zertifikatserneuerung: nur aktiv, passende Seriennummer, Mindestabstand.
+    // Certificate renewal: only active, matching serial number, minimum interval.
     use swarmblock_master::store::CertRenewal;
     async fn renew(s: &SqliteStore, expected: &[u8], new: &[u8], now: i64) -> CertRenewal {
         s.renew_client_cert("zone-a", "client-1", expected, new, now, 1_000)
@@ -261,11 +261,11 @@ async fn client_lifecycle() {
     assert_eq!(
         renew(&s, &[9, 9], &[7], 10_000).await,
         CertRenewal::Conflict
-    ); // suspendiert
+    ); // suspended
     s.set_client_status("zone-a", "client-1", ClientStatus::Active)
         .await
         .unwrap();
-    assert_eq!(renew(&s, &[1], &[7], 10_000).await, CertRenewal::Conflict); // falsche Seriennummer
+    assert_eq!(renew(&s, &[1], &[7], 10_000).await, CertRenewal::Conflict); // wrong serial number
     assert_eq!(renew(&s, &[9, 9], &[7], 10_000).await, CertRenewal::Renewed);
     let c = s.get_client("zone-a", "client-1").await.unwrap().unwrap();
     assert_eq!(c.cert_serial, Some(vec![7]));
@@ -321,7 +321,7 @@ async fn revocations() {
         .is_revoked(RevocationKind::CertSerial, &[1])
         .await
         .unwrap());
-    // gleicher Wert, andere Art: nicht gesperrt
+    // same value, other kind: not blocked
     assert!(!s.is_revoked(RevocationKind::KeyId, &[1]).await.unwrap());
     assert!(!s
         .is_revoked(RevocationKind::CertSerial, &[2])
@@ -351,7 +351,7 @@ async fn versions_monotonic_and_independent_per_zone() {
     assert_eq!(b1.zone_id, "zone-b");
     assert_eq!(s.get_zone("zone-a").await.unwrap().unwrap().version, 3);
     assert_eq!(s.get_zone("zone-b").await.unwrap().unwrap().version, 1);
-    // Entfernen vergibt ebenfalls eine neue Version
+    // Removal also assigns a new version
     assert_eq!(
         s.remove_decision("zone-a", &[1; 16], 10).await.unwrap(),
         Some(4)
@@ -360,7 +360,7 @@ async fn versions_monotonic_and_independent_per_zone() {
         s.remove_decision("zone-a", &[1; 16], 11).await.unwrap(),
         None
     );
-    // unbekannte Zone / ungueltige Decision
+    // unknown zone / invalid decision
     assert!(matches!(
         s.put_decision("zone-x", decision(1, 1_000)).await,
         Err(StoreError::NotFound)
@@ -380,7 +380,7 @@ async fn versions_monotonic_and_independent_per_zone() {
     let mut bad = decision(1, 1_000);
     bad.action = 0;
     assert!(s.put_decision("zone-a", bad).await.is_err());
-    // fehlgeschlagene Puts verbrauchen keine Version
+    // failed puts do not consume a version
     assert_eq!(s.get_zone("zone-a").await.unwrap().unwrap().version, 4);
 }
 
@@ -421,7 +421,7 @@ async fn active_decisions_and_snapshot() {
     let act = s.active_decisions("zone-a", 50).await.unwrap();
     assert_eq!(act.len(), 2);
     let act = s.active_decisions("zone-a", 100).await.unwrap();
-    assert_eq!(act.len(), 1); // expires_at == now: nicht mehr aktiv
+    assert_eq!(act.len(), 1); // expires_at == now: no longer active
     assert_eq!(act[0].decision_id, vec![2; 16]);
     let snap = s.snapshot("zone-a", 50).await.unwrap();
     assert_eq!(snap.version, 4);
@@ -437,7 +437,7 @@ async fn changes_since_upserts_and_removes() {
     let s = mem_with_zones(&["zone-a", "zone-b"]).await;
     s.put_decision("zone-a", decision(1, 1_000)).await.unwrap(); // v1
     s.put_decision("zone-a", decision(2, 1_000)).await.unwrap(); // v2
-    s.put_decision("zone-b", decision(9, 1_000)).await.unwrap(); // andere Zone
+    s.put_decision("zone-b", decision(9, 1_000)).await.unwrap(); // other zone
     let ChangesResult::Changes(c) = s.changes_since("zone-a", 0).await.unwrap() else {
         panic!("expected changes");
     };
@@ -446,7 +446,7 @@ async fn changes_since_upserts_and_removes() {
     assert!(matches!(&c.entries[0], Change::Upsert(d) if d.version == 1));
 
     s.remove_decision("zone-a", &[1; 16], 10).await.unwrap(); // v3
-    s.put_decision("zone-a", decision(2, 2_000)).await.unwrap(); // v4: Ersatz
+    s.put_decision("zone-a", decision(2, 2_000)).await.unwrap(); // v4: replacement
     let ChangesResult::Changes(c) = s.changes_since("zone-a", 2).await.unwrap() else {
         panic!("expected changes");
     };
@@ -463,17 +463,17 @@ async fn changes_since_upserts_and_removes() {
         matches!(&c.entries[1], Change::Upsert(d) if d.version == 4 && d.expires_at_ms == 2_000)
     );
 
-    // ab Stand: leer
+    // from state: empty
     let ChangesResult::Changes(c) = s.changes_since("zone-a", 4).await.unwrap() else {
         panic!("expected changes");
     };
     assert!(c.entries.is_empty());
-    // Cursor aus der Zukunft: Snapshot
+    // Cursor from the future: snapshot
     assert_eq!(
         s.changes_since("zone-a", 5).await.unwrap(),
         ChangesResult::NeedSnapshot
     );
-    // Upsert gefolgt von Remove derselben Decision: nur Remove
+    // Upsert followed by remove of the same decision: only remove
     s.put_decision("zone-a", decision(5, 1_000)).await.unwrap(); // v5
     s.remove_decision("zone-a", &[5; 16], 11).await.unwrap(); // v6
     let ChangesResult::Changes(c) = s.changes_since("zone-a", 4).await.unwrap() else {
@@ -496,7 +496,7 @@ async fn log_compaction_forces_snapshot() {
         s.put_decision("zone-a", decision(n, 1_000)).await.unwrap(); // v1..v5
     }
     s.remove_decision("zone-a", &[1; 16], 9).await.unwrap(); // v6
-                                                             // behalten: letzte 2 Versionen -> compacted_through = 4, geloescht v1..v4
+                                                             // keep: last 2 versions -> compacted_through = 4; v1..v4 deleted
     assert_eq!(s.compact_log().await.unwrap(), 4);
     assert_eq!(s.compact_log().await.unwrap(), 0);
     assert_eq!(
@@ -511,7 +511,7 @@ async fn log_compaction_forces_snapshot() {
         panic!("expected changes");
     };
     assert_eq!(c.entries.len(), 2); // v5 upsert, v6 remove
-                                    // Snapshot bleibt korrekt
+                                    // Snapshot remains correct
     let snap = s.snapshot("zone-a", 0).await.unwrap();
     assert_eq!(snap.version, 6);
     assert_eq!(snap.decisions.len(), 4);
@@ -586,7 +586,7 @@ async fn replay_protection_and_cleanup() {
     assert!(s.record_batch("client-1", b"b1", 100).await.unwrap());
     assert!(!s.record_batch("client-1", b"b1", 101).await.unwrap()); // Replay
     assert!(s.has_seen_batch("client-1", b"b1").await.unwrap());
-    // gleiche Batch-ID bei anderem Client ist unabhaengig
+    // same batch ID with another client is independent
     assert!(s.record_batch("client-2", b"b1", 150).await.unwrap());
     assert!(s.record_batch("client-1", b"b2", 200).await.unwrap());
     assert_eq!(s.prune_seen_batches(150).await.unwrap(), 1);
@@ -613,12 +613,12 @@ async fn audit_append_only() {
     assert!(id2 > id1);
     let list = s.list(10, None).await.unwrap();
     assert_eq!(list.len(), 2);
-    assert_eq!(list[0].id, id2); // neueste zuerst
+    assert_eq!(list[0].id, id2); // newest first
     assert_eq!(list[1].details, serde_json::json!({"k": 10}));
     assert_eq!(s.list(10, Some(id2)).await.unwrap().len(), 1);
-    // Aenderungen sind per Trigger verboten
+    // Changes are forbidden by trigger
     let pool_err = {
-        // ueber die oeffentliche API gibt es kein UPDATE; Trigger separat pruefen
+        // the public API has no UPDATE; check triggers separately
         let t = TempDb::new();
         let st = SqliteStore::open(&t.path(), SqliteOptions::default())
             .await
@@ -633,10 +633,10 @@ async fn audit_append_only() {
             .is_err()
     };
     assert!(pool_err);
-    // Aufbewahrung
+    // Retention
     assert_eq!(s.prune(15).await.unwrap(), 1);
     assert_eq!(s.list(10, None).await.unwrap().len(), 1);
-    // Validierung
+    // Validation
     let mut bad = ev(1, "x");
     bad.actor = String::new();
     assert!(matches!(
@@ -654,7 +654,7 @@ async fn master_state() {
     assert_eq!(s.get_state("master_id").await.unwrap().unwrap(), "master-2");
 }
 
-// ------------------------------------------------ Haertung (Review F2, F3, F8)
+// ------------------------------------------------ Hardening (review F2, F3, F8)
 
 #[tokio::test]
 async fn revocation_tombstones_expire_and_are_capped_per_source() {
@@ -675,7 +675,7 @@ async fn revocation_tombstones_expire_and_are_capped_per_source() {
     s.add_revocation_tombstone(&t(9, "p2", 1_000), 2)
         .await
         .unwrap();
-    // Je Absender hoechstens 2: der aelteste (n = 1) ist verdraengt, p2 unberuehrt.
+    // At most 2 per sender: the oldest (n = 1) is displaced, p2 untouched.
     assert!(!s
         .has_revocation_tombstone("origin", &[1; 16], 0, 10)
         .await
@@ -692,7 +692,7 @@ async fn revocation_tombstones_expire_and_are_capped_per_source() {
         .has_revocation_tombstone("origin", &[9; 16], 0, 10)
         .await
         .unwrap());
-    // Andere Version/Origin: nicht betroffen.
+    // Other version/origin: not affected.
     assert!(!s
         .has_revocation_tombstone("origin", &[2; 16], 1, 10)
         .await
@@ -701,7 +701,7 @@ async fn revocation_tombstones_expire_and_are_capped_per_source() {
         .has_revocation_tombstone("other", &[2; 16], 0, 10)
         .await
         .unwrap());
-    // Abgelaufen und aufgeraeumt.
+    // Expired and cleaned up.
     assert!(!s
         .has_revocation_tombstone("origin", &[2; 16], 0, 1_000)
         .await
@@ -723,7 +723,7 @@ async fn key_directory_rollback_counter_is_bound_to_the_issuer_key() {
     assert!(!s.put_key_directory(&d(5, 1), 2).await.unwrap());
     assert!(!s.put_key_directory(&d(4, 1), 2).await.unwrap());
     assert!(s.put_key_directory(&d(6, 1), 3).await.unwrap());
-    // Anderer Schluessel: niedrigere Version ersetzt die Zeile.
+    // Different key: lower version replaces the row.
     assert!(s.put_key_directory(&d(1, 2), 4).await.unwrap());
     let got = s.get_key_directory("com").await.unwrap().unwrap();
     assert_eq!((got.version, got.issuer_key_id), (1, vec![2; 32]));

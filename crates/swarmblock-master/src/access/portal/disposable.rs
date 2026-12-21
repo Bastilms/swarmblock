@@ -1,7 +1,7 @@
-//! Liste von Wegwerf-Domains (Datei, eine Domain je Zeile, `#` leitet einen Kommentar ein).
-//! Eine gelistete Domain deckt auch alle Subdomains ab. Die Datei wird beim Start gelesen
-//! (Fehlen oder Fehler: Startfehler) und bei Aenderung neu geladen; ein fehlerhafter
-//! Neuladeversuch behaelt die bisherige Liste.
+//! List of throwaway domains (file, one domain per line, `#` starts a comment).
+//! A listed domain also covers all its subdomains. The file is read at startup
+//! (missing or error: startup error) and reloaded on change; a faulty
+//! reload attempt keeps the previous list.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -10,12 +10,12 @@ use std::time::SystemTime;
 
 use crate::error::MasterError;
 
-/// Groesste akzeptierte Datei (geprueft beim Lesen am offenen Handle).
+/// Largest accepted file (checked when reading on the open handle).
 const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
 type Stamp = (SystemTime, u64);
 
-/// Pflegbare Liste von Wegwerf-Domains.
+/// Maintainable list of throwaway domains.
 pub struct DisposableDomains {
     path: Option<PathBuf>,
     set: RwLock<Arc<HashSet<String>>>,
@@ -61,7 +61,7 @@ fn load(path: &Path) -> Result<(HashSet<String>, Stamp), String> {
 }
 
 impl DisposableDomains {
-    /// Liste ohne Datei (leer).
+    /// List without file (empty).
     #[must_use]
     pub fn empty() -> Self {
         Self {
@@ -71,7 +71,7 @@ impl DisposableDomains {
         }
     }
 
-    /// Liest die Datei; Fehlen oder ein ungueltiger Eintrag ist ein Fehler.
+    /// Reads the file; a missing file or an invalid entry is an error.
     pub fn from_file(path: &Path) -> Result<Self, MasterError> {
         let (set, stamp) = load(path).map_err(|e| {
             MasterError::Invalid(format!(
@@ -86,13 +86,13 @@ impl DisposableDomains {
         })
     }
 
-    /// Zahl der Eintraege.
+    /// Number of entries.
     #[must_use]
     pub fn len(&self) -> usize {
         self.snapshot().len()
     }
 
-    /// Ist die Liste leer?
+    /// Is the list empty?
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
@@ -105,7 +105,7 @@ impl DisposableDomains {
             .clone()
     }
 
-    /// Steht die Domain (ASCII, klein) oder eine ihrer uebergeordneten Domains auf der Liste?
+    /// Is the domain (ASCII, lowercase) or one of its parent domains on the list?
     #[must_use]
     pub fn contains(&self, domain: &str) -> bool {
         let set = self.snapshot();
@@ -124,8 +124,8 @@ impl DisposableDomains {
         }
     }
 
-    /// Laedt die Datei neu, wenn sie sich geaendert hat; liefert `true` bei einem Neuladen.
-    /// Ein Fehler behaelt die bisherige Liste.
+    /// Reloads the file if it has changed; returns `true` on a reload.
+    /// An error keeps the previous list.
     pub fn reload_if_changed(&self) -> bool {
         let Some(path) = &self.path else { return false };
         let Ok(now) = stamp_of(path) else {

@@ -74,7 +74,7 @@ export function createApiClient(auth: AuthAdapter, opts: ClientOptions = {}): Ap
         message = j.message;
         prot = j.protected ?? [];
       } catch {
-        /* kein JSON-Fehlerkoerper */
+        /* no JSON error body */
       }
       if (res.status === 401) opts.onUnauthorized?.();
       throw new ApiError(res.status, code, message, prot);
@@ -82,7 +82,7 @@ export function createApiClient(auth: AuthAdapter, opts: ClientOptions = {}): Ap
   };
 }
 
-/** Verstaendliche deutsche Fehlermeldung. */
+/** Understandable German error message. */
 export function describeError(e: unknown): string {
   if (!(e instanceof ApiError)) return e instanceof Error ? e.message : 'Unbekannter Fehler.';
   const m = e.message !== e.code ? ` (${e.message})` : '';

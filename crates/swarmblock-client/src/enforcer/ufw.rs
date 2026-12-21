@@ -1,16 +1,16 @@
-//! ufw-Backend (**experimentell**).
+//! ufw backend (**experimental**).
 //!
-//! Aufruf von `ufw` (absoluter Pfad, bereinigte Umgebung) mit fester
-//! Argumentliste. Eigene Regeln tragen den Kommentar `swarmblock`. Gelöscht
-//! wird nie über die Regelspezifikation (das würde auch identische
-//! Admin-Regeln treffen), sondern über `ufw status numbered`: nur Zeilen mit
-//! unserem Kommentar werden per Nummer (absteigend, `--force`) entfernt.
-//! Einschränkungen: ufw kennt keine TTL (Ablauf wird vom periodischen Abgleich
-//! des Enforcer-Kerns erledigt: nicht mehr gewünschte Einträge werden
-//! entfernt), keine effizienten großen Listen (hartes Limit
-//! [`MAX_ENTRIES`]; darüber Fehler, stattdessen nftables oder ipset nutzen)
-//! und keinen Docker-`FORWARD`-Pfad. Das Backend wurde nicht gegen ein echtes
-//! ufw getestet, sondern nur gegen eine Attrappe der Ausgabeformate.
+//! Invocation of `ufw` (absolute path, cleaned environment) with a fixed
+//! argument list. Own rules carry the comment `swarmblock`. Deletion
+//! never happens via the rule specification (that would also hit identical
+//! admin rules), but via `ufw status numbered`: only lines with
+//! our comment are removed by number (descending, `--force`).
+//! Limitations: ufw has no TTL (expiry is handled by the periodic reconciliation
+//! of the enforcer core: no longer desired entries are
+//! removed), no efficient large lists (hard limit
+//! [`MAX_ENTRIES`]; above it an error, use nftables or ipset instead)
+//! and no Docker `FORWARD` path. The backend was not tested against a real
+//! ufw, only against a mock of the output formats.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
@@ -23,10 +23,10 @@ use super::exec::{run, run_ok, Exec, SystemExec};
 use super::{unix_now_ms, Desired, Enforcer, Present};
 use crate::error::{ClientError, Result};
 
-/// Kommentar-Marker der eigenen Regeln.
+/// Comment marker of the own rules.
 pub const COMMENT: &str = "swarmblock";
 
-/// Hartes Limit eigener Regeln in diesem Backend.
+/// Hard limit of own rules in this backend.
 pub const MAX_ENTRIES: usize = 1000;
 
 fn limit_error(n: usize) -> ClientError {
@@ -36,7 +36,7 @@ fn limit_error(n: usize) -> ClientError {
     ))
 }
 
-/// Parst `ufw status numbered` und liefert die eigenen `DENY IN`-Regeln mit
+/// Parses `ufw status numbered` and returns the own `DENY IN` rules with
 /// ihrer Regelnummer.
 #[must_use]
 pub fn parse_status(text: &str) -> Vec<(u32, IpNet)> {
@@ -80,14 +80,14 @@ pub struct UfwBackend {
 }
 
 impl UfwBackend {
-    /// Backend mit echter Prozessausführung; `program` ist der absolute Pfad
-    /// von `ufw`.
+    /// Backend with real process execution; `program` is the absolute path
+    /// of `ufw`.
     #[must_use]
     pub fn new(program: String) -> Self {
         Self::with_exec(program, Arc::new(SystemExec::default()))
     }
 
-    /// Backend mit austauschbarer Ausführung (Tests).
+    /// Backend with replaceable execution (tests).
     #[must_use]
     pub fn with_exec(program: String, exec: Arc<dyn Exec>) -> Self {
         Self {
@@ -131,7 +131,7 @@ impl UfwBackend {
         )))
     }
 
-    /// Eigene Regeln mit Nummer (frisch aus `ufw status numbered`).
+    /// Own rules with number (freshly from `ufw status numbered`).
     async fn numbered(&self) -> Result<Vec<(u32, IpNet)>> {
         let out = run_ok(&*self.exec, &self.program, &["status", "numbered"], None).await?;
         Ok(parse_status(&out.stdout))
@@ -141,9 +141,9 @@ impl UfwBackend {
         Ok(self.numbered().await?.into_iter().map(|(_, n)| n).collect())
     }
 
-    /// Löscht die eigenen Regeln, deren Netz `select` erfüllt: nur Zeilen mit
-    /// unserem Kommentar, per Nummer, absteigend (die Nummern darunter bleiben
-    /// gültig).
+    /// Deletes the own rules whose network matches `select`: only lines with
+    /// our comment, by number, descending (the numbers below remain
+    /// valid).
     async fn delete_where(&self, select: impl Fn(&IpNet) -> bool) -> Result<()> {
         let mut numbers: Vec<u32> = self
             .numbered()
@@ -263,7 +263,7 @@ mod tests {
         let l = lines(&fake);
         let del: Vec<&String> = l.iter().filter(|x| x.contains("delete")).collect();
         assert_eq!(del, ["ufw --force delete 3", "ufw --force delete 1"]);
-        // Fremde Regel [4] und ALLOW [2] bleiben unangetastet; nie per Regelspezifikation.
+        // Foreign rule [4] and ALLOW [2] remain untouched; never by rule specification.
         assert!(!l.iter().any(|x| x.contains("delete deny")));
         assert!(l.contains(&"ufw insert 1 deny from 203.0.113.0/24 comment swarmblock".to_owned()));
         assert!(fake.programs().iter().all(|p| p == "/usr/sbin/ufw"));
@@ -328,7 +328,7 @@ mod tests {
         assert!(e.contains("nftables") && e.contains("1000"), "{e}");
         assert!(fake.calls().is_empty());
 
-        // add_temporary bei vollem Bestand
+        // add_temporary when the inventory is full
         let status: String = (1..=MAX_ENTRIES)
             .map(|i| {
                 format!(

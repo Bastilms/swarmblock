@@ -1,9 +1,9 @@
-//! Browser-Sessions (TECH_STACK 5.9): Login mit Passwort + TOTP, Logout, `/me`.
-//!
-//! Die Session-ID (256 Bit Zufall) steht nur im Cookie `__Host-swb_session`
-//! (`HttpOnly; Secure; SameSite=Strict; Path=/`); gespeichert wird nur ihr
-//! BLAKE3-Hash. Schreibende Session-Anfragen brauchen `X-CSRF-Token` und einen
-//! erlaubten `Origin` (siehe `Auth`).
+//! Browser sessions (TECH_STACK 5.9 "Admin access, roles and sessions"):
+//! login with password + TOTP, logout, `/me`.
+//! The session ID (256 bits of randomness) is only stored in the cookie `__Host-swb_session`
+//! (`HttpOnly; Secure; SameSite=Strict; Path=/`); only its
+//! BLAKE3 hash is stored. Write session requests require `X-CSRF-Token` and an
+//! allowed `Origin` (see `Auth`).
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -30,20 +30,20 @@ const SESSION_ID_LEN: usize = 32;
 const KDF_CONTEXT: &str = "swarmblock session v1";
 const MAX_USER_AGENT_LEN: usize = 200;
 const MAX_TOTP_INPUT_LEN: usize = 16;
-/// Hoechste Wartezeit auf einen freien Argon2-Platz, danach 503.
+/// Maximum wait for a free Argon2 slot, after which 503 is returned.
 const HASH_SLOT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 const HASH_SLOT_RETRY_AFTER_SECS: u32 = 2;
-/// Praefix des Audit-Ziels von Benutzer- und Session-Ereignissen (eigener Namensraum,
-/// getrennt von Zonen-IDs).
+/// Prefix of the audit target for user and session events (own namespace,
+/// separate from zone IDs).
 const USER_TARGET_PREFIX: &str = "user:";
 
-/// Audit-Ziel fuer einen Benutzernamen.
+/// Audit target for a user name.
 #[must_use]
 pub(super) fn user_target(name: &str) -> String {
     format!("{USER_TARGET_PREFIX}{name}")
 }
 
-/// Wartet hoechstens `timeout` auf einen freien Hash-Platz, sonst 503 mit `Retry-After`.
+/// Waits at most `timeout` for a free hash slot, otherwise 503 with `Retry-After`.
 async fn acquire_hash_slot(
     slots: &tokio::sync::Semaphore,
     timeout: std::time::Duration,
@@ -59,7 +59,7 @@ fn hash_session_id(raw: &[u8]) -> [u8; 32] {
     blake3::derive_key(KDF_CONTEXT, raw)
 }
 
-/// Prueft den Cookie-Wert und liefert den Aufrufer.
+/// Checks the cookie value and returns the caller.
 pub(super) async fn authenticate(
     st: &Arc<ApiState>,
     cookie_value: &str,
@@ -89,7 +89,7 @@ fn random_token() -> Result<String, ApiError> {
     Ok(URL_SAFE_NO_PAD.encode(*raw))
 }
 
-/// User-Agent fuer das Audit: nur druckbares ASCII, gekuerzt.
+/// User agent for the audit: only printable ASCII, truncated.
 fn user_agent(headers: &HeaderMap) -> String {
     headers
         .get(USER_AGENT)
@@ -101,10 +101,10 @@ fn user_agent(headers: &HeaderMap) -> String {
         .collect()
 }
 
-/// Meldet sich mit Benutzername, Passwort und TOTP-Code an.
+/// Logs in with user name, password and TOTP code.
 #[utoipa::path(post, path = "/api/v1/session/login", tag = "session",
     request_body = LoginRequest,
-    responses((status = 200, body = Me, description = "Set-Cookie: __Host-swb_session; Body enthaelt das CSRF-Token"),
+    responses((status = 200, body = Me, description = "Set-Cookie: __Host-swb_session; body contains the CSRF token"),
         (status = 401, body = ErrorBody, description = "invalid credentials (generic)"),
         (status = 403, body = ErrorBody, description = "origin not allowed"),
         (status = 429, body = ErrorBody, description = "rate limited or locked"),
@@ -119,7 +119,7 @@ pub async fn login(
         crate::metrics::api_auth_failure("locked_out");
         return Err(ApiError::too_many_requests());
     }
-    // Login-CSRF: ein Browser sendet bei POST immer `Origin`.
+    // Login CSRF: a browser always sends `Origin` on POST.
     if !headers
         .get(axum::http::header::ORIGIN)
         .is_some_and(|o| st.origin_allowed(o))
@@ -132,8 +132,8 @@ pub async fn login(
         crate::metrics::api_auth_failure("user_locked_out");
         return Err(ApiError::too_many_requests());
     }
-    // Der Versuch wird vor dem (teuren) Hashen gezaehlt, damit parallele Anfragen das
-    // Fehlerbudget nicht ueberholen; ein erfolgreicher Login gibt die Zaehlung zurueck.
+    // The attempt is counted before the (expensive) hashing, so that parallel requests do not
+    // overtake the failure budget; a successful login gives the count back.
     let Some(reservation) = st.reserve_login(key, ip) else {
         return Err(ApiError::too_many_requests());
     };
@@ -145,10 +145,10 @@ pub async fn login(
     let input_ok =
         req.password.len() <= MAX_PASSWORD_BYTES && req.totp_code.len() <= MAX_TOTP_INPUT_LEN;
 
-    // Passwort (immer Argon2 rechnen, auch bei unbekanntem Benutzer).
+    // Password (always compute Argon2, even for an unknown user).
     let pw_ok = if input_ok {
-        // Wartezeit auf einen Hash-Platz begrenzen: sonst waechst die Warteschlange
-        // (samt Request-Bodies) unbegrenzt.
+        // Limit the wait for a hash slot: otherwise the queue grows
+        // (including request bodies) without bound.
         let _permit = match acquire_hash_slot(&st.hash_slots, HASH_SLOT_TIMEOUT).await {
             Ok(p) => p,
             Err(e) => {
@@ -194,7 +194,7 @@ pub async fn login(
     };
     st.login_succeeded(&reservation);
 
-    // Erfolg: Audit zuerst (fail-closed), dann Session anlegen.
+    // Success: audit first (fail-closed), then create the session.
     let ua = user_agent(&headers);
     st.master
         .audit_checked(
@@ -241,8 +241,8 @@ pub async fn login(
     Ok((StatusCode::OK, [(SET_COOKIE, cookie)], Json(body)).into_response())
 }
 
-/// Schreibt den Fehlversuch ins Audit und liefert die generische Antwort. Gezaehlt wurde
-/// er bereits vor dem Hashen (`reserve_login`).
+/// Writes the failed attempt to the audit and returns the generic response. It was counted
+/// already before hashing (`reserve_login`).
 async fn login_failed(
     st: &Arc<ApiState>,
     ip: IpAddr,
@@ -264,7 +264,7 @@ async fn login_failed(
     ApiError::unauthorized()
 }
 
-/// Beendet die Session (nur Cookie-Authentifizierung).
+/// Ends the session (cookie authentication only).
 #[utoipa::path(post, path = "/api/v1/session/logout", tag = "session",
     responses((status = 204, description = "session ended; cookie cleared"),
         (status = 400, body = ErrorBody, description = "not a session"),
@@ -293,7 +293,7 @@ pub async fn logout(State(st): State<Arc<ApiState>>, Auth(p): Auth) -> Result<Re
         .into_response())
 }
 
-/// Der authentifizierte Aufrufer (Token oder Session).
+/// The authenticated caller (token or session).
 #[utoipa::path(get, path = "/api/v1/me", tag = "session",
     responses((status = 200, body = Me), (status = 401, body = ErrorBody), (status = 429, body = ErrorBody)),
     security(("bearer" = []), ("session" = [])))]

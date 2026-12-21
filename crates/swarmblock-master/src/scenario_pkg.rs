@@ -1,16 +1,16 @@
-//! Signierte Szenario-Pakete: Erzeugen (`scenario sign`) und Pruefen
+//! Signed scenario packages: creating (`scenario sign`) and verifying
 //! (`scenario verify`).
 //!
-//! Das Paket ist ein prost-kodiertes `Signed`, dessen Payload das Szenario-TOML
-//! (UTF-8) ist, hybrid signiert mit dem Master-Signaturschluessel im Kontext
-//! `CTX_SCENARIO_SET`. Validierung und Pruefung laufen ueber dieselbe Bibliothek
-//! wie auf dem Client (`swarmblock_scenario`), also mit exakt denselben
-//! Regeln.
+//! The package is a prost-encoded `Signed` whose payload is the scenario TOML
+//! (UTF-8), hybrid-signed with the master signature key in the context
+//! `CTX_SCENARIO_SET`. Validation and verification run through the same library
+//! as on the client (`swarmblock_scenario`), so with exactly the same
+//! rules.
 //!
-//! Die Eingabedatei enthaelt nur `[[scenario]]`-Tabellen; `version` und
-//! `issued_at` setzt das Werkzeug als Kopf davor (Standard: aktuelle Unix-Zeit in
-//! Sekunden, damit spaetere Pakete monoton hoeher liegen; der Client lehnt
-//! kleinere Versionen als die zuletzt akzeptierte ab).
+//! The input file contains only `[[scenario]]` tables; `version` and
+//! `issued_at` are set by the tool as a header before it (default: current Unix time in
+//! seconds, so that later packages are monotonically higher; the client rejects
+//! versions lower than the last accepted one).
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -27,22 +27,22 @@ use crate::keystore::KeyStore;
 use crate::store::{AuditLog, NewAuditEvent};
 use crate::util::{hex, now_millis};
 
-/// Ergebnis von [`sign_scenarios`].
+/// Result of [`sign_scenarios`].
 #[derive(Debug)]
 pub struct SignedPackage {
-    /// Kodiertes Paket (prost-`Signed`).
+    /// Encoded package (prost `Signed`).
     pub bytes: Vec<u8>,
-    /// Verwendete Version.
+    /// Version used.
     pub version: u64,
-    /// Ausstellungszeit (Unix-Sekunden).
+    /// Issue time (Unix seconds).
     pub issued_at: i64,
-    /// Namen der enthaltenen Szenarien.
+    /// Names of the contained scenarios.
     pub scenario_names: Vec<String>,
-    /// BLAKE3-Hash des signierten Payloads (hex).
+    /// BLAKE3 hash of the signed payload (hex).
     pub payload_hash: String,
 }
 
-/// Standardversion: aktuelle Unix-Zeit in Sekunden.
+/// Default version: current Unix time in seconds.
 #[must_use]
 pub fn default_version(now_secs: i64) -> u64 {
     u64::try_from(now_secs).unwrap_or(0)
@@ -52,9 +52,9 @@ fn now_secs() -> i64 {
     now_millis() / 1000
 }
 
-/// Setzt `version`/`issued_at` vor `input`, validiert das Ergebnis mit den
-/// Regeln des Clients, signiert es und prueft das Paket gegen den eigenen
-/// oeffentlichen Schluessel (Round-Trip, inkl. Groessenlimit).
+/// Sets `version`/`issued_at` before `input`, validates the result with the
+/// rules of the client, signs it and verifies the package against the own
+/// public key (round trip, incl. size limit).
 pub fn sign_scenarios(
     key: &HybridKeyPair,
     input: &str,
@@ -87,7 +87,7 @@ pub fn sign_scenarios(
     })
 }
 
-/// Pruefung wie auf dem Client (Groesse, Key-ID, Signatur, Inhalt,
+/// Verification as on the client (size, key ID, signature, content,
 /// `version >= min_version`).
 pub fn verify_package(
     bytes: &[u8],
@@ -113,7 +113,7 @@ fn read_limited(path: &Path) -> Result<Vec<u8>, MasterError> {
     Ok(buf)
 }
 
-/// Schreibt `data` atomar (temporaere Datei im Zielverzeichnis, fsync, `rename`).
+/// Writes `data` atomically (temporary file in the target directory, fsync, `rename`).
 fn write_atomic(target: &Path, data: &[u8]) -> Result<(), MasterError> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
@@ -149,9 +149,9 @@ fn write_atomic(target: &Path, data: &[u8]) -> Result<(), MasterError> {
     result
 }
 
-/// `scenario sign`: liest `input`, signiert mit dem Master-Schluessel aus dem
-/// Keystore, schreibt `output` atomar und protokolliert `scenario.signed`.
-/// Fail-closed: scheitert das Audit, wird nichts geschrieben.
+/// `scenario sign`: reads `input`, signs with the master key from the
+/// key store, writes `output` atomically and logs `scenario.signed`.
+/// Fail-closed: if the audit fails, nothing is written.
 pub async fn sign_cli(
     cfg: &MasterConfig,
     input: &Path,
@@ -191,8 +191,8 @@ pub async fn sign_cli(
     Ok(pkg)
 }
 
-/// `scenario verify`: prueft ein Paket gegen den Master-Schluessel aus dem
-/// Keystore wie der Client (ohne Rollback-Grenze).
+/// `scenario verify`: checks a package against the master key from the
+/// key store like the client (without rollback limit).
 pub async fn verify_cli(cfg: &MasterConfig, input: &Path) -> Result<ScenarioSet, MasterError> {
     let bytes = read_limited(input)?;
     let key = open_keystore(cfg)

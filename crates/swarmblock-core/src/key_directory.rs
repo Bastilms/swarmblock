@@ -1,15 +1,15 @@
-//! Schlüsselverzeichnis des Community-Masters (TECH_STACK 2.4, 5.2): hybrid
-//! signierte Liste der Schlüssel der Sub-Master, damit Decisions nicht
-//! benachbarter Ursprünge prüfbar sind.
+//! Key directory of the community master (TECH_STACK 2.4, 5.2): hybrid-signed
+//! list of the sub-masters' keys, so that decisions from non-adjacent origins
+//! can be verified.
 //!
-//! * Signatur: Kontext [`CTX_KEY_DIRECTORY`] über `KeyDirectory`, vom
-//!   ausstellenden Community-Master; der Empfänger prüft gegen dessen
-//!   **gepinnten** Schlüssel (nie gegen einen Schlüssel aus der Nachricht).
-//! * Rollback-Schutz: `version` muss strikt über der zuletzt akzeptierten liegen.
-//! * Gültigkeit: `valid_until` muss in der Zukunft liegen, `issued_at` darf
-//!   höchstens die Uhrenabweichung vorauslaufen.
-//! * Einträge: höchstens [`MAX_ENTRIES`], gültiger hybrider Public Key,
-//!   eindeutige Key-IDs, Status gesetzt, `previous_key_ids` je 32 Byte.
+//! * Signature: context [`CTX_KEY_DIRECTORY`] over `KeyDirectory`, from the
+//!   issuing community master; the recipient checks against its **pinned** key
+//!   (never against a key from the message).
+//! * Rollback protection: `version` must be strictly above the last accepted one.
+//! * Validity: `valid_until` must lie in the future, `issued_at` may run ahead
+//!   by at most the clock skew.
+//! * Entries: at most [`MAX_ENTRIES`], valid hybrid public key,
+//!   unique key IDs, status set, `previous_key_ids` 32 bytes each.
 
 use std::collections::HashSet;
 
@@ -21,45 +21,45 @@ use crate::crypto::{
     CryptoError, HybridKeyPair, HybridPublicKey, HybridSignature, CTX_KEY_DIRECTORY, KEY_ID_LEN,
 };
 
-/// Höchstzahl Einträge eines Verzeichnisses.
+/// Maximum number of entries of a directory.
 pub const MAX_ENTRIES: usize = 256;
-/// Höchstzahl `previous_key_ids` je Eintrag.
+/// Maximum number of `previous_key_ids` per entry.
 pub const MAX_PREVIOUS_KEYS: usize = 8;
-/// Längste `master_id`/`operator_id`.
+/// Longest `master_id`/`operator_id`.
 const MAX_ID_LEN: usize = 64;
 
-/// Fehler beim Ausstellen/Prüfen eines Schlüsselverzeichnisses.
+/// Errors when issuing or checking a key directory.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum KeyDirectoryError {
-    /// Signieren fehlgeschlagen.
+    /// Signing failed.
     #[error(transparent)]
     Crypto(#[from] CryptoError),
-    /// Signatur gehört nicht zum gepinnten Aussteller-Schlüssel.
+    /// Signature does not belong to the pinned issuer key.
     #[error("key id does not match the pinned issuer key")]
     WrongIssuerKey,
-    /// Hybride Signatur ungültig.
+    /// Hybrid signature invalid.
     #[error("invalid signature")]
     InvalidSignature,
-    /// Payload nicht dekodierbar oder strukturell ungültig.
+    /// Payload not decodable or structurally invalid.
     #[error("malformed key directory: {0}")]
     Malformed(&'static str),
-    /// Version nicht größer als die zuletzt akzeptierte (Rollback/Wiederholung).
+    /// Version not greater than the last accepted one (rollback/replay).
     #[error("stale key directory version {version} (last accepted {last})")]
     Stale {
-        /// Version der Nachricht.
+        /// Version of the message.
         version: u64,
-        /// Zuletzt akzeptierte Version.
+        /// Last accepted version.
         last: u64,
     },
-    /// Verzeichnis abgelaufen.
+    /// Directory expired.
     #[error("key directory expired")]
     Expired,
-    /// `issued_at` liegt zu weit in der Zukunft.
+    /// `issued_at` lies too far in the future.
     #[error("key directory not yet valid")]
     NotYetValid,
 }
 
-/// Signiert ein Verzeichnis als ausstellender Community-Master.
+/// Signs a directory as the issuing community master.
 pub fn sign_key_directory(
     key: &HybridKeyPair,
     directory: &KeyDirectory,
@@ -74,10 +74,10 @@ pub fn sign_key_directory(
     })
 }
 
-/// Prüft Signatur, Struktur, Versions-Monotonie und Gültigkeit.
-/// `pinned_issuer_key` stammt aus der lokalen Peer-Tabelle; `last_version` ist
-/// die zuletzt akzeptierte Version dieses Ausstellers (0 = keine);
-/// `skew_ms` ist die erlaubte Vorlaufzeit von `issued_at`.
+/// Checks signature, structure, version monotonicity and validity.
+/// `pinned_issuer_key` comes from the local peer table; `last_version` is the last
+/// accepted version of this issuer (0 = none); `skew_ms` is the permitted lead
+/// time of `issued_at`.
 pub fn verify_key_directory(
     signed: &Signed,
     pinned_issuer_key: &HybridPublicKey,
@@ -233,7 +233,7 @@ mod tests {
         let mut t = signed.clone();
         t.payload[0] ^= 1;
         assert!(verify_key_directory(&t, p, 0, 1_000, 60).is_err());
-        // Signatur eines anderen Kontexts (gleiche Payload) gilt nicht.
+        // A signature from another context (same payload) does not apply.
         let sig = issuer
             .sign(crate::crypto::CTX_PEER_ENVELOPE, &signed.payload)
             .unwrap();

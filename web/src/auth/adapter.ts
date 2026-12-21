@@ -1,8 +1,8 @@
-// Auth-Adapter: kapselt, wie Requests authentifiziert werden.
-//  - MemoryTokenAdapter: API-Token (Bearer) nur im Speicher.
-//  - CookieSessionAdapter: Browser-Session (HttpOnly-Cookie, TECH_STACK 5.9). Das Cookie
-//    ist fuer JavaScript unsichtbar; schreibende Requests tragen `X-CSRF-Token`.
-//  - MultiAuthAdapter: Login per Token oder per Benutzer (Passwort + TOTP).
+// Auth adapter: encapsulates how requests are authenticated.
+//  - MemoryTokenAdapter: API token (bearer) only in memory.
+//  - CookieSessionAdapter: browser session (HttpOnly cookie, TECH_STACK 5.9). The cookie
+//    is invisible to JavaScript; write requests carry `X-CSRF-Token`.
+//  - MultiAuthAdapter: login via token or via user (password + TOTP).
 
 export interface SessionCredentials {
   name: string;
@@ -10,17 +10,17 @@ export interface SessionCredentials {
   totp_code: string;
 }
 
-/** Token (String) oder Benutzer-Anmeldedaten. */
+/** Token (string) or user credentials. */
 export type LoginInput = string | SessionCredentials;
 
 export interface AuthAdapter {
   readonly kind: string;
-  /** Wird fuer jeden Request abgefragt (mit der HTTP-Methode, fuer den CSRF-Header). */
+  /** Queried for every request (with the HTTP method, for the CSRF header). */
   headers(method?: string): Record<string, string>;
   readonly credentials: RequestCredentials;
   isAuthenticated(): boolean;
   login(input: LoginInput): void | Promise<void>;
-  /** Setzt eine bestehende Cookie-Session nach dem Neuladen fort (falls vorhanden). */
+  /** Continues an existing cookie session after a reload (if present). */
   restore?(): Promise<void>;
   logout(): void;
   subscribe(listener: () => void): () => void;
@@ -45,7 +45,7 @@ abstract class Emitter {
   }
 }
 
-/** Bearer-Token ausschliesslich im Speicher (nie localStorage/Cookie). */
+/** Bearer token only in memory (never localStorage/cookie). */
 export class MemoryTokenAdapter extends Emitter implements AuthAdapter {
   readonly kind = 'bearer-memory';
   readonly credentials: RequestCredentials = 'omit';
@@ -87,7 +87,8 @@ function loginError(status: number): Error {
   }
 }
 
-/** Cookie-Session: Das Session-Cookie setzt der Master (HttpOnly); hier liegt nur das CSRF-Token im Speicher. */
+/** Cookie session: the master sets the session cookie (HttpOnly); only the CSRF token is held in
+/** memory here. */
 export class CookieSessionAdapter extends Emitter implements AuthAdapter {
   readonly kind = 'cookie-session';
   readonly credentials: RequestCredentials = 'same-origin';
@@ -145,7 +146,7 @@ export class CookieSessionAdapter extends Emitter implements AuthAdapter {
         this.emit();
       }
     } catch {
-      /* keine Session */
+      /* no session */
     }
   }
 
@@ -163,7 +164,7 @@ export class CookieSessionAdapter extends Emitter implements AuthAdapter {
   }
 }
 
-/** Login per API-Token oder per Benutzer; verwendet, was gerade angemeldet ist. */
+/** Login via API token or via user; uses whichever is currently signed in. */
 export class MultiAuthAdapter implements AuthAdapter {
   readonly kind = 'multi';
 

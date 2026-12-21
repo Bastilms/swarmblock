@@ -1,24 +1,24 @@
-//! Docker-Quelle im Daemon: liest die vom `docker-reader`-Prozess
-//! weitergereichten Logzeilen über einen lokalen Unix-Socket.
+//! Docker source in the daemon: reads the log lines forwarded by the
+//! `docker-reader` process over a local Unix socket.
 //!
-//! Der Daemon hat nie Zugriff auf den Docker-Socket. Der Reader-Prozess
-//! (siehe [`crate::docker_reader`]) lauscht; dieser Client verbindet sich,
-//! prüft per `SO_PEERCRED`, dass der Peer dem konfigurierten Reader-Benutzer
-//! gehört, und liest Rahmen (`u32` Big-Endian Länge + JSON, Limit
-//! [`MAX_FRAME`]). Rahmen mit unbekannter Quelle, ungültigen Feldern oder
-//! Steuerzeichen im Text werden verworfen; ein zu großer oder nicht
-//! dekodierbarer Rahmen beendet die Verbindung. Der Daemon liest nur so
-//! schnell, wie die Erkennung die Zeilen abnimmt (Backpressure bis in den
+//! The daemon never has access to the Docker socket. The reader process
+//! (see [`crate::docker_reader`]) listens; this client connects,
+//! checks via `SO_PEERCRED` that the peer belongs to the configured reader user,
+//! and reads frames (`u32` big-endian length + JSON, limit
+//! [`MAX_FRAME`]). Frames with an unknown source, invalid fields or
+//! control characters in the text are discarded; an oversized or undecodable
+//! frame ends the connection. The daemon reads only as fast as
+//! the detection consumes the lines (backpressure up to
 //! Reader).
 //!
-//! Jede Zeile trägt den Docker-Zeitstempel (`ts_ms`). Er gilt als Ereigniszeit
-//! (nicht die Empfangszeit), damit nach einem Stau oder Neustart alte Zeilen
-//! nicht als gleichzeitig gewertet werden; Zeilen älter als `max_line_age`
-//! werden verworfen und gezählt, Zeitstempel weiter als 60 s in der Zukunft
-//! durch die Empfangszeit ersetzt.
+//! Each line carries the Docker timestamp (`ts_ms`). It counts as the event time
+//! (not the receipt time), so that after a backlog or restart old lines
+//! are not counted as simultaneous; lines older than `max_line_age`
+//! are discarded and counted; timestamps more than 60 s in the future are
+//! replaced by the receipt time.
 //!
-//! Die Quellkennung ist `docker:<source_name>` (eigene Szenario-Quellart),
-//! die Vertrauensstufe immer [`SourceTrust::Container`].
+//! The source identifier is `docker:<source_name>` (its own scenario source type),
+//! the trust level is always [`SourceTrust::Container`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -33,46 +33,46 @@ use tracing::{debug, warn};
 use super::{effective_time, LogLine, SourceTrust};
 use crate::ipc::{read_frame, FrameError};
 
-/// Größter Rahmen zwischen Reader und Daemon (Nutzdaten in Bytes).
+/// Largest frame between reader and daemon (payload in bytes).
 pub const MAX_FRAME: usize = 64 * 1024;
-/// Längste Logzeile (Text) auf diesem Weg.
+/// Longest log line (text) on this path.
 pub const MAX_LINE_LEN: usize = 8192;
 
-/// Eine Logzeile auf dem Reader-Socket (JSON).
+/// A log line on the reader socket (JSON).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WireLine {
-    /// Logischer Quellname (aus der Konfiguration, nicht vom Container).
+    /// Logical source name (from the configuration, not from the container).
     pub src: String,
     /// Containername.
     pub ctr: String,
-    /// `stdout` oder `stderr`.
+    /// `stdout` or `stderr`.
     pub stream: String,
-    /// Text ohne Zeilenende.
+    /// Text without line ending.
     pub msg: String,
-    /// Zeitstempel der Zeile laut Docker (Unix-Zeit in Millisekunden).
+    /// Timestamp of the line according to Docker (Unix time in milliseconds).
     pub ts_ms: i64,
 }
 
-/// Grund, aus dem eine [`WireLine`] nicht zur Logzeile wird.
+/// Reason why a [`WireLine`] does not become a log line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LineDrop {
-    /// Quelle, Felder oder Text nicht zulässig.
+    /// Source, fields or text not permitted.
     Invalid,
-    /// Älter als das Höchstalter.
+    /// Older than the maximum age.
     TooOld,
 }
 
-/// Konfiguration der Docker-Quelle im Daemon.
+/// Configuration of the Docker source in the daemon.
 #[derive(Debug, Clone)]
 pub struct DockerSourceConfig {
-    /// Socket des Reader-Prozesses.
+    /// Socket of the reader process.
     pub socket: PathBuf,
-    /// UID, der der Reader-Prozess gehören muss.
+    /// UID that the reader process must belong to.
     pub reader_uid: u32,
-    /// Erlaubte logische Quellnamen (aus der Konfiguration).
+    /// Permitted logical source names (from the configuration).
     pub sources: BTreeSet<String>,
-    /// Höchstalter einer Zeile nach ihrem Docker-Zeitstempel.
+    /// Maximum age of a line according to its Docker timestamp.
     pub max_line_age: Duration,
 }
 
@@ -81,13 +81,13 @@ fn valid_container_label(s: &str) -> bool {
 }
 
 impl WireLine {
-    /// Wandelt in eine [`LogLine`] mit dem Docker-Zeitstempel als Ereigniszeit
-    /// (siehe [`effective_time`]); `now` ist die Empfangszeit.
+    /// Converts into a [`LogLine`] with the Docker timestamp as event time
+    /// (see [`effective_time`]); `now` is the receipt time.
     ///
     /// # Errors
     ///
-    /// [`LineDrop::Invalid`], wenn Quelle oder Felder nicht zulässig sind,
-    /// [`LineDrop::TooOld`], wenn die Zeile älter als `max_age` ist.
+    /// [`LineDrop::Invalid`] if the source or fields are not permitted,
+    /// [`LineDrop::TooOld`] if the line is older than `max_age`.
     pub fn into_log_line(
         self,
         allowed: &BTreeSet<String>,
@@ -194,8 +194,8 @@ async fn session(
     }
 }
 
-/// Läuft bis `shutdown` oder bis `tx` geschlossen ist; verbindet sich mit
-/// exponentiellem Backoff (1 s bis 30 s) neu.
+/// Runs until `shutdown` or until `tx` is closed; reconnects with
+/// exponential backoff (1 s to 30 s).
 pub async fn run(
     cfg: DockerSourceConfig,
     tx: mpsc::Sender<LogLine>,
@@ -291,19 +291,19 @@ mod tests {
             ts_ms: (now.unix_timestamp() + secs) * 1000 + 250,
             ..wire("nginx", "stdout", "x")
         };
-        // Innerhalb des Fensters: Originalzeit (hier 2 Minuten alt).
+        // Within the window: original time (here 2 minutes old).
         let l = at(-120).into_log_line(&allowed(), now, AGE).unwrap();
         assert_eq!(l.received_at.unix_timestamp(), now.unix_timestamp() - 120);
         assert_eq!(l.received_at.millisecond(), 250);
-        // Älter als das Fenster: verworfen.
+        // Older than the window: discarded.
         assert_eq!(
             at(-601).into_log_line(&allowed(), now, AGE).unwrap_err(),
             LineDrop::TooOld
         );
-        // Weit in der Zukunft: Empfangszeit.
+        // Far in the future: receipt time.
         let l = at(3600).into_log_line(&allowed(), now, AGE).unwrap();
         assert_eq!(l.received_at, now);
-        // Unsinnige Zeitstempel sind ungültig, nicht panisch.
+        // Nonsensical timestamps are invalid, not a panic.
         let bad = WireLine {
             ts_ms: i64::MAX,
             ..wire("nginx", "stdout", "x")

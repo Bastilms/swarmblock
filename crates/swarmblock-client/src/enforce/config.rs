@@ -1,12 +1,12 @@
-//! Konfiguration des Enforcer-Prozesses (TOML).
+//! Configuration of the enforcer process (TOML).
 //!
-//! Die Datei darf nur von root/dem Enforcer-Benutzer beschreibbar sein: der
-//! lokale Dry-Run-Schalter und die Allowlist sind sicherheitsrelevant.
-//! `load` und `load_master_key` erzwingen das: Symlinks (Datei oder direktes
-//! Elternverzeichnis), fremde Eigentümer (erlaubt: root und die UID des
-//! Enforcer-Prozesses), group-/world-writable Rechte und Eigentum des
-//! IPC-Peer-UID (`ipc.peer_uid`) führen zur Ablehnung. Die Schlüsseldatei
-//! `master.pub` muss root-eigen sein (`enroll` als root ausführen).
+//! The file may only be writable by root/the enforcer user: the
+//! local dry-run switch and the allowlist are security-relevant.
+//! `load` and `load_master_key` enforce this: symlinks (file or direct
+//! parent directory), foreign owners (allowed: root and the UID of the
+//! enforcer process), group-/world-writable permissions, and ownership of the
+//! IPC peer UID (`ipc.peer_uid`) lead to rejection. The key file
+//! `master.pub` must be owned by root (run `enroll` as root).
 
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -25,7 +25,7 @@ use crate::enforcer::ufw::MAX_ENTRIES as UFW_MAX_ENTRIES;
 use crate::error::{ClientError, Result};
 use crate::ipc::{PeerPolicy, ServerConfig, DEFAULT_MAX_FRAME_BYTES};
 
-/// Gewähltes Durchsetzungs-Backend.
+/// Chosen enforcement backend.
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum BackendKind {
@@ -42,24 +42,24 @@ pub enum BackendKind {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IpcSection {
-    /// Pfad des Sockets.
+    /// Path of the socket.
     #[serde(default = "d_socket")]
     pub socket_path: PathBuf,
-    /// UID des unprivilegierten Parser-Prozesses.
+    /// UID of the unprivileged parser process.
     pub peer_uid: u32,
-    /// Optional: GID des Parser-Prozesses.
+    /// Optional: GID of the parser process.
     #[serde(default)]
     pub peer_gid: Option<u32>,
     /// Rahmenlimit in Byte.
     #[serde(default = "d_frame")]
     pub max_frame_bytes: usize,
-    /// Zeitlimit je Rahmen (Sekunden).
+    /// Timeout per frame (seconds).
     #[serde(default = "d_io")]
     pub io_timeout_secs: u64,
-    /// Leerlauf-Zeitlimit (Sekunden).
+    /// Idle timeout (seconds).
     #[serde(default = "d_idle")]
     pub idle_timeout_secs: u64,
-    /// Maximale gleichzeitige Verbindungen.
+    /// Maximum simultaneous connections.
     #[serde(default = "d_conns")]
     pub max_connections: usize,
 }
@@ -80,27 +80,27 @@ fn d_conns() -> usize {
     8
 }
 
-/// Harte Obergrenzen und Präfixgrenzen.
+/// Hard upper limits and prefix limits.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct LimitsSection {
-    /// Maximale Einträge im Backend-Set.
+    /// Maximum entries in the backend set.
     pub max_set_entries: usize,
-    /// Maximale Zahl gehaltener Entscheidungen.
+    /// Maximum number of decisions held.
     pub max_decisions: usize,
-    /// Gesamtbudget für beim Ausschneiden entstehende Teilpräfixe.
+    /// Total budget for sub-prefixes arising from cutting.
     pub max_parts: usize,
-    /// Maximale Zahl breiter Admin-Blocks.
+    /// Maximum number of broad admin blocks.
     pub max_wide_blocks: usize,
-    /// Kleinste Präfixlänge IPv4 ohne Admin-Ausnahme (24..=32).
+    /// Smallest prefix length IPv4 without admin exception (24..=32).
     pub max_width_v4: u8,
-    /// Kleinste Präfixlänge IPv6 ohne Admin-Ausnahme (64..=128).
+    /// Smallest prefix length IPv6 without admin exception (64..=128).
     pub max_width_v6: u8,
-    /// Kleinste Präfixlänge IPv4 mit `admin_wide` (16..=`max_width_v4`).
+    /// Smallest prefix length IPv4 with `admin_wide` (16..=`max_width_v4`).
     pub admin_floor_v4: u8,
-    /// Kleinste Präfixlänge IPv6 mit `admin_wide` (32..=`max_width_v6`).
+    /// Smallest prefix length IPv6 with `admin_wide` (32..=`max_width_v6`).
     pub admin_floor_v6: u8,
-    /// TTL-Deckel für `admin_wide` (Sekunden).
+    /// TTL cap for `admin_wide` (seconds).
     pub admin_wide_max_ttl_secs: u64,
 }
 
@@ -124,13 +124,13 @@ impl Default for LimitsSection {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct ImmediateSection {
-    /// TTL-Deckel (Sekunden).
+    /// TTL cap (seconds).
     pub max_ttl_secs: u64,
-    /// Neue Sofortsperren pro Zeitraum.
+    /// New immediate blocks per period.
     pub rate_limit: u32,
-    /// Länge des Zeitraums (Sekunden).
+    /// Length of the period (seconds).
     pub rate_period_secs: u64,
-    /// Maximal gleichzeitig aktive Sofortsperren.
+    /// Maximum number of immediate blocks active at the same time.
     pub max_active: usize,
 }
 
@@ -145,48 +145,48 @@ impl Default for ImmediateSection {
     }
 }
 
-/// Konfiguration des Enforcer-Prozesses.
+/// Configuration of the enforcer process.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EnforcerConfig {
-    /// Zone dieses Clients.
+    /// Zone of this client.
     pub zone_id: String,
-    /// Eigene Client-ID (Bindung des Ziel-Dry-Runs).
+    /// Own client ID (binding of the target dry run).
     pub client_id: String,
-    /// Datei mit dem gepinnten hybriden Master-Schlüssel (Rohbytes,
+    /// File with the pinned hybrid master key (raw bytes,
     /// `HybridPublicKey::to_bytes`).
     pub master_public_key_file: PathBuf,
-    /// Master-Endpunkte als IP-Literale (optional mit Port); mindestens einer
-    /// ist Pflicht, damit der Master nie versehentlich gesperrt wird.
+    /// Master endpoints as IP literals (optionally with port); at least one
+    /// is required, so that the master is never blocked by accident.
     #[serde(default)]
     pub master_endpoints: Vec<String>,
-    /// Lokale Allowlist (CIDR).
+    /// Local allowlist (CIDR).
     #[serde(default)]
     pub allowlist: Vec<String>,
     /// Backend.
     #[serde(default)]
     pub backend: BackendKind,
-    /// Lokaler Dry-Run-Schalter.
+    /// Local dry-run switch.
     #[serde(default)]
     pub dry_run: bool,
-    /// Höchstdauer des Dry-Runs ohne Verlängerung (Sekunden); Standard: aus.
+    /// Maximum duration of the dry run without extension (seconds); default: off.
     #[serde(default)]
     pub dry_run_max_secs: Option<u64>,
-    /// Intervall des periodischen Alarm-Logs im Dry-Run (Sekunden).
+    /// Interval of the periodic alarm log in dry run (seconds).
     #[serde(default = "d_alarm")]
     pub dry_run_alarm_interval_secs: u64,
-    /// Zeit ohne gültige Master-Nachricht, nach der der Master als
-    /// unerreichbar gilt (Sekunden).
+    /// Time without a valid master message, after which the master counts as
+    /// unreachable (seconds).
     #[serde(default = "d_silence")]
     pub master_silence_secs: u64,
-    /// Takt des periodischen Abgleichs (Sekunden).
+    /// Cycle of the periodic reconciliation (seconds).
     #[serde(default = "d_tick")]
     pub tick_secs: u64,
-    /// Intervall der erneuten Ableitung der Never-Block-Menge (Sekunden).
+    /// Interval of re-deriving the never-block set (seconds).
     #[serde(default = "d_refresh")]
     pub protect_refresh_secs: u64,
-    /// Zustandsverzeichnis des Enforcers (zuletzt akzeptierte Listenversion,
-    /// Rollback-Schutz über Neustarts).
+    /// State directory of the enforcer (last accepted list version,
+    /// rollback protection across restarts).
     #[serde(default = "d_state_dir")]
     pub state_dir: PathBuf,
     /// IPC.
@@ -197,7 +197,7 @@ pub struct EnforcerConfig {
     /// Sofortsperren.
     #[serde(default)]
     pub immediate: ImmediateSection,
-    /// Absolute Pfade der aufgerufenen Programme (kein `PATH`-Lookup).
+    /// Absolute paths of the invoked programs (no `PATH` lookup).
     #[serde(default)]
     pub binaries: BinPaths,
 }
@@ -219,7 +219,7 @@ fn d_refresh() -> u64 {
 }
 
 impl EnforcerConfig {
-    /// Lädt und prüft die Datei.
+    /// Loads and checks the file.
     pub fn load(path: &Path) -> Result<Self> {
         let file = crate::fsutil::read_trusted(path)?;
         let text = String::from_utf8(file.data.clone())
@@ -229,7 +229,7 @@ impl EnforcerConfig {
         Ok(cfg)
     }
 
-    /// Parst und validiert TOML-Text.
+    /// Parses and validates TOML text.
     pub fn parse(text: &str) -> Result<Self> {
         let cfg: Self = toml::from_str(text).map_err(|e| ClientError::Config(e.to_string()))?;
         cfg.validate()?;
@@ -273,7 +273,7 @@ impl EnforcerConfig {
         Ok(())
     }
 
-    /// Präfixgrenzen (nur engere Werte als die Standards sind erlaubt).
+    /// Prefix limits (only narrower values than the defaults are allowed).
     pub fn prefix_limits(&self) -> Result<PrefixLimits> {
         let l = &self.limits;
         PrefixLimits::new(
@@ -285,7 +285,7 @@ impl EnforcerConfig {
         .map_err(|e| ClientError::Config(e.to_string()))
     }
 
-    /// Allowlist als typisierte Netze.
+    /// Allowlist as typed networks.
     pub fn allowlist_nets(&self) -> Result<Vec<IpNet>> {
         self.allowlist
             .iter()
@@ -297,12 +297,12 @@ impl EnforcerConfig {
             .collect()
     }
 
-    /// Master-Endpunkte als IPs.
+    /// Master endpoints as IPs.
     pub fn master_ips(&self) -> Result<Vec<IpAddr>> {
         parse_endpoints(&self.master_endpoints)
     }
 
-    /// Gepinnter Master-Schlüssel.
+    /// Pinned master key.
     pub fn load_master_key(&self) -> Result<HybridPublicKey> {
         let path = &self.master_public_key_file;
         let file = crate::fsutil::read_trusted(path)?;
@@ -311,7 +311,7 @@ impl EnforcerConfig {
             .map_err(|e| ClientError::Config(format!("invalid master key: {e}")))
     }
 
-    /// Konfiguration des Kerns.
+    /// Configuration of the core.
     pub fn core_config(&self) -> Result<CoreConfig> {
         let l = &self.limits;
         let ttl_ms =
@@ -343,7 +343,7 @@ impl EnforcerConfig {
         })
     }
 
-    /// Konfiguration des IPC-Servers.
+    /// Configuration of the IPC server.
     #[must_use]
     pub fn server_config(&self) -> ServerConfig {
         ServerConfig {
@@ -368,7 +368,7 @@ mod tests {
     const EP: &str = "master_endpoints = [\"203.0.113.5:8443\"]\n";
     const IPC: &str = "[ipc]\npeer_uid = 998\n";
 
-    /// Top-Level-Zusätze vor, Tabellen nach dem IPC-Abschnitt.
+    /// Top-level additions before, tables after the IPC section.
     fn text(top: &str, tables: &str) -> String {
         let ep = if top.contains("master_endpoints") {
             ""
@@ -396,9 +396,9 @@ mod tests {
     #[test]
     fn rejects_unknown_fields_and_wider_limits() {
         assert!(EnforcerConfig::parse(&text("bogus = 1", "")).is_err());
-        // breiter als /24 ist nicht konfigurierbar
+        // wider than /24 cannot be configured
         assert!(EnforcerConfig::parse(&text("", "[limits]\nmax_width_v4 = 16")).is_err());
-        // enger ist erlaubt
+        // narrower is allowed
         assert!(EnforcerConfig::parse(&text(
             "",
             "[limits]\nmax_width_v4 = 28\nadmin_floor_v4 = 24"
@@ -483,7 +483,7 @@ mod tests {
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
         let own = crate::fsutil::process_euid();
         let key = dir.path().join("master.pub");
-        // gültig, Peer-UID ist ein anderer Benutzer
+        // valid, peer UID is another user
         let p = write_cfg(dir.path(), &key, own.wrapping_add(1));
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert!(EnforcerConfig::load(&p).is_ok());
@@ -492,7 +492,7 @@ mod tests {
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
             assert!(EnforcerConfig::load(&p).is_err());
         }
-        // Peer-UID besitzt die Datei
+        // Peer UID owns the file
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
         let p2 = write_cfg(dir.path(), &key, own);
         std::fs::set_permissions(&p2, std::fs::Permissions::from_mode(0o644)).unwrap();

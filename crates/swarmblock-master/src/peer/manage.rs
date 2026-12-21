@@ -1,6 +1,6 @@
-//! Peer-Verwaltung: Import eines Peer-Angebots, Aenderung, (De-)Aktivierung und
-//! Entfernung. Jede Aenderung laedt das Speicherabbild neu und beendet betroffene
-//! Sessions aktiv. Audit schreiben die aufrufenden Schichten (REST-API).
+//! Peer management: import of a peer offer, change, (de)activation and
+//! removal. Every change reloads the state image and actively ends affected
+//! sessions. Audit is written by the calling layers (REST API).
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -17,35 +17,35 @@ use crate::state::{MasterState, MasterStore};
 use crate::store::{PeerRecord, PeerRole, ReceiveMode, RevocationKind, StoreError, TrustLevel};
 use crate::util::hex;
 
-/// Einstellungen beim Import eines Peer-Angebots. Standardwerte sind restriktiv:
-/// Rolle `peer`, `untrusted`, nichts senden, nichts empfangen.
+/// Settings when importing a peer offer. Default values are restrictive:
+/// role `peer`, `untrusted`, nothing sent, nothing received.
 #[derive(Debug, Clone)]
 pub struct ImportParams {
-    /// Rolle.
+    /// Role.
     pub role: PeerRole,
-    /// Vertrauensstufe.
+    /// Trust level.
     pub trust_level: TrustLevel,
-    /// Trust-Wert.
+    /// Trust value.
     pub trust_score: f64,
-    /// Senden an den Peer.
+    /// Send to the peer.
     pub send_enabled: bool,
-    /// Empfangsmodus.
+    /// Receive mode.
     pub receive_mode: ReceiveMode,
-    /// Betreiber-ID. Sie bestimmt die Unabhaengigkeit im Quorum (5.7): Peers mit
-    /// gleicher `operator_id` zaehlen als eine Stimme. Ohne `operator_id` zaehlt jeder
-    /// Peer als eigene Stimme; `receive_mode = apply` darf daher nur manuell als
-    /// vertrauenswuerdig geprueften Peers ohne `operator_id` gegeben werden (die
-    /// API warnt und schreibt einen Audit-Hinweis, siehe [`apply_without_operator`]).
+    /// Operator ID. It determines independence in the quorum (5.7): peers with the
+    /// same `operator_id` count as one vote. Without `operator_id` every
+    /// peer counts as its own vote; `receive_mode = apply` may therefore only be given
+    /// to peers without `operator_id` that were manually checked as trustworthy (the
+    /// API warns and writes an audit hint, see [`apply_without_operator`]).
     pub operator_id: Option<String>,
-    /// Freiwillige Canary-Teilmenge (nur `downstream_submaster`, 5.8).
+    /// Voluntary canary subset (only `downstream_submaster`, 5.8).
     pub canary: bool,
-    /// Annahme-Policy (JSON-Objekt).
+    /// Acceptance policy (JSON object).
     pub accept_policy_json: String,
-    /// Weiterleitungs-Policy (JSON-Objekt).
+    /// Forwarding policy (JSON object).
     pub forward_policy_json: String,
-    /// Rate-Limits (JSON-Objekt, siehe [`RateLimitOverrides`]).
+    /// Rate limits (JSON object, see [`RateLimitOverrides`]).
     pub rate_limits_json: String,
-    /// Aktiviert.
+    /// Enabled.
     pub enabled: bool,
 }
 
@@ -67,40 +67,40 @@ impl Default for ImportParams {
     }
 }
 
-/// Aenderung eines Peers (nur gesetzte Felder). Pins (CA, Schluessel) sind nicht
-/// aenderbar: dafuer den Peer entfernen und ein neues Angebot importieren.
+/// Change of a peer (only set fields). Pins (CA, key) cannot be
+/// changed: remove the peer for that and import a new offer.
 #[derive(Debug, Clone, Default)]
 pub struct PeerUpdate {
-    /// Neuer Endpoint `host:port`.
+    /// New endpoint `host:port`.
     pub endpoint: Option<String>,
-    /// Neuer TLS-Servername.
+    /// New TLS server name.
     pub tls_server_name: Option<String>,
-    /// Betreiber-ID (`Some(None)` loescht sie).
+    /// Operator ID (`Some(None)` deletes it).
     pub operator_id: Option<Option<String>>,
-    /// Canary-Teilmenge.
+    /// Canary subset.
     pub canary: Option<bool>,
-    /// Rolle.
+    /// Role.
     pub role: Option<PeerRole>,
-    /// Vertrauensstufe.
+    /// Trust level.
     pub trust_level: Option<TrustLevel>,
-    /// Trust-Wert.
+    /// Trust value.
     pub trust_score: Option<f64>,
-    /// Senden.
+    /// Send.
     pub send_enabled: Option<bool>,
-    /// Empfangsmodus.
+    /// Receive mode.
     pub receive_mode: Option<ReceiveMode>,
-    /// Annahme-Policy.
+    /// Acceptance policy.
     pub accept_policy_json: Option<String>,
-    /// Weiterleitungs-Policy.
+    /// Forwarding policy.
     pub forward_policy_json: Option<String>,
-    /// Rate-Limits.
+    /// Rate limits.
     pub rate_limits_json: Option<String>,
-    /// Aktiviert.
+    /// Enabled.
     pub enabled: Option<bool>,
 }
 
-/// Warnung, wenn ein Peer Decisions uebernimmt (`apply`), aber keine `operator_id`
-/// hat: Dann zaehlt er im Quorum als eigene, unabhaengige Stimme (5.7).
+/// Warning if a peer adopts decisions (`apply`) but has no `operator_id`:
+/// then it counts in the quorum as its own, independent vote (5.7).
 #[must_use]
 pub fn apply_without_operator(p: &PeerRecord) -> Option<&'static str> {
     (p.receive_mode == ReceiveMode::Apply && p.operator_id.is_none()).then_some(
@@ -113,7 +113,7 @@ fn invalid(msg: impl Into<String>) -> AdminError {
     AdminError::Invalid(msg.into())
 }
 
-/// Parst 64 Hex-Zeichen zu 32 Bytes.
+/// Parses 64 hex characters into 32 bytes.
 fn parse_hex32(text: &str) -> Option<[u8; 32]> {
     if text.len() != 64 || !text.is_ascii() {
         return None;
@@ -197,7 +197,7 @@ fn check_operator(op: Option<&String>) -> Result<(), AdminError> {
 }
 
 impl<S: MasterStore> MasterState<S> {
-    /// Laedt die Peer-Tabelle aus der Datenbank in das Speicherabbild.
+    /// Loads the peer table from the database into the state image.
     pub async fn reload_peers(&self) -> Result<(), MasterError> {
         let peers = self.store.list_peers().await?;
         let pins = self
@@ -221,11 +221,11 @@ impl<S: MasterStore> MasterState<S> {
         self.reload_key_directories().await
     }
 
-    /// Importiert ein Peer-Angebot (base64-JSON oder JSON). Prueft Format, die im
-    /// Angebot genannten Fingerprints gegen die tatsaechlichen Daten, CA und
-    /// Schluessel; verweigert den eigenen Master, bereits vorhandene Peers und
-    /// widerrufene Schluessel. Der Out-of-band-Abgleich der Fingerprints bleibt
-    /// Aufgabe des Administrators.
+    /// Imports a peer offer (base64 JSON or JSON). Checks the format, the fingerprints
+    /// named in the offer against the actual data, CA and
+    /// key; refuses the own master, peers already present and
+    /// revoked keys. The out-of-band comparison of the fingerprints remains the
+    /// task of the administrator.
     pub async fn import_peer(
         &self,
         offer_text: &str,
@@ -329,8 +329,8 @@ impl<S: MasterStore> MasterState<S> {
         Ok(record)
     }
 
-    /// Aendert die aenderbaren Felder eines Peers. Betroffene Sessions werden
-    /// beendet (der Dialer verbindet mit den neuen Einstellungen neu).
+    /// Changes the changeable fields of a peer. Affected sessions are
+    /// ended (the dialer reconnects with the new settings).
     pub async fn update_peer(
         &self,
         peer_id: &str,
@@ -403,22 +403,22 @@ impl<S: MasterStore> MasterState<S> {
             &self.peers.cfg,
         )?;
         self.store.update_peer(&p).await?;
-        // Zuerst das Abbild neu laden (Flag setzen): laufende Bewertungen pruefen es
-        // unter `decide_lock` erneut. Erst danach unter dem Lock zurueckziehen.
+        // First reload the image (set flag): running evaluations check it again
+        // under `decide_lock`. Only then withdraw under the lock.
         self.reload_peers().await?;
         if (before.enabled && !p.enabled)
             || (before.receive_mode == ReceiveMode::Apply && p.receive_mode != ReceiveMode::Apply)
         {
-            // Not-Aus bzw. Wechsel weg von `apply`: alles Uebernommene zurueckziehen.
-            // Bei einem Fehler wird er gemeldet; deaktivierte Peers mit noch aktiven
-            // Decisions zieht der naechste Prune-/Forward-Job erneut zurueck.
+            // Emergency stop or change away from `apply`: withdraw everything adopted.
+            // On an error it is reported; disabled peers with still active
+            // decisions are withdrawn again by the next prune/forward job.
             if !p.enabled {
                 self.peers.terminate(peer_id);
             }
             self.withdraw_peer_decisions(peer_id, "system").await?;
         }
-        // Sessions beenden, wenn der Peer deaktiviert wurde oder sich verbindungs-
-        // bzw. limitrelevante Einstellungen geaendert haben.
+        // End sessions if the peer was disabled or connection- or limit-relevant
+        // settings changed.
         if !p.enabled
             || p.endpoint != before.endpoint
             || p.tls_server_name != before.tls_server_name
@@ -429,15 +429,15 @@ impl<S: MasterStore> MasterState<S> {
         Ok(p)
     }
 
-    /// Entfernt einen Peer: Datensatz weg, Schluessel auf die Sperrliste, Sessions beendet.
-    /// Ein erneuter Import desselben Schluessels wird danach verweigert; der Peer muss
-    /// seinen Schluessel rotieren.
+    /// Removes a peer: record gone, key onto the revocation list, sessions ended.
+    /// A new import of the same key is refused afterwards; the peer must
+    /// rotate its key.
     pub async fn remove_peer(&self, peer_id: &str) -> Result<PeerRecord, AdminError> {
         self.remove_peer_with(peer_id, false).await
     }
 
-    /// Wie [`Self::remove_peer`]. Mit `keep_key` wird der Schluessel nicht gesperrt (fuer
-    /// vorlaeufige Trennungen): ein erneuter Import desselben Peers ist danach moeglich.
+    /// As [`Self::remove_peer`]. With `keep_key` the key is not blocked (for
+    /// provisional disconnects): a new import of the same peer is possible afterwards.
     pub async fn remove_peer_with(
         &self,
         peer_id: &str,
@@ -448,8 +448,8 @@ impl<S: MasterStore> MasterState<S> {
             .get_peer(peer_id)
             .await?
             .ok_or(AdminError::NotFound)?;
-        // Zuerst deaktivieren (Flag), dann unter `decide_lock` zurueckziehen, damit eine
-        // laufende Bewertung nach dem Zurueckziehen nichts mehr schreibt.
+        // First disable (flag), then withdraw under `decide_lock`, so that a
+        // running evaluation writes nothing after the withdrawal.
         if p.enabled {
             let mut off = p.clone();
             off.enabled = false;
@@ -472,9 +472,9 @@ impl<S: MasterStore> MasterState<S> {
         Ok(p)
     }
 
-    /// Zieht Decisions deaktivierter Peers zurueck, die noch aktive Eintraege haben
-    /// (Wiederholung nach einem fehlgeschlagenen Not-Aus). Liefert die Zahl der
-    /// zurueckgezogenen Decisions.
+    /// Withdraws decisions of disabled peers that still have active entries
+    /// (repetition after a failed emergency stop). Returns the number of
+    /// withdrawn decisions.
     pub async fn withdraw_disabled_peers(&self) -> Result<usize, MasterError> {
         let now = self.now();
         let mut total = 0;

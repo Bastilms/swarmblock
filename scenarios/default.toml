@@ -1,27 +1,27 @@
-# swarmblock - Standard-Szenarien (Quelle).
+# swarmblock - default scenarios (source).
 #
-# Diese Datei enthaelt bewusst weder `version` noch `issued_at`: beides setzt
-# `swarmblock-master scenario sign` beim Signieren. Format und Grenzen: README.md.
+# This file deliberately contains neither `version` nor `issued_at`: both are set by
+# `swarmblock-master scenario sign` when signing. Format and limits: README.md.
 #
-# Grundsaetze:
-# * Alle Patterns sind verankert (^...$); die IP stammt nur aus der Gruppe `ip`.
-#   Wo Angreifer Text vor der IP beeinflussen koennen (Benutzername, PTR-Name),
-#   steht der variable Teil greedy VOR dem festen Zeilenende, sodass immer die
-#   vom Dienst selbst geschriebene (letzte) IP gilt.
-# * Alle Quellen sind journald-Units: dort steht nur die Meldung (ohne Syslog-
-#   Praefix) in der Zeile. Wer stattdessen Dateien liest (z. B. /var/log/auth.log),
-#   muss die Patterns um den Syslog-Praefix erweitern.
-# * Freitext-Zeilen (ip_field_trust = "free_text") loesen nie eine lokale
-#   Sofortsperre aus. Standardmaessig hat kein Szenario eine Sofortsperre
-#   (unambiguous = false); sie ist fuer http-auth-flood opt-in (siehe dort).
-# * severity: Skala 0..=10 des Masters; hier 2 (Rauschen) bis 6 (deutlicher Angriff).
+# Principles:
+# * All patterns are anchored (^...$); the IP comes only from the group `ip`.
+#   Where attackers can influence text before the IP (user name, PTR name), the
+#   variable part is greedy BEFORE the fixed end of the line, so that always the
+#   IP written by the service itself (the last one) applies.
+# * All sources are journald units: there the line contains only the message (without
+#   syslog prefix). If files are read instead (e.g. /var/log/auth.log),
+#   the patterns must be extended by the syslog prefix.
+# * Free-text lines (ip_field_trust = "free_text") never trigger a local immediate
+#   block. By default no scenario has an immediate block
+#   (unambiguous = false); it is opt-in for http-auth-flood (see there).
+# * severity: scale 0..=10 of the master; here 2 (noise) to 6 (clear attack).
 
 # ---------------------------------------------------------------------------
 # sshd
 # ---------------------------------------------------------------------------
 
-# Beispiel: Failed password for invalid user admin from 203.0.113.9 port 51234 ssh2
-# Beispiel: Failed password for root from 203.0.113.9 port 51234 ssh2
+# Example: Failed password for invalid user admin from 203.0.113.9 port 51234 ssh2
+# Example: Failed password for root from 203.0.113.9 port 51234 ssh2
 [[scenario]]
 name = "ssh-failed-password"
 description = "Fehlgeschlagene SSH-Logins (Passwort, keyboard-interactive)"
@@ -34,7 +34,7 @@ threshold = 8
 window_secs = 600
 severity = 4
 
-# Beispiel: Invalid user oracle from 203.0.113.9 port 51234
+# Example: Invalid user oracle from 203.0.113.9 port 51234
 [[scenario]]
 name = "ssh-invalid-user"
 description = "SSH-Versuche mit vielen nicht existierenden Benutzern"
@@ -48,11 +48,11 @@ window_secs = 600
 distinct_users = 5
 severity = 5
 
-# Beispiel: Connection closed by authenticating user root 203.0.113.9 port 51234 [preauth]
-# Beispiel: Disconnected from invalid user admin 203.0.113.9 port 51234 [preauth]
-# Beispiel: Connection closed by 203.0.113.9 port 51234 [preauth]
-# Beispiel: Unable to negotiate with 203.0.113.9 port 51234: no matching key exchange method found. Their offer: diffie-hellman-group1-sha1 [preauth]
-# Beispiel: banner exchange: Connection from 203.0.113.9 port 51234: invalid format
+# Example: Connection closed by authenticating user root 203.0.113.9 port 51234 [preauth]
+# Example: Disconnected from invalid user admin 203.0.113.9 port 51234 [preauth]
+# Example: Connection closed by 203.0.113.9 port 51234 [preauth]
+# Example: Unable to negotiate with 203.0.113.9 port 51234: no matching key exchange method found. Their offer: diffie-hellman-group1-sha1 [preauth]
+# Example: banner exchange: Connection from 203.0.113.9 port 51234: invalid format
 [[scenario]]
 name = "ssh-preauth-scan"
 description = "Verbindungen, die vor der Authentifizierung abbrechen (Scans)"
@@ -71,21 +71,21 @@ window_secs = 300
 severity = 3
 
 # ---------------------------------------------------------------------------
-# nginx / Apache (Access-Log im "combined"-Format)
+# nginx / Apache (access log in the "combined" format)
 #   log_format combined: $remote_addr - $remote_user [$time_local] "$request"
 #                        $status $body_bytes_sent "$http_referer" "$http_user_agent"
-# Die IP ist die erste Spalte (strukturiert). Steht der Webserver hinter einem
-# Reverse-Proxy, ist das die Adresse des Proxys (siehe README).
-# `$remote_user` (Basic-Auth-Name) ist angreiferkontrolliert und kann Leerzeichen,
-# Anfuehrungszeichen oder eine IP enthalten: Die Patterns matchen ihn deshalb als
-# `.*?` zwischen `\S+ ` (ident) und ` [Zeit]`, die IP bleibt in Spalte 1 verankert
-# (`[0-9a-fA-F:.]+` enthaelt kein Leerzeichen, `^` am Zeilenanfang).
+# The IP is the first column (structured). If the web server sits behind a
+# reverse proxy, this is the address of the proxy (see README).
+# `$remote_user` (basic auth name) is controlled by the attacker and can contain spaces,
+# quotation marks or an IP: therefore the patterns match it as
+# `.*?` between `\S+ ` (ident) and ` [time]`; the IP stays anchored in column 1
+# (`[0-9a-fA-F:.]+` contains no space, `^` at the start of the line).
 # ---------------------------------------------------------------------------
 
-# Beispiel: 203.0.113.9 - - [10/Oct/2025:13:55:36 +0000] "POST /wp-login.php HTTP/1.1" 403 153 "-" "Mozilla/5.0"
-# Beispiel: 203.0.113.9 - bob [10/Oct/2025:13:55:36 +0000] "POST /login?next=/a HTTP/1.1" 401 153 "-" "curl/8.0"
-# Nur POST auf exakte Credential-Endpunkte (kein Praefix-Match): 401 auf GET /admin
-# (Basic-Auth-Browser), SPA-Token-Refresh oder `/auth/...` zaehlt nicht.
+# Example: 203.0.113.9 - - [10/Oct/2025:13:55:36 +0000] "POST /wp-login.php HTTP/1.1" 403 153 "-" "Mozilla/5.0"
+# Example: 203.0.113.9 - bob [10/Oct/2025:13:55:36 +0000] "POST /login?next=/a HTTP/1.1" 401 153 "-" "curl/8.0"
+# Only POST to exact credential endpoints (no prefix match): 401 on GET /admin
+# (basic auth browser prompt), SPA token refresh or `/auth/...` does not count.
 [[scenario]]
 name = "http-auth-failure"
 description = "Fehlgeschlagene Logins: POST auf konkrete Login-Endpunkte mit 401/403 (nginx/Apache)"
@@ -98,13 +98,13 @@ threshold = 15
 window_secs = 300
 severity = 4
 
-# Wie http-auth-failure mit sehr hoher Schwelle (60 Fehlversuche in 60 s sind kein
-# Menschen- und kein normaler Client-Verkehr). Standardmaessig OHNE Sofortsperre
-# (`unambiguous = false`): Hinter einem Reverse-Proxy, CDN oder NAT stammt die
-# Spalte 1 nicht vom einzelnen Nutzer, und viele Nutzer teilen sich eine Adresse.
-# `unambiguous = true` (lokale Sofortsperre; kurze TTL, Mengenbegrenzung pro IP)
-# nur setzen, wenn der Webserver direkt von den Clients erreicht wird: kein
-# vorgelagerter Reverse-Proxy/Load-Balancer/CDN, kein Carrier-NAT-Zielpublikum.
+# Like http-auth-failure with a very high threshold (60 failed attempts in 60 s are
+# neither human nor normal client traffic). By default WITHOUT immediate block
+# (`unambiguous = false`): behind a reverse proxy, CDN or NAT, column 1 does not come
+# from the individual user, and many users share one address.
+# `unambiguous = true` (local immediate block; short TTL, quantity limit per IP)
+# only set if the web server is reached directly by the clients: no upstream
+# reverse proxy, load balancer or CDN, no carrier NAT audience.
 [[scenario]]
 name = "http-auth-flood"
 description = "Massenhafte Login-Fehlversuche (POST auf Login-Endpunkte, 401/403)"
@@ -118,10 +118,10 @@ window_secs = 60
 severity = 6
 unambiguous = false
 
-# Zaehlt nur 404 (Pfad existiert nicht): Auf einer echten WordPress-Seite ist
-# /wp-login.php kein 404 und loest nichts aus. Mindestens 3 verschiedene Pfade.
-# Beispiel: 203.0.113.9 - - [10/Oct/2025:13:55:36 +0000] "GET /.env HTTP/1.1" 404 153 "-" "Mozilla/5.0"
-# Beispiel: 203.0.113.9 - - [10/Oct/2025:13:55:37 +0000] "GET /phpmyadmin/index.php HTTP/1.1" 404 153 "-" "-"
+# Counts only 404 (path does not exist): on a real WordPress site
+# /wp-login.php is not a 404 and triggers nothing. At least 3 different paths.
+# Example: 203.0.113.9 - - [10/Oct/2025:13:55:36 +0000] "GET /.env HTTP/1.1" 404 153 "-" "Mozilla/5.0"
+# Example: 203.0.113.9 - - [10/Oct/2025:13:55:37 +0000] "GET /phpmyadmin/index.php HTTP/1.1" 404 153 "-" "-"
 [[scenario]]
 name = "http-scanner"
 description = "Scanner-Muster: Zugriffe auf typische Angriffspfade (404)"
@@ -139,8 +139,8 @@ severity = 2
 # Mail
 # ---------------------------------------------------------------------------
 
-# Beispiel: warning: unknown[203.0.113.9]: SASL LOGIN authentication failed: UGFzc3dvcmQ6
-# Beispiel: warning: mail.example.net[203.0.113.9]: SASL PLAIN authentication failed: authentication failure
+# Example: warning: unknown[203.0.113.9]: SASL LOGIN authentication failed: UGFzc3dvcmQ6
+# Example: warning: mail.example.net[203.0.113.9]: SASL PLAIN authentication failed: authentication failure
 [[scenario]]
 name = "postfix-sasl-failure"
 description = "Fehlgeschlagene SMTP-SASL-Anmeldungen (Postfix)"
@@ -153,10 +153,10 @@ threshold = 6
 window_secs = 600
 severity = 5
 
-# Beispiel: imap-login: Disconnected: Connection closed (auth failed, 1 attempts in 2 secs): user=<bob>, method=PLAIN, rip=203.0.113.9, lip=192.0.2.10, TLS, session=<AbCdEf+/12>
-# Beispiel: pop3-login: Aborted login (auth failed, 1 attempts in 4 secs): user=<bob>, method=PLAIN, rip=203.0.113.9, lip=192.0.2.10, session=<AbCdEf12>
-# `user` ist greedy und das Zeilenende fest (lip/TLS/session stammen von Dovecot):
-# ein Benutzername mit ">, rip=..." kann die IP nicht verschieben.
+# Example: imap-login: Disconnected: Connection closed (auth failed, 1 attempts in 2 secs): user=<bob>, method=PLAIN, rip=203.0.113.9, lip=192.0.2.10, TLS, session=<AbCdEf+/12>
+# Example: pop3-login: Aborted login (auth failed, 1 attempts in 4 secs): user=<bob>, method=PLAIN, rip=203.0.113.9, lip=192.0.2.10, session=<AbCdEf12>
+# `user` is greedy and the end of line is fixed (lip/TLS/session come from Dovecot):
+# a user name containing ">, rip=..." cannot shift the IP.
 [[scenario]]
 name = "dovecot-auth-failure"
 description = "Fehlgeschlagene IMAP/POP3/Submission-Anmeldungen (Dovecot)"

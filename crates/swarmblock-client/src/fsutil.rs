@@ -1,4 +1,4 @@
-//! Dateisystem-Helfer: private Verzeichnisse und atomares Schreiben.
+//! Filesystem helpers: private directories and atomic writing.
 
 use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -8,15 +8,15 @@ use rustix::fs::OFlags;
 
 use crate::error::{ClientError, Result};
 
-/// Legt `path` (rekursiv) an und setzt die Rechte des Verzeichnisses auf 0700.
+/// Creates `path` (recursively) and sets the directory permissions to 0700.
 pub(crate) fn ensure_private_dir(path: &Path) -> Result<()> {
     std::fs::create_dir_all(path)?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
     Ok(())
 }
 
-/// Schreibt `data` atomar (temporäre Datei im selben Verzeichnis, `fsync`,
-/// `rename`); die Datei erhält die Rechte `mode`.
+/// Writes `data` atomically (temporary file in the same directory, `fsync`,
+/// `rename`); the file gets the permissions `mode`.
 pub(crate) fn write_atomic(path: &Path, data: &[u8], mode: u32) -> Result<()> {
     let dir = path.parent().ok_or_else(|| {
         ClientError::Config(format!("{} has no parent directory", path.display()))
@@ -46,31 +46,31 @@ pub(crate) fn write_atomic(path: &Path, data: &[u8], mode: u32) -> Result<()> {
     Ok(())
 }
 
-/// `fsync` auf das Verzeichnis, damit Umbenennungen und Löschungen dauerhaft sind.
+/// `fsync` on the directory, so that renames and deletions are durable.
 pub(crate) fn sync_dir(dir: &Path) -> Result<()> {
     std::fs::File::open(dir)?.sync_all()?;
     Ok(())
 }
 
-/// `O_NOFOLLOW` als `open(2)`-Flag.
+/// `O_NOFOLLOW` as an `open(2)` flag.
 pub(crate) fn o_nofollow() -> i32 {
     i32::try_from(OFlags::NOFOLLOW.bits()).unwrap_or(0)
 }
 
-/// `O_NOFOLLOW | O_NONBLOCK` als `open(2)`-Flags.
+/// `O_NOFOLLOW | O_NONBLOCK` as `open(2)` flags.
 pub(crate) fn o_nofollow_nonblock() -> i32 {
     i32::try_from((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits()).unwrap_or(0)
 }
 
-/// Effektive UID des eigenen Prozesses.
+/// Effective UID of the own process.
 pub(crate) fn process_euid() -> u32 {
     rustix::process::geteuid().as_raw()
 }
 
-/// Obergrenze für vertrauenswürdig gelesene Dateien (Config, Schlüssel).
+/// Upper limit for files read as trusted (config, keys).
 const MAX_TRUSTED_FILE: u64 = 1024 * 1024;
 
-/// Inhalt einer geprüften Datei samt Eigentümern von Datei und Verzeichnis.
+/// Content of a checked file, including the owners of the file and its directory.
 #[derive(Debug)]
 pub(crate) struct TrustedFile {
     pub data: Vec<u8>,
@@ -79,8 +79,8 @@ pub(crate) struct TrustedFile {
 }
 
 impl TrustedFile {
-    /// Lehnt ab, wenn Datei oder Verzeichnis dem (unprivilegierten) Peer-UID
-    /// gehören.
+    /// Rejects if the file or directory
+    /// is owned by the (unprivileged) peer UID.
     pub fn reject_owner(&self, uid: u32, path: &Path) -> Result<()> {
         if self.file_uid == uid || self.dir_uid == uid {
             return Err(ClientError::Config(format!(
@@ -110,11 +110,11 @@ fn check_owner_and_mode(path: &Path, m: &std::fs::Metadata, what: &str, euid: u3
     Ok(())
 }
 
-/// Liest eine sicherheitsrelevante Datei (Vertrauensanker, Enforcer-Config):
-/// weder Datei noch direktes Elternverzeichnis dürfen ein Symlink sein; beide
-/// müssen root oder dem eigenen Prozess-UID gehören und dürfen nicht
-/// group-/world-writable sein. Geprüft wird per `fstat` am geöffneten
-/// Handle (`O_NOFOLLOW`, kein TOCTOU).
+/// Reads a security-relevant file (trust anchor, enforcer config):
+/// neither the file nor its direct parent directory may be a symlink; both
+/// must belong to root or to the own process UID and must not be
+/// group- or world-writable. Checked via `fstat` on the opened
+/// handle (`O_NOFOLLOW`, no TOCTOU).
 pub(crate) fn read_trusted(path: &Path) -> Result<TrustedFile> {
     let euid = process_euid();
     let dir_path = match path.parent() {
@@ -122,7 +122,7 @@ pub(crate) fn read_trusted(path: &Path) -> Result<TrustedFile> {
         _ => Path::new("."),
     };
     let open_err = |what: &str, p: &Path, e: std::io::Error| {
-        // Linux liefert für Symlinks ELOOP, mit O_DIRECTORY aber ENOTDIR.
+        // Linux returns ELOOP for symlinks, but ENOTDIR with O_DIRECTORY.
         let code = e.raw_os_error();
         if code == Some(rustix::io::Errno::LOOP.raw_os_error())
             || (what == "directory" && code == Some(rustix::io::Errno::NOTDIR.raw_os_error()))
@@ -173,9 +173,9 @@ pub(crate) fn read_trusted(path: &Path) -> Result<TrustedFile> {
     })
 }
 
-/// Liest einen privaten Schlüssel: kein Symlink, reguläre Datei, Eigentümer
-/// root oder der eigene Prozess-UID, weder group- noch world-zugreifbar
-/// (`mode & 0o077 == 0`). Geprüft per `fstat` am geöffneten Handle.
+/// Reads a private key: no symlink, regular file, owner
+/// root or the own process UID, neither group- nor world-accessible
+/// (`mode & 0o077 == 0`). Checked via `fstat` on the opened handle.
 pub(crate) fn read_private_key(path: &Path) -> Result<Vec<u8>> {
     let euid = process_euid();
     let mut file = std::fs::OpenOptions::new()
@@ -307,7 +307,7 @@ mod tests {
         assert_eq!(std::fs::read(&p).unwrap(), b"two");
         let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
-        // keine Reste
+        // no leftovers
         assert_eq!(std::fs::read_dir(t.path()).unwrap().count(), 1);
     }
 

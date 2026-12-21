@@ -1,13 +1,13 @@
--- Community-Master-Logik (TECH_STACK 5.8): Canary-Flag je Peer, Community-Decisions
--- (Canary -> verteilt -> zurueckgezogen) und Gegen-Evidenz (Disputes) sowie spaete
--- Bestaetigungen.
+-- Community master logic (TECH_STACK 5.8): canary flag per peer, community decisions
+-- (canary -> distributed -> withdrawn), counter-evidence (disputes) and late
+-- confirmations.
 
 ALTER TABLE peers ADD COLUMN canary INTEGER NOT NULL DEFAULT 0 CHECK (canary IN (0, 1));
 
 CREATE TABLE community_decisions (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
-    -- decision_id der Canary-Fassung (action = observe) bzw. der hochgestuften
-    -- Fassung (action = block); beide stehen im Origin-Body, nie dieselbe ID.
+    -- decision_id of the canary version (action = observe) or of the promoted
+    -- version (action = block); both are in the origin body, never the same ID.
     observe_id     BLOB NOT NULL UNIQUE CHECK (length(observe_id) = 16),
     block_id       BLOB NOT NULL UNIQUE CHECK (length(block_id) = 16),
     target         TEXT NOT NULL,
@@ -19,12 +19,12 @@ CREATE TABLE community_decisions (
     score          REAL NOT NULL,
     confidence     REAL NOT NULL,
     scenarios_json TEXT NOT NULL,
-    -- operator_ids der beteiligten Stimmen (Audit/Anzeige).
+    -- operator_ids of the participating votes (audit/display).
     contributors_json TEXT NOT NULL,
-    -- Erster Dispute; Verteilung pausiert bis paused_until.
+    -- First dispute; distribution paused until paused_until.
     disputed_at    INTEGER,
     paused_until   INTEGER NOT NULL DEFAULT 0,
-    -- Spaete unabhaengige Bestaetigung nach einem Dispute.
+    -- Late independent confirmation after a dispute.
     confirmed_at   INTEGER,
     withdrawn_at   INTEGER,
     withdrawn_reason TEXT,

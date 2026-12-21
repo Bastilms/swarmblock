@@ -1,9 +1,9 @@
-//! E-Mail-Versand des Portals (TECH_STACK 2.12): Abstraktion ([`Mailer`]), SMTP-Relay
-//! ueber `lettre` (rustls + aws-lc-rs), Speicher-Postfach fuer Tests und die begrenzte
-//! Warteschlange mit eigenem Versand-Task.
+//! E-mail dispatch of the portal (TECH_STACK 2.12): abstraction ([`Mailer`]), SMTP relay
+//! via `lettre` (rustls + aws-lc-rs), in-memory mailbox for tests and the bounded
+//! queue with its own sending task.
 //!
-//! Inhalte (Adressen, Betreff, Text, Links, Tokens) gelangen nie in Logs oder Metriken;
-//! bei Fehlern wird nur die Fehlerart festgehalten.
+//! Contents (addresses, subject, text, links, tokens) never get into logs or metrics;
+//! on errors only the kind of error is recorded.
 
 use std::collections::VecDeque;
 use std::num::NonZeroU32;
@@ -25,13 +25,13 @@ use crate::config::{SmtpConfig, SmtpTls};
 use crate::error::MasterError;
 use crate::util::read_secret_file;
 
-/// Laengstes Passwort der SMTP-Anmeldung.
+/// Longest password of the SMTP sign-in.
 const MAX_SECRET_LEN: u64 = 1024;
 
-/// Eine zu versendende E-Mail (reiner Text).
+/// An email to send (plain text).
 #[derive(Clone, PartialEq, Eq)]
 pub struct Mail {
-    /// Zustelladresse (bereits kanonisch geprueft).
+    /// Delivery address (already checked canonically).
     pub to: String,
     /// Betreff.
     pub subject: String,
@@ -45,19 +45,19 @@ impl std::fmt::Debug for Mail {
     }
 }
 
-/// Versandfehler; traegt nur die Art, nie Inhalte oder Serverantworten.
+/// Sending error; carries only the kind, never contents or server responses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("mail delivery failed ({0})")]
 pub struct MailError(pub &'static str);
 
-/// Versandweg fuer E-Mails.
+/// Delivery path for emails.
 #[async_trait]
 pub trait Mailer: Send + Sync {
-    /// Sendet die Mail; `Err` nur mit einer Fehlerart.
+    /// Sends the mail; `Err` only with a kind of error.
     async fn send(&self, mail: &Mail) -> Result<(), MailError>;
 }
 
-/// In-Memory-Postfach (Tests): sammelt alle Mails; Versandfehler sind schaltbar.
+/// In-memory mailbox (tests): collects all mails; send errors can be switched on.
 #[derive(Debug, Default)]
 pub struct MemoryMailer {
     sent: Mutex<Vec<Mail>>,
@@ -65,13 +65,13 @@ pub struct MemoryMailer {
 }
 
 impl MemoryMailer {
-    /// Neues, leeres Postfach.
+    /// New, empty mailbox.
     #[must_use]
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
     }
 
-    /// Alle bisher gesendeten Mails (aelteste zuerst).
+    /// All mails sent so far (oldest first).
     #[must_use]
     pub fn sent(&self) -> Vec<Mail> {
         self.sent
@@ -80,7 +80,7 @@ impl MemoryMailer {
             .clone()
     }
 
-    /// Leert das Postfach.
+    /// Empties the mailbox.
     pub fn clear(&self) {
         self.sent
             .lock()
@@ -88,7 +88,7 @@ impl MemoryMailer {
             .clear();
     }
 
-    /// Laesst weitere Sendungen scheitern (`true`) bzw. gelingen.
+    /// Lets further sendings fail (`true`) or succeed.
     pub fn set_failing(&self, failing: bool) {
         self.fail
             .store(failing, std::sync::atomic::Ordering::Relaxed);
@@ -109,14 +109,14 @@ impl Mailer for MemoryMailer {
     }
 }
 
-/// Liest das SMTP-Passwort (Rechte nur fuer den Eigentümer, kein Symlink; siehe
+/// Reads the SMTP password (rights only for the owner, no symlink; see
 /// [`read_secret_file`]).
 fn read_secret(path: &Path, what: &str) -> Result<Zeroizing<String>, MasterError> {
     read_secret_file(path, MAX_SECRET_LEN)
         .map_err(|e| MasterError::Invalid(format!("{what} {}: {e}", path.display())))
 }
 
-/// SMTP-Relay des Betreibers (siehe [`SmtpConfig`]).
+/// SMTP relay of the operator (see [`SmtpConfig`]).
 pub struct SmtpMailer {
     transport: AsyncSmtpTransport<Tokio1Executor>,
     from: Mailbox,
@@ -129,7 +129,7 @@ impl std::fmt::Debug for SmtpMailer {
 }
 
 impl SmtpMailer {
-    /// Baut den Versandweg aus der Konfiguration (liest Passwort und CA-Datei).
+    /// Builds the delivery path from the configuration (reads password and CA file).
     pub fn new(cfg: &SmtpConfig) -> Result<Self, MasterError> {
         let from: Mailbox = cfg
             .from
@@ -145,7 +145,7 @@ impl SmtpMailer {
             })?;
             params = params.add_root_certificate(cert);
         }
-        // Zertifikatspruefung und Hostnamenpruefung bleiben an (Standard); nie abschaltbar.
+        // Certificate check and hostname check remain on (default); never switchable off.
         let params = params
             .build_rustls()
             .map_err(|_| MasterError::Invalid("cannot build the SMTP TLS parameters".into()))?;
@@ -197,22 +197,22 @@ impl Mailer for SmtpMailer {
     }
 }
 
-/// Anteil der Anmelde-Mails fuer Adressen ohne Account am Stundenlimit: die Haelfte, damit
-/// bestehende Accounts immer mindestens die andere Haelfte behalten.
+/// Share of the sign-in emails for addresses without an account in the hourly limit: half, so that
+/// existing accounts always keep at least the other half.
 const NEW_REGISTRATION_SHARE_DIVISOR: u32 = 2;
 
-/// Art einer Anmelde-Mail fuer das Stundenlimit: `New` fuer eine Identitaet ohne aktiven
-/// Account (Registrierung, auch gesperrte), `Known` fuer eine mit aktivem Account.
+/// Kind of a sign-in email for the hourly limit: `New` for an identity without an active
+/// account (registration, also blocked), `Known` for one with an active account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignInKind {
-    /// Adresse ohne aktiven Account.
+    /// Address without an active account.
     New,
-    /// Adresse mit aktivem Account.
+    /// Address with an active account.
     Known,
 }
 
-/// Zustand der Warteschlange: Benachrichtigungen (Vorrang) und Anmelde-Links getrennt,
-/// zusammen hoechstens `capacity`.
+/// State of the queue: notifications (priority) and sign-in links separately,
+/// together at most `capacity`.
 struct QueueState {
     priority: VecDeque<Mail>,
     links: VecDeque<Mail>,
@@ -223,9 +223,9 @@ struct Shared {
     state: Mutex<QueueState>,
     wake: Notify,
     capacity: usize,
-    /// Stundenlimit der Anmelde-Mails insgesamt (`None`: aus).
+    /// Hourly limit of the sign-in emails in total (`None`: off).
     hourly: Option<DirectLimiter>,
-    /// Teil des Stundenlimits fuer Registrierungen ([`SignInKind::New`]; `None`: aus).
+    /// Part of the hourly limit for registrations ([`SignInKind::New`]; `None`: off).
     hourly_new: Option<DirectLimiter>,
     alarm: AlarmThrottle,
 }
@@ -236,7 +236,7 @@ type DirectLimiter = governor::RateLimiter<
     governor::clock::DefaultClock,
 >;
 
-/// Schliesst die Warteschlange, wenn der letzte Klon faellt (beendet den Versand-Task).
+/// Closes the queue when the last clone drops (ends the sending task).
 struct CloseGuard(Arc<Shared>);
 
 impl Drop for CloseGuard {
@@ -250,17 +250,17 @@ impl Drop for CloseGuard {
     }
 }
 
-/// Begrenzte Warteschlange ausgehender Mails mit eigenem Versand-Task. Billig klonbar;
-/// der Task endet, wenn alle Klone fallen und die Warteschlange leer ist.
+/// Bounded queue of outgoing mails with its own sending task. Cheap to clone;
+/// the task ends when all clones are dropped and the queue is empty.
 ///
-/// * Anmelde-Links ([`Self::enqueue`]) unterliegen dem globalen Stundenlimit `per_hour`
-///   und weichen, wenn die Warteschlange voll ist.
-/// * Benachrichtigungen ([`Self::enqueue_priority`]) werden zuerst versendet, sind nie vom
-///   Stundenlimit betroffen (sie entstehen nur durch Aktionen angemeldeter Inhaber oder
-///   Admins, die selbst begrenzt sind) und verdraengen bei voller Warteschlange den
-///   aeltesten wartenden Anmelde-Link.
+/// * Sign-in links ([`Self::enqueue`]) are subject to the global hourly limit `per_hour`
+///   and give way when the queue is full.
+/// * Notifications ([`Self::enqueue_priority`]) are sent first and are never affected by the
+///   hourly limit (they arise only from actions of signed-in owners or
+///   admins, who are themselves limited), and when the queue is full displace the
+///   oldest waiting sign-in link.
 ///
-/// Jedes Verwerfen wird gezaehlt (Metrik) und loest einen gedrosselten Alarm aus.
+/// Every discard is counted (metric) and triggers a throttled alarm.
 #[derive(Clone)]
 pub struct MailQueue {
     shared: Arc<Shared>,
@@ -274,7 +274,7 @@ impl std::fmt::Debug for MailQueue {
 }
 
 impl MailQueue {
-    /// Startet den Versand-Task (Tokio-Laufzeit noetig) mit Platz fuer `capacity` Mails und
+    /// Starts the sending task (Tokio runtime needed) with room for `capacity` mails and
     /// hoechstens `per_hour` Anmelde-Mails je Stunde (`0` = unbegrenzt).
     #[must_use]
     pub fn spawn(mailer: Arc<dyn Mailer>, capacity: usize, per_hour: u32) -> Self {
@@ -330,9 +330,9 @@ impl MailQueue {
         raise_alarm(&self.shared.alarm, kind, what);
     }
 
-    /// Reiht einen Anmelde-Link ein; `false`, wenn ein Stundenlimit erreicht oder die
-    /// Warteschlange voll ist (die Mail entfaellt). Eine [`SignInKind::New`]-Mail muss
-    /// zusaetzlich zum Gesamtlimit den Anteil fuer Registrierungen passieren.
+    /// Queues a sign-in link; `false` if an hourly limit is reached or the
+    /// queue is full (the mail is dropped). A [`SignInKind::New`] mail must
+    /// in addition to the total limit pass the share for registrations.
     pub fn enqueue(&self, mail: Mail, kind: SignInKind) -> bool {
         if kind == SignInKind::New {
             if let Some(l) = &self.shared.hourly_new {
@@ -376,9 +376,9 @@ impl MailQueue {
         true
     }
 
-    /// Reiht eine Benachrichtigung mit Vorrang ein; ist die Warteschlange voll, weicht der
-    /// aelteste wartende Anmelde-Link. `false` nur, wenn sie ausschliesslich aus
-    /// Benachrichtigungen besteht und voll ist.
+    /// Queues a notification with priority; if the queue is full, the
+    /// oldest waiting sign-in link gives way. `false` only if it consists exclusively of
+    /// notifications and is full.
     pub fn enqueue_priority(&self, mail: Mail) -> bool {
         let mut st = self
             .shared
@@ -420,7 +420,7 @@ impl MailQueue {
 mod tests {
     use super::*;
 
-    /// Mailer, der erst nach Freigabe sendet (haelt die Warteschlange gefuellt).
+    /// Mailer that sends only after release (keeps the queue filled).
     struct Gated {
         sent: Mutex<Vec<String>>,
         gate: tokio::sync::Semaphore,
@@ -451,7 +451,7 @@ mod tests {
         });
         let q = MailQueue::spawn(m.clone(), 3, 0);
         assert!(q.enqueue(mail("A"), SignInKind::Known));
-        // A ist in Versand (haengt im Mailer); B, C, D fuellen die Warteschlange.
+        // A is being sent (hangs in the mailer); B, C, D fill the queue.
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         for s in ["B", "C", "D"] {
             assert!(q.enqueue(mail(s), SignInKind::Known));
@@ -469,7 +469,7 @@ mod tests {
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
-        // B und C wichen; Benachrichtigungen vor dem Rest.
+        // B and C gave way; notifications before the rest.
         assert_eq!(*m.sent.lock().unwrap(), ["A", "N1", "N2", "D"]);
     }
 
@@ -534,9 +534,9 @@ mod tests {
 
     #[test]
     fn the_smtp_client_prefers_the_pq_hybrid_with_classical_fallback() {
-        // lettre nutzt den Standard-Provider von rustls (aws-lc-rs): `prefer-post-quantum`
-        // stellt X25519MLKEM768 an die erste Stelle, die klassischen Gruppen bleiben als
-        // Fallback (TECH_STACK 5.11, best effort).
+        // lettre uses rustls's default provider (aws-lc-rs): `prefer-post-quantum`
+        // places X25519MLKEM768 first, the classic groups remain as
+        // fallback (TECH_STACK 5.11, best effort).
         let groups: Vec<_> = rustls::crypto::aws_lc_rs::default_provider()
             .kx_groups
             .iter()

@@ -1,5 +1,5 @@
-//! Admin-Listener: Quell-IP-Vorpruefung vor dem TLS-Handshake, Leerlauf-Timeout und
-//! Limit je Peer-IP.
+//! Admin listener: source IP pre-check before the TLS handshake, idle timeout and
+//! limit per peer IP.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::net::SocketAddr;
@@ -75,7 +75,7 @@ async fn start(sources: &[&str], opts: AdminListenerOptions) -> Listener {
     }
 }
 
-/// `true`, wenn die Gegenseite die Verbindung innerhalb von `wait` schliesst.
+/// `true` if the other side closes the connection within `wait`.
 async fn closed_within<R: tokio::io::AsyncRead + Unpin>(r: &mut R, wait: Duration) -> bool {
     let mut buf = [0u8; 64];
     match tokio::time::timeout(wait, r.read(&mut buf)).await {
@@ -100,12 +100,12 @@ fn tls_client(ca: &[u8]) -> tokio_rustls::TlsConnector {
 
 #[tokio::test]
 async fn disallowed_source_is_closed_before_the_tls_handshake() {
-    // 127.0.0.1 ist nicht erlaubt: der Server schliesst, ohne ein Wort zu lesen.
+    // 127.0.0.1 is not allowed: the server closes without reading a word.
     let l = start(&["10.99.0.0/16"], AdminListenerOptions::default()).await;
     let mut tcp = TcpStream::connect(l.addr).await.unwrap();
     assert!(closed_within(&mut tcp, Duration::from_secs(2)).await);
 
-    // Gegenprobe: erlaubte Quelle wird nicht geschlossen (der Server wartet auf das
+    // Counter-check: an allowed source is not closed (the server waits for the
     // ClientHello).
     let l = start(&["127.0.0.0/8"], AdminListenerOptions::default()).await;
     let mut tcp = TcpStream::connect(l.addr).await.unwrap();
@@ -125,7 +125,7 @@ async fn idle_connection_is_closed_after_the_timeout() {
         .connect("localhost".try_into().unwrap(), tcp)
         .await
         .unwrap();
-    // Nach dem Handshake kommt keine Anfrage: die Verbindung wird geschlossen.
+    // After the handshake no request comes: the connection is closed.
     assert!(closed_within(&mut conn, Duration::from_secs(5)).await);
 }
 
@@ -140,10 +140,10 @@ async fn connections_per_peer_ip_are_limited() {
     let mut b = TcpStream::connect(l.addr).await.unwrap();
     assert!(!closed_within(&mut a, Duration::from_millis(300)).await);
     assert!(!closed_within(&mut b, Duration::from_millis(300)).await);
-    // Die dritte Verbindung derselben IP wird sofort geschlossen.
+    // The third connection from the same IP is closed immediately.
     let mut c = TcpStream::connect(l.addr).await.unwrap();
     assert!(closed_within(&mut c, Duration::from_secs(2)).await);
-    // Wird ein Platz frei, geht es wieder.
+    // If a slot becomes free, it works again.
     drop(a);
     tokio::time::sleep(Duration::from_millis(300)).await;
     let mut d = TcpStream::connect(l.addr).await.unwrap();

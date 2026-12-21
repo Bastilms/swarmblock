@@ -1,8 +1,8 @@
-//! Minimaler HTTP/1.1-Client über einen bereits gebundenen TLS-Stream.
+//! Minimal HTTP/1.1 client over an already bound TLS stream.
 //!
-//! Die Kanalbindung (`swarmblock_core::pull_transport::connect_pull`) läuft vor
-//! dem HTTP-Start; hier wird genau eine Anfrage auf dieser Verbindung gestellt
-//! und die Antwort mit hartem Größenlimit gelesen. Keine Weiterleitungen, keine
+//! The channel binding (`swarmblock_core::pull_transport::connect_pull`) takes place
+//! before the HTTP start; here exactly one request is made on this connection and the
+//! response is read with a hard size limit. No redirects, no proxies.
 //! Proxys.
 
 use std::time::Duration;
@@ -19,8 +19,8 @@ fn net_err(what: &str, e: impl std::fmt::Display) -> AgentError {
     AgentError::Network(format!("{what}: {e}"))
 }
 
-/// Stellt eine Anfrage und liefert Status und Körper. Der Körper wird
-/// gestreamt gelesen; mehr als `max` Bytes sind ein Fehler.
+/// Makes a request and returns status and body. The body is read as a stream;
+/// more than `max` bytes is an error.
 pub async fn exchange<S>(
     stream: S,
     host_header: &str,

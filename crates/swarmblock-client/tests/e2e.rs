@@ -1,6 +1,6 @@
-//! Ende-zu-Ende-Tests: echter Master (TCP auf 127.0.0.1, mTLS), Enrollment,
-//! Client-Daemons mit Logdateien und Enforcer-Kerne mit Mock-Backend hinter
-//! echten Unix-Sockets.
+//! End-to-end tests: real master (TCP on 127.0.0.1, mTLS), enrollment,
+//! client daemons with log files and enforcer cores with a mock backend behind
+//! real Unix sockets.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::net::SocketAddr;
@@ -37,7 +37,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 const ZONE: &str = "test";
-/// Nicht reservierte Test-Adressen.
+/// Non-reserved test addresses.
 const BAD_IP: &str = "45.33.32.156";
 const LOCAL_IP: &str = "45.33.32.157";
 
@@ -82,7 +82,7 @@ struct Master {
     state: Arc<MasterState<SqliteStore>>,
     admin: Admin<SqliteStore>,
     enroll_port: u16,
-    /// Reservierter Port des Client-Listeners (zunächst ungenutzt).
+    /// Reserved port of the client listener (initially unused).
     grpc_addr: SocketAddr,
     grpc: Option<JoinHandle<()>>,
 }
@@ -93,8 +93,8 @@ async fn free_addr() -> SocketAddr {
 }
 
 impl Master {
-    /// Startet Master-Initialisierung und Enrollment-Listener; der
-    /// Client-Listener wird erst mit [`Master::serve_grpc`] gestartet.
+    /// Starts master initialization and the enrollment listener; the
+    /// client listener is only started with [`Master::serve_grpc`].
     async fn start() -> Self {
         let tmp = TempDir::new();
         let cfg = master_config(&tmp);
@@ -159,8 +159,8 @@ impl Master {
         .unwrap()
     }
 
-    /// Signiertes Szenario-Paket: SSH-Brute-Force (Freitext) und ein
-    /// strukturiertes, eindeutiges Szenario für lokale Sofortsperren.
+    /// Signed scenario package: SSH brute force (free text) and a
+    /// structured, unique scenario for local immediate blocks.
     fn scenario_package(&self, ssh_log: &Path, web_log: &Path) -> Vec<u8> {
         let toml = format!(
             r#"
@@ -283,8 +283,8 @@ async fn start_enforcer(
     (mock, tokio::spawn(server.run(handler)))
 }
 
-/// Legt einen Client an: Verzeichnisse, Logdateien, Enforcer, Enrollment,
-/// Freigabe durch den Administrator.
+/// Creates a client: directories, log files, enforcer, enrollment,
+/// approval by the administrator.
 async fn new_node(
     master: &Master,
     enforcers: &mut Vec<JoinHandle<swarmblock_client::Result<()>>>,
@@ -427,8 +427,8 @@ async fn two_clients_enroll_detect_and_enforce() {
     let mut a = new_node(&master, &mut enforcers).await;
     let mut b = new_node(&master, &mut enforcers).await;
 
-    // Enrollment-Artefakte: Schlüsseldateien 0600, Verzeichnis 0700, Master-
-    // Schlüssel für den Enforcer, gepinnte Werte.
+    // Enrollment artifacts: key files 0600, directory 0700, master
+    // key for the enforcer, pinned values.
     let keys = a.cfg.keys_dir();
     assert_eq!(
         std::fs::metadata(&keys).unwrap().permissions().mode() & 0o777,
@@ -454,7 +454,7 @@ async fn two_clients_enroll_detect_and_enforce() {
         assert_eq!(creds.master_key, *master.identity.public_key());
         s.close().await;
     }
-    // Zweites Enrollment desselben Clients wird abgelehnt.
+    // A second enrollment of the same client is rejected.
     let again = enroll::enroll(
         &a.cfg,
         &master.token().await,
@@ -471,7 +471,7 @@ async fn two_clients_enroll_detect_and_enforce() {
     })
     .await;
 
-    // Client A beobachtet den Angriff, nach der Mindestspanne Client B.
+    // Client A observes the attack, client B after the minimum span.
     ssh_failures(&a, 3);
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(master.active_decisions().await, 0, "k = 2 not yet reached");
@@ -483,14 +483,14 @@ async fn two_clients_enroll_detect_and_enforce() {
     .await;
     assert_eq!(master.active_decisions().await, 1);
 
-    // Lokale Sofortsperre (strukturiertes, eindeutiges Szenario) bei A.
+    // Local immediate block (structured, unique scenario) at A.
     for p in ["/a", "/b", "/c"] {
         write_line(&a.web_log, &format!("{LOCAL_IP} GET {p} 404"));
     }
     wait_for("immediate local block", 20, || a.blocks(LOCAL_IP)).await;
     assert!(!b.blocks(LOCAL_IP));
 
-    // Die Outbox leert sich, solange der Master erreichbar ist.
+    // The outbox empties as long as the master is reachable.
     for _ in 0..100 {
         if a.outbox_len().await == 0 {
             break;
@@ -498,7 +498,7 @@ async fn two_clients_enroll_detect_and_enforce() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
-    // Sauberes Herunterfahren; Zustand bleibt erhalten.
+    // Clean shutdown; state is preserved.
     a.stop_daemon().await;
     b.stop_daemon().await;
     let s = Store::open(&a.cfg.db_path()).await.unwrap();
@@ -528,7 +528,7 @@ async fn outbox_survives_master_outage_and_daemon_restart() {
     let mut a = new_node(&master, &mut enforcers).await;
     let mut b = new_node(&master, &mut enforcers).await;
 
-    // Master-Client-Listener ist nicht erreichbar.
+    // Master client listener is not reachable.
     a.start_daemon();
     b.start_daemon();
     tokio::time::sleep(Duration::from_secs(2)).await;
@@ -540,13 +540,13 @@ async fn outbox_survives_master_outage_and_daemon_restart() {
     assert!(!a.status.master_reachable() && !b.status.master_reachable());
     assert_eq!(master.active_decisions().await, 0);
 
-    // Neustart der Daemons: die Signale bleiben in der Outbox.
+    // Restart of the daemons: the signals remain in the outbox.
     a.stop_daemon().await;
     b.stop_daemon().await;
     assert!(a.outbox_len().await >= 1);
     assert!(b.outbox_len().await >= 1);
 
-    // Master geht online; die neu gestarteten Daemons liefern nach.
+    // Master goes online; the restarted daemons deliver afterwards.
     master.serve_grpc().await;
     a.start_daemon();
     b.start_daemon();
@@ -589,7 +589,7 @@ async fn enrollment_rejects_wrong_ca_fingerprint_and_stores_nothing() {
     let s = Store::open(&cfg.db_path()).await.unwrap();
     assert!(s.get_pinned(PinnedItem::ClientId).await.unwrap().is_none());
     s.close().await;
-    // Ohne Enrollment startet der Daemon nicht.
+    // Without enrollment the daemon does not start.
     let err = daemon::run(cfg, std::future::pending()).await.unwrap_err();
     assert!(err.to_string().contains("enroll"), "{err}");
 }
@@ -621,13 +621,13 @@ async fn certificate_is_renewed_and_the_connection_keeps_working() {
     .unwrap();
     store.close().await;
 
-    // Fraktion 1.0: Die Erneuerung ist sofort faellig.
+    // Fraction 1.0: renewal is due immediately.
     a.cfg.master.renew_remaining_fraction = 1.0;
     a.start_daemon();
     b.start_daemon();
     wait_for("certificate renewed", 30, || a.status.cert_renewals() >= 1).await;
 
-    // Neues Zertifikat und neuer TLS-Schluessel auf der Platte (0600), Master kennt die neue Seriennummer.
+    // New certificate and new TLS key on disk (0600), master knows the new serial number.
     let new_cert = std::fs::read(&cert_path).unwrap();
     assert_ne!(new_cert, old_cert);
     assert_ne!(std::fs::read(&key_path).unwrap(), old_key);
@@ -644,15 +644,15 @@ async fn certificate_is_renewed_and_the_connection_keeps_working() {
         .unwrap()
         .unwrap();
     assert_eq!(rec.cert_serial, Some(cert_serial(&new_cert).unwrap()));
-    // Der Master verwirft die alte Seriennummer, sobald das neue Zertifikat genutzt wird
-    // (resolver.rs): je nach Zeitpunkt noch vorhanden oder schon geloescht.
+    // The master discards the old serial number as soon as the new certificate is used
+    // (resolver.rs): depending on the timing still present or already deleted.
     assert!(
         rec.prev_cert_serial.is_none()
             || rec.prev_cert_serial == Some(cert_serial(&old_cert).unwrap())
     );
 
-    // Der Daemon verbindet sich mit dem neuen Zertifikat und liefert weiter:
-    // beide Clients melden, der Master verteilt die Sperre.
+    // The daemon connects with the new certificate and keeps delivering:
+    // both clients report, the master distributes the block.
     wait_for("master reachable after renewal", 20, || {
         a.status.master_reachable()
     })
@@ -669,7 +669,7 @@ async fn certificate_is_renewed_and_the_connection_keeps_working() {
     b.stop_daemon().await;
     assert_eq!(a.outbox_len().await, 0);
 
-    // Neustart: die neuen Zugangsdaten werden geladen.
+    // Restart: the new credentials are loaded.
     let store = Store::open(&a.cfg.db_path()).await.unwrap();
     let creds = Credentials::load(&a.cfg, &store).await.unwrap();
     store.close().await;
@@ -689,7 +689,7 @@ async fn expired_certificate_stops_the_daemon_with_a_clear_message() {
     let mut a = new_node(&master, &mut enforcers).await;
     let cert_path = a.cfg.keys_dir().join("client.crt.der");
     let identity = identity_from_cert_der(&std::fs::read(&cert_path).unwrap()).unwrap();
-    // Kurzlebiges Zertifikat mit neuem Schluessel (laeuft in 1 s ab).
+    // Short-lived certificate with new key (expires in 1 s).
     let (csr, key) = generate_csr(&identity).unwrap();
     let short = master
         .identity

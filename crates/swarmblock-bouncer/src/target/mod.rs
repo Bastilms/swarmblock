@@ -1,13 +1,13 @@
-//! Ziel-Backends (Cloudflare, AWS WAF, OPNsense, Mock) und der gemeinsame,
-//! diff-basierte Abgleich.
+//! Target backends (Cloudflare, AWS WAF, OPNsense, mock) and the shared, diff-based
+//! reconciliation.
 //!
-//! Ein Ziel verwaltet ausschließlich *eigene* Einträge: die eigene
-//! Cloudflare-Liste, die eigenen AWS-IPSets bzw. den eigenen OPNsense-Alias.
-//! Fremde Listen/Aliase werden nie angefasst. Vor jedem Abgleich wird der
-//! Ist-Zustand gelesen, nur die Differenz wird geschrieben.
+//! A target manages exclusively *its own* entries: its own Cloudflare list, its own
+//! AWS IP sets or its own OPNsense alias. Foreign lists/aliases are never touched.
+//! Before every reconciliation the actual state is read; only the difference is
+//! written.
 //!
-//! Im Dry-Run ([`Target::sync_dry`]) wird nichts Neues geschrieben: fehlende
-//! Einträge werden als "würde sperren" gemeldet, Entfernungen laufen weiter.
+//! In dry run ([`Target::sync_dry`]) nothing new is written: missing entries are
+//! reported as "would block", removals continue.
 
 use std::collections::BTreeSet;
 
@@ -23,40 +23,40 @@ pub mod mock;
 pub mod opnsense;
 pub mod sigv4;
 
-/// Ergebnis eines Abgleichs.
+/// Result of a reconciliation.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SyncReport {
-    /// Neu geschriebene Einträge.
+    /// Newly written entries.
     pub added: usize,
-    /// Entfernte Einträge.
+    /// Removed entries.
     pub removed: usize,
-    /// Unveränderte Einträge.
+    /// Unchanged entries.
     pub unchanged: usize,
-    /// Einträge im Ziel nach dem Abgleich.
+    /// Entries in the target after reconciliation.
     pub total: usize,
-    /// Im Dry-Run: Einträge, die gesperrt würden.
+    /// In dry run: entries that would be blocked.
     pub would_block: BTreeSet<IpNet>,
-    /// Einzelne Änderungen, die fehlgeschlagen sind.
+    /// Individual changes that failed.
     pub failed: usize,
-    /// Änderungen, die auf den nächsten Lauf zurückgestellt wurden.
+    /// Changes deferred to the next run.
     pub deferred: usize,
 }
 
-/// Tatsächlich ausgeführte Änderungen eines [`Target::apply`].
+/// Changes actually executed by a [`Target::apply`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Applied {
-    /// Geschriebene Einträge.
+    /// Written entries.
     pub added: usize,
-    /// Entfernte Einträge.
+    /// Removed entries.
     pub removed: usize,
-    /// Fehlgeschlagene Einzeländerungen.
+    /// Failed individual changes.
     pub failed: usize,
-    /// Zurückgestellte Änderungen.
+    /// Deferred changes.
     pub deferred: usize,
 }
 
 impl Applied {
-    /// Alle Änderungen vollständig ausgeführt.
+    /// All changes fully executed.
     #[must_use]
     pub fn all(add: &[IpNet], remove: &[IpNet]) -> Self {
         Self {
@@ -67,18 +67,18 @@ impl Applied {
     }
 }
 
-/// Zu schreibende und zu entfernende Einträge.
+/// Entries to write and to remove.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Diff {
-    /// Fehlt im Ziel.
+    /// Missing in the target.
     pub add: Vec<IpNet>,
-    /// Im Ziel, aber nicht mehr gewünscht.
+    /// In the target, but no longer desired.
     pub remove: Vec<IpNet>,
-    /// In beiden.
+    /// In both.
     pub unchanged: usize,
 }
 
-/// Berechnet die Differenz zwischen Ist- und Sollzustand.
+/// Computes the difference between actual and desired state.
 #[must_use]
 pub fn diff(current: &BTreeSet<IpNet>, desired: &BTreeSet<IpNet>) -> Diff {
     Diff {
@@ -88,31 +88,31 @@ pub fn diff(current: &BTreeSet<IpNet>, desired: &BTreeSet<IpNet>) -> Diff {
     }
 }
 
-/// Ein Ziel-Backend.
+/// A target backend.
 #[async_trait]
 pub trait Target: Send + Sync {
-    /// Name des Ziels (Label in Logs und Metriken).
+    /// Name of the target (label in logs and metrics).
     fn name(&self) -> &str;
-    /// Art des Ziels.
+    /// Kind of the target.
     fn kind(&self) -> &'static str;
-    /// Höchstzahl Einträge, die das Ziel aufnimmt.
+    /// Maximum number of entries the target accepts.
     fn max_entries(&self) -> usize;
-    /// Ob das Ziel diesen Eintrag aufnehmen kann (z. B. IPv6 ohne IPSet).
+    /// Whether the target can accept this entry (e.g. IPv6 without an IP set).
     fn accepts(&self, _net: &IpNet) -> bool {
         true
     }
-    /// Zahl fremder Einträge, die beim letzten [`Target::list`] gesehen und
-    /// bewusst nicht angefasst wurden.
+    /// Number of foreign entries seen at the last [`Target::list`] and deliberately
+    /// not touched.
     fn foreign_entries(&self) -> usize {
         0
     }
-    /// Liest die eigenen Einträge des Ziels.
+    /// Reads the own entries of the target.
     async fn list(&self) -> Result<BTreeSet<IpNet>, TargetError>;
-    /// Wendet eine Differenz an (nach einem vorherigen [`Target::list`]) und
-    /// meldet, was tatsächlich ausgeführt wurde.
+    /// Applies a difference (after a previous [`Target::list`]) and reports what was
+    /// actually executed.
     async fn apply(&self, add: &[IpNet], remove: &[IpNet]) -> Result<Applied, TargetError>;
 
-    /// Gleicht das Ziel mit `desired` ab.
+    /// Reconciles the target with `desired`.
     async fn sync(&self, desired: &BTreeSet<IpNet>) -> Result<SyncReport, TargetError> {
         if desired.len() > self.max_entries() {
             return Err(TargetError::Limit(format!(
@@ -132,8 +132,8 @@ pub trait Target: Send + Sync {
             added: done.added,
             removed: done.removed,
             unchanged: d.unchanged,
-            // Nach dem Abgleich im Ziel: unverändert + tatsächlich geschrieben
-            // + noch nicht entfernte.
+            // After reconciliation in the target: unchanged + actually written
+            // + not yet removed.
             total: d.unchanged + done.added + (d.remove.len() - done.removed),
             would_block: BTreeSet::new(),
             failed: done.failed,
@@ -141,8 +141,8 @@ pub trait Target: Send + Sync {
         })
     }
 
-    /// Dry-Run-Abgleich: schreibt nichts Neues, entfernt aber nicht mehr
-    /// gewünschte Einträge und meldet, was gesperrt würde.
+    /// Dry-run reconciliation: writes nothing new, but removes entries that are no
+    /// longer desired and reports what would be blocked.
     async fn sync_dry(&self, desired: &BTreeSet<IpNet>) -> Result<SyncReport, TargetError> {
         let current = self.list().await?;
         let d = diff(&current, desired);
@@ -163,7 +163,7 @@ pub trait Target: Send + Sync {
     }
 }
 
-/// Parst einen Eintrag eines Ziels (`1.2.3.4`, `1.2.3.0/24`, `2001:db8::/32`).
+/// Parses an entry of a target (`1.2.3.4`, `1.2.3.0/24`, `2001:db8::/32`).
 #[must_use]
 pub fn parse_entry(text: &str) -> Option<IpNet> {
     let text = text.trim();
@@ -173,7 +173,7 @@ pub fn parse_entry(text: &str) -> Option<IpNet> {
         .map(swarmblock_core::net::normalize_net)
 }
 
-/// Schreibweise für Ziele: Einzeladressen ohne `/32` bzw. `/128`.
+/// Notation for targets: single addresses without `/32` or `/128`.
 #[must_use]
 pub fn entry_text(net: &IpNet) -> String {
     if net.prefix_len() == net.max_prefix_len() {
@@ -229,7 +229,7 @@ mod tests {
         let r = t.sync(&set(&["1.1.1.1", "2.2.2.2"])).await.unwrap();
         assert_eq!((r.added, r.removed, r.unchanged, r.total), (1, 1, 1, 2));
         assert_eq!(t.entries(), set(&["1.1.1.1", "2.2.2.2"]));
-        // zweiter Lauf: nichts zu tun, kein apply
+        // second run: nothing to do, no apply
         let calls = t.apply_calls();
         t.sync(&set(&["1.1.1.1", "2.2.2.2"])).await.unwrap();
         assert_eq!(t.apply_calls(), calls);
@@ -254,7 +254,7 @@ mod tests {
     }
 }
 
-/// Lokaler Mock-HTTP-Server für Backend-Tests (nur Tests).
+/// Local mock HTTP server for backend tests (tests only).
 #[cfg(test)]
 pub mod testserver {
     use std::net::SocketAddr;
@@ -265,7 +265,7 @@ pub mod testserver {
     use axum::response::{IntoResponse, Response};
     use serde_json::Value;
 
-    /// Aufgezeichnete Anfrage.
+    /// Recorded request.
     #[derive(Debug, Clone)]
     pub struct Recorded {
         pub method: String,
@@ -292,7 +292,7 @@ pub mod testserver {
         log: Vec<Recorded>,
     }
 
-    /// HTTP-Server auf 127.0.0.1 mit programmierbaren Antworten je Methode/Pfad.
+    /// HTTP server on 127.0.0.1 with programmable responses per method/path.
     pub struct TestServer {
         addr: SocketAddr,
         inner: Arc<Mutex<Inner>>,

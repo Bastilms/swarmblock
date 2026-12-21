@@ -1,18 +1,18 @@
-//! Enrollment-Dienst (TECH_STACK 5.2 "Enrollment", Prueffolge 5.2).
+//! Enrollment service (TECH_STACK 5.2 "Enrollment", check sequence 5.2).
 //!
-//! Vor dem TLS-Handshake begrenzt [`pre_handshake_check`] die Verbindungen pro
-//! Quell-IP. Reihenfolge je Anfrage (frueh abbrechen, teure Pruefungen zuletzt):
-//! 1. Rate-Limit pro Quell-IP (`governor`)
-//! 2. Groessenpruefungen (Token, CSR, Public Key, Proof)
-//! 3. `hybrid_public_key` == in der Kanalbindung geprueftem Schluessel
-//! 4. Proof-of-Possession (Kontext `CTX_ENROLL`)
-//! 5. Key-ID nicht widerrufen und noch nicht registriert
-//! 6. CSR pruefen (Struktur, Signatur, Ed25519), damit eine kaputte CSR das Token nicht verbraucht
-//! 7. Token atomar einloesen (Zone/Art aus dem Token-Datensatz)
-//! 8. Client-ID serverseitig erzeugen, Zertifikat ausstellen, Client als `pending` anlegen
-//! 9. Audit-Eintrag, Antwort
+//! Before the TLS handshake, [`pre_handshake_check`] limits the connections per
+//! source IP. Order per request (abort early, expensive checks last):
+//! 1. rate limit per source IP (`governor`)
+//! 2. size checks (token, CSR, public key, proof)
+//! 3. `hybrid_public_key` == key checked in the channel binding
+//! 4. proof of possession (context `CTX_ENROLL`)
+//! 5. key ID not revoked and not yet registered
+//! 6. check CSR (structure, signature, Ed25519) so a broken CSR does not use up the token
+//! 7. redeem the token atomically (zone/kind from the token record)
+//! 8. generate the client ID server-side, issue certificate, create client as `pending`
+//! 9. audit entry, response
 //!
-//! Nach aussen gibt es nur generische Fehler; Details stehen im Log.
+//! Externally there are only generic errors; details are in the log.
 
 use std::net::{IpAddr, Ipv6Addr};
 use std::num::NonZeroU32;
@@ -41,11 +41,11 @@ use crate::store::{
 };
 use crate::util::{hex, now_millis};
 
-/// Maximale CSR-Groesse.
+/// Maximum CSR size.
 pub const MAX_CSR_LEN: usize = 8 * 1024;
-/// Ab dieser Zahl getrackter IPs wird der Limiter aufgeraeumt.
+/// From this number of tracked IPs on, the limiter is cleaned up.
 const LIMITER_CLEANUP_THRESHOLD: usize = 10_000;
-/// Faktor des Vor-Handshake-Limits gegenueber dem Handler-Limit.
+/// Factor of the pre-handshake limit relative to the handler limit.
 const PRE_HANDSHAKE_FACTOR: NonZeroU32 = match NonZeroU32::new(4) {
     Some(n) => n,
     None => unreachable!(),
@@ -53,7 +53,7 @@ const PRE_HANDSHAKE_FACTOR: NonZeroU32 = match NonZeroU32::new(4) {
 
 type KeyedLimiter = RateLimiter<IpAddr, DefaultKeyedStateStore<IpAddr>, DefaultClock>;
 
-/// Interne Ablehnungsgruende (nur fuer das Log; nach aussen generisch).
+/// Internal rejection reasons (only for the log; generic externally).
 #[derive(Debug)]
 pub(crate) enum Reject {
     RateLimited,
@@ -87,7 +87,7 @@ pub(crate) fn internal(e: impl std::fmt::Display) -> Reject {
     Reject::Internal(e.to_string())
 }
 
-/// Rate-Limit-Schluessel: IPv6 wird auf das /64-Praefix gekuerzt.
+/// Rate-limit key: IPv6 is truncated to the /64 prefix.
 fn limiter_key(ip: IpAddr) -> IpAddr {
     match ip.to_canonical() {
         IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from(
@@ -97,7 +97,7 @@ fn limiter_key(ip: IpAddr) -> IpAddr {
     }
 }
 
-/// Rate-Limiter pro Quell-IP (IPv6 auf /64 gekuerzt).
+/// Rate limiter per source IP (IPv6 truncated to /64).
 pub(crate) struct IpRateLimiter(KeyedLimiter);
 
 impl IpRateLimiter {
@@ -107,7 +107,7 @@ impl IpRateLimiter {
         ))
     }
 
-    /// `true`, wenn die Anfrage zugelassen ist.
+    /// `true` if the request is allowed.
     pub(crate) fn check(&self, ip: IpAddr) -> bool {
         if self.0.len() > LIMITER_CLEANUP_THRESHOLD {
             self.0.retain_recent();
@@ -127,9 +127,9 @@ pub(crate) fn limits(
     Ok((per_minute, burst))
 }
 
-/// Vorpruefung pro Quell-IP vor dem TLS-Handshake (zaehlt Verbindungen, nicht
-/// Anfragen). Das Limit ist das [`PRE_HANDSHAKE_FACTOR`]-fache des
-/// Handler-Limits, damit der strengere Handler-Limiter weiter greift.
+/// Pre-check per source IP before the TLS handshake (counts connections, not
+/// requests). The limit is [`PRE_HANDSHAKE_FACTOR`] times the handler limit, so that the
+/// stricter handler limiter still applies.
 pub fn pre_handshake_check(
     cfg: &MasterConfig,
 ) -> Result<PreHandshakeCheck, crate::error::MasterError> {
@@ -147,7 +147,7 @@ pub fn pre_handshake_check(
     }))
 }
 
-/// Implementierung des `EnrollmentService`.
+/// Implementation of the `EnrollmentService`.
 pub struct EnrollService<S> {
     store: Arc<S>,
     ca: Arc<CertificateAuthority>,
@@ -157,7 +157,7 @@ pub struct EnrollService<S> {
 }
 
 impl<S> EnrollService<S> {
-    /// Erzeugt den Dienst aus Master-Identitaet und Konfiguration.
+    /// Creates the service from the master identity and configuration.
     pub fn new(
         store: Arc<S>,
         identity: &MasterIdentity,
@@ -191,10 +191,10 @@ where
         peer: &PeerInfo,
         req: EnrollRequest,
     ) -> Result<EnrollResponse, Reject> {
-        // 1. Rate-Limit
+        // 1. Rate limit
         self.check_rate(peer.remote_addr.ip())?;
 
-        // 2. Groessen
+        // 2. Sizes
         let token: Zeroizing<[u8; SECRET_LEN]> = Zeroizing::new(
             req.token
                 .as_slice()
@@ -211,12 +211,12 @@ where
             return Err(Reject::Invalid("proof length"));
         }
 
-        // 3. Schluessel muss dem in der Kanalbindung geprueften entsprechen
+        // 3. Key must correspond to the one checked in the channel binding
         if req.hybrid_public_key != peer.public_key.to_bytes() {
             return Err(Reject::Denied("public key differs from channel binding"));
         }
 
-        // 4. Proof-of-Possession (reines BLAKE3, siehe enrollment.proto)
+        // 4. Proof of possession (plain BLAKE3, see enrollment.proto)
         let mut msg = Vec::with_capacity(64 + req.hybrid_public_key.len() + peer.exporter.len());
         msg.extend_from_slice(blake3::hash(&*token).as_bytes());
         msg.extend_from_slice(blake3::hash(&req.csr_der).as_bytes());
@@ -228,7 +228,7 @@ where
             .verify(CTX_ENROLL, &msg, &proof)
             .map_err(|_| Reject::Denied("proof invalid"))?;
 
-        // 5. Key-ID: nicht widerrufen, nicht bereits registriert
+        // 5. Key ID: not revoked, not already registered
         let key_id = peer.key_id.as_bytes();
         if self
             .store
@@ -248,10 +248,10 @@ where
             return Err(Reject::Denied("key already registered"));
         }
 
-        // 5a. CSR pruefen, bevor das Token verbraucht wird
+        // 5a. Check CSR before the token is consumed
         validate_csr(&req.csr_der).map_err(|_| Reject::Invalid("csr invalid"))?;
 
-        // 6. Token atomar einloesen; Zone und Art stammen aus dem Datensatz
+        // 6. Redeem token atomically; zone and kind come from the record
         let redeemed = match self
             .store
             .redeem_token(&token_hash(&token), now_millis())
@@ -262,7 +262,7 @@ where
             Err(e) => return Err(internal(e)),
         };
 
-        // 7. Client-ID, Zertifikat, Datensatz
+        // 7. Client ID, certificate, record
         let mut id_bytes = [0u8; 8];
         aws_lc_rs::rand::fill(&mut id_bytes).map_err(|_| internal("random generator failed"))?;
         let (prefix, identity, client_id) = {
@@ -332,9 +332,9 @@ where
                 "remote_ip": peer.remote_addr.ip().to_string(),
             }),
         };
-        // Fail-closed: ohne Audit-Eintrag kein Enrollment. Der Datensatz wird wieder
-        // entfernt; das Token ist zu diesem Zeitpunkt bereits eingeloest (atomar in
-        // Schritt 6) und muss neu ausgestellt werden.
+        // Fail-closed: without an audit entry there is no enrollment. The record is removed
+        // again; the token has at this point already been redeemed (atomically in
+        // step 6) and must be reissued.
         if let Err(e) = self.store.append(&audit).await {
             tracing::error!(error = %e, "audit write failed for enrollment");
             if let Err(e2) = self

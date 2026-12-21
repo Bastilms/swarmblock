@@ -4,20 +4,20 @@
 # REQUIRE: NETWORKING swarmblock_bouncer_agent_apply
 # KEYWORD: shutdown
 #
-# Unprivilegierter Prozess des swarmblock-Bouncer-Agents (`run`): Netzwerk,
-# TLS und Transport. Er holt die signierte Liste (mTLS plus hybride
-# Kanalbindung) und reicht sie unveraendert an den privilegierten Prozess
-# (swarmblock_bouncer_agent_apply) weiter; er hat keine Rechte am Ziel.
+# Unprivileged process of the swarmblock bouncer agent (`run`): network,
+# TLS and transport. It fetches the signed list (mTLS plus hybrid
+# channel binding) and forwards it unchanged to the privileged process
+# (swarmblock_bouncer_agent_apply); it has no rights on the target.
 #
 # In /etc/rc.conf:
 #
 #   swarmblock_bouncer_agent_enable="YES"
 #   swarmblock_bouncer_agent_config="/usr/local/etc/swarmblock/bouncer-agent.toml"  # optional
-#   swarmblock_bouncer_agent_user="_swarmblock_agent"                               # optional, Standard _swarmblock_agent
+#   swarmblock_bouncer_agent_user="_swarmblock_agent"                               # optional, default _swarmblock_agent
 #
-# Der Benutzer braucht Schreibrechte auf state_dir (Identitaet nach `enroll`)
-# und Zugriff auf das Socket-Verzeichnis (Gruppe, Modus 0750); seine UID steht
-# als ipc.peer_uid in der Konfiguration.
+# The user needs write rights on state_dir (identity after `enroll`)
+# and access to the socket directory (group, mode 0750); its UID is
+# given as ipc.peer_uid in the configuration.
 
 . /etc/rc.subr
 
@@ -33,8 +33,8 @@ load_rc_config "$name"
 pidfile="/var/run/${name}.pid"
 agent="/usr/local/bin/swarmblock-bouncer-agent"
 
-# daemon(8): -P Pidfile des Supervisors, -r bei Absturz neu starten,
-# -S/-T Ausgabe nach syslog, -u Benutzer.
+# daemon(8): -P pidfile of the supervisor, -r restart on crash,
+# -S/-T output to syslog, -u user.
 command="/usr/sbin/daemon"
 command_args="-P ${pidfile} -r -S -T swarmblock-bouncer-agent -u ${swarmblock_bouncer_agent_user} ${agent} run --config ${swarmblock_bouncer_agent_config}"
 

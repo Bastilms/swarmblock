@@ -1,5 +1,5 @@
-//! TLS-Konfiguration (TECH_STACK 5.11): rustls 0.23 mit aws-lc-rs, nur TLS 1.3,
-//! nur X25519MLKEM768, mTLS gegen die Master-CA, keine Session-Wiederaufnahme.
+//! TLS configuration (TECH_STACK 5.11): rustls 0.23 with aws-lc-rs, only TLS 1.3,
+//! only X25519MLKEM768, mTLS against the master CA, no session resumption.
 
 use std::sync::{Arc, RwLock};
 
@@ -24,29 +24,29 @@ use crate::pki::{identity_from_cert_der, Identity};
 
 const ALPN_H2: &[u8] = b"h2";
 
-/// Fehler der TLS-Konfiguration.
+/// Errors of the TLS configuration.
 #[derive(Debug, Error)]
 pub enum TlsError {
-    /// Fehler in rustls (Konfiguration, Schlüssel, Exporter).
+    /// Errors in rustls (configuration, keys, exporter).
     #[error("tls error: {0}")]
     Rustls(#[from] rustls::Error),
-    /// CA-Zertifikat nicht verwendbar.
+    /// CA certificate not usable.
     #[error("invalid ca certificate")]
     InvalidCa,
-    /// Client-Verifier nicht erzeugbar.
+    /// Client verifier cannot be created.
     #[error("cannot build client verifier")]
     Verifier,
-    /// Zertifikat und privater Schlüssel passen nicht zusammen oder sind ungültig.
+    /// Certificate and private key do not match or are invalid.
     #[error("invalid server certificate or key")]
     InvalidServerCert,
 }
 
-/// Serverzertifikat eines Listeners, das zur Laufzeit ersetzt werden kann
-/// (Hot-Reload ohne Neustart): Als `ResolvesServerCert` liefert es jedem neuen
-/// Handshake das zum Zeitpunkt des Handshakes aktuelle Zertifikat samt
-/// Schlüssel; bestehende Verbindungen bleiben unberührt. `suffix` sind feste
-/// Zertifikate, die der Kette nach dem Leaf angehängt werden (z. B. die CA beim
-/// Enrollment).
+/// Server certificate of a listener that can be replaced at runtime
+/// (hot reload without restart): as a `ResolvesServerCert` it supplies every new
+/// handshake with the certificate and key current at the time of the handshake;
+/// existing connections remain unaffected. `suffix` are fixed certificates that
+/// are appended to the chain after the leaf (e.g. the CA during
+/// enrollment).
 pub struct ReloadableServerCert {
     current: RwLock<Arc<CertifiedKey>>,
     suffix: Vec<Vec<u8>>,
@@ -60,7 +60,7 @@ impl std::fmt::Debug for ReloadableServerCert {
 }
 
 impl ReloadableServerCert {
-    /// Neues Serverzertifikat aus Leaf (DER) und privatem Schlüssel (PKCS#8).
+    /// New server certificate from leaf (DER) and private key (PKCS#8).
     pub fn new(
         leaf_der: &[u8],
         key_pkcs8: &[u8],
@@ -91,8 +91,8 @@ impl ReloadableServerCert {
         Ok(CertifiedKey::new(certs, signing))
     }
 
-    /// Ersetzt Leaf und Schlüssel; neue Handshakes verwenden sie sofort. Passen
-    /// Zertifikat und Schlüssel nicht zusammen, bleibt das bisherige erhalten.
+    /// Replaces leaf and key; new handshakes use them immediately. If certificate
+    /// and key do not match, the previous one is kept.
     pub fn replace(&self, leaf_der: &[u8], key_pkcs8: &[u8]) -> Result<(), TlsError> {
         let next = Arc::new(Self::build(leaf_der, key_pkcs8, &self.suffix)?);
         *self
@@ -102,7 +102,7 @@ impl ReloadableServerCert {
         Ok(())
     }
 
-    /// Aktuelles Leaf-Zertifikat (DER).
+    /// Current leaf certificate (DER).
     #[must_use]
     pub fn leaf_der(&self) -> Vec<u8> {
         self.snapshot()
@@ -126,7 +126,7 @@ impl ResolvesServerCert for ReloadableServerCert {
     }
 }
 
-/// Krypto-Provider: nur `X25519MLKEM768` und TLS-1.3-Suiten AES-256-GCM und
+/// Crypto provider: only `X25519MLKEM768` and the TLS 1.3 suites AES-256-GCM and
 /// ChaCha20-Poly1305.
 pub fn crypto_provider() -> CryptoProvider {
     let mut provider = default_provider();
@@ -185,13 +185,13 @@ fn finish_server_config_alpn(mut config: ServerConfig, alpn: &[u8]) -> ServerCon
     config
 }
 
-/// Serverzertifikat aus einer festen Kette (Leaf zuerst) und Schlüssel.
+/// Server certificate from a fixed chain (leaf first) and key.
 fn static_cert(chain: &[Vec<u8>], key_pkcs8: &[u8]) -> Result<Arc<ReloadableServerCert>, TlsError> {
     let (leaf, rest) = chain.split_first().ok_or(TlsError::InvalidServerCert)?;
     ReloadableServerCert::new(leaf, key_pkcs8, rest.to_vec())
 }
 
-/// Server-Konfiguration mit Pflicht-mTLS gegen die eigene CA.
+/// Server configuration with mandatory mTLS against the own CA.
 pub fn server_config(
     ca_cert_der: &[u8],
     server_cert_chain: &[Vec<u8>],
@@ -203,7 +203,7 @@ pub fn server_config(
     )
 }
 
-/// Wie [`server_config`], mit zur Laufzeit austauschbarem Serverzertifikat.
+/// Like [`server_config`], with a server certificate that can be replaced at runtime.
 pub fn server_config_reloadable(
     ca_cert_der: &[u8],
     cert: Arc<ReloadableServerCert>,
@@ -211,7 +211,7 @@ pub fn server_config_reloadable(
     server_config_inner(ca_cert_der, cert, false)
 }
 
-/// Server-Konfiguration für den Enrollment-Endpunkt: Client-Zertifikat optional.
+/// Server configuration for the enrollment endpoint: client certificate optional.
 pub fn enrollment_server_config(
     ca_cert_der: &[u8],
     server_cert_chain: &[Vec<u8>],
@@ -223,7 +223,7 @@ pub fn enrollment_server_config(
     )
 }
 
-/// Wie [`enrollment_server_config`], mit zur Laufzeit austauschbarem Serverzertifikat.
+/// Like [`enrollment_server_config`], with a server certificate that can be replaced at runtime.
 pub fn enrollment_server_config_reloadable(
     ca_cert_der: &[u8],
     cert: Arc<ReloadableServerCert>,
@@ -256,7 +256,7 @@ fn client_config_alpn(
     Ok(Arc::new(config))
 }
 
-/// Client-Konfiguration: gepinnte CA als einziger Vertrauensanker, Client-Zertifikat.
+/// Client configuration: pinned CA as the only trust anchor, client certificate.
 pub fn client_config(
     pinned_ca_der: &[u8],
     client_cert_chain: &[Vec<u8>],
@@ -265,15 +265,15 @@ pub fn client_config(
     client_config_inner(pinned_ca_der, Some((client_cert_chain, client_key_pkcs8)))
 }
 
-/// Client-Konfiguration für das Enrollment (ohne Client-Zertifikat).
+/// Client configuration for enrollment (without client certificate).
 pub fn enrollment_client_config(pinned_ca_der: &[u8]) -> Result<Arc<ClientConfig>, TlsError> {
     client_config_inner(pinned_ca_der, None)
 }
 
-/// Server-Zertifikatsprüfung fürs Enrollment: Der Server sendet
-/// `[Server-Zertifikat, CA-Zertifikat]`; das letzte Kettenelement muss den
-/// gepinnten Fingerprint haben und ist dann der einzige Trust-Anchor für das
-/// End-Entity-Zertifikat (Name, Gültigkeit, EKU, Signatur per webpki).
+/// Server certificate check for enrollment: the server sends
+/// `[server certificate, CA certificate]`; the last chain element must have the
+/// pinned fingerprint and is then the only trust anchor for the end-entity
+/// certificate (name, validity, EKU, signature via webpki).
 #[derive(Debug)]
 struct PinnedCaVerifier {
     ca_fingerprint: [u8; 32],
@@ -338,9 +338,9 @@ impl ServerCertVerifier for PinnedCaVerifier {
     }
 }
 
-/// Client-Konfiguration für das Enrollment mit CA-Pinning per Fingerprint
-/// (ohne Client-Zertifikat). Der Server muss die Kette
-/// `[Server-Zertifikat, CA-Zertifikat]` senden.
+/// Client configuration for enrollment with CA pinning by fingerprint
+/// (without client certificate). The server must send the chain
+/// `[server certificate, CA certificate]`.
 pub fn enrollment_client_config_pinned(
     ca_fingerprint: [u8; 32],
 ) -> Result<Arc<ClientConfig>, TlsError> {
@@ -367,16 +367,16 @@ fn enrollment_client_config_pinned_alpn(
     Ok(Arc::new(config))
 }
 
-/// Quelle der gepinnten Peer-CAs (Master-zu-Master, keine gemeinsame Root-CA):
-/// liefert zu einer Master-ID die CA, die deren Zertifikate ausstellen darf.
-/// Unbekannte oder nicht aktivierte Peers liefern `None`.
+/// Source of the pinned peer CAs (master to master, no shared root CA):
+/// for a master ID, returns the CA that may issue its certificates.
+/// Unknown or not activated peers return `None`.
 pub trait PeerCaSource: Send + Sync {
-    /// Gepinnte CA (DER) des Peers `master_id`.
+    /// Pinned CA (DER) of the peer `master_id`.
     fn ca_for_master(&self, master_id: &str) -> Option<Vec<u8>>;
 }
 
-/// Prüft ein Client-Zertifikat gegen genau eine CA (Kette, Gültigkeit, Namen
-/// nicht relevant, EKU clientAuth, Signatur per webpki).
+/// Checks a client certificate against exactly one CA (chain, validity, names
+/// not relevant, EKU clientAuth, signature via webpki).
 pub fn verify_client_cert_with_ca(
     ca_der: &[u8],
     cert_der: &[u8],
@@ -392,10 +392,10 @@ pub fn verify_client_cert_with_ca(
         .map(drop)
 }
 
-/// Dynamischer Client-Zertifikatsverifier für den Peer-Listener: akzeptiert nur
-/// Zertifikate mit der Identität `Master{master_id}`, die von der für diese
-/// `master_id` gepinnten CA ausgestellt wurden. Die CA-Liste wird bei jedem
-/// Handshake neu aus der [`PeerCaSource`] gelesen.
+/// Dynamic client certificate verifier for the peer listener: accepts only
+/// certificates with the identity `Master{master_id}` that were issued by the CA
+/// pinned for this `master_id`. The CA list is re-read from the [`PeerCaSource`]
+/// on every handshake.
 struct PeerClientVerifier {
     source: Arc<dyn PeerCaSource>,
     provider: Arc<CryptoProvider>,
@@ -466,8 +466,8 @@ impl ClientCertVerifier for PeerClientVerifier {
     }
 }
 
-/// Server-Konfiguration des Peer-Listeners: Client-Zertifikat Pflicht,
-/// geprüft vom dynamischen Verifier gegen die aktuell gepinnten Peer-CAs.
+/// Server configuration of the peer listener: client certificate mandatory,
+/// checked by the dynamic verifier against the currently pinned peer CAs.
 pub fn peer_server_config(
     source: Arc<dyn PeerCaSource>,
     server_cert_chain: &[Vec<u8>],
@@ -476,7 +476,7 @@ pub fn peer_server_config(
     peer_server_config_reloadable(source, static_cert(server_cert_chain, server_key_pkcs8)?)
 }
 
-/// Wie [`peer_server_config`], mit zur Laufzeit austauschbarem Serverzertifikat.
+/// Like [`peer_server_config`], with a server certificate that can be replaced at runtime.
 pub fn peer_server_config_reloadable(
     source: Arc<dyn PeerCaSource>,
     cert: Arc<ReloadableServerCert>,
@@ -493,9 +493,9 @@ pub fn peer_server_config_reloadable(
     Ok(Arc::new(finish_server_config(config)))
 }
 
-/// Serverzertifikat eines öffentlichen Listeners (Web-PKI, z. B. Let's Encrypt): eine
-/// Kette aus Leaf und Zwischenzertifikaten samt Schlüssel, die zur Laufzeit komplett
-/// (auch mit geänderten Zwischenzertifikaten) ersetzt werden kann.
+/// Server certificate of a public listener (Web PKI, e.g. Let's Encrypt): a
+/// chain of leaf and intermediate certificates together with the key, which can be
+/// replaced completely at runtime (also with changed intermediate certificates).
 pub struct ReloadableChainCert {
     current: RwLock<Arc<CertifiedKey>>,
 }
@@ -508,7 +508,7 @@ impl std::fmt::Debug for ReloadableChainCert {
 }
 
 impl ReloadableChainCert {
-    /// Neue Kette (Leaf zuerst, DER) und privater Schlüssel (PKCS#8).
+    /// New chain (leaf first, DER) and private key (PKCS#8).
     pub fn new(chain_der: &[Vec<u8>], key_pkcs8: &[u8]) -> Result<Arc<Self>, TlsError> {
         Ok(Arc::new(Self {
             current: RwLock::new(Arc::new(Self::build(chain_der, key_pkcs8)?)),
@@ -520,7 +520,7 @@ impl ReloadableChainCert {
         ReloadableServerCert::build(leaf, key_pkcs8, rest)
     }
 
-    /// Ersetzt Kette und Schlüssel; passen sie nicht zusammen, bleibt die bisherige Kette.
+    /// Replaces chain and key; if they do not match, the previous chain remains.
     pub fn replace(&self, chain_der: &[Vec<u8>], key_pkcs8: &[u8]) -> Result<(), TlsError> {
         let next = Arc::new(Self::build(chain_der, key_pkcs8)?);
         *self
@@ -530,7 +530,7 @@ impl ReloadableChainCert {
         Ok(())
     }
 
-    /// Aktuelles Leaf-Zertifikat (DER).
+    /// Current leaf certificate (DER).
     #[must_use]
     pub fn leaf_der(&self) -> Vec<u8> {
         self.current
@@ -554,11 +554,11 @@ impl ResolvesServerCert for ReloadableChainCert {
     }
 }
 
-/// Server-Konfiguration des öffentlichen Access-Portals (TECH_STACK 5.11, best effort):
-/// TLS 1.3, `X25519MLKEM768` bevorzugt, dazu klassischer Fallback (`X25519`, P-256,
-/// P-384), weil Browser PQ-Hybrid nicht durchgängig anbieten. Kein Client-Zertifikat, keine
-/// Session-Wiederaufnahme, kein 0-RTT. Die strikten Konfigurationen dieses Moduls bleiben
-/// bei ausschließlich `X25519MLKEM768`; dies ist die einzige Stelle mit Fallback.
+/// Server configuration of the public access portal (TECH_STACK 5.11, best effort):
+/// TLS 1.3, `X25519MLKEM768` preferred, plus a classical fallback (`X25519`, P-256,
+/// P-384), because browsers do not consistently offer PQ hybrid. No client
+/// certificate, no session resumption, no 0-RTT. The strict configurations of this
+/// module remain with `X25519MLKEM768` only; this is the only place with a fallback.
 pub fn portal_server_config(cert: Arc<ReloadableChainCert>) -> Result<Arc<ServerConfig>, TlsError> {
     let mut provider = default_provider();
     provider.kx_groups = vec![
@@ -583,11 +583,11 @@ pub fn portal_server_config(cert: Arc<ReloadableChainCert>) -> Result<Arc<Server
     Ok(Arc::new(config))
 }
 
-/// ALPN-Kennung der Pull-Verbindungen (HTTP/1.1 über TLS, Kanalbindung vor HTTP).
+/// ALPN identifier of the pull connections (HTTP/1.1 over TLS, channel binding before HTTP).
 pub const ALPN_PULL: &[u8] = b"http/1.1";
 
-/// Server-Konfiguration des Pull-Endpunkts für Bouncer-Agents: Client-Zertifikat
-/// optional (ohne: nur Enrollment), wenn vorhanden gegen `ca_cert_der` geprüft;
+/// Server configuration of the pull endpoint for bouncer agents: client certificate
+/// optional (without: enrollment only); if present, checked against `ca_cert_der`;
 /// ALPN `http/1.1`.
 pub fn pull_server_config_reloadable(
     ca_cert_der: &[u8],
@@ -606,8 +606,8 @@ pub fn pull_server_config_reloadable(
     Ok(Arc::new(finish_server_config_alpn(config, ALPN_PULL)))
 }
 
-/// Client-Konfiguration eines Bouncer-Agents mit Client-Zertifikat; die
-/// gepinnte Pull-CA ist der einzige Vertrauensanker; ALPN `http/1.1`.
+/// Client configuration of a bouncer agent with client certificate; the pinned pull
+/// CA is the only trust anchor; ALPN `http/1.1`.
 pub fn pull_client_config(
     pinned_ca_der: &[u8],
     client_cert_chain: &[Vec<u8>],
@@ -620,23 +620,23 @@ pub fn pull_client_config(
     )
 }
 
-/// Client-Konfiguration für das Enrollment am Pull-Endpunkt: CA-Pinning per
-/// Fingerprint (Server sendet `[Serverzertifikat, CA]`), kein Client-Zertifikat.
+/// Client configuration for enrollment at the pull endpoint: CA pinning by
+/// fingerprint (server sends `[server certificate, CA]`), no client certificate.
 pub fn pull_enrollment_client_config_pinned(
     ca_fingerprint: [u8; 32],
 ) -> Result<Arc<ClientConfig>, TlsError> {
     enrollment_client_config_pinned_alpn(ca_fingerprint, ALPN_PULL)
 }
 
-/// TLS-Exporter-Wert für die Kanalbindung (Label `swarmblock-channel-binding-v1`,
-/// kein Kontext). Beide Seiten erhalten denselben Wert.
+/// TLS exporter value for the channel binding (label `swarmblock-channel-binding-v1`,
+/// no context). Both sides receive the same value.
 pub fn export_binding_material<D>(
     conn: &ConnectionCommon<D>,
 ) -> Result<[u8; EXPORTER_LEN], TlsError> {
     export_binding_material_with_label(conn, CHANNEL_BINDING_LABEL)
 }
 
-/// Wie [`export_binding_material`], mit eigenem Exporter-Label (Pull-Endpunkt).
+/// Like [`export_binding_material`], with its own exporter label (pull endpoint).
 pub fn export_binding_material_with_label<D>(
     conn: &ConnectionCommon<D>,
     label: &[u8],
@@ -774,7 +774,7 @@ mod tests {
         let es = export_binding_material(&s).unwrap();
         assert_eq!(ec, es);
         assert_ne!(ec, [0u8; 32]);
-        // Server sieht das Client-Zertifikat.
+        // Server sees the client certificate.
         let peer = s.peer_certificates().unwrap();
         assert_eq!(peer[0].as_ref(), &p.client_cert[..]);
     }
@@ -824,7 +824,7 @@ mod tests {
         let cert =
             ReloadableChainCert::new(std::slice::from_ref(&p.server_cert), &p.server_key).unwrap();
         let sc = portal_server_config(cert.clone()).unwrap();
-        // PQ-Hybrid wird bevorzugt ...
+        // PQ hybrid is preferred ...
         let (c, s) = handshake(
             plain_client(
                 p.ca.cert_der(),
@@ -839,20 +839,20 @@ mod tests {
         );
         assert_eq!(s.protocol_version(), Some(ProtocolVersion::TLSv1_3));
         assert!(s.peer_certificates().is_none(), "no client certificate");
-        // ... ein klassischer Client faellt zurueck (nur TLS 1.3) ...
+        // ... a classical client falls back (TLS 1.3 only) ...
         let (c, _) = handshake(plain_client(p.ca.cert_der(), vec![kx_group::X25519]), sc).unwrap();
         assert_eq!(
             c.negotiated_key_exchange_group().unwrap().name(),
             NamedGroup::X25519
         );
-        // ... und die strikten Konfigurationen lassen den Fallback weiterhin nicht zu.
+        // ... and the strict configurations still do not allow the fallback.
         let (_, strict) = std_configs(&p);
         assert!(handshake(
             plain_client(p.ca.cert_der(), vec![kx_group::X25519]),
             strict
         )
         .is_err());
-        // Austausch: ein nicht passender Schluessel behaelt die bisherige Kette.
+        // Exchange: a non-matching key keeps the previous chain.
         let other = make_pki("m2");
         let leaf = cert.leaf_der();
         assert!(cert
@@ -963,8 +963,8 @@ mod tests {
 
     #[test]
     fn pinned_enrollment_rejects_foreign_server_cert_with_pinned_ca_attached() {
-        // Angreifer: eigenes Serverzertifikat (andere CA), dazu das oeffentliche
-        // CA-Zertifikat mit passendem Fingerprint. Die Signatur stimmt nicht.
+        // Attacker: own server certificate (other CA), plus the public CA certificate
+        // with matching fingerprint. The signature does not match.
         let p = make_pki("m1");
         let attacker = make_pki("m2");
         let cc = enrollment_client_config_pinned(cert_fingerprint(p.ca.cert_der())).unwrap();
@@ -982,7 +982,7 @@ mod tests {
         }
     }
 
-    /// Server `b` (Peer-Listener), Client `a` praesentiert sein Master-Zertifikat.
+    /// Server `b` (peer listener), client `a` presents its master certificate.
     fn peer_handshake(
         source: Arc<dyn PeerCaSource>,
         server: &Pki,
@@ -1006,7 +1006,7 @@ mod tests {
         let b = make_pki("b");
         let source: Arc<dyn PeerCaSource> =
             Arc::new(MapSource(vec![("a".into(), a.ca.cert_der().to_vec())]));
-        // Gepinnte CA + passende Identitaet: ok (beide EKU, Master-Zertifikat als Client).
+        // Pinned CA + matching identity: ok (both EKU, master certificate as client).
         peer_handshake(
             source.clone(),
             &b,
@@ -1015,7 +1015,7 @@ mod tests {
             &a.server_key,
         )
         .unwrap();
-        // Zertifikat einer fremden CA mit derselben Master-ID: abgelehnt.
+        // Certificate of a foreign CA with the same master ID: rejected.
         let imposter = make_pki("a");
         assert!(peer_handshake(
             source.clone(),
@@ -1025,7 +1025,7 @@ mod tests {
             &imposter.server_key,
         )
         .is_err());
-        // Nicht gepinnter Master (andere ID, eigene CA): abgelehnt.
+        // Not pinned master (other ID, own CA): rejected.
         let c = make_pki("c");
         assert!(peer_handshake(
             source.clone(),
@@ -1035,11 +1035,11 @@ mod tests {
             &c.server_key,
         )
         .is_err());
-        // Client-Zertifikat (keine Master-Identitaet) der gepinnten CA: abgelehnt.
+        // Client certificate (no master identity) of the pinned CA: rejected.
         assert!(
             peer_handshake(source, &b, b.ca.cert_der(), &a.client_cert, &a.client_key,).is_err()
         );
-        // Peer aus der Quelle entfernt: sofort abgelehnt (dynamisch).
+        // Peer removed from the source: immediately rejected (dynamic).
         let empty: Arc<dyn PeerCaSource> = Arc::new(MapSource(Vec::new()));
         assert!(peer_handshake(empty, &b, b.ca.cert_der(), &a.server_cert, &a.server_key).is_err());
     }
@@ -1074,7 +1074,7 @@ mod tests {
         assert_eq!(r.leaf_der(), p.server_cert);
         r.replace(&other_cert, &other_key).unwrap();
         assert_eq!(r.leaf_der(), other_cert);
-        // Neue Handshakes sehen das neue Zertifikat.
+        // New handshakes see the new certificate.
         let cfg = server_config_reloadable(p.ca.cert_der(), r.clone()).unwrap();
         let cc = client_config(
             p.ca.cert_der(),

@@ -1,5 +1,5 @@
-// Clientseitige Validierung der ZonePolicy (Spiegel von swarmblock-core/src/scoring.rs;
-// die verbindliche Pruefung macht der Master).
+// Client-side validation of the ZonePolicy (mirror of swarmblock-core/src/scoring.rs;
+// the binding check is done by the master).
 
 export type Obj = Record<string, unknown>;
 
@@ -96,7 +96,7 @@ export function validatePolicy(p: unknown): string[] {
   if (p.allow_single_client !== undefined) {
     if (typeof p.allow_single_client !== 'boolean') errs.push('allow_single_client: true oder false erforderlich');
     else if (p.allow_single_client) {
-      // Standardwerte wie in scoring.rs (serde default), falls das Feld fehlt.
+      // Default values as in scoring.rs (serde default) if the field is missing.
       const num = (k: string, d: number) => (typeof p[k] === 'number' ? (p[k] as number) : d);
       const single = num('max_trust', 0.9) * num('per_client_cap', 2.0);
       if (single < num('t_local', 3.0))

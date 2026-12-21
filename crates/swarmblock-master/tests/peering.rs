@@ -1,6 +1,6 @@
-//! Integrationstests des Peerings (Meilenstein 7a): Peer-Import ueber Angebote,
-//! gesicherter Master-zu-Master-Kanal (echte TCP-Verbindungen, PQ-TLS, gepinnte
-//! CAs und Schluessel), Huellen-Pruefung, Peer-Verwaltung.
+//! Integration tests of peering (milestone 7a): peer import via offers,
+//! secured master-to-master channel (real TCP connections, PQ-TLS, pinned
+//! CAs and keys), envelope check, peer management.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::future::Future;
@@ -58,7 +58,7 @@ impl Drop for TempDir {
     }
 }
 
-/// Merkt jede zugestellte Nachricht und legt sie zusaetzlich in `peer_inbox` ab.
+/// Records every delivered message and additionally stores it in `peer_inbox`.
 struct CaptureInbox {
     inner: StoreInbox<SqliteStore>,
     messages: Mutex<Vec<InboundMessage>>,
@@ -156,7 +156,7 @@ impl Node {
             .unwrap()
     }
 
-    /// Dieser Master importiert das Angebot von `other`.
+    /// This master imports the offer of `other`.
     async fn import(&self, other: &Node, params: ImportParams) -> PeerRecord {
         self.state
             .import_peer(&other.offer().await, params)
@@ -215,7 +215,7 @@ fn decision_body(origin: &str) -> DecisionBody {
     }
 }
 
-/// Decision des Masters `node` mit `hops` aufgesetzten Hops (nur Struktur).
+/// Decision of the master `node` with `hops` set-up hops (structure only).
 fn decision(node: &Node, hops: usize) -> Decision {
     let key = &node.identity.signing_key;
     let mut d = Decision {
@@ -246,7 +246,7 @@ fn sign_env(key: &HybridKeyPair, env: &PeerEnvelope) -> Signed {
     }
 }
 
-/// Unverfaengliche Decision des Masters `node` als Huellen-Body.
+/// Harmless decision of the master `node` as envelope body.
 fn body_of(node: &Node) -> peer_envelope::Body {
     peer_envelope::Body::Decision(decision(node, 0))
 }
@@ -258,7 +258,7 @@ fn aggregates(origin: &str) -> peer_envelope::Body {
     })
 }
 
-/// Roher Client mit der Identitaet von `me` gegen den Peer-Listener von `target`.
+/// Raw client with the identity of `me` against the peer listener of `target`.
 struct Raw {
     tx: mpsc::Sender<Signed>,
     _inbound: Streaming<Signed>,
@@ -291,8 +291,8 @@ async fn raw_connect(me: &Node, target: &Node) -> Result<Raw, String> {
     })
 }
 
-/// `a` (kleinere ID, wird nur als Absender benutzt) und `b` (akzeptiert) mit einem
-/// rohen Stream von `a` nach `b`. `b` importiert `a` mit `rx` als Empfangsmodus.
+/// `a` (smaller ID, used only as sender) and `b` (accepts) with a raw stream from `a` to
+/// `b`. `b` imports `a` with `rx` as receive mode.
 async fn raw_setup(
     rx: ReceiveMode,
     tune_b: impl FnOnce(&mut PeerConfig),
@@ -321,11 +321,11 @@ async fn settle(b: &Node, expected_total: u64) {
     .await;
 }
 
-// ------------------------------------------------------------ Verbindung
+// ------------------------------------------------------------ Connection
 
 #[tokio::test]
 async fn two_masters_connect_with_one_stream_and_exchange_messages() {
-    // Beide starten Dialer; nur die Seite mit der kleineren ID baut auf.
+    // Both start dialers; only the side with the smaller ID sets up the connection.
     let a = Node::start("node-a", true).await;
     let b = Node::start("node-b", true).await;
     a.import(&b, params(true, ReceiveMode::Apply)).await;
@@ -341,12 +341,12 @@ async fn two_masters_connect_with_one_stream_and_exchange_messages() {
         a.connected("node-b") && b.connected("node-a")
     })
     .await;
-    // Genau ein Stream je Seite, auch nach einer Weile (kein zweiter Aufbau).
+    // Exactly one stream per side, also after a while (no second setup).
     tokio::time::sleep(Duration::from_millis(700)).await;
     assert_eq!(a.state.peers.session_count("node-b"), 1);
     assert_eq!(b.state.peers.session_count("node-a"), 1);
 
-    // A -> B: Decision (A ist Ursprung).
+    // A -> B: decision (A is the origin).
     let d = decision(&a, 0);
     let seq = a
         .state
@@ -365,19 +365,19 @@ async fn two_masters_connect_with_one_stream_and_exchange_messages() {
     assert_eq!(rows[0].sequence, 1);
     assert_eq!(rows[0].hops, 0);
     assert_eq!(rows[0].receive_mode, "apply");
-    // Nur Metadaten: Groesse und BLAKE3-Hash statt voller Payload.
+    // Metadata only: size and BLAKE3 hash instead of the full payload.
     assert!(rows[0].payload.is_empty());
     assert_eq!(rows[0].payload_size, d.encode_to_vec().len() as u64);
     assert_eq!(
         rows[0].payload_hash.as_deref(),
         Some(blake3::hash(&d.encode_to_vec()).as_bytes().as_slice())
     );
-    // Rolle des Absenders stammt aus B's Tabelle, nicht aus der Nachricht.
+    // The role of the sender comes from B's table, not from the message.
     let captured = b.inbox.messages.lock().unwrap().clone();
     assert_eq!(captured.len(), 1);
     assert_eq!(captured[0].peer_id, "node-a");
     assert_eq!(captured[0].role, PeerRole::UpstreamCommunity);
-    // Die gespeicherte Decision ist mit der Pin-Tabelle von B pruefbar (Vorbereitung 7b).
+    // The stored decision can be checked with B's pin table (preparation 7b).
     let a_key = a.identity.public_key().clone();
     let verified = verify_chain(
         &d,
@@ -386,13 +386,13 @@ async fn two_masters_connect_with_one_stream_and_exchange_messages() {
     )
     .unwrap();
     assert_eq!(verified.origin_master_id, "node-a");
-    // Sequenznummern sind persistiert.
+    // Sequence numbers are persisted.
     assert_eq!(b.store.get_peer_seq("node-a").await.unwrap().in_seq, 1);
     assert_eq!(a.store.get_peer_seq("node-b").await.unwrap().out_seq, 1);
     assert_eq!(a.state.peers.stats("node-b").sent, 1);
     assert_eq!(b.state.peers.stats("node-a").received, 1);
 
-    // B -> A ueber denselben Stream: Aggregate; Sequenz je Richtung getrennt.
+    // B -> A over the same stream: aggregates; sequence separated per direction.
     for _ in 0..3 {
         b.state
             .peers
@@ -424,7 +424,7 @@ async fn two_masters_connect_with_one_stream_and_exchange_messages() {
 async fn sending_requires_send_enabled_and_a_session() {
     let a = Node::start("node-a", true).await;
     let b = Node::start("node-b", true).await;
-    // send_enabled aus: nicht senden.
+    // send_enabled off: do not send.
     a.import(&b, params(false, ReceiveMode::Off)).await;
     b.import(&a, params(false, ReceiveMode::Apply)).await;
     eventually("connected", || async { a.connected("node-b") }).await;
@@ -437,9 +437,9 @@ async fn sending_requires_send_enabled_and_a_session() {
         a.state.peers.send(a.store.as_ref(), "nobody", body()).await,
         Err(SendError::UnknownPeer)
     ));
-    // Nichts ging raus: Sequenz unveraendert.
+    // Nothing went out: sequence unchanged.
     assert_eq!(a.store.get_peer_seq("node-b").await.unwrap().out_seq, 0);
-    // Einschalten wirkt sofort (ohne Neuverbindung).
+    // Switching on takes effect immediately (without reconnect).
     a.state
         .update_peer(
             "node-b",
@@ -458,7 +458,7 @@ async fn sending_requires_send_enabled_and_a_session() {
             .unwrap(),
         1
     );
-    // Ohne Session: NotConnected.
+    // Without session: NotConnected.
     let lone = Node::start("node-z", false).await;
     lone.import(&b, params(true, ReceiveMode::Off)).await;
     assert!(matches!(
@@ -479,11 +479,11 @@ async fn unknown_master_cannot_connect() {
     let a = Node::start("node-a", false).await;
     let b = Node::start("node-b", false).await;
     b.import(&a, params(false, ReceiveMode::Apply)).await;
-    // C kennt B's CA, ist aber bei B nicht importiert.
+    // C knows B's CA, but is not imported at B.
     let c = Node::start("node-c", false).await;
     assert!(raw_connect(&c, &b).await.is_err());
     assert_eq!(b.state.peers.session_count("node-c"), 0);
-    // Gegenprobe: der importierte Master kommt durch.
+    // Counter-check: the imported master gets through.
     assert!(raw_connect(&a, &b).await.is_ok());
 }
 
@@ -492,7 +492,7 @@ async fn imposter_with_same_master_id_but_foreign_ca_is_rejected() {
     let a = Node::start("node-a", false).await;
     let b = Node::start("node-b", false).await;
     b.import(&a, params(false, ReceiveMode::Apply)).await;
-    // Ein zweiter Master mit derselben ID, aber eigener CA und eigenem Schluessel.
+    // A second master with the same ID, but its own CA and own key.
     let imposter = Node::start("node-a", false).await;
     assert!(raw_connect(&imposter, &b).await.is_err());
     assert!(raw_connect(&a, &b).await.is_ok());
@@ -504,10 +504,10 @@ async fn larger_master_id_cannot_dial_the_smaller_one() {
     let b = Node::start("node-b", false).await;
     a.import(&b, params(false, ReceiveMode::Apply)).await;
     b.import(&a, params(false, ReceiveMode::Apply)).await;
-    // B (groesser) baut nicht auf: A lehnt ab.
+    // B (larger) does not set up: A refuses.
     assert!(raw_connect(&b, &a).await.is_err());
     assert_eq!(a.state.peers.session_count("node-b"), 0);
-    // A (kleiner) darf aufbauen.
+    // A (smaller) may set up.
     assert!(raw_connect(&a, &b).await.is_ok());
 }
 
@@ -535,7 +535,7 @@ async fn disabled_peer_is_disconnected_and_can_return() {
         !a.connected("node-b") && !b.connected("node-a")
     })
     .await;
-    // A versucht es weiter (Backoff), kommt aber nicht durch.
+    // A keeps trying (backoff), but does not get through.
     tokio::time::sleep(Duration::from_millis(800)).await;
     assert!(!a.connected("node-b") && !b.connected("node-a"));
     assert_eq!(b.state.peers.session_count("node-a"), 0);
@@ -571,14 +571,14 @@ async fn removed_peer_is_disconnected_and_key_is_revoked() {
         .is_revoked(RevocationKind::KeyId, &rec.key_id)
         .await
         .unwrap());
-    // Erneuter Import desselben Schluessels wird verweigert.
+    // Re-import of the same key is refused.
     let err = b
         .state
         .import_peer(&a.offer().await, params(true, ReceiveMode::Apply))
         .await
         .unwrap_err();
     assert!(matches!(err, AdminError::InvalidState(_)), "{err:?}");
-    // Und A kommt nicht mehr durch.
+    // And A does not get through any more.
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(!b.connected("node-a"));
 }
@@ -598,12 +598,12 @@ async fn keep_key_removal_allows_reimport_of_the_same_peer() {
         .is_revoked(RevocationKind::KeyId, &rec.key_id)
         .await
         .unwrap());
-    // Der gleiche Schluessel darf wieder importiert werden; die Verbindung kommt zurueck.
+    // The same key may be imported again; the connection comes back.
     b.import(&a, params(true, ReceiveMode::Apply)).await;
     eventually("reconnected", || async { b.connected("node-a") }).await;
 }
 
-/// Roher Stream von `a` nach `b`, `b` mit ManualClock (fuer die Sperrzeit).
+/// Raw stream from `a` to `b`, `b` with ManualClock (for the block time).
 async fn raw_setup_clocked(clock: Arc<ManualClock>) -> (Node, Node, Raw) {
     let a = Node::start("node-a", false).await;
     let b = Node::start_clocked("node-b", false, |_| {}, clock).await;
@@ -634,7 +634,7 @@ async fn invalid_message_flood_disconnects_penalizes_once_and_cools_down() {
     let good = sign_env(&a.identity.signing_key, &envelope(5, body_of(&a)));
     let mut bad = good.clone();
     bad.signature[3] ^= 0x01;
-    // 49 ungueltige Nachrichten innerhalb des Fensters: noch keine Trennung.
+    // 49 invalid messages within the window: no disconnect yet.
     for _ in 0..49 {
         raw.tx.send(bad.clone()).await.unwrap();
     }
@@ -644,10 +644,10 @@ async fn invalid_message_flood_disconnects_penalizes_once_and_cools_down() {
         b.state.peers.stats("node-a").dropped.get("bad_signature"),
         Some(&49)
     );
-    // Die 50. ungueltige Nachricht trennt die Verbindung.
+    // The 50th invalid message disconnects the connection.
     raw.tx.send(bad.clone()).await.unwrap();
     eventually("disconnected", || async { !b.connected("node-a") }).await;
-    // Genau ein Trust-Abzug, genau ein Audit-Eintrag.
+    // Exactly one trust deduction, exactly one audit entry.
     let after = b
         .store
         .get_peer("node-a")
@@ -667,11 +667,11 @@ async fn invalid_message_flood_disconnects_penalizes_once_and_cools_down() {
             .count(),
         1
     );
-    // Wiederverbindung innerhalb der 30-minuetigen Sperrzeit wird abgelehnt.
+    // Reconnection within the 30-minute block time is refused.
     assert!(raw_connect(&a, &b).await.is_err());
     clock.advance(20 * 60 * 1000);
     assert!(raw_connect(&a, &b).await.is_err());
-    // Nach der Sperrzeit ist die Verbindung wieder erlaubt.
+    // After the block time the connection is allowed again.
     clock.advance(11 * 60 * 1000);
     let _again = raw_connect(&a, &b).await.unwrap();
     eventually("reconnected", || async { b.connected("node-a") }).await;
@@ -685,7 +685,30 @@ async fn invalid_message_flood_disconnects_penalizes_once_and_cools_down() {
     assert!((final_trust - after).abs() < 1e-9, "no second penalty");
 }
 
-// -------------------------------------------------------- Huellen-Pruefung
+#[tokio::test]
+async fn threshold_reached_by_the_last_message_of_a_session_is_executed_once() {
+    let (a, b, raw) = raw_setup(ReceiveMode::Apply, |_| {}, PeerRole::Peer).await;
+    let good = sign_env(&a.identity.signing_key, &envelope(1, body_of(&a)));
+    let mut bad = good.clone();
+    bad.signature[3] ^= 0x01;
+    // 50 invalid messages, then the stream ends.
+    for _ in 0..50 {
+        raw.tx.send(bad.clone()).await.unwrap();
+    }
+    settle(&b, 50).await;
+    drop(raw);
+    eventually("disconnected", || async { !b.connected("node-a") }).await;
+    // Exactly one disconnect, one trust deduction and one alarm, also after a later reconnect
+    // attempt (block time, no new penalty).
+    let _again = raw_connect(&a, &b).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let audit = b.store.list(200, None).await.unwrap();
+    let count = |action: &str| audit.iter().filter(|e| e.action == action).count();
+    assert_eq!(count("peer.abuse_disconnect"), 1);
+    assert_eq!(count("peer.trust_adjusted"), 1);
+}
+
+// -------------------------------------------------------- Envelope check
 
 #[tokio::test]
 async fn valid_envelope_is_accepted_and_replay_is_dropped() {
@@ -698,14 +721,14 @@ async fn valid_envelope_is_accepted_and_replay_is_dropped() {
     settle(&b, 1).await;
     assert_eq!(b.state.peers.stats("node-a").received, 1);
     assert_eq!(b.store.get_peer_seq("node-a").await.unwrap().in_seq, 1);
-    // Dieselbe Nachricht erneut: Replay, nichts zusaetzlich abgelegt.
+    // The same message again: replay, nothing additionally stored.
     raw.tx.send(msg).await.unwrap();
     settle(&b, 2).await;
     let s = b.state.peers.stats("node-a");
     assert_eq!(s.dropped.get("replay"), Some(&1));
     assert!(s.sequence_errors >= 1);
     assert_eq!(b.store.count_peer_inbox("node-a").await.unwrap(), 1);
-    // Aeltere Sequenz ebenfalls.
+    // Older sequence likewise.
     raw.tx
         .send(sign_env(&a.identity.signing_key, &envelope(0, body_of(&a))))
         .await
@@ -716,7 +739,7 @@ async fn valid_envelope_is_accepted_and_replay_is_dropped() {
         Some(&2)
     );
     assert_eq!(b.store.get_peer_seq("node-a").await.unwrap().in_seq, 1);
-    // Hoehere Sequenz geht wieder (Luecken sind erlaubt).
+    // Higher sequence works again (gaps are allowed).
     raw.tx
         .send(sign_env(
             &a.identity.signing_key,
@@ -733,13 +756,13 @@ async fn valid_envelope_is_accepted_and_replay_is_dropped() {
 async fn tampered_signature_is_dropped_and_sequence_stays() {
     let (a, b, raw) = raw_setup(ReceiveMode::Apply, |_| {}, PeerRole::Peer).await;
     let good = sign_env(&a.identity.signing_key, &envelope(5, body_of(&a)));
-    // Je ein Bit in Ed25519- und ML-DSA-Teil kippen: beide Faelle werden verworfen.
+    // Flip one bit each in the Ed25519 and ML-DSA part: both cases are discarded.
     for flip in [3usize, 500] {
         let mut bad = good.clone();
         bad.signature[flip] ^= 0x01;
         raw.tx.send(bad).await.unwrap();
     }
-    // Manipulierte Payload (andere Sequenz bei alter Signatur).
+    // Manipulated payload (other sequence with old signature).
     let mut bad = good.clone();
     bad.payload = envelope(6, body_of(&a)).encode_to_vec();
     raw.tx.send(bad).await.unwrap();
@@ -747,7 +770,7 @@ async fn tampered_signature_is_dropped_and_sequence_stays() {
     let s = b.state.peers.stats("node-a");
     assert_eq!(s.dropped.get("bad_signature"), Some(&3));
     assert_eq!(s.received, 0);
-    // Sequenz unveraendert und Inbox leer: dieselbe Sequenz 5 ist noch frei.
+    // Sequence unchanged and inbox empty: the same sequence 5 is still free.
     assert_eq!(b.store.get_peer_seq("node-a").await.unwrap().in_seq, 0);
     assert_eq!(b.store.count_peer_inbox("node-a").await.unwrap(), 0);
     raw.tx.send(good).await.unwrap();
@@ -760,7 +783,7 @@ async fn tampered_signature_is_dropped_and_sequence_stays() {
 async fn message_signed_by_a_different_key_is_dropped() {
     let (a, b, raw) = raw_setup(ReceiveMode::Apply, |_| {}, PeerRole::Peer).await;
     let stranger = HybridKeyPair::generate().unwrap();
-    // Fremder Schluessel mit seiner eigenen key_id: key_mismatch.
+    // Foreign key with its own key_id: key_mismatch.
     raw.tx
         .send(sign_env(&stranger, &envelope(1, body_of(&a))))
         .await
@@ -790,9 +813,9 @@ async fn receive_mode_none_drops_everything_and_is_counted_and_audited() {
     assert_eq!(s.dropped.get("receive_mode_none"), Some(&3));
     assert_eq!(s.received, 0);
     assert_eq!(b.store.count_peer_inbox("node-a").await.unwrap(), 0);
-    // Ohne weitere Pruefung: Sequenz nicht beruehrt.
+    // Without further check: sequence not touched.
     assert_eq!(b.store.get_peer_seq("node-a").await.unwrap().in_seq, 0);
-    // Audit gedrosselt: ein Eintrag fuer drei Nachrichten.
+    // Audit throttled: one entry for three messages.
     let audit = b.store.list(100, None).await.unwrap();
     let drops: Vec<_> = audit
         .iter()
@@ -802,7 +825,7 @@ async fn receive_mode_none_drops_everything_and_is_counted_and_audited() {
     assert_eq!(drops[0].target.as_deref(), Some("node-a"));
     assert_eq!(drops[0].details["reason"], "receive_mode_none");
 
-    // Umschalten auf observe wirkt sofort: danach wird gespeichert.
+    // Switching to observe takes effect immediately: afterwards it is stored.
     b.state
         .update_peer(
             "node-a",
@@ -825,7 +848,7 @@ async fn receive_mode_none_drops_everything_and_is_counted_and_audited() {
 
 #[tokio::test]
 async fn hop_limit_is_enforced() {
-    // hop_limit des Empfaengers = 2 (Test-Standard).
+    // hop_limit of the receiver = 2 (test standard).
     let (a, b, raw) = raw_setup(ReceiveMode::Apply, |_| {}, PeerRole::Peer).await;
     raw.tx
         .send(sign_env(
@@ -840,7 +863,7 @@ async fn hop_limit_is_enforced() {
         Some(&1)
     );
     assert_eq!(b.store.get_peer_seq("node-a").await.unwrap().in_seq, 0);
-    // Genau am Limit: angenommen.
+    // Exactly at the limit: accepted.
     raw.tx
         .send(sign_env(
             &a.identity.signing_key,
@@ -858,21 +881,21 @@ async fn hop_limit_is_enforced() {
 async fn validity_window_size_and_rate_limits() {
     let (a, b, raw) = raw_setup(ReceiveMode::Apply, |_| {}, PeerRole::Peer).await;
     let key = &a.identity.signing_key;
-    // Abgelaufen.
+    // Expired.
     let mut expired = envelope(1, body_of(&a));
     expired.valid_from_ms = now_ms() - 20_000;
     expired.valid_until_ms = now_ms() - 10_000;
     raw.tx.send(sign_env(key, &expired)).await.unwrap();
-    // Zu frueh (ueber der Toleranz).
+    // Too early (beyond the tolerance).
     let mut early = envelope(2, body_of(&a));
     early.valid_from_ms = now_ms() + 3_600_000;
     early.valid_until_ms = now_ms() + 7_200_000;
     raw.tx.send(sign_env(key, &early)).await.unwrap();
-    // Struktur: kein Body.
+    // Structure: no body.
     let mut empty = envelope(3, body_of(&a));
     empty.body = None;
     raw.tx.send(sign_env(key, &empty)).await.unwrap();
-    // Kaputte Payload.
+    // Broken payload.
     raw.tx
         .send(Signed {
             payload: vec![0xff, 0xff, 0xff],
@@ -889,7 +912,7 @@ async fn validity_window_size_and_rate_limits() {
     assert_eq!(s.sequence_errors, 2);
     assert_eq!(b.store.get_peer_seq("node-a").await.unwrap().in_seq, 0);
 
-    // Zu gross und Rate-Limit: je Peer ueber rate_limits einstellbar.
+    // Too large and rate limit: adjustable per peer via rate_limits.
     b.state
         .update_peer(
             "node-a",
@@ -903,7 +926,7 @@ async fn validity_window_size_and_rate_limits() {
         )
         .await
         .unwrap();
-    // Die Aenderung beendet die Session (neue Limits gelten ab der naechsten).
+    // The change ends the session (new limits apply from the next one).
     eventually("session ended", || async { !b.connected("node-a") }).await;
     let raw = raw_connect(&a, &b).await.unwrap();
     eventually("new session", || async { b.connected("node-a") }).await;
@@ -913,7 +936,7 @@ async fn validity_window_size_and_rate_limits() {
     });
     let before = b.state.peers.stats("node-a").dropped_total();
     raw.tx.send(sign_env(key, &envelope(1, big))).await.unwrap();
-    // Burst 3: Nachricht 1 (gross) zaehlt mit; zwei kleine gehen, die dritte kleine nicht.
+    // Burst 3: message 1 (large) counts; two small ones pass, the third small one does not.
     for seq in 2..=5 {
         raw.tx
             .send(sign_env(key, &envelope(seq, body_of(&a))))
@@ -944,7 +967,7 @@ async fn oversized_aggregate_batches_are_dropped_before_signature_check() {
     assert_eq!(s.dropped.get("too_many_entries"), Some(&1));
     assert_eq!(s.received, 0);
     assert_eq!(b.store.count_peer_inbox("node-a").await.unwrap(), 0);
-    // Die Sequenz wurde nicht verbraucht.
+    // The sequence was not consumed.
     assert_eq!(b.store.get_peer_seq("node-a").await.unwrap().in_seq, 0);
 }
 
@@ -988,7 +1011,7 @@ async fn inbox_rows_per_peer_are_capped_and_oldest_are_evicted() {
         rows.iter().map(|r| r.sequence).collect::<Vec<_>>(),
         vec![3, 4, 5]
     );
-    // Nur Metadaten, keine volle Payload.
+    // Metadata only, no full payload.
     assert!(rows
         .iter()
         .all(|r| r.payload.is_empty() && r.payload_size > 0));
@@ -996,7 +1019,7 @@ async fn inbox_rows_per_peer_are_capped_and_oldest_are_evicted() {
 
 #[tokio::test]
 async fn chain_signatures_are_charged_to_the_verification_budget() {
-    // Burst 5: eine Decision mit 2 Hops kostet 1 (Huelle) + 1 (Ursprung) + 2 = 4.
+    // Burst 5: a decision with 2 hops costs 1 (envelope) + 1 (origin) + 2 = 4.
     let (a, b, raw) = raw_setup(
         ReceiveMode::Apply,
         |c| {
@@ -1022,7 +1045,7 @@ async fn chain_signatures_are_charged_to_the_verification_budget() {
     assert_eq!(s.dropped.get("verify_budget"), Some(&1));
 }
 
-// ----------------------------------------------------------- Verwaltung
+// ----------------------------------------------------------- Management
 
 #[tokio::test]
 async fn import_validates_offers() {
@@ -1032,7 +1055,7 @@ async fn import_validates_offers() {
     let offer = PeerOffer::decode(&offer_text).unwrap();
     let p = || params(false, ReceiveMode::Off);
 
-    // Gutes Angebot, restriktive Standardwerte, Fingerprints stimmen mit dem Export ueberein.
+    // Good offer, restrictive default values, fingerprints match the export.
     let rec = a.state.import_peer(&offer_text, p()).await.unwrap();
     assert_eq!(rec.peer_id, "node-b");
     assert_eq!(rec.role, PeerRole::Peer);
@@ -1042,13 +1065,13 @@ async fn import_validates_offers() {
     assert_eq!(swarmblock_master::util::hex(&rec.key_id), offer.key_id);
     assert_eq!(rec.endpoint, offer.endpoint);
     assert!(rec.cert_fingerprint.is_some());
-    // Doppelt.
+    // Duplicate.
     assert!(matches!(
         a.state.import_peer(&offer_text, p()).await,
         Err(AdminError::InvalidState(_))
     ));
 
-    // Eigenes Angebot, Muell, falsche Fingerprints, falscher Schluessel/CA, falsche Version.
+    // Own offer, garbage, wrong fingerprints, wrong key/CA, wrong version.
     let own = a.offer().await;
     assert!(matches!(
         a.state.import_peer(&own, p()).await,
@@ -1071,7 +1094,7 @@ async fn import_validates_offers() {
             key_id: "00".repeat(32),
             ..offer_c.clone()
         },
-        // CA eines anderen Masters unter den Fingerprints von C.
+        // CA of another master under the fingerprints of C.
         PeerOffer {
             ca_cert_der_b64: offer.ca_cert_der_b64.clone(),
             ..offer_c.clone()
@@ -1107,7 +1130,7 @@ async fn import_validates_offers() {
             "{v:?}"
         );
     }
-    // Ungueltige Policies/Limits.
+    // Invalid policies/limits.
     for bad in [
         ImportParams {
             accept_policy_json: "[]".into(),
@@ -1131,7 +1154,7 @@ async fn import_validates_offers() {
             Err(AdminError::Invalid(_))
         ));
     }
-    // Nichts davon hat C angelegt.
+    // None of this did C create.
     assert!(a.store.get_peer("node-c").await.unwrap().is_none());
     assert_eq!(a.store.list_peers().await.unwrap().len(), 1);
 }
@@ -1167,14 +1190,14 @@ async fn update_keeps_pins_and_applies_changes() {
     assert_eq!(after.operator_id.as_deref(), Some("op-1"));
     assert_eq!(after.endpoint, "example.org:7445");
     assert_eq!(after.accept_policy_json, r#"{"max_ttl_secs": 60}"#);
-    // Pins unveraendert.
+    // Pins unchanged.
     assert_eq!(after.ca_cert_der, before.ca_cert_der);
     assert_eq!(after.public_key, before.public_key);
     assert_eq!(after.key_id, before.key_id);
-    // Registry (Speicherabbild) folgt.
+    // Registry (memory image) follows.
     let reg = a.state.peers.registry.get("node-b").unwrap();
     assert_eq!(reg.role, PeerRole::DownstreamSubmaster);
-    // Ungueltig / unbekannt.
+    // Invalid / unknown.
     assert!(matches!(
         a.state
             .update_peer(
@@ -1229,7 +1252,7 @@ fn base64_decode(s: &str) -> Vec<u8> {
 async fn server_cert_is_migrated_to_server_and_client_auth() {
     let a = Node::start("node-a", false).await;
     let keystore = open_keystore(&a.cfg);
-    // Frisch initialisierte Master sind bereits migriert.
+    // Freshly initialized masters are already migrated.
     assert!(
         !ensure_peer_capable_cert(&a.cfg, &keystore, a.store.as_ref())
             .await
@@ -1237,7 +1260,7 @@ async fn server_cert_is_migrated_to_server_and_client_auth() {
     );
     assert!(cert_supports_mutual_tls(&a.identity.server_cert_der()));
 
-    // Altbestand simulieren: Zertifikat, das nicht zum gespeicherten TLS-Schluessel passt.
+    // Simulate existing data: certificate that does not match the stored TLS key.
     let (stale_cert, _other_key) = a
         .identity
         .ca
@@ -1278,7 +1301,7 @@ async fn server_cert_is_migrated_to_server_and_client_auth() {
         keystore.load_tls_key().await.unwrap().unwrap().as_slice(),
         migrated.tls_key().as_slice()
     );
-    // Idempotent, mit Audit-Eintrag.
+    // Idempotent, with audit entry.
     assert!(
         !ensure_peer_capable_cert(&a.cfg, &keystore, a.store.as_ref())
             .await
@@ -1328,7 +1351,7 @@ async fn peer_store_crud_sequences_and_inbox() {
     let k1 = HybridKeyPair::generate().unwrap();
     let k2 = HybridKeyPair::generate().unwrap();
     s.add_peer(&peer_record("p1", &k1)).await.unwrap();
-    // Doppelte ID und doppelter Schluessel.
+    // Duplicate ID and duplicate key.
     assert!(matches!(
         s.add_peer(&peer_record("p1", &k2)).await,
         Err(StoreError::AlreadyExists)
@@ -1337,7 +1360,7 @@ async fn peer_store_crud_sequences_and_inbox() {
         s.add_peer(&peer_record("p2", &k1)).await,
         Err(StoreError::AlreadyExists)
     ));
-    // Ungueltige ID, Key-ID passt nicht zum Schluessel, Policy kein Objekt.
+    // Invalid ID, key ID does not match the key, policy not an object.
     assert!(s.add_peer(&peer_record("Bad ID", &k2)).await.is_err());
     let mut bad = peer_record("p2", &k2);
     bad.key_id = [0; 32];
@@ -1359,7 +1382,7 @@ async fn peer_store_crud_sequences_and_inbox() {
         Err(StoreError::NotFound)
     ));
 
-    // Ausgehende Sequenz: monoton ab 1, je Peer getrennt.
+    // Outgoing sequence: monotonic from 1, separate per peer.
     assert_eq!(s.next_out_seq("p1").await.unwrap(), 1);
     assert_eq!(s.next_out_seq("p1").await.unwrap(), 2);
     assert_eq!(s.next_out_seq("p2").await.unwrap(), 1);
@@ -1367,7 +1390,7 @@ async fn peer_store_crud_sequences_and_inbox() {
         s.next_out_seq("nope").await,
         Err(StoreError::NotFound)
     ));
-    // Eingehende Sequenz: nur aufwaerts (Compare-and-set).
+    // Incoming sequence: only upwards (compare-and-set).
     assert!(s.advance_in_seq("p1", 5).await.unwrap());
     assert!(!s.advance_in_seq("p1", 5).await.unwrap());
     assert!(!s.advance_in_seq("p1", 4).await.unwrap());
@@ -1375,7 +1398,7 @@ async fn peer_store_crud_sequences_and_inbox() {
     let seq = s.get_peer_seq("p1").await.unwrap();
     assert_eq!((seq.out_seq, seq.in_seq), (2, 9));
 
-    // Eingangsablage.
+    // Incoming queue.
     for (n, at) in [(1u64, 100i64), (2, 200)] {
         s.add_peer_inbox(&NewInboxEntry {
             peer_id: "p1".into(),
@@ -1397,7 +1420,7 @@ async fn peer_store_crud_sequences_and_inbox() {
     assert_eq!(s.prune_peer_inbox(150).await.unwrap(), 1);
     assert_eq!(s.count_peer_inbox("p1").await.unwrap(), 1);
 
-    // Entfernen raeumt die Sequenzzeile mit auf.
+    // Removal also clears the sequence row.
     s.remove_peer("p1").await.unwrap();
     assert!(matches!(
         s.get_peer_seq("p1").await,
@@ -1489,8 +1512,8 @@ async fn peer_store_trims_inbox_and_aggregates_source_usage_in_sql() {
         .add_peer_decision(&row(4, 7, 2000, 9000, "p2", &["p2"]))
         .await
         .unwrap());
-    // since = 1500: zwei neue (2 und 4 gehoert p2); aktiv bei now = 1000: abgelaufene
-    // Zeile 3 (expires 900) zaehlt nicht.
+    // since = 1500: two new ones (2 and 4 belong to p2); active at now = 1000: the expired
+    // row 3 (expires 900) does not count.
     assert_eq!(
         s.peer_source_usage("p1", 1500, 1000).await.unwrap(),
         PeerSourceUsage {
@@ -1512,7 +1535,7 @@ async fn peer_store_trims_inbox_and_aggregates_source_usage_in_sql() {
             active_units: 0
         }
     );
-    // Beteiligung als Absender, Ursprung oder Contributor.
+    // Involvement as sender, origin or contributor.
     assert!(s
         .has_active_peer_decisions_involving("p1", 1000)
         .await
@@ -1586,16 +1609,16 @@ async fn overlapping_decisions_query_returns_only_candidates_that_overlap() {
                 .unwrap()
         }
     };
-    // Gleich und Obernetz; Allow-Decisions stets dabei; fremde Ziele nicht.
+    // Equal and supernet; allow decisions always included; foreign targets not.
     assert_eq!(ids(q("192.0.2.5/32").await), vec![1, 2, 5]);
-    // Teilnetze eines /24.
+    // Subnetworks of a /24.
     assert_eq!(ids(q("192.0.2.0/24").await), vec![1, 2, 5]);
     assert_eq!(ids(q("198.51.100.0/24").await), vec![3, 5]);
-    // Weites Obernetz /8 enthaelt nichts Fremdes.
+    // Wide supernet /8 contains nothing foreign.
     assert_eq!(ids(q("10.1.2.3/32").await), vec![4, 5]);
     // IPv6.
     assert_eq!(ids(q("2001:db8::1/128").await), vec![5, 6]);
-    // Abgelaufene werden nicht geliefert.
+    // Expired ones are not delivered.
     assert!(s
         .active_decisions_overlapping("z", 20_000, &"192.0.2.5/32".parse().unwrap())
         .await

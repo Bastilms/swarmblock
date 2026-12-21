@@ -1,6 +1,6 @@
-//! Ausgehende Peer-Verbindungen: Fuer jeden aktivierten Peer, dessen `master_id`
-//! groesser ist als die eigene, haelt ein Dialer eine Verbindung (Backoff mit
-//! Jitter). Die Gegenseite (kleinere ID) akzeptiert nur.
+//! Outgoing peer connections: for every enabled peer whose `master_id`
+//! is greater than one's own, a dialer keeps a connection (backoff with
+//! jitter). The other side (smaller ID) only accepts.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -21,12 +21,12 @@ use crate::error::MasterError;
 use crate::state::{MasterState, MasterStore};
 use crate::store::PeerRecord;
 
-/// Eine Verbindung, die mindestens so lange stand, setzt den Backoff zurueck.
+/// A connection that lasted at least this long resets the backoff.
 const STABLE_AFTER: Duration = Duration::from_secs(10);
 
-/// Wartezeit vor dem Versuch Nr. `attempt` (0-basiert): `min * 2^attempt`, gedeckelt
-/// auf `max`, dann "equal jitter" (die Haelfte fest, die Haelfte nach `jitter` in
-/// `[0, 1)` skaliert), damit sich Peers nicht synchronisieren.
+/// Waiting time before attempt no. `attempt` (0-based): `min * 2^attempt`, capped
+/// at `max`, then "equal jitter" (half fixed, half scaled by `jitter` in
+/// `[0, 1)`), so that peers do not synchronize.
 #[must_use]
 pub fn backoff_delay(min: Duration, max: Duration, attempt: u32, jitter: f64) -> Duration {
     let factor = 1u32.checked_shl(attempt.min(30)).unwrap_or(u32::MAX);
@@ -48,7 +48,7 @@ fn random_unit() -> f64 {
     f64::from(u32::from_le_bytes(b)) / (f64::from(u32::MAX) + 1.0)
 }
 
-/// Dial-relevanter Teil eines Peers (bei Aenderung wird neu verbunden).
+/// Dial-relevant part of a peer (reconnects when it changes).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DialKey {
     endpoint: String,
@@ -68,8 +68,8 @@ impl From<&PeerRecord> for DialKey {
     }
 }
 
-/// Startet den Dialer-Supervisor. Er folgt Aenderungen der Peer-Tabelle (neue,
-/// deaktivierte, entfernte oder geaenderte Peers) und endet beim Herunterfahren
+/// Starts the dialer supervisor. It follows changes to the peer table (new,
+/// disabled, removed or changed peers) and ends on shutdown
 /// ([`MasterState::begin_shutdown`]).
 pub fn spawn_dialers<S: MasterStore>(
     state: Arc<MasterState<S>>,
@@ -160,7 +160,7 @@ fn split_endpoint(endpoint: &str) -> Result<(&str, u16), MasterError> {
         .ok_or_else(|| MasterError::Invalid("peer endpoint is not host:port".into()))
 }
 
-/// Baut eine Verbindung auf und betreibt sie, bis sie endet.
+/// Sets up a connection and operates it until it ends.
 async fn dial_once<S: MasterStore>(
     state: &Arc<MasterState<S>>,
     inbox: &Arc<dyn PeerInbox>,
@@ -219,7 +219,7 @@ mod tests {
     #[test]
     fn backoff_grows_is_capped_and_jittered() {
         let (min, max) = (Duration::from_secs(1), Duration::from_secs(60));
-        // Ohne Jitter (0.0): halbe Basis; mit Jitter 1.0 (fast): volle Basis.
+        // Without jitter (0.0): half the base; with jitter 1.0 (almost): full base.
         assert_eq!(backoff_delay(min, max, 0, 0.0), Duration::from_millis(500));
         assert_eq!(backoff_delay(min, max, 0, 1.0), Duration::from_secs(1));
         assert_eq!(backoff_delay(min, max, 3, 1.0), Duration::from_secs(8));

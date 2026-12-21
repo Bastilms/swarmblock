@@ -1,4 +1,4 @@
-//! Enrollment-Tokens: `swarmblock-master token create` und REST-API.
+//! Enrollment tokens: `swarmblock-master token create` and REST API.
 
 use std::time::Duration;
 
@@ -15,8 +15,8 @@ use crate::store::{
 };
 use crate::util::now_millis;
 
-/// Erzeugt ein Token (Zone muss existieren), speichert nur dessen Hash, schreibt den
-/// Audit-Eintrag mit `actor` und liefert die Textform.
+/// Creates a token (the zone must exist), stores only its hash, writes the
+/// audit entry with `actor` and returns the text form.
 #[allow(clippy::too_many_arguments)]
 pub async fn issue_enrollment_token<S: TokenStore + AuditLog + ZoneStore>(
     store: &S,
@@ -69,7 +69,7 @@ pub async fn issue_enrollment_token<S: TokenStore + AuditLog + ZoneStore>(
     Ok(text)
 }
 
-/// Erzeugt ein Token, speichert nur dessen Hash und liefert die Textform.
+/// Creates a token, stores only its hash and returns the text form.
 pub async fn create_enrollment_token(
     cfg: &MasterConfig,
     zone_id: &str,

@@ -1,12 +1,12 @@
-//! nftables-Backend über das `nftables`-Crate (JSON über das `nft`-Binary,
-//! ohne Shell).
+//! nftables backend via the `nftables` crate (JSON via the `nft` binary,
+//! without a shell).
 //!
-//! Es wird ausschließlich die eigene Tabelle `inet swarmblock` angelegt und
-//! verändert: Sets `blocklist_v4`/`blocklist_v6` (`flags interval, timeout`)
-//! und je eine Base-Chain im `input`- und im `forward`-Hook (veröffentlichte
-//! Docker-Ports laufen über `forward`) mit den Regeln
-//! `ip saddr @blocklist_v4 drop` und `ip6 saddr @blocklist_v6 drop`. Gesperrt
-//! wird nur eingehender Verkehr (Quelladresse).
+//! Only the own table `inet swarmblock` is created and
+//! modified: sets `blocklist_v4`/`blocklist_v6` (`flags interval, timeout`)
+//! and one base chain each in the `input` and the `forward` hook (published
+//! Docker ports pass through `forward`) with the rules
+//! `ip saddr @blocklist_v4 drop` and `ip6 saddr @blocklist_v6 drop`. Only
+//! incoming traffic (source address) is blocked.
 
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -29,38 +29,38 @@ use super::exec::{run, run_ok, Exec, SystemExec};
 use super::{diff, remaining_secs, unix_now_ms, Desired, Enforcer, Present};
 use crate::error::{ClientError, Result};
 
-/// Name der eigenen Tabelle.
+/// Name of the own table.
 pub const TABLE: &str = "swarmblock";
 /// IPv4-Set.
 pub const SET_V4: &str = "blocklist_v4";
 /// IPv6-Set.
 pub const SET_V6: &str = "blocklist_v6";
-/// Chain im `input`-Hook.
+/// Chain in the `input` hook.
 pub const CHAIN_INPUT: &str = "input";
-/// Chain im `forward`-Hook.
+/// Chain in the `forward` hook.
 pub const CHAIN_FORWARD: &str = "forward";
 
-/// nftables-Backend (ruft `nft` über den absoluten Pfad mit bereinigter
-/// Umgebung auf).
+/// nftables backend (invokes `nft` via the absolute path with a cleaned
+/// environment).
 pub struct NftBackend {
     program: String,
     exec: Arc<dyn Exec>,
 }
 
 impl NftBackend {
-    /// Neues Backend mit `nft` unter dem absoluten Pfad `program`.
+    /// New backend with `nft` at the absolute path `program`.
     #[must_use]
     pub fn new(program: String) -> Self {
         Self::with_exec(program, Arc::new(SystemExec::default()))
     }
 
-    /// Backend mit austauschbarer Ausführung (Tests).
+    /// Backend with replaceable execution (tests).
     #[must_use]
     pub fn with_exec(program: String, exec: Arc<dyn Exec>) -> Self {
         Self { program, exec }
     }
 
-    /// Liest die eigene Tabelle (`None`, wenn sie nicht existiert).
+    /// Reads the own table (`None` if it does not exist).
     async fn snapshot(&self) -> Result<Option<Vec<NfObject<'static>>>> {
         let out = run(
             &*self.exec,
@@ -95,7 +95,7 @@ impl NftBackend {
         Ok(())
     }
 
-    /// Stellt sicher, dass die Infrastruktur vorhanden ist; liefert den Stand.
+    /// Ensures the infrastructure is present; returns the state.
     async fn ensure(&self) -> Result<Vec<NfObject<'static>>> {
         if let Some(objs) = self.snapshot().await? {
             if infra_ok(&objs) {
@@ -194,8 +194,8 @@ fn drop_rule(chain: &'static str, proto: &'static str, set: &'static str) -> Rul
     }
 }
 
-/// Befehle zum (Neu-)Aufbau der eigenen Infrastruktur (idempotent: `add`,
-/// Chains werden vor dem Neuaufbau der Regeln geleert).
+/// Commands for (re)building the own infrastructure (idempotent: `add`,
+/// chains are flushed before the rules are rebuilt).
 #[must_use]
 pub fn infra_commands() -> Vec<NfObject<'static>> {
     let mut b = Batch::new();
@@ -224,7 +224,7 @@ fn is_set_ref(e: &Expression<'_>, set: &str) -> bool {
     matches!(e, Expression::String(s) if s.strip_prefix('@') == Some(set))
 }
 
-/// Prüft, ob die Infrastruktur vollständig und unverändert ist.
+/// Checks whether the infrastructure is complete and unchanged.
 #[must_use]
 pub fn infra_ok(objects: &[NfObject<'_>]) -> bool {
     let mut sets = 0;
@@ -285,7 +285,7 @@ fn element_cmd(add: bool, set: &'static str, elems: Vec<Expression<'static>>) ->
     })
 }
 
-/// Baut die Element-Befehle (erst löschen, dann hinzufügen).
+/// Builds the element commands (delete first, then add).
 #[must_use]
 pub fn element_commands(add: &[(IpNet, u32)], del: &[IpNet]) -> Vec<NfObject<'static>> {
     let mut out = Vec::new();
@@ -322,8 +322,8 @@ fn bounds(net: &IpNet) -> (u128, u128) {
     }
 }
 
-/// Entfernt Einträge, die in einem anderen Eintrag enthalten sind
-/// (überlappende Intervalle lehnt nftables ab).
+/// Removes entries that are contained in another entry
+/// (nftables rejects overlapping intervals).
 #[must_use]
 pub fn drop_contained(desired: &[Desired]) -> Vec<Desired> {
     let mut v: Vec<Desired> = desired.to_vec();
@@ -375,7 +375,7 @@ fn range_to_net(a: &Expression<'_>, b: &Expression<'_>) -> Option<IpNet> {
     IpNet::new(a, len).ok()
 }
 
-/// Wandelt ein vom `nft`-Binary geliefertes Set-Element in `(Netz, Ablauf)`.
+/// Converts a set element supplied by the `nft` binary into `(network, expiry)`.
 #[must_use]
 pub fn parse_element(e: &Expression<'_>, now_ms: i64) -> Option<Present> {
     match e {
@@ -609,7 +609,7 @@ mod tests {
         assert_eq!(parse_element(&bad, now), None);
     }
 
-    // ---- Integration: braucht root + CAP_NET_ADMIN und das nft-Binary ----
+    // ---- Integration: requires root, CAP_NET_ADMIN and the nft binary ----
 
     fn nft_json() -> serde_json::Value {
         let out = std::process::Command::new(NFT)
@@ -653,7 +653,7 @@ mod tests {
         assert!(!table_exists());
         assert!(b.list().await.unwrap().is_empty());
 
-        // sync mit v4/v6, inkl. verschachteltem Eintrag
+        // sync with v4/v6, incl. nested entry
         let desired = vec![
             (n("192.0.2.1/32"), now + 600_000),
             (n("198.51.100.0/24"), now + 600_000),
@@ -670,7 +670,7 @@ mod tests {
         assert!(text.contains("\"forward\"") && text.contains("\"input\""));
         assert!(text.contains("\"drop\""));
 
-        // list zeigt Ablaufzeiten
+        // list shows expiry times
         let listed = b.list().await.unwrap();
         assert_eq!(listed.len(), 4);
         for (_, exp) in &listed {
@@ -682,20 +682,20 @@ mod tests {
         b.sync(&desired).await.unwrap();
         assert_eq!(b.list().await.unwrap().len(), 4);
 
-        // Entfernen durch sync
+        // removal via sync
         b.sync(&[(n("192.0.2.1/32"), now + 600_000)]).await.unwrap();
         let listed = b.list().await.unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].0, n("192.0.2.1/32"));
 
-        // Verlängerte Ablaufzeit wird erneuert
+        // extended expiry is renewed
         b.sync(&[(n("192.0.2.1/32"), now + 1_200_000)])
             .await
             .unwrap();
         let exp = b.list().await.unwrap()[0].1.unwrap();
         assert!((exp - (now + 1_200_000)).abs() < 10_000);
 
-        // temporär, remove
+        // temporary, remove
         b.add_temporary(n("203.0.113.9/32"), Duration::from_secs(30))
             .await
             .unwrap();
@@ -707,7 +707,7 @@ mod tests {
         b.remove(n("203.0.113.9/32")).await.unwrap();
         assert_eq!(b.list().await.unwrap().len(), 2);
 
-        // Kaputte/gelöschte Regeln werden wiederhergestellt
+        // broken/deleted rules are restored
         let st = std::process::Command::new(NFT)
             .args(["flush", "chain", "inet", TABLE, "input"])
             .status()
@@ -718,7 +718,7 @@ mod tests {
             .unwrap();
         assert!(infra_ok(&b.snapshot().await.unwrap().unwrap()));
 
-        // flush_owned entfernt nur die eigene Tabelle
+        // flush_owned removes only the own table
         b.flush_owned().await.unwrap();
         assert!(!table_exists());
         b.flush_owned().await.unwrap();

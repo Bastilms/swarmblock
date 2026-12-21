@@ -13,6 +13,11 @@ set -eu
 
 # Pinned versions. Change them only together with packaging/README.md.
 ZIG_VERSION=0.15.2
+# SHA-256 of the official zig tarballs of ZIG_VERSION. Source: https://ziglang.org/download/index.json
+# (shasum of 0.15.2 x86_64-linux and aarch64-linux), cross-checked by downloading both tarballs and
+# hashing them (they match). Change them only together with ZIG_VERSION.
+ZIG_SHA256_X86_64=02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239
+ZIG_SHA256_AARCH64=958ed7d1e00d0ea76590d27666efbf7a932281b3d7ba0c6b01b0ff26498f667f
 CARGO_ZIGBUILD_VERSION=0.25.1
 CARGO_DEB_VERSION=3.8.0
 CARGO_GENERATE_RPM_VERSION=0.21.1
@@ -42,23 +47,22 @@ if [ "${1:-}" = --system-only ]; then
     exit 0
 fi
 
-# zig: official tarball, checked against the SHA-256 published in ziglang.org's index.
+# zig: official tarball, checked against the pinned SHA-256 above (not against a value fetched from the
+# same host as the tarball).
 ARCH=$(uname -m)
 case "$ARCH" in
-    x86_64|aarch64) ;;
+    x86_64) ZIG_SHA256=$ZIG_SHA256_X86_64 ;;
+    aarch64) ZIG_SHA256=$ZIG_SHA256_AARCH64 ;;
     *) fail "unsupported host architecture for zig: $ARCH" ;;
 esac
 ZIG_DIR=$TOOLS_DIR/zig-$ZIG_VERSION-$ARCH
 if [ ! -x "$ZIG_DIR/zig" ]; then
-    command -v python3 >/dev/null 2>&1 || fail "python3 is required to read the zig checksum index"
     dl=$(mktemp -d)
     trap 'rm -rf "$dl"' EXIT
     cd "$dl"
-    curl -fsSL -o index.json "https://ziglang.org/download/index.json"
-    expected=$(python3 -c "import json; d=json.load(open('index.json')); print(d['$ZIG_VERSION']['$ARCH-linux']['shasum'])")
     curl -fsSL -o zig.tar.xz "https://ziglang.org/download/$ZIG_VERSION/zig-$ARCH-linux-$ZIG_VERSION.tar.xz"
     actual=$(sha256sum zig.tar.xz | cut -d' ' -f1)
-    [ "$expected" = "$actual" ] || fail "zig checksum mismatch (expected $expected, got $actual)"
+    [ "$ZIG_SHA256" = "$actual" ] || fail "zig checksum mismatch (expected $ZIG_SHA256, got $actual)"
     mkdir -p "$ZIG_DIR"
     tar -xJf zig.tar.xz -C "$ZIG_DIR" --strip-components=1
     cd /

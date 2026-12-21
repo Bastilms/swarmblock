@@ -1,8 +1,8 @@
-//! Signalverarbeitung: Validierung, Bewertung (ScoreBoard), Trust und
-//! Erzeugung von Decisions (TECH_STACK 5.3 bis 5.6, 5.5 "Schutz eigener IPs").
+//! Signal processing: validation, evaluation (ScoreBoard), trust and
+//! creation of decisions (TECH_STACK 5.3 to 5.6, 5.5 "Protection of own IPs").
 //!
-//! Die Pruefungen vor der fachlichen Verarbeitung (Identitaet, Limits, Replay,
-//! Signatur) liegen in `service`; hier beginnt Stufe (e) der Pruefreihenfolge.
+//! The checks before the functional processing (identity, limits, replay,
+//! signature) are in `service`; stage (e) of the check order begins here.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
@@ -22,40 +22,40 @@ use crate::state::{MasterState, MasterStore, Reporter, MAX_REPORTERS_PER_KEY};
 use crate::store::{ClientStatus, Millis, Strike};
 use crate::util::uuid_v7;
 
-/// Schranke fuer Zaehlwerte in der Evidenz.
+/// Bound for counter values in the evidence.
 const MAX_EVIDENCE_COUNT: u32 = 1_000_000;
-/// Laengenlimits.
+/// Length limits.
 const MAX_SCENARIO_LEN: usize = 64;
 const MAX_PROTOCOL_LEN: usize = 32;
 
-/// Authentifizierter Absender eines Batches (nur aus Identitaet und Store).
+/// Authenticated sender of a batch (only from identity and store).
 #[derive(Debug, Clone)]
 pub struct ClientCtx {
-    /// Zone (aus dem Zertifikat).
+    /// Zone (from the certificate).
     pub zone_id: String,
-    /// Client (aus dem Zertifikat).
+    /// Client (from the certificate).
     pub client_id: String,
-    /// Remote-Adresse der Verbindung.
+    /// Remote address of the connection.
     pub remote_addr: SocketAddr,
-    /// Trust-Wert aus dem Store.
+    /// Trust value from the store.
     pub trust: f64,
 }
 
-/// Grund, ein einzelnes Signal zu verwerfen.
+/// Reason for discarding a single signal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignalReject {
-    /// Formfehler (ID, Adresse, Laengen, Zahlenbereiche).
+    /// Format error (ID, address, lengths, number ranges).
     Malformed,
-    /// `observed_at` ausserhalb des Zeitfensters.
+    /// `observed_at` outside the time window.
     Window,
-    /// Adresse steht auf einer Allowlist (eingebaut, global, zonal).
+    /// Address is on an allowlist (built-in, global, zonal).
     Protected,
-    /// Szenario nicht in der Zonen-Policy.
+    /// Scenario not in the zone policy.
     UnknownScenario,
 }
 
 impl SignalReject {
-    /// Metrik-Label des Grundes.
+    /// Metric label of the reason.
     fn label(self) -> &'static str {
         match self {
             Self::Malformed => "malformed",
@@ -100,7 +100,7 @@ fn ip_from_bytes(b: &[u8]) -> Option<IpAddr> {
 }
 
 impl<S: MasterStore> MasterState<S> {
-    /// Prueft ein Signal (ohne Seiteneffekte). Liefert die normalisierte Adresse.
+    /// Checks a signal (without side effects). Returns the normalized address.
     pub(crate) fn validate_signal(
         &self,
         zone_id: &str,
@@ -146,11 +146,11 @@ impl<S: MasterStore> MasterState<S> {
         Ok(ip)
     }
 
-    /// Verarbeitet einen authentischen, replay-freien Batch (Stufe (e)).
+    /// Processes an authentic, replay-free batch (stage (e)).
     ///
-    /// Signale werden je Client nach `signal_id` dedupliziert; die Wiederholung eines
-    /// teilweise verarbeiteten Batches (nach internem Fehler, siehe `service`) zaehlt
-    /// bereits erfasste Signale daher nicht doppelt.
+    /// Signals are deduplicated per client by `signal_id`; a repetition of a
+    /// partially processed batch (after an internal error, see `service`) therefore
+    /// does not count already recorded signals twice.
     pub async fn process_batch(
         &self,
         ctx: &ClientCtx,
@@ -165,11 +165,11 @@ impl<S: MasterStore> MasterState<S> {
         let me = ClientInfo {
             client_id: ctx.client_id.clone(),
             subnet,
-            asn: None, // ASN-Datenbank folgt spaeter
+            asn: None, // ASN database follows later
             operator_id: self.master_id.clone(),
         };
 
-        // Stufe 1: Signale pruefen (ohne Zustandsaenderung).
+        // Stage 1: check signals (without state change).
         let scenarios: BTreeSet<String> = self
             .with_zone(zone, |z| z.policy.scenarios.keys().cloned().collect())
             .await?;
@@ -200,7 +200,7 @@ impl<S: MasterStore> MasterState<S> {
             now_ms,
         );
 
-        // Signale auf IPs eigener aktiver Clients (auch anderer Zonen): Audit + Alarm.
+        // Signals on IPs of own active clients (also of other zones): audit + alarm.
         let own_hits = self.own_ip_hits(valid.iter().map(|(ip, _)| *ip)).await;
         if !own_hits.is_empty() {
             tracing::error!(
@@ -218,7 +218,7 @@ impl<S: MasterStore> MasterState<S> {
             .await;
         }
 
-        // Stufe 2: Beobachtungen erfassen und Schluessel bewerten (synchron, kurz).
+        // Stage 2: record observations and evaluate the key (synchronous, brief).
         let me_ref = &me;
         let proposals = self
             .with_zone(zone, |z| {
@@ -233,8 +233,8 @@ impl<S: MasterStore> MasterState<S> {
                 let dedup_ms =
                     i64::try_from(self.cfg.signal_dedup_window.as_millis()).unwrap_or(i64::MAX);
                 let seen = z.seen_signals.entry(ctx.client_id.clone()).or_default();
-                // Idempotenz: bereits gesehene `signal_id`s (auch aus einem frueher teilweise
-                // verarbeiteten, wiederholten Batch) werden nicht ein zweites Mal gezaehlt.
+                // Idempotency: already seen `signal_id`s (also from an earlier partially
+                // processed, repeated batch) are not counted a second time.
                 let mut fresh: Vec<&(IpAddr, &Signal)> = Vec::new();
                 for entry in &valid {
                     let mut id = [0u8; 16];
@@ -243,9 +243,9 @@ impl<S: MasterStore> MasterState<S> {
                         fresh.push(entry);
                     } else {
                         duplicates += 1;
-                        // Der Schluessel wird trotzdem neu bewertet: so entsteht die
-                        // Decision einer zuvor intern gescheiterten Verarbeitung bei der
-                        // Wiederholung des Batches.
+                        // The key is re-evaluated anyway: so the decision of a processing that
+                        // previously failed internally arises on
+                        // the repetition of the batch.
                         keys.insert(aggregation_key(entry.0));
                     }
                 }
@@ -264,7 +264,7 @@ impl<S: MasterStore> MasterState<S> {
                             accepted_here += 1;
                             let key = aggregation_key(*ip);
                             keys.insert(key);
-                            // Trust-Bestaetigungen fuer fruehere Melder desselben Schluessels.
+                            // Trust confirmations for earlier reporters of the same key.
                             let window = i64::try_from(z.policy.window_secs).unwrap_or(i64::MAX);
                             let max_keys = z.policy.max_keys;
                             if z.reporters.contains_key(&key) || z.reporters.len() < max_keys {
@@ -320,7 +320,7 @@ impl<S: MasterStore> MasterState<S> {
         crate::metrics::signals_accepted(zone, u64::from(accepted));
         crate::metrics::signals_rejected(zone, "observation", u64::from(obs_rejected));
 
-        // Missbrauch: viele Allowlist-Treffer.
+        // Abuse: many allowlist hits.
         if allow_hits >= self.cfg.abuse_allowlist_hits {
             self.report_abuse(
                 ctx,
@@ -330,15 +330,15 @@ impl<S: MasterStore> MasterState<S> {
             .await;
         }
 
-        // Stufe 3: Decisions erzeugen.
+        // Stage 3: create decisions.
         if !proposals.is_empty() {
             self.issue_decisions(zone, proposals, now_ms).await?;
         }
         Ok(PushAck { accepted, rejected })
     }
 
-    /// Meldet Missbrauch eines Clients: Trust-Abzug und Audit, hoechstens einmal
-    /// je `abuse_report_interval` und Client.
+    /// Reports abuse of a client: trust deduction and audit, at most once
+    /// per `abuse_report_interval` and client.
     pub(crate) async fn report_abuse(
         &self,
         ctx: &ClientCtx,
@@ -376,7 +376,7 @@ impl<S: MasterStore> MasterState<S> {
         .await;
     }
 
-    /// Adressen aus `ips`, die einem aktiven Client (irgendeiner Zone) gehoeren.
+    /// Addresses from `ips` that belong to an active client (of any zone).
     async fn own_ip_hits(&self, ips: impl Iterator<Item = IpAddr>) -> Vec<IpAddr> {
         let known = self.known_client_ips();
         if known.is_empty() {
@@ -397,7 +397,7 @@ impl<S: MasterStore> MasterState<S> {
         hits.into_iter().collect()
     }
 
-    /// Erzeugt aus Vorschlaegen Decisions (serialisiert je Master).
+    /// Creates decisions from proposals (serialized per master).
     async fn issue_decisions(
         &self,
         zone: &str,

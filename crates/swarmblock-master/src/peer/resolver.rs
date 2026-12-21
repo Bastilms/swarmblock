@@ -1,6 +1,6 @@
-//! `PeerResolver` des Peer-Listeners: findet den Peer anhand der Zertifikats-
-//! Identitaet und der gepinnten CA, prueft Status und Sperrliste und liefert den
-//! gepinnten hybriden Schluessel fuer die Kanalbindung.
+//! `PeerResolver` of the peer listener: finds the peer by the certificate
+//! identity and the pinned CA, checks status and block list, and supplies the
+//! pinned hybrid key for the channel binding.
 
 use std::sync::Arc;
 
@@ -14,7 +14,7 @@ use tokio_rustls::rustls::pki_types::UnixTime;
 use super::registry::PeerRegistry;
 use crate::store::{PeerRole, RevocationKind, RevocationStore};
 
-/// Resolver des Peer-Listeners.
+/// Resolver of the peer listener.
 pub struct PeerStoreResolver<S> {
     registry: Arc<PeerRegistry>,
     store: Arc<S>,
@@ -22,7 +22,7 @@ pub struct PeerStoreResolver<S> {
 }
 
 impl<S> PeerStoreResolver<S> {
-    /// Neuer Resolver.
+    /// New resolver.
     #[must_use]
     pub fn new(registry: Arc<PeerRegistry>, store: Arc<S>, own_master_id: String) -> Self {
         Self {
@@ -52,17 +52,17 @@ impl<S: RevocationStore + 'static> PeerResolver for PeerStoreResolver<S> {
         if !peer.enabled {
             return Err(deny("peer disabled"));
         }
-        // Access-Master und kleine Master verbinden sich nur ueber den Access-Dienst.
+        // Access masters and small masters connect only via the access service.
         if matches!(peer.role, PeerRole::Access | PeerRole::SmallSetup) {
             return Err(deny("role not allowed on the peer listener"));
         }
-        // Deterministische Regel gegen doppelte Streams: Die Seite mit der
-        // kleineren master_id baut auf; wer kleiner ist als der Peer, nimmt
-        // seine Verbindungen nicht an.
+        // Deterministic rule against duplicate streams: the side with the
+        // smaller master_id connects; whoever is smaller than the peer does not
+        // accept its connections.
         if self.own_master_id.as_str() < master_id.as_str() {
             return Err(deny("peer must accept our connection, not dial us"));
         }
-        // Defense in depth: das Zertifikat muss von der CA genau dieses Peers stammen.
+        // Defense in depth: the certificate must come from the CA of exactly this peer.
         verify_client_cert_with_ca(&peer.ca_cert_der, peer_cert_der, UnixTime::now())
             .map_err(|_| deny("certificate not issued by the pinned ca"))?;
         let revoked = self

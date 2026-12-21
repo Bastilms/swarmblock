@@ -20,7 +20,8 @@ export function Users() {
   const [scope, setScope] = useState('master');
   const valid = NAME_RE.test(name) && [...password].length >= MIN_PASSWORD;
   const refresh = () => qc.invalidateQueries({ queryKey: ['users'] });
-  // TOTP-Geheimnis nur im Komponentenzustand; das Anfangspasswort (Mutationsvariable) verlaesst den Cache sofort.
+  // TOTP secret only in component state; the initial password (mutation variable) leaves the cache
+  // immediately.
   const [secret, setSecret] = useState<{ uri: string; secret: string } | null>(null);
   const [createError, setCreateError] = useState<unknown>(null);
   const create = useMutation({
@@ -50,7 +51,8 @@ export function Users() {
               setPassword('');
             },
             onError: (err) => setCreateError(err),
-            // reset() entfernt das Anfangspasswort (Mutationsvariable) aus dem Cache; der Fehler liegt daher im eigenen State.
+            // reset() removes the initial password (mutation variable) from the cache; the error
+            // therefore lives in its own state.
             onSettled: () => create.reset(),
           });
         }}

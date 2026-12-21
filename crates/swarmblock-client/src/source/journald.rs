@@ -1,14 +1,14 @@
-//! journald-Quelle über den Subprozess `journalctl -o json --follow`.
+//! journald source via the subprocess `journalctl -o json --follow`.
 //!
-//! Der Prozess wird ohne Shell mit festen Argumenten gestartet; Unit-Namen
-//! werden validiert und als einzelne Argumente (`-u <unit>`) übergeben. Beim
-//! Neustart wird mit `--after-cursor=<cursor>` fortgesetzt (statt `--cursor`,
-//! das den Eintrag am Cursor erneut liefern würde), sonst mit `--since=now`.
+//! The process is started without a shell with fixed arguments; unit names
+//! are validated and passed as individual arguments (`-u <unit>`). On a
+//! restart it continues with `--after-cursor=<cursor>` (instead of `--cursor`,
+//! which would deliver the entry at the cursor again), otherwise with `--since=now`.
 //!
-//! Herkunft: die Quellkennung `journald:<unit>` stammt aus `_SYSTEMD_UNIT`
-//! (von journald gesetzt, nicht vom Prozess fälschbar), nicht aus
-//! `SYSLOG_IDENTIFIER`. Einträge ohne `_SYSTEMD_UNIT` oder mit anderem
-//! `_TRANSPORT` als `journal`/`syslog`/`stdout` werden verworfen.
+//! Origin: the source identifier `journald:<unit>` comes from `_SYSTEMD_UNIT`
+//! (set by journald, not forgeable by the process), not from
+//! `SYSLOG_IDENTIFIER`. Entries without `_SYSTEMD_UNIT` or with a `_TRANSPORT`
+//! other than `journal`/`syslog`/`stdout` are discarded.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -34,23 +34,23 @@ const MAX_CURSOR_LEN: usize = 512;
 const ALLOWED_TRANSPORTS: [&str; 3] = ["journal", "syslog", "stdout"];
 const CURSOR_SAVE_EVERY: u32 = 64;
 
-/// Konfiguration der journald-Quelle.
+/// Configuration of the journald source.
 #[derive(Debug, Clone)]
 pub struct JournaldConfig {
-    /// Pfad zu `journalctl`.
+    /// Path to `journalctl`.
     pub program: PathBuf,
-    /// Zu lesende Units (leer: nicht erlaubt).
+    /// Units to read (empty: not permitted).
     pub units: Vec<String>,
 }
 
 impl JournaldConfig {
-    /// Konfiguration mit `journalctl` unter dem absoluten Pfad `program`.
+    /// Configuration with `journalctl` at the absolute path `program`.
     #[must_use]
     pub fn new(units: Vec<String>, program: PathBuf) -> Self {
         Self { program, units }
     }
 
-    /// Schlüssel für den persistierten Cursor.
+    /// Key for the persisted cursor.
     #[must_use]
     pub fn state_key(&self) -> String {
         let mut units: Vec<&str> = self.units.iter().map(|u| normalize_unit(u)).collect();
@@ -59,7 +59,7 @@ impl JournaldConfig {
     }
 }
 
-/// Prüft einen journald-Cursor (`[A-Za-z0-9;=_-]`, ≤ 512 Zeichen).
+/// Checks a journald cursor (`[A-Za-z0-9;=_-]`, at most 512 characters).
 pub fn validate_cursor(cursor: &str) -> Result<()> {
     let ok = !cursor.is_empty()
         && cursor.len() <= MAX_CURSOR_LEN
@@ -73,7 +73,7 @@ pub fn validate_cursor(cursor: &str) -> Result<()> {
     }
 }
 
-/// Baut die Argumentliste für `journalctl` (ohne Programmnamen).
+/// Builds the argument list for `journalctl` (without program name).
 pub fn journalctl_args(units: &[String], cursor: Option<&str>) -> Result<Vec<String>> {
     if units.is_empty() {
         return Err(ClientError::Config("journald: no units configured".into()));
@@ -97,7 +97,7 @@ pub fn journalctl_args(units: &[String], cursor: Option<&str>) -> Result<Vec<Str
     Ok(args)
 }
 
-/// Geparster journald-Eintrag.
+/// Parsed journald entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JournalEntry {
     /// `MESSAGE`.
@@ -120,8 +120,8 @@ fn str_field(map: &serde_json::Map<String, Value>, key: &str) -> Option<String> 
     map.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
-/// Parst eine JSON-Zeile von `journalctl -o json`. `Ok(None)`: Eintrag wird
-/// absichtlich ignoriert (kein String-`MESSAGE`, keine Unit, fremder Transport).
+/// Parses a JSON line from `journalctl -o json`. `Ok(None)`: the entry is
+/// deliberately ignored (no string `MESSAGE`, no unit, foreign transport).
 pub fn parse_journal_line(line: &str) -> Result<Option<JournalEntry>> {
     let value: Value = serde_json::from_str(line)
         .map_err(|e| ClientError::Malformed(format!("journal json: {e}")))?;
@@ -152,7 +152,7 @@ pub fn parse_journal_line(line: &str) -> Result<Option<JournalEntry>> {
 }
 
 impl JournalEntry {
-    /// Wandelt den Eintrag in eine [`LogLine`]; `None` bei zu langer Meldung.
+    /// Converts the entry into a [`LogLine`]; `None` if the message is too long.
     #[must_use]
     pub fn into_log_line(self, received_at: OffsetDateTime) -> Option<LogLine> {
         if self.message.len() > MAX_MESSAGE_LEN {
@@ -180,8 +180,8 @@ impl JournalEntry {
     }
 }
 
-/// Läuft bis `shutdown` oder bis `tx` geschlossen ist; startet `journalctl`
-/// mit exponentiellem Backoff (1 s bis 60 s) neu, wenn der Prozess endet.
+/// Runs until `shutdown` or until `tx` is closed; starts `journalctl`
+/// again with exponential backoff (1 s to 60 s) when the process ends.
 pub async fn run<S: OffsetStore>(
     cfg: JournaldConfig,
     store: Arc<S>,
@@ -189,7 +189,7 @@ pub async fn run<S: OffsetStore>(
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<()> {
     let key = cfg.state_key();
-    // Argumente einmal vorab validieren (Fehlkonfiguration früh melden).
+    // Validate the arguments once in advance (report misconfiguration early).
     journalctl_args(&cfg.units, None)?;
     let mut backoff = Duration::from_secs(1);
     loop {
@@ -216,7 +216,7 @@ pub async fn run<S: OffsetStore>(
     }
 }
 
-/// Ein Prozesslauf; `Ok(true)` bei Shutdown/geschlossenem Kanal.
+/// One process run; `Ok(true)` on shutdown or closed channel.
 async fn run_once<S: OffsetStore>(
     cfg: &JournaldConfig,
     args: &[String],
@@ -322,13 +322,13 @@ mod tests {
 
     #[test]
     fn ignores_unusable_entries() {
-        // MESSAGE als Byte-Array (nicht UTF-8).
+        // MESSAGE as a byte array (not UTF-8).
         let bin = r#"{"_TRANSPORT":"journal","_SYSTEMD_UNIT":"a.service","MESSAGE":[1,2,3]}"#;
         assert_eq!(parse_journal_line(bin).unwrap(), None);
-        // Keine Unit (z. B. von beliebigem Nutzerprozess ohne Unit).
+        // No unit (e.g. from any user process without a unit).
         let nounit = r#"{"_TRANSPORT":"syslog","SYSLOG_IDENTIFIER":"sshd","MESSAGE":"x"}"#;
         assert_eq!(parse_journal_line(nounit).unwrap(), None);
-        // Fremder Transport (z. B. kernel/audit).
+        // Foreign transport (e.g. kernel/audit).
         let kern = r#"{"_TRANSPORT":"kernel","_SYSTEMD_UNIT":"a.service","MESSAGE":"x"}"#;
         assert_eq!(parse_journal_line(kern).unwrap(), None);
         assert!(parse_journal_line("not json").is_err());

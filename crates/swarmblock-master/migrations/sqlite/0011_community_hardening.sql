@@ -1,6 +1,6 @@
--- Community-Haertung (TECH_STACK 5.8): Stimmen je Decision (fuer die Neubewertung beim
--- Entfernen eines Sub-Masters), abgedeckte Adress-Einheiten (Community-Limits) und das
--- Versandprotokoll (Zustellung der Canary-/Block-Fassung je Sub-Master).
+-- Community hardening (TECH_STACK 5.8): votes per decision (for re-evaluation when
+-- a sub-master is removed), covered address units (community limits) and the
+-- dispatch log (delivery of the canary/block version per sub-master).
 
 ALTER TABLE community_decisions ADD COLUMN votes_json TEXT NOT NULL DEFAULT '[]';
 ALTER TABLE community_decisions ADD COLUMN covered INTEGER NOT NULL DEFAULT 1 CHECK (covered >= 0);

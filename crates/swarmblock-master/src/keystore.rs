@@ -1,24 +1,24 @@
-//! Schluesselspeicher (Trait `KeyStore`, 2.3): CA, hybride Master-Signatur-
-//! identitaet und TLS-Schluessel liegen in getrennten Eintraegen.
+//! Key store (trait `KeyStore`, 2.3): CA, hybrid master signature
+//! identity and TLS keys are kept in separate entries.
 //!
-//! `FileKeyStore`: je Eintrag eine Datei, AES-256-GCM, Schluessel per
-//! Argon2id aus einer Passphrase (zufaelliges Salt je Datei).
+//! `FileKeyStore`: one file per entry, AES-256-GCM, key derived via
+//! Argon2id from a passphrase (random salt per file).
 //!
-//! Dateiformat (alle Zahlen big-endian):
+//! File format (all numbers big-endian):
 //! `"SWBK" | version u8 | m_cost_kib u32 | t_cost u32 | p_cost u32 |
 //!  salt[16] | nonce[12] | ciphertext || tag[16]`.
-//! Der gesamte Header und der Eintragsname sind als AAD authentifiziert
-//! (Dateien lassen sich weder manipulieren noch zwischen Eintraegen tauschen).
+//! The entire header and the entry name are authenticated as AAD
+//! (files can neither be manipulated nor swapped between entries).
 //!
-//! Passphrase: mindestens [`MIN_PASSPHRASE_CHARS`] Zeichen. Bevorzugt wird eine
-//! Datei (`passphrase_file`, z. B. ein systemd-Credential); die Umgebungsvariable
-//! ist ueber `/proc/<pid>/environ` fuer gleichnamige Nutzer lesbar und vererbt sich
-//! an Kindprozesse.
+//! Passphrase: at least [`MIN_PASSPHRASE_CHARS`] characters. A file is preferred
+//! (`passphrase_file`, e.g. a systemd credential); the environment variable
+//! is readable via `/proc/<pid>/environ` for users with the same name and is inherited
+//! by child processes.
 //!
-//! Dateipruefungen (Unix): Eintragsdateien, Passphrase-Datei und Keystore-
-//! Verzeichnis werden mit `O_NOFOLLOW` geoeffnet (Symlinks werden abgelehnt) und
-//! per `fstat` am offenen Handle geprueft: Eigentuemer root oder eigene UID;
-//! Dateien ohne Rechte fuer Gruppe/Andere, das Verzeichnis nicht group-/world-writable.
+//! File checks (Unix): entry files, passphrase file and key store directory are opened
+//! with `O_NOFOLLOW` (symlinks are rejected) and checked via `fstat` on the open handle:
+//! owner root or own UID; files without rights for group/others, the directory
+//! not group/world-writable.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -37,81 +37,81 @@ const SALT_LEN: usize = 16;
 const TAG_LEN: usize = 16;
 const HEADER_LEN: usize = 4 + 1 + 12 + SALT_LEN + NONCE_LEN;
 const MAX_FILE_LEN: u64 = 1024 * 1024;
-/// Mindestlaenge der Passphrase in Zeichen.
+/// Minimum length of the passphrase in characters.
 pub const MIN_PASSPHRASE_CHARS: usize = 16;
 const MAX_M_COST_KIB: u32 = 256 * 1024;
 const MAX_T_COST: u32 = 16;
 const MAX_P_COST: u32 = 16;
-/// Namen aller Eintraege (Dateien `<name>.enc`).
+/// Names of all entries (files `<name>.enc`).
 const ENTRY_NAMES: [&str; 4] = ["ca", "signing", "tls", "usersecret"];
 
-/// Fehler des Schluesselspeichers.
+/// Error of the key store.
 #[derive(Debug, thiserror::Error)]
 pub enum KeyStoreError {
-    /// Dateisystemfehler.
+    /// File system error.
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
-    /// Passphrase nicht verfuegbar oder unzulaessig.
+    /// Passphrase not available or not permitted.
     #[error("passphrase unavailable: {0}")]
     Passphrase(&'static str),
-    /// Falsche Passphrase oder manipulierte Datei.
+    /// Wrong passphrase or manipulated file.
     #[error("decryption failed (wrong passphrase or corrupted file)")]
     Decrypt,
-    /// Dateiformat ungueltig.
+    /// Invalid file format.
     #[error("invalid key file format: {0}")]
     Format(&'static str),
-    /// Dateirechte zu weit (erwartet: keine Rechte fuer Gruppe/Andere).
+    /// File permissions too broad (expected: no rights for group/others).
     #[error("insecure permissions on {0}")]
     InsecurePermissions(PathBuf),
-    /// Eigentuemer ist weder root noch der eigene Benutzer.
+    /// Owner is neither root nor the own user.
     #[error("{0} is not owned by root or the current user")]
     InsecureOwner(PathBuf),
-    /// Kryptografischer Fehler (KDF, Zufall, AEAD).
+    /// Cryptographic error (KDF, randomness, AEAD).
     #[error("crypto error: {0}")]
     Crypto(&'static str),
-    /// Entschluesselter Inhalt ist kein gueltiger Schluessel.
+    /// Decrypted content is not a valid key.
     #[error("stored key material invalid")]
     InvalidKey,
-    /// Hintergrund-Task fehlgeschlagen.
+    /// Background task failed.
     #[error("background task failed")]
     Task,
 }
 
-/// Ergebnis des Schluesselspeichers.
+/// Result of the key store.
 pub type Result<T> = std::result::Result<T, KeyStoreError>;
 
-/// Abstrakter Schluesselspeicher.
+/// Abstract key store.
 #[async_trait]
 pub trait KeyStore: Send + Sync {
-    /// Laedt die CA; `None`, falls nicht vorhanden.
+    /// Loads the CA; `None` if not present.
     async fn load_ca(&self) -> Result<Option<CertificateAuthority>>;
-    /// Speichert (ersetzt atomar) die CA.
+    /// Stores (atomically replaces) the CA.
     async fn store_ca(&self, ca: &CertificateAuthority) -> Result<()>;
-    /// Laedt die hybride Master-Signaturidentitaet.
+    /// Loads the hybrid master signature identity.
     async fn load_signing_key(&self) -> Result<Option<HybridKeyPair>>;
-    /// Speichert die hybride Master-Signaturidentitaet.
+    /// Stores the hybrid master signature identity.
     async fn store_signing_key(&self, key: &HybridKeyPair) -> Result<()>;
-    /// Laedt den privaten TLS-Schluessel des Servers (PKCS#8, DER).
+    /// Loads the server's private TLS key (PKCS#8, DER).
     async fn load_tls_key(&self) -> Result<Option<Zeroizing<Vec<u8>>>>;
-    /// Speichert den privaten TLS-Schluessel (PKCS#8, DER).
+    /// Stores the private TLS key (PKCS#8, DER).
     async fn store_tls_key(&self, pkcs8: &[u8]) -> Result<()>;
-    /// Laedt den 256-Bit-Schluessel, mit dem Benutzergeheimnisse (TOTP) in der
-    /// Datenbank verschluesselt werden.
+    /// Loads the 256-bit key with which user secrets (TOTP) are encrypted in the
+    /// database.
     async fn load_user_key(&self) -> Result<Option<Zeroizing<Vec<u8>>>>;
-    /// Legt diesen Schluessel (genau 32 Byte) exklusiv an: existiert bereits einer,
-    /// bleibt er unveraendert und das Ergebnis ist `false`.
+    /// Creates this key (exactly 32 bytes) exclusively: if one already exists,
+    /// it stays unchanged and the result is `false`.
     async fn create_user_key(&self, key: &[u8]) -> Result<bool>;
 }
 
-/// Herkunft der Passphrase (bei jedem Zugriff frisch gelesen).
+/// Origin of the passphrase (read fresh on every access).
 #[derive(Debug, Clone)]
 pub enum PassphraseSource {
-    /// Name einer Umgebungsvariable (weniger sicher als `File`: der Wert ist in
-    /// `/proc/<pid>/environ` lesbar).
+    /// Name of an environment variable (less secure than `File`: the value is
+    /// readable via `/proc/<pid>/environ`).
     Env(String),
-    /// Datei (bevorzugt; unter Unix ohne Rechte fuer Gruppe/Andere, Eigentuemer root
-    /// oder eigener Benutzer, kein Symlink); ein abschliessender Zeilenumbruch wird
-    /// entfernt.
+    /// File (preferred; on Unix without rights for group/others, owner root
+    /// or own user, no symlink); a trailing line break is
+    /// removed.
     File(PathBuf),
 }
 
@@ -143,7 +143,7 @@ impl PassphraseSource {
     }
 }
 
-/// Argon2id-Parameter.
+/// Argon2id parameters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct KdfParams {
     m_cost_kib: u32,
@@ -187,7 +187,7 @@ impl KdfParams {
     }
 }
 
-/// Verschluesselter Dateispeicher.
+/// Encrypted file store.
 #[derive(Debug, Clone)]
 pub struct FileKeyStore {
     dir: Arc<PathBuf>,
@@ -196,7 +196,7 @@ pub struct FileKeyStore {
 }
 
 impl FileKeyStore {
-    /// Erzeugt den Speicher (Verzeichnis wird beim ersten Schreiben mit 0700 angelegt).
+    /// Creates the store (the directory is created with 0700 on the first write).
     #[must_use]
     pub fn new(dir: impl Into<PathBuf>, passphrase: PassphraseSource) -> Self {
         Self {
@@ -216,8 +216,8 @@ impl FileKeyStore {
         self
     }
 
-    /// Entfernt alle Eintraege des Speichers (Aufraeumen nach abgebrochenem `init`).
-    /// Fehlende Dateien sind kein Fehler.
+    /// Removes all entries of the store (cleanup after an aborted `init`).
+    /// Missing files are not an error.
     pub async fn remove_all_entries(&self) -> Result<()> {
         let dir = self.dir.clone();
         tokio::task::spawn_blocking(move || {
@@ -355,7 +355,7 @@ fn decrypt(data: &[u8], name: &str, passphrase: &[u8]) -> Result<Zeroizing<Vec<u
     Ok(buf)
 }
 
-/// Oeffnet `path` ohne Symlinks zu folgen (`O_NOFOLLOW`).
+/// Opens `path` without following symlinks (`O_NOFOLLOW`).
 fn open_nofollow(path: &Path, directory: bool) -> Result<std::fs::File> {
     #[cfg(unix)]
     {
@@ -370,7 +370,7 @@ fn open_nofollow(path: &Path, directory: bool) -> Result<std::fs::File> {
             .custom_flags(i32::try_from(flags.bits()).unwrap_or(0))
             .open(path)
             .map_err(|e| {
-                // Symlink: ELOOP (Datei) bzw. ENOTDIR (mit O_DIRECTORY).
+                // Symlink: ELOOP (file) or ENOTDIR (with O_DIRECTORY).
                 let code = e.raw_os_error();
                 if code == Some(rustix::io::Errno::LOOP.raw_os_error())
                     || (directory && code == Some(rustix::io::Errno::NOTDIR.raw_os_error()))
@@ -388,7 +388,7 @@ fn open_nofollow(path: &Path, directory: bool) -> Result<std::fs::File> {
     }
 }
 
-/// Eigentuemer muss root oder der eigene (effektive) Benutzer sein.
+/// Owner must be root or the own (effective) user.
 #[cfg(unix)]
 fn check_owner(meta: &std::fs::Metadata, path: &Path) -> Result<()> {
     use std::os::unix::fs::MetadataExt;
@@ -399,7 +399,7 @@ fn check_owner(meta: &std::fs::Metadata, path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Pruefung am offenen Handle: Eigentuemer, keine Rechte fuer Gruppe/Andere.
+/// Check on the open handle: owner, no rights for group/others.
 #[cfg(unix)]
 fn check_file_meta(meta: &std::fs::Metadata, path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -415,8 +415,8 @@ fn check_file_meta(_meta: &std::fs::Metadata, _path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Das Keystore-Verzeichnis: kein Symlink, Eigentuemer root oder eigener Benutzer,
-/// nicht group-/world-writable. Fehlt es, kommt `Io(NotFound)`.
+/// The key store directory: no symlink, owner root or own user,
+/// not group/world-writable. If it is missing, `Io(NotFound)` is returned.
 fn check_dir(dir: &Path) -> Result<()> {
     let handle = open_nofollow(dir, true)?;
     let meta = handle.metadata()?;
@@ -472,8 +472,8 @@ fn write_atomic(dir: &Path, target: &Path, data: &[u8]) -> Result<()> {
     .map(|_| ())
 }
 
-/// Legt `target` exklusiv an (temporaere Datei + `link()`, das nie ueberschreibt).
-/// `false`, wenn `target` bereits existiert (Inhalt bleibt unveraendert).
+/// Creates `target` exclusively (temporary file + `link()`, which never overwrites).
+/// `false` if `target` already exists (content stays unchanged).
 fn write_new(dir: &Path, target: &Path, data: &[u8]) -> Result<bool> {
     write_tmp_then(dir, data, |tmp| match std::fs::hard_link(tmp, target) {
         Ok(()) => Ok(true),
@@ -482,8 +482,8 @@ fn write_new(dir: &Path, target: &Path, data: &[u8]) -> Result<bool> {
     })
 }
 
-/// Schreibt `data` in eine neue temporaere Datei (0600), ruft `publish` auf und
-/// entfernt die temporaere Datei bei Fehler bzw. nach dem Veroeffentlichen per `link`.
+/// Writes `data` to a new temporary file (0600), calls `publish` and
+/// removes the temporary file on error or after publishing via `link`.
 fn write_tmp_then(
     dir: &Path,
     data: &[u8],
@@ -510,7 +510,7 @@ fn write_tmp_then(
         std::fs::File::open(dir)?.sync_all()?;
         Ok(published)
     })();
-    // Nach `rename` existiert `tmp` nicht mehr (NotFound ist ok); nach `link` bleibt es.
+    // After `rename` `tmp` no longer exists (NotFound is ok); after `link` it remains.
     let _ = std::fs::remove_file(&tmp);
     result
 }
@@ -710,7 +710,7 @@ mod tests {
             ks.load_tls_key().await.unwrap().unwrap().as_slice(),
             b"tls-pkcs8-bytes"
         );
-        // Ersetzen funktioniert (Rotation).
+        // Replacing works (rotation).
         ks.store_tls_key(b"new").await.unwrap();
         assert_eq!(ks.load_tls_key().await.unwrap().unwrap().as_slice(), b"new");
     }
@@ -748,14 +748,14 @@ mod tests {
         ks.store_tls_key(b"secret").await.unwrap();
         let path = t.0.join("keys").join("tls.enc");
         let orig = std::fs::read(&path).unwrap();
-        // jede Position (Header, Salt, Nonce, Ciphertext, Tag) manipulieren
+        // manipulate every position (header, salt, nonce, ciphertext, tag)
         for i in [5usize, 9, 17, 20, 40, HEADER_LEN, orig.len() - 1] {
             let mut data = orig.clone();
             data[i] ^= 0x01;
             std::fs::write(&path, &data).unwrap();
             assert!(ks.load_tls_key().await.is_err(), "byte {i} not detected");
         }
-        // abgeschnitten
+        // truncated
         std::fs::write(&path, &orig[..orig.len() - 3]).unwrap();
         assert!(ks.load_tls_key().await.is_err());
     }
@@ -781,9 +781,9 @@ mod tests {
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&dir), 0o700);
         assert_eq!(mode(&dir.join("tls.enc")), 0o600);
-        // keine Temp-Reste
+        // no temp leftovers
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
-        // zu weite Rechte werden beim Laden abgelehnt
+        // overly broad permissions are rejected on load
         std::fs::set_permissions(dir.join("tls.enc"), std::fs::Permissions::from_mode(0o644))
             .unwrap();
         assert!(matches!(
@@ -812,7 +812,7 @@ mod tests {
                 Err(KeyStoreError::Passphrase(_))
             ));
         }
-        // genau 16 Zeichen (Mehrbyte zaehlt als ein Zeichen) sind erlaubt
+        // exactly 16 characters (multi-byte counts as one character) are allowed
         let ks = store(&t, "\u{00e4}123456789012345\n");
         ks.store_tls_key(b"x").await.unwrap();
     }
@@ -826,7 +826,7 @@ mod tests {
         ks.store_tls_key(b"secret").await.unwrap();
         let dir = t.0.join("keys");
 
-        // Eintragsdatei als Symlink
+        // entry file as symlink
         std::fs::rename(dir.join("tls.enc"), t.0.join("real.enc")).unwrap();
         std::os::unix::fs::symlink(t.0.join("real.enc"), dir.join("tls.enc")).unwrap();
         assert!(matches!(
@@ -837,7 +837,7 @@ mod tests {
         std::fs::rename(t.0.join("real.enc"), dir.join("tls.enc")).unwrap();
         assert!(ks.load_tls_key().await.unwrap().is_some());
 
-        // Passphrase-Datei als Symlink
+        // passphrase file as symlink
         let link = t.0.join("pass-link");
         std::os::unix::fs::symlink(t.0.join("pass"), &link).unwrap();
         let linked = FileKeyStore::new(dir.clone(), PassphraseSource::File(link)).with_test_kdf();
@@ -846,13 +846,13 @@ mod tests {
             Err(KeyStoreError::Format(_))
         ));
 
-        // Verzeichnis als Symlink
+        // directory as symlink
         let dlink = t.0.join("keys-link");
         std::os::unix::fs::symlink(&dir, &dlink).unwrap();
         let by_link = FileKeyStore::new(dlink, pass_file(&t.0, "right-passphrase-1"));
         assert!(by_link.load_tls_key().await.is_err());
 
-        // Verzeichnis group-/world-writable
+        // directory group/world-writable
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o770)).unwrap();
         assert!(matches!(
             ks.load_tls_key().await,

@@ -32,7 +32,7 @@ export function Loading({ q }: { q: { isLoading: boolean; error: unknown } }) {
   return <ErrorView error={q.error} />;
 }
 
-/** Zweistufige Bestaetigung ohne Modal. */
+/** Two-step confirmation without modal. */
 export function ConfirmButton({
   label,
   confirmLabel = 'Ja, ausfuehren',
@@ -72,7 +72,7 @@ export function ConfirmButton({
   );
 }
 
-/** Einmalig angezeigtes Geheimnis mit Kopieren-Button. */
+/** Secret shown once, with a copy button. */
 export function SecretOnce({ label, value, onDismiss }: { label: string; value: string; onDismiss: () => void }) {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
@@ -122,7 +122,7 @@ export function Pager({
   );
 }
 
-/** Dry-Run ein-/ausschalten, optional mit Ablauf. */
+/** Switch dry run on/off, optionally with an expiry. */
 export function DryRunForm({
   current,
   onSubmit,
@@ -166,7 +166,8 @@ export function Field({ label, children }: { label: string; children: ReactNode 
   );
 }
 
-/** Zeigt `children` nur, wenn der Aufrufer die Berechtigung hat (nur Anzeige; der Master prueft verbindlich). */
+/** Shows `children` only if the caller has the permission (display only; the master performs the
+/** binding check). */
 export function RequirePerm({ allowed, children }: { allowed: (me: Me) => boolean; children: ReactNode }) {
   const me = useMe();
   if (me.isLoading) return <p className="muted">Laedt …</p>;

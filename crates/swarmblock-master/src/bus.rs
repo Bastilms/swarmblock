@@ -1,5 +1,5 @@
-//! `DecisionBus` (4.1): Verteilung von Decision-Deltas an Stream-Abonnenten.
-//! Small: `tokio::sync::broadcast`.
+//! `DecisionBus` (4.1): distribution of decision deltas to stream subscribers.
+//! Small mode: `tokio::sync::broadcast`.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -9,26 +9,26 @@ use tokio::sync::broadcast;
 
 use crate::store::{validate_id, Change, StoreError};
 
-/// Delta-Ereignis einer Zone.
+/// Delta event of a zone.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeltaEvent {
     /// Zone.
     pub zone_id: String,
-    /// Aenderung (traegt ihre Version).
+    /// Change (carries its version).
     pub change: Change,
 }
 
-/// Fehler des Busses.
+/// Error of the bus.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum BusError {
-    /// Der Empfaenger war zu langsam und hat Ereignisse verpasst; der Aufrufer
-    /// muss einen Snapshot holen und neu abonnieren/weiterlesen.
+    /// The receiver was too slow and missed events; the caller
+    /// must fetch a snapshot and subscribe again or read on.
     #[error("subscriber lagged, {0} events missed")]
     Lagged(u64),
-    /// Bus geschlossen.
+    /// Bus closed.
     #[error("bus closed")]
     Closed,
-    /// Ungueltige Eingabe (Zone-ID).
+    /// Invalid input (zone ID).
     #[error("invalid zone id")]
     InvalidZone,
 }
@@ -39,26 +39,26 @@ impl From<StoreError> for BusError {
     }
 }
 
-/// Abonnement eines Zonen-Streams.
+/// Subscription to a zone stream.
 #[async_trait]
 pub trait DeltaStream: Send {
-    /// Naechstes Ereignis. `Err(Lagged(n))`: Ereignisse verpasst (danach
-    /// weiterlesbar, aber Snapshot noetig). `Err(Closed)`: Ende.
+    /// Next event. `Err(Lagged(n))`: events missed (afterwards
+    /// readable again, but a snapshot is needed). `Err(Closed)`: end.
     async fn recv(&mut self) -> Result<DeltaEvent, BusError>;
 }
 
-/// Bus fuer Decision-Deltas.
+/// Bus for decision deltas.
 #[async_trait]
 pub trait DecisionBus: Send + Sync {
-    /// Veroeffentlicht ein Ereignis an alle Abonnenten der Zone (kein
-    /// Abonnent ist kein Fehler).
+    /// Publishes an event to all subscribers of the zone (no
+    /// subscriber is not an error).
     async fn publish(&self, zone_id: &str, event: DeltaEvent) -> Result<(), BusError>;
-    /// Abonniert die Ereignisse einer Zone ab jetzt. Zum luckenlosen Start
-    /// zuerst abonnieren, dann `changes_since`/`snapshot` lesen.
+    /// Subscribes to the events of a zone from now on. For a gap-free start,
+    /// subscribe first, then read `changes_since`/`snapshot`.
     async fn subscribe(&self, zone_id: &str) -> Result<Box<dyn DeltaStream>, BusError>;
 }
 
-/// In-Prozess-Bus (Small-Modus).
+/// In-process bus (small mode).
 #[derive(Debug)]
 pub struct BroadcastBus {
     capacity: usize,
@@ -66,7 +66,7 @@ pub struct BroadcastBus {
 }
 
 impl BroadcastBus {
-    /// Erzeugt den Bus; `capacity` = Puffergroesse je Zone (min. 1).
+    /// Creates the bus; `capacity` = buffer size per zone (min. 1).
     #[must_use]
     pub fn new(capacity: usize) -> Self {
         Self {
@@ -103,7 +103,7 @@ impl DeltaStream for BroadcastStream {
 #[async_trait]
 impl DecisionBus for BroadcastBus {
     async fn publish(&self, zone_id: &str, event: DeltaEvent) -> Result<(), BusError> {
-        // `send` scheitert nur ohne Empfaenger; das ist kein Fehler.
+        // `send` fails only without receivers; that is not an error.
         let _ = self.sender(zone_id)?.send(event);
         Ok(())
     }
@@ -152,7 +152,7 @@ mod tests {
             bus.publish("zone-a", ev("zone-a", v)).await.unwrap();
         }
         assert_eq!(s.recv().await.unwrap_err(), BusError::Lagged(3));
-        // danach weiterlesbar mit den neuesten Ereignissen
+        // afterwards readable again with the newest events
         assert_eq!(s.recv().await.unwrap(), ev("zone-a", 4));
     }
 

@@ -1,4 +1,4 @@
-# cargo-deny-Konfiguration (docs/en/TECH_STACK.md 2.9, 5.11). Lauf: `cargo deny check`.
+# cargo-deny configuration (docs/en/TECH_STACK.md 2.9, 5.11). Run: `cargo deny check`.
 [graph]
 targets = [
     "x86_64-unknown-linux-gnu",
@@ -10,10 +10,11 @@ all-features = true
 version = 2
 yanked = "deny"
 ignore = [
-    # libsqlite3-sys 0.30.1 (gebuendeltes SQLite < 3.54): nur ueber ein vom Angreifer praeparierte
-    # DB/-wal-Paar ausnutzbar (lokal; data_dir ist 0700). sqlx-sqlite 0.8.x erzwingt ^0.30.1, ein
-    # Fix verlangt sqlx-Upgrade. Beim naechsten sqlx-Update entfernen.
-    { id = "RUSTSEC-2026-0459", reason = "lokal, data_dir 0700; sqlx-sqlite 0.8 erzwingt libsqlite3-sys ^0.30" },
+    # RSA timing side channel (Marvin attack) on private-key operations. `rsa` is reached only
+    # through `openidconnect`, which verifies OIDC ID token signatures with the provider's public
+    # key (crates/swarmblock-master/src/access/portal/oidc.rs). This project holds no RSA private
+    # key and performs no RSA signing or decryption.
+    { id = "RUSTSEC-2023-0071", reason = "rsa is used only by openidconnect to verify OIDC ID token signatures with public keys; no RSA private-key operations" },
 ]
 
 [licenses]
@@ -28,8 +29,8 @@ allow = [
     "Unicode-3.0",
     "Zlib",
     "CDLA-Permissive-2.0",
-    "CC0-1.0", # notify (Public-Domain-Widmung)
-    "0BSD", # quoted_printable (Abhaengigkeit von lettre)
+    "CC0-1.0", # notify (public domain dedication)
+    "0BSD", # quoted_printable (dependency of lettre)
 ]
 
 [bans]
@@ -37,9 +38,9 @@ multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
 deny = [
-    # Kryptografie ausschliesslich ueber aws-lc-rs (5.11).
+    # Cryptography exclusively via aws-lc-rs (5.11).
     { crate = "ring" },
-    # Kein System-OpenSSL; TLS laeuft ueber rustls + aws-lc-rs.
+    # No system OpenSSL; TLS runs via rustls + aws-lc-rs.
     { crate = "openssl-sys" },
     { crate = "openssl" },
     { crate = "native-tls" },

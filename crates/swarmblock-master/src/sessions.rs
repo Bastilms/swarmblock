@@ -1,9 +1,9 @@
-//! Registry aktiver Verbindungen/Streams pro `(zone, client_id)` (TECH_STACK
-//! 2.3: bei Suspend/Widerruf werden laufende Streams aktiv beendet).
+//! Registry of active connections/streams per `(zone, client_id)` (TECH_STACK
+//! 2.3: on suspend/revocation, running streams are actively ended).
 //!
-//! Jeder Stream registriert sich und haelt den [`SessionGuard`]; er wartet in
-//! [`SessionGuard::terminated`] auf das Abbruchsignal. [`SessionRegistry::terminate`]
-//! signalisiert alle Streams eines Teilnehmers.
+//! Each stream registers itself and holds the [`SessionGuard`]; it waits in
+//! [`SessionGuard::terminated`] for the abort signal. [`SessionRegistry::terminate`]
+//! signals all streams of a participant.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -18,19 +18,19 @@ struct Inner {
     sessions: HashMap<Key, Vec<Entry>>,
 }
 
-/// Eintrag der Registry. `stream` markiert langlebige Subscribe-Streams (nur diese
-/// zaehlen gegen die Stream-Obergrenzen).
+/// Entry of the registry. `stream` marks long-lived subscribe streams (only these
+/// count against the stream caps).
 struct Entry {
     id: u64,
     stream: bool,
     tx: watch::Sender<bool>,
 }
 
-/// Ein Stream darf nicht registriert werden: globale Obergrenze erreicht.
+/// A stream may not be registered: the global cap is reached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TooManyStreams;
 
-/// Zentrale Registry (billig klonbar).
+/// Central registry (cheap to clone).
 #[derive(Clone, Default)]
 pub struct SessionRegistry {
     inner: Arc<Mutex<Inner>>,
@@ -45,30 +45,30 @@ impl std::fmt::Debug for SessionRegistry {
 }
 
 impl SessionRegistry {
-    /// Leere Registry.
+    /// Empty registry.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
-        // Vergiftetes Lock: Zustand ist trotzdem konsistent nutzbar (nur Map-Operationen).
+        // Poisoned lock: the state can still be used consistently (map operations only).
         self.inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Registriert einen Stream. Der Guard meldet sich beim Drop wieder ab.
+    /// Registers a stream. The guard deregisters itself on drop.
     #[must_use]
     pub fn register(&self, zone_id: &str, client_id: &str) -> SessionGuard {
         let mut inner = self.lock();
         self.insert(&mut inner, zone_id, client_id, false)
     }
 
-    /// Registriert einen Subscribe-Stream unter Obergrenzen: Hat der Teilnehmer bereits
-    /// `max_per_client` Streams, werden die aeltesten beendet; sind insgesamt
-    /// `max_total` Streams aktiv (nach dieser Verdraengung), schlaegt die Registrierung
-    /// fehl und nichts wird beendet.
+    /// Registers a subscribe stream under caps: if the participant already has
+    /// `max_per_client` streams, the oldest are ended; if `max_total` streams are
+    /// active in total (after this displacement), the registration fails
+    /// and nothing is ended.
     pub fn register_stream(
         &self,
         zone_id: &str,
@@ -131,8 +131,8 @@ impl SessionRegistry {
         }
     }
 
-    /// Signalisiert allen Streams des Teilnehmers den Abbruch und entfernt sie
-    /// aus der Registry. Liefert die Anzahl beendeter Streams.
+    /// Signals the abort to all streams of the participant and removes them
+    /// from the registry. Returns the number of ended streams.
     pub fn terminate(&self, zone_id: &str, client_id: &str) -> usize {
         let removed = self
             .lock()
@@ -145,7 +145,7 @@ impl SessionRegistry {
         removed.len()
     }
 
-    /// Anzahl aktiver Streams eines Teilnehmers.
+    /// Number of active streams of a participant.
     #[must_use]
     pub fn active(&self, zone_id: &str, client_id: &str) -> usize {
         self.lock()
@@ -154,7 +154,7 @@ impl SessionRegistry {
             .map_or(0, Vec::len)
     }
 
-    /// Anzahl aktiver Streams insgesamt.
+    /// Number of active streams in total.
     #[must_use]
     pub fn active_total(&self) -> usize {
         self.lock().sessions.values().map(Vec::len).sum()
@@ -171,7 +171,7 @@ impl SessionRegistry {
     }
 }
 
-/// Registrierung eines Streams.
+/// Registration of a stream.
 pub struct SessionGuard {
     registry: SessionRegistry,
     key: Key,
@@ -180,15 +180,15 @@ pub struct SessionGuard {
 }
 
 impl SessionGuard {
-    /// Wurde der Stream per `terminate` beendet?
+    /// Was the stream ended via `terminate`?
     #[must_use]
     pub fn is_terminated(&self) -> bool {
         *self.rx.borrow()
     }
 
-    /// Wartet, bis der Stream beendet werden soll (cancel-safe).
+    /// Waits until the stream should be ended (cancel-safe).
     pub async fn terminated(&mut self) {
-        // `Err` heisst: Sender weg (Registry entfernt den Eintrag) -> ebenfalls beenden.
+        // `Err` means: sender gone (registry removed the entry) -> also end.
         let _ = self.rx.wait_for(|t| *t).await;
     }
 }
@@ -232,19 +232,19 @@ mod tests {
     #[tokio::test]
     async fn stream_limits_evict_oldest_and_cap_total() {
         let reg = SessionRegistry::new();
-        let push = reg.register("z", "a"); // zaehlt nicht gegen die Stream-Grenze
+        let push = reg.register("z", "a"); // does not count against the stream cap
         let s1 = reg.register_stream("z", "a", 2, 3).unwrap();
         let s2 = reg.register_stream("z", "a", 2, 3).unwrap();
         let s3 = reg.register_stream("z", "a", 2, 3).unwrap();
         assert!(s1.is_terminated(), "oldest stream is ended");
         assert!(!s2.is_terminated() && !s3.is_terminated() && !push.is_terminated());
         let b = reg.register_stream("z", "b", 2, 3).unwrap();
-        // 3 Streams aktiv (s2, s3, b): ein weiterer fremder Stream passt nicht.
+        // 3 streams active (s2, s3, b): another foreign stream does not fit.
         assert_eq!(
             reg.register_stream("z", "c", 2, 3).err(),
             Some(TooManyStreams)
         );
-        // Verdraengung des eigenen aeltesten Streams bleibt bei voller Gesamtzahl moeglich.
+        // Displacing the own oldest stream remains possible when the total is full.
         let _b2 = reg.register_stream("z", "b", 1, 3).unwrap();
         assert!(b.is_terminated());
         assert!(!s2.is_terminated());

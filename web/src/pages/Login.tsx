@@ -22,7 +22,7 @@ export function Login({ error, onError }: { error: string | null; onError: (m: s
     try {
       if (mode === 'token') {
         await adapter.login(token);
-        // Token pruefen: die Zonenliste verlangt gueltige Authentifizierung.
+        // Check token: the zone list requires valid authentication.
         await api.zones();
       } else {
         await adapter.login({ name: name.trim(), password, totp_code: totp.trim() });

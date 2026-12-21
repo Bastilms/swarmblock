@@ -1,17 +1,17 @@
-//! Injizierbare Uhr: Alle zeitabhaengigen Entscheidungen des Masters (Fenster,
-//! TTLs, Gueltigkeiten) lesen die Zeit ausschliesslich ueber [`Clock`].
+//! Injectable clock: all time-dependent decisions of the master (windows,
+//! TTLs, validity periods) read the time exclusively via [`Clock`].
 
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use crate::store::Millis;
 
-/// Zeitquelle (Unix-Millisekunden).
+/// Time source (Unix milliseconds).
 pub trait Clock: Send + Sync {
-    /// Aktuelle Zeit.
+    /// Current time.
     fn now_millis(&self) -> Millis;
 }
 
-/// Systemuhr.
+/// System clock.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SystemClock;
 
@@ -21,23 +21,23 @@ impl Clock for SystemClock {
     }
 }
 
-/// Manuell gesteuerte Uhr (Tests).
+/// Manually controlled clock (tests).
 #[derive(Debug)]
 pub struct ManualClock(AtomicI64);
 
 impl ManualClock {
-    /// Uhr mit Startzeit `start`.
+    /// Clock with start time `start`.
     #[must_use]
     pub fn new(start: Millis) -> Self {
         Self(AtomicI64::new(start))
     }
 
-    /// Setzt die Zeit.
+    /// Sets the time.
     pub fn set(&self, now: Millis) {
         self.0.store(now, Ordering::SeqCst);
     }
 
-    /// Stellt die Uhr um `ms` Millisekunden vor.
+    /// Advances the clock by `ms` milliseconds.
     pub fn advance(&self, ms: Millis) {
         self.0.fetch_add(ms, Ordering::SeqCst);
     }

@@ -44,15 +44,27 @@ case "$TAG" in
     v*) ;;
     *) fail "the release tag must start with 'v' (got: '${TAG:-<empty>}'); publishing is for tags only" ;;
 esac
-VERSION=${TAG#v}
-case "$VERSION" in
-    [0-9]*.[0-9]*.[0-9]*) ;;
-    *) fail "tag $TAG does not look like a version" ;;
+# The tag becomes part of file names and request paths, so it is checked strictly before any use: only
+# v<MAJOR>.<MINOR>.<PATCH>, digits and dots (no whitespace, newline, quote, slash or shell characters).
+# Pre-releases are refused: build.sh cannot name them (no conversion to RPM version syntax), and build.sh
+# requires the tag to equal the crate version.
+case "$TAG" in
+    ''|*[!0-9A-Za-z.v]*) fail "the release tag must be v<MAJOR>.<MINOR>.<PATCH> (only digits and dots after the v; the tag contains other characters)" ;;
 esac
+if ! printf '%s\n' "$TAG" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
+    fail "the release tag must be v<MAJOR>.<MINOR>.<PATCH> without pre-release part (got: $TAG)"
+fi
+VERSION=${TAG#v}
 
 case "$FORGEJO_TOKEN" in
     *[\"\\]*) fail "FORGEJO_TOKEN contains a quote or backslash; refusing to build the curl header" ;;
 esac
+# A control character (newline, carriage return, tab, ...) would break the curl config line or the header.
+# $(...) strips trailing newlines, so the comparison uses tr output directly.
+token_clean=$(printf '%s' "$FORGEJO_TOKEN" | tr -d '[:cntrl:]')
+if [ "$token_clean" != "$FORGEJO_TOKEN" ]; then
+    fail "FORGEJO_TOKEN contains a control character (newline, carriage return, tab or similar); refusing to build the curl header"
+fi
 
 FORGE=${CI_FORGE_URL%/}
 case "$FORGE" in

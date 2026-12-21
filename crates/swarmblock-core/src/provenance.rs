@@ -1,19 +1,19 @@
-//! Herkunftsnachweis von Decisions (TECH_STACK 5.2 "Herkunftskette"):
-//! Origin-Signatur des Ursprungs-Masters und Hop-Signaturen weiterleitender
-//! Master.
+//! Provenance of decisions (TECH_STACK 5.2 "Origin chain"):
+//! origin signature of the originating master and hop signatures of forwarding
+//! masters.
 //!
-//! Die Hash-Kette folgt dem Kommentar zu `Hop` in `decision.proto`:
+//! The hash chain follows the comment on `Hop` in `decision.proto`:
 //!
-//! * `prev_hash` des ersten Hops = BLAKE3-256 über `origin.payload`,
-//! * `prev_hash` jedes Folge-Hops = BLAKE3-256 über die Konkatenation
+//! * `prev_hash` of the first hop = BLAKE3-256 over `origin.payload`,
+//! * `prev_hash` of each subsequent hop = BLAKE3-256 over the concatenation
 //!   `origin.signature || hop_1.signature.signature || ... || hop_(k-1).signature.signature`
-//!   (die bisherige Kette; Hop `k` ist der Hop, dessen `prev_hash` berechnet wird).
+//!   (the chain so far; hop `k` is the hop whose `prev_hash` is computed).
 //!
-//! Hop-Signaturen decken `HopStatement { prev_hash, master_id }` ab
-//! (Kontext [`CTX_HOP`]); die Origin-Signatur deckt `DecisionBody` ab (Kontext
-//! [`CTX_DECISION_ORIGIN`]). Identitäten werden nie aus der Nachricht
-//! übernommen: [`verify_chain`] löst jede `key_id` über den Aufrufer auf und
-//! vergleicht die in der Payload genannte Master-ID mit der aufgelösten.
+//! Hop signatures cover `HopStatement { prev_hash, master_id }` (context
+//! [`CTX_HOP`]); the origin signature covers `DecisionBody` (context
+//! [`CTX_DECISION_ORIGIN`]). Identities are never taken from the message:
+//! [`verify_chain`] resolves each `key_id` via the caller and compares the master ID
+//! named in the payload with the resolved one.
 
 use prost::Message;
 use swarmblock_proto::v1::{
@@ -26,57 +26,57 @@ use crate::crypto::{
     CTX_DECISION_REVOCATION, CTX_DISPUTE, CTX_HOP, KEY_ID_LEN,
 };
 
-/// Länge von `prev_hash` (BLAKE3-256).
+/// Length of `prev_hash` (BLAKE3-256).
 pub const PREV_HASH_LEN: usize = 32;
 
-/// Fehler der Herkunftsprüfung.
+/// Errors of the provenance check.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ProvenanceError {
-    /// Signieren fehlgeschlagen.
+    /// Signing failed.
     #[error(transparent)]
     Crypto(#[from] CryptoError),
-    /// Origin-Signatur oder Payload fehlt bzw. ist nicht dekodierbar.
+    /// Origin signature or payload is missing or cannot be decoded.
     #[error("origin missing or malformed")]
     MalformedOrigin,
-    /// Hop `index` fehlt oder ist nicht dekodierbar.
+    /// Hop `index` is missing or cannot be decoded.
     #[error("hop {0} missing or malformed")]
     MalformedHop(usize),
-    /// Mehr Hops als erlaubt.
+    /// More hops than permitted.
     #[error("hop limit exceeded ({hops} > {limit})")]
     HopLimit {
-        /// Anzahl Hops der Nachricht.
+        /// Number of hops in the message.
         hops: usize,
-        /// Erlaubtes Maximum.
+        /// Permitted maximum.
         limit: usize,
     },
-    /// Schlüssel des Signierers unbekannt (Origin: `index = None`).
+    /// Signer's key unknown (origin: `index = None`).
     #[error("unknown signing key (hop {0:?})")]
     UnknownKey(Option<usize>),
-    /// Aufgelöster Schlüssel passt nicht zur `key_id` der Signatur.
+    /// Resolved key does not match the `key_id` of the signature.
     #[error("resolved key does not match key id (hop {0:?})")]
     KeyIdMismatch(Option<usize>),
-    /// Hybride Signatur ungültig (Origin: `index = None`).
+    /// Hybrid signature invalid (origin: `index = None`).
     #[error("invalid signature (hop {0:?})")]
     InvalidSignature(Option<usize>),
-    /// `DecisionBody.origin_master_id` passt nicht zur aufgelösten Identität.
+    /// `DecisionBody.origin_master_id` does not match the resolved identity.
     #[error("origin master id does not match the resolved identity")]
     OriginIdentityMismatch,
-    /// `HopStatement.master_id` passt nicht zur aufgelösten Identität.
+    /// `HopStatement.master_id` does not match the resolved identity.
     #[error("hop {0} master id does not match the resolved identity")]
     HopIdentityMismatch(usize),
-    /// `prev_hash` von Hop `index` passt nicht zur bisherigen Kette.
+    /// `prev_hash` of hop `index` does not match the chain so far.
     #[error("hop {0} breaks the hash chain")]
     BrokenChain(usize),
 }
 
-/// Erfolgreich geprüfte Decision.
+/// Successfully checked decision.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VerifiedDecision {
-    /// Aufgelöste Identität des Ursprungs-Masters.
+    /// Resolved identity of the originating master.
     pub origin_master_id: String,
-    /// Signierte Aussage.
+    /// Signed statement.
     pub body: DecisionBody,
-    /// Master-IDs der weiterleitenden Hops in Reihenfolge (aufgelöst, nicht behauptet).
+    /// Master IDs of the forwarding hops in order (resolved, not asserted).
     pub hops: Vec<String>,
 }
 
@@ -93,7 +93,7 @@ fn sign_payload(
     })
 }
 
-/// Signiert die Aussage als Ursprungs-Master (`CTX_DECISION_ORIGIN`).
+/// Signs the statement as the originating master (`CTX_DECISION_ORIGIN`).
 pub fn sign_origin(key: &HybridKeyPair, body: &DecisionBody) -> Result<Signed, ProvenanceError> {
     sign_payload(key, CTX_DECISION_ORIGIN, body.encode_to_vec())
 }
@@ -102,7 +102,7 @@ fn signature_bytes(hop: &Hop) -> Option<&[u8]> {
     hop.signature.as_ref().map(|s| s.signature.as_slice())
 }
 
-/// `prev_hash` für den Hop, der auf `hops_before` folgt.
+/// `prev_hash` for the hop that follows `hops_before`.
 fn chain_hash(origin: &Signed, hops_before: &[Hop]) -> Result<[u8; PREV_HASH_LEN], usize> {
     if hops_before.is_empty() {
         return Ok(*blake3::hash(&origin.payload).as_bytes());
@@ -115,8 +115,8 @@ fn chain_hash(origin: &Signed, hops_before: &[Hop]) -> Result<[u8; PREV_HASH_LEN
     Ok(*hasher.finalize().as_bytes())
 }
 
-/// Hängt einen Hop an: `master_id` ist die eigene ID des weiterleitenden Masters.
-/// Die empfangene Kette wird hier nicht geprüft (das tut [`verify_chain`]).
+/// Appends a hop: `master_id` is the own ID of the forwarding master.
+/// The received chain is not checked here (that is done by [`verify_chain`]).
 pub fn add_hop(
     key: &HybridKeyPair,
     master_id: &str,
@@ -140,8 +140,8 @@ pub fn add_hop(
     Ok(out)
 }
 
-/// Löst die Signatur über den Aufrufer auf und prüft sie. Liefert die
-/// aufgelöste Master-ID.
+/// Resolves the signature via the caller and checks it. Returns the
+/// resolved master ID.
 fn verify_signed(
     signed: &Signed,
     context: &[u8],
@@ -166,10 +166,10 @@ fn verify_signed(
     Ok(master_id)
 }
 
-/// Prüft die komplette Herkunftskette: Origin-Signatur, jede Hop-Signatur, die
-/// `prev_hash`-Kette, die Master-Identität jedes Hops und des Ursprungs sowie
-/// das Hop-Limit. `resolve_key` löst eine `key_id` zu `(Public Key, master_id)`
-/// auf (lokale Pin-Tabelle bzw. Schlüsselverzeichnis); `None` = unbekannt.
+/// Checks the complete origin chain: origin signature, every hop signature, the
+/// `prev_hash` chain, the master identity of every hop and of the origin, as well as
+/// the hop limit. `resolve_key` resolves a `key_id` to `(public key, master_id)`
+/// (local pin table or key directory); `None` = unknown.
 pub fn verify_chain(
     decision: &Decision,
     resolve_key: impl Fn(&KeyId) -> Option<(HybridPublicKey, String)>,
@@ -217,12 +217,12 @@ pub fn verify_chain(
     })
 }
 
-/// Längstes `reason`-Feld einer [`DecisionRevocation`] (Zeichen).
+/// Longest `reason` field of a [`DecisionRevocation`] (characters).
 pub const MAX_REVOCATION_REASON_CHARS: usize = 256;
 
-/// Signiert die Rücknahme als Ursprungs-Master (`CTX_DECISION_REVOCATION`).
-/// Die Revocation wird nie mit Hops versehen: Weiterleiter reichen das
-/// `Signed` unverändert weiter; nur der Ursprung kann widerrufen.
+/// Signs the revocation as the originating master (`CTX_DECISION_REVOCATION`).
+/// The revocation is never given hops: forwarders pass the `Signed` on unchanged;
+/// only the origin can revoke.
 pub fn sign_revocation(
     key: &HybridKeyPair,
     revocation: &DecisionRevocation,
@@ -230,9 +230,9 @@ pub fn sign_revocation(
     sign_payload(key, CTX_DECISION_REVOCATION, revocation.encode_to_vec())
 }
 
-/// Prüft eine Revocation: Signatur (über den Aufrufer aufgelöster Schlüssel),
-/// Struktur (16-Byte-ID, begrenzter Grund) und dass `origin_master_id` der
-/// aufgelösten Identität entspricht (ein Nicht-Origin kann nicht widerrufen).
+/// Checks a revocation: signature (key resolved by the caller), structure
+/// (16-byte ID, bounded reason), and that `origin_master_id` matches the resolved
+/// identity (a non-origin cannot revoke).
 pub fn verify_revocation(
     signed: &Signed,
     resolve_key: impl Fn(&KeyId) -> Option<(HybridPublicKey, String)>,
@@ -251,17 +251,17 @@ pub fn verify_revocation(
     Ok(rev)
 }
 
-/// Längstes `reason`-Feld eines [`Dispute`] (Zeichen).
+/// Longest `reason` field of a [`Dispute`] (characters).
 pub const MAX_DISPUTE_REASON_CHARS: usize = 256;
 
-/// Signiert einen Einspruch als Ursprungs-Master (`CTX_DISPUTE`).
+/// Signs a dispute as the originating master (`CTX_DISPUTE`).
 pub fn sign_dispute(key: &HybridKeyPair, dispute: &Dispute) -> Result<Signed, ProvenanceError> {
     sign_payload(key, CTX_DISPUTE, dispute.encode_to_vec())
 }
 
-/// Prüft einen Einspruch: Signatur (über den Aufrufer aufgelöster Schlüssel),
-/// Struktur (Ziel vorhanden, 16-Byte-ID, begrenzter Grund) und dass
-/// `origin_master_id` der aufgelösten Identität entspricht.
+/// Checks a dispute: signature (key resolved by the caller),
+/// structure (target present, 16-byte ID, bounded reason) and that
+/// `origin_master_id` matches the resolved identity.
 pub fn verify_dispute(
     signed: &Signed,
     resolve_key: impl Fn(&KeyId) -> Option<(HybridPublicKey, String)>,
@@ -395,7 +395,7 @@ mod tests {
     fn wrong_prev_hash_fails() {
         let keys = Keys::new(&["origin", "hop-a"]);
         let d0 = decision(&keys);
-        // Hop signiert mit falschem prev_hash (gueltige Signatur, falsche Kette).
+        // Hop signed with wrong prev_hash (valid signature, wrong chain).
         let statement = HopStatement {
             prev_hash: vec![0; PREV_HASH_LEN],
             master_id: "hop-a".into(),
@@ -437,14 +437,14 @@ mod tests {
     #[test]
     fn master_id_mismatch_fails() {
         let keys = Keys::new(&["origin", "hop-a"]);
-        // Hop behauptet eine andere Master-ID als die aufgeloeste.
+        // Hop claims a different master ID than the resolved one.
         let d0 = decision(&keys);
         let forged = add_hop(&keys.pairs[1].0, "somebody-else", &d0).unwrap();
         assert_eq!(
             verify_chain(&forged, keys.resolver(), 3),
             Err(ProvenanceError::HopIdentityMismatch(0))
         );
-        // Origin-Body behauptet eine andere Ursprungs-ID als die aufgeloeste.
+        // Origin body claims a different origin ID than the resolved one.
         let lying = Decision {
             origin: Some(sign_origin(&keys.pairs[0].0, &body("somebody-else")).unwrap()),
             provenance: Vec::new(),
@@ -502,16 +502,16 @@ mod tests {
         let signed = sign_revocation(&keys.pairs[0].0, &revocation("origin")).unwrap();
         let rev = verify_revocation(&signed, keys.resolver()).unwrap();
         assert_eq!(rev, revocation("origin"));
-        // Ein anderer Master kann nicht im Namen des Ursprungs widerrufen.
+        // Another master cannot revoke on behalf of the origin.
         let forged = sign_revocation(&keys.pairs[1].0, &revocation("origin")).unwrap();
         assert_eq!(
             verify_revocation(&forged, keys.resolver()),
             Err(ProvenanceError::OriginIdentityMismatch)
         );
-        // Falscher Kontext (Origin-Signatur einer Decision) wird nicht akzeptiert.
+        // Wrong context (origin signature of a decision) is not accepted.
         let wrong_ctx = sign_origin(&keys.pairs[0].0, &body("origin")).unwrap();
         assert!(verify_revocation(&wrong_ctx, keys.resolver()).is_err());
-        // Manipulierte Payload.
+        // Manipulated payload.
         let mut tampered = signed;
         tampered.payload.push(0);
         assert!(verify_revocation(&tampered, keys.resolver()).is_err());
@@ -549,8 +549,8 @@ mod tests {
             verify_dispute(&signed, keys.resolver()).unwrap(),
             dispute("sub")
         );
-        // Das Flag `automatic` ist signiert: ein auf `true` umgesetztes Feld bricht die
-        // Signatur (die alte Signatur bleibt, nur die Payload wird veraendert).
+        // The flag `automatic` is signed: a field set to `true` breaks the
+        // signature (the old signature remains, only the payload is changed).
         let mut flipped = dispute("sub");
         flipped.automatic = true;
         let tampered = Signed {
@@ -558,14 +558,14 @@ mod tests {
             ..signed.clone()
         };
         assert!(verify_dispute(&tampered, keys.resolver()).is_err());
-        // Die korrekt signierte Variante mit `automatic = true` bleibt gueltig und
-        // liefert das Flag zurueck.
+        // The correctly signed variant with `automatic = true` remains valid and
+        // returns the flag.
         let auto = sign_dispute(&keys.pairs[0].0, &flipped).unwrap();
         assert!(verify_dispute(&auto, keys.resolver()).unwrap().automatic);
-        // Fremde Identitaet im Body.
+        // Foreign identity in the body.
         let forged = sign_dispute(&keys.pairs[1].0, &dispute("sub")).unwrap();
         assert!(verify_dispute(&forged, keys.resolver()).is_err());
-        // Falscher Kontext (Revocation-Signatur ist kein Dispute).
+        // Wrong context (revocation signature is not a dispute).
         let wrong_ctx = sign_payload(
             &keys.pairs[0].0,
             CTX_DECISION_REVOCATION,

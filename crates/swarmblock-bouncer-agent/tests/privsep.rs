@@ -1,9 +1,9 @@
-//! Tests des Agents ohne Netz: Quelle (Attrappe) → unprivilegierter `Agent` →
-//! (IPC bzw. lokaler Aufruf) → privilegierter `ApplyCore` → Mock-Backend.
+//! Agent tests without network: source (dummy) → unprivileged `Agent` →
+//! (IPC or local call) → privileged `ApplyCore` → mock backend.
 //!
-//! Prüft Verhalten des Kerns (Signaturen, Rollback, Ablauf, Dry-Run,
-//! Never-Block, Obergrenze), die Privilegientrennung (nur typisierte Werte,
-//! Peer-Prüfung) und die Persistenz der Einträge mit `expires_at`.
+//! Checks the behavior of the core (signatures, rollback, expiry, dry run,
+//! never-block, cap), the privilege separation (typed values only,
+//! peer check) and the persistence of the entries with `expires_at`.
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -45,7 +45,7 @@ fn set(items: &[&str]) -> BTreeSet<IpNet> {
     items.iter().map(|s| net(s)).collect()
 }
 
-// ---------------------------------------------------------------- Signieren
+// ---------------------------------------------------------------- Signing
 
 fn body_exp(id: u8, target: &str, now: i64, expires_in_ms: i64) -> DecisionBody {
     DecisionBody {
@@ -125,7 +125,7 @@ fn delta(
     .unwrap()
 }
 
-// ------------------------------------------------------------------ Quelle
+// ------------------------------------------------------------------ Source
 
 #[derive(Default)]
 struct FakeSource {
@@ -172,7 +172,7 @@ impl Source for FakeSource {
     }
 }
 
-// ---------------------------------------------------------------- Umgebung
+// ---------------------------------------------------------------- Environment
 
 struct TempDir(PathBuf);
 impl TempDir {
@@ -227,7 +227,7 @@ impl Env {
         self.config_full(top, "apply")
     }
 
-    /// `apply`: Name des privilegierten Zustandsverzeichnisses.
+    /// `apply`: name of the privileged state directory.
     fn config_full(&self, top: &str, apply: &str) -> AgentConfig {
         let d = self.dir.0.display();
         AgentConfig::parse(&format!(
@@ -281,7 +281,7 @@ type = "pf"
     }
 }
 
-/// Agent mit lokalem Applier.
+/// Agent with local applier.
 fn local_agent(cfg: AgentConfig, src: &Arc<FakeSource>, core: &Arc<ApplyCore>) -> Agent {
     Agent::new(cfg, src.clone(), Arc::new(LocalApplier(core.clone())))
 }
@@ -324,7 +324,7 @@ async fn pulls_snapshot_then_deltas_and_applies_them() {
     );
     assert_eq!(src.requests(), ["snapshot"]);
 
-    // Deltas ab der Version des privilegierten Prozesses (kein neuer Snapshot).
+    // Deltas from the version of the privileged process (no new snapshot).
     src.set_deltas(vec![(
         1,
         delta(
@@ -342,7 +342,7 @@ async fn pulls_snapshot_then_deltas_and_applies_them() {
     assert_eq!(src.requests(), ["snapshot", "deltas?from=1"]);
     assert_eq!(core.status(now).await.current_version, 2);
 
-    // Lücke in der Delta-Kette → Snapshot
+    // Gap in the delta chain → snapshot
     src.set_snapshot(snap(
         &env.key,
         ZONE,
@@ -465,7 +465,7 @@ async fn rollback_protection_survives_a_restart() {
         agent.poll(now).await.unwrap();
         assert_eq!(core.status(now).await.persisted_version, 10);
     }
-    // Neustart: ein alt, aber gültig signierter Snapshot wird abgelehnt.
+    // Restart: an old but validly signed snapshot is rejected.
     src.set_snapshot(snap(
         &env.key,
         ZONE,
@@ -480,7 +480,7 @@ async fn rollback_protection_survives_a_restart() {
     let mut agent = local_agent(cfg, &src, &core);
     assert!(agent.poll(now).await.is_err());
     assert!(!backend.entries().contains(&net("45.33.33.1/32")));
-    // Versionsdatei weg → Startfehler; mit Reset-Flag startet der Prozess.
+    // Version file gone → startup error; with the reset flag the process starts.
     drop(core);
     std::fs::remove_file(env.dir.0.join("apply/version")).unwrap();
     assert!(ApplyCore::new(
@@ -519,12 +519,12 @@ async fn the_last_valid_list_stays_until_it_expires_then_the_target_is_cleared()
     agent.poll(now).await.unwrap();
     core.reconcile(now).await.unwrap();
     assert_eq!(backend.entries().len(), 1);
-    // Pull-Endpunkt fällt aus: der privilegierte Prozess gleicht allein ab,
-    // der letzte gültige Stand bleibt aktiv.
+    // Pull endpoint fails: the privileged process reconciles alone,
+    // the last valid state remains active.
     let r = core.tick(now + 30_000).await.unwrap();
     assert_eq!(backend.entries().len(), 1);
     assert_eq!(r.report.unchanged, 1);
-    // Nach `valid_until`: Ziel wird geleert.
+    // After `valid_until`: target is emptied.
     let r = core.tick(now + 61_000).await.unwrap();
     assert_eq!(r.report.removed, 1);
     assert!(backend.entries().is_empty());
@@ -561,7 +561,7 @@ async fn dry_run_is_local_writes_nothing_new_but_still_removes() {
     assert_eq!(r.report.would_block, set(&["45.33.33.1/32"]));
     assert_eq!(backend.entries(), set(&["45.33.32.156/32"]));
     assert!(core.status(now).await.dry_run);
-    // Scharf: der fehlende Eintrag wird geschrieben.
+    // Live: the missing entry is written.
     let cfg = env.config_full("", "apply-dry");
     let core = env.core(&cfg, &backend).await;
     let mut agent = local_agent(cfg, &src, &core);
@@ -585,10 +585,10 @@ async fn never_block_and_allowlist_are_applied() {
         vec![
             body(1, "45.33.32.156/32", now), // normal
             body(2, "45.33.33.7/32", now),   // Allowlist
-            body(3, "45.33.34.8/32", now),   // Never-Block (konfiguriert)
-            body(4, "127.0.0.1/32", now),    // eingebaut
-            body(5, "10.1.2.3/32", now),     // eingebaut (privat)
-            body(6, "45.33.35.0/24", now),   // Allowlist schneidet eine Lücke
+            body(3, "45.33.34.8/32", now),   // never-block (configured)
+            body(4, "127.0.0.1/32", now),    // built-in
+            body(5, "10.1.2.3/32", now),     // built-in (private)
+            body(6, "45.33.35.0/24", now),   // allowlist cuts out a gap
         ],
     ));
     let backend = MockBackend::new(1000);
@@ -609,7 +609,7 @@ async fn master_allowlist_from_signed_data_is_applied() {
     let env = Env::new();
     let src = Arc::new(FakeSource::default());
     let now = now_ms();
-    // Die Master-Allowlist kommt im signierten Snapshot; die lokale Konfiguration ist leer.
+    // The master allowlist comes in the signed snapshot; the local configuration is empty.
     let signed = sign_snapshot(
         &env.key,
         &BlocklistSnapshot {
@@ -618,8 +618,8 @@ async fn master_allowlist_from_signed_data_is_applied() {
             valid_until_ms: now + 600_000,
             master_time_ms: now,
             decisions: vec![
-                body(1, "45.33.36.9/32", now), // vollständig in Master-Allowlist
-                body(2, "45.33.37.0/24", now), // Master-Allowlist schneidet eine Lücke
+                body(1, "45.33.36.9/32", now), // fully in master allowlist
+                body(2, "45.33.37.0/24", now), // master allowlist cuts out a gap
                 body(3, "45.33.38.1/32", now), // normal
             ],
             allowlist: vec![
@@ -663,7 +663,7 @@ async fn entries_over_the_limit_are_evicted_lowest_score_first() {
     assert_eq!(core.status(now).await.evicted, 1);
 }
 
-// ------------------------------------------------- Ablauf und Bereinigung
+// ------------------------------------------------- Expiry and cleanup
 
 #[tokio::test(flavor = "multi_thread")]
 async fn entries_expire_by_their_own_expires_at_even_without_a_new_list() {
@@ -686,8 +686,8 @@ async fn entries_expire_by_their_own_expires_at_even_without_a_new_list() {
     ));
     agent.poll(now).await.unwrap();
     assert_eq!(backend.entries().len(), 2);
-    // Der Remote-Bouncer schweigt; die Hintergrundschleife entfernt den
-    // abgelaufenen Eintrag trotzdem.
+    // The remote bouncer is silent; the background loop still removes the
+    // expired entry.
     core.tick(now + 120_000).await.unwrap();
     assert_eq!(backend.entries(), set(&["45.33.32.2/32"]));
     core.tick(now + 400_000).await.unwrap();
@@ -717,7 +717,7 @@ async fn at_start_the_target_is_reconciled_with_the_persisted_entries() {
         agent.poll(now).await.unwrap();
         assert_eq!(backend.entries().len(), 2);
     }
-    // Neustart (kein Abruf möglich); im Ziel liegt zusätzlich ein Verwaister.
+    // Restart (no retrieval possible); in the target there is additionally an orphan.
     backend.preload(&["198.18.0.7"]);
     let cfg = env.config();
     let core = env.core(&cfg, &backend).await;
@@ -728,10 +728,10 @@ async fn at_start_the_target_is_reconciled_with_the_persisted_entries() {
         set(&["45.33.32.1/32", "45.33.32.2/32"]),
         "the orphan is removed, the persisted entries stay"
     );
-    // Eintrag 1 läuft ab; ohne neue Liste verschwindet er.
+    // Entry 1 expires; without a new list it disappears.
     core.reconcile(now + 120_000).await.unwrap();
     assert_eq!(backend.entries(), set(&["45.33.32.2/32"]));
-    // Nach `valid_until` der persistierten Liste bleibt nichts übrig.
+    // After `valid_until` of the persisted list nothing remains.
     core.reconcile(now + 700_000).await.unwrap();
     assert!(backend.entries().is_empty());
 }
@@ -746,7 +746,7 @@ async fn without_any_persisted_state_orphans_are_removed_at_start() {
     let r = core.reconcile(now_ms()).await.unwrap();
     assert!(r.from_persisted);
     assert!(backend.entries().is_empty());
-    // Ein Fehler des Ziels wird gemeldet und im Status sichtbar.
+    // An error of the target is reported and visible in the status.
     backend.set_failing(true);
     assert!(core.reconcile(now_ms()).await.is_err());
     assert!(core.status(now_ms()).await.sync_failing);
@@ -763,9 +763,9 @@ async fn tampered_persisted_entries_are_vetted_again_at_start() {
     let apply = env.dir.0.join("apply");
     let backend = MockBackend::new(1000);
     drop(env.core(&cfg, &backend).await);
-    // Manipulierte Datei: Default-Route, breiter als die Admin-Untergrenze,
-    // geschützte Adresse (Loopback), drei weite Blocks (Obergrenze 2) und ein
-    // gültiger Eintrag.
+    // Manipulated file: default route, wider than the admin floor,
+    // protected address (loopback), three wide blocks (cap 2) and one
+    // valid entry.
     let entries = [
         "0.0.0.0/0",
         "10.0.0.0/7",
@@ -802,7 +802,7 @@ async fn tampered_persisted_entries_are_vetted_again_at_start() {
 async fn state_dir_and_files_of_the_privileged_process_are_checked() {
     let env = Env::new();
     let backend = MockBackend::new(1000);
-    // fremder Modus: Startfehler, kein stilles chmod
+    // foreign mode: startup error, no silent chmod
     let apply = env.dir.0.join("apply");
     std::fs::create_dir_all(&apply).unwrap();
     std::fs::set_permissions(&apply, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -819,7 +819,7 @@ async fn state_dir_and_files_of_the_privileged_process_are_checked() {
         std::fs::metadata(&apply).unwrap().permissions().mode() & 0o777,
         0o755
     );
-    // Symlink als Zustandsverzeichnis: Startfehler
+    // symlink as state directory: startup error
     let real = env.dir.0.join("real");
     std::fs::create_dir(&real).unwrap();
     std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -833,7 +833,7 @@ async fn state_dir_and_files_of_the_privileged_process_are_checked() {
     )
     .await
     .is_err());
-    // Symlink statt `version`: Startfehler, sobald der Marker gesetzt ist
+    // symlink instead of `version`: startup error as soon as the marker is set
     std::fs::set_permissions(&apply, std::fs::Permissions::from_mode(0o700)).unwrap();
     let cfg = env.config();
     drop(env.core(&cfg, &backend).await);
@@ -886,7 +886,7 @@ async fn a_failing_gateway_source_does_not_drop_the_never_block() {
     ));
     agent.poll(now).await.unwrap();
     assert_eq!(backend.entries(), set(&["45.33.32.1/32"]));
-    // Quelle verschwindet (Netzflap): das Gateway bleibt geschützt.
+    // Source disappears (network flap): the gateway remains protected.
     std::fs::remove_file(&route).unwrap();
     core.tick(now + 1000).await.unwrap();
     core.tick(now + 2000).await.unwrap();
@@ -894,14 +894,14 @@ async fn a_failing_gateway_source_does_not_drop_the_never_block() {
     assert!(core.status(now).await.protect_derive_failures >= 2);
 }
 
-// --------------------------------------------------- Never-Block automatisch
+// --------------------------------------------------- Never-block automatic
 
 #[tokio::test(flavor = "multi_thread")]
 async fn derived_addresses_are_never_blocked() {
     let env = Env::new();
     let src = Arc::new(FakeSource::default());
     let now = now_ms();
-    // Eigene Quellen: Gateway aus einer Testdatei, Resolver aus resolv.conf.
+    // Own sources: gateway from a test file, resolver from resolv.conf.
     let route = env.dir.0.join("route");
     std::fs::write(
         &route,
@@ -929,14 +929,14 @@ async fn derived_addresses_are_never_blocked() {
             body(1, "45.33.32.156/32", now), // normal
             body(2, "192.45.33.1/32", now),  // Gateway
             body(3, "45.33.36.53/32", now),  // Resolver
-            body(4, "45.33.37.0/24", now),   // enthält die gemeldete Endpunkt-IP
+            body(4, "45.33.37.0/24", now),   // contains the reported endpoint IP
         ],
     ));
     let backend = MockBackend::new(1000);
     let cfg = env.config();
     let core = env.core_with(&cfg, &backend, protect).await;
     let mut agent = local_agent(cfg, &src, &core);
-    // Der unprivilegierte Prozess meldet eine aufgelöste Endpunkt-Adresse.
+    // The unprivileged process reports a resolved endpoint address.
     let r = LocalApplier(core.clone())
         .endpoints(&["45.33.37.9".parse::<IpAddr>().unwrap()])
         .await
@@ -947,7 +947,7 @@ async fn derived_addresses_are_never_blocked() {
     assert!(got.contains(&net("45.33.32.156/32")));
     assert!(!got.contains(&net("192.45.33.1/32")));
     assert!(!got.contains(&net("45.33.36.53/32")));
-    // /24 um die Endpunkt-Adresse wird ausgeschnitten, nicht komplett gesperrt.
+    // A /24 around the endpoint address is cut out, not blocked completely.
     assert!(!got.contains(&net("45.33.37.0/24")));
     assert!(
         got.contains(&net("45.33.37.0/29"))
@@ -960,7 +960,7 @@ async fn derived_addresses_are_never_blocked() {
         .any(|n| n.contains(&"45.33.37.9".parse::<IpAddr>().unwrap())));
 }
 
-// ------------------------------------------------- Privilegientrennung / IPC
+// ------------------------------------------------- Privilege separation / IPC
 
 struct Ipc {
     env: Env,
@@ -1013,7 +1013,7 @@ async fn the_privileged_process_checks_the_peer_credentials() {
         0o660
     );
 
-    // Fremde UID: die Verbindung wird abgewiesen, es gibt keine Antwort.
+    // Foreign UID: the connection is rejected, there is no answer.
     let denied = start_ipc(PeerPolicy {
         uid: own.wrapping_add(1),
         gid: None,
@@ -1021,7 +1021,7 @@ async fn the_privileged_process_checks_the_peer_credentials() {
     .await;
     assert!(denied.client.status().await.is_err());
     assert!(denied.rejected.load(std::sync::atomic::Ordering::Relaxed) >= 1);
-    // Fremde GID bei richtiger UID ebenfalls.
+    // Foreign GID with correct UID likewise.
     let wrong_gid = start_ipc(PeerPolicy {
         uid: own,
         gid: Some(u32::MAX - 1),
@@ -1071,7 +1071,7 @@ async fn the_privileged_process_rejects_manipulated_and_foreign_signed_data() {
         assert_eq!(r.status.unwrap().current_version, 0, "{name}");
     }
     assert!(ipc.backend.entries().is_empty());
-    // Ein gültig signierter Snapshot wird angenommen und angewendet.
+    // A validly signed snapshot is accepted and applied.
     let good = snap(&ipc.env.key, ZONE, 5, valid, ds());
     let r = ipc
         .client
@@ -1081,8 +1081,8 @@ async fn the_privileged_process_rejects_manipulated_and_foreign_signed_data() {
     assert_eq!(r.outcome(), Outcome::Applied);
     assert_eq!(r.status.unwrap().current_version, 5);
     assert_eq!(ipc.backend.entries(), set(&["45.33.32.156/32"]));
-    // Ein breiter Block ohne signierte Admin-Ausnahme wird vom privilegierten
-    // Prozess selbst abgelehnt (Präfixbreite), nicht vom Transport.
+    // A broad block without a signed admin exception is rejected by the privileged
+    // process itself (prefix width), not by the transport.
     let wide = snap(
         &ipc.env.key,
         ZONE,
@@ -1096,8 +1096,8 @@ async fn the_privileged_process_rejects_manipulated_and_foreign_signed_data() {
         .await
         .unwrap();
     let st = r.status.clone().unwrap();
-    // Der breite Block ohne signierte Admin-Ausnahme wird einzeln verworfen,
-    // der Rest des Snapshots gilt.
+    // The broad block without a signed admin exception is discarded individually;
+    // the rest of the snapshot applies.
     assert_eq!(r.outcome(), Outcome::Applied);
     assert_eq!(st.current_version, 6);
     assert_eq!(ipc.backend.entries(), set(&["45.33.40.1/32"]));
@@ -1121,7 +1121,7 @@ async fn the_privileged_process_accepts_only_typed_values() {
                 .unwrap()
         }
     };
-    // unbekannte Art / fehlende Nachricht
+    // unknown kind / missing message
     let r = call(Request {
         body: Some(swarmblock_bouncer_agent::ipc::request::Body::Forward(
             swarmblock_bouncer_agent::ipc::Forward {
@@ -1146,7 +1146,7 @@ async fn the_privileged_process_accepts_only_typed_values() {
         call(Request { body: None }).await.outcome(),
         Outcome::Invalid
     );
-    // Adressen: nur 4 oder 16 Byte, höchstens 16 Stück.
+    // Addresses: only 4 or 16 bytes, at most 16 pieces.
     let r = call(Request {
         body: Some(swarmblock_bouncer_agent::ipc::request::Body::Endpoints(
             swarmblock_bouncer_agent::ipc::Endpoints {
@@ -1165,7 +1165,7 @@ async fn the_privileged_process_accepts_only_typed_values() {
         call(Request::endpoints(&many[..3])).await.outcome(),
         Outcome::Ok
     );
-    // Rohe Bytes, die keine Anfrage sind.
+    // Raw bytes that are not a request.
     let mut s = tokio::net::UnixStream::connect(&ipc.path).await.unwrap();
     swarmblock_bouncer_agent::ipc::write_frame(&mut s, b"\xff\xff\xffnot protobuf")
         .await
@@ -1177,7 +1177,7 @@ async fn the_privileged_process_accepts_only_typed_values() {
     use prost::Message;
     let resp = swarmblock_bouncer_agent::ipc::Response::decode(body.as_slice()).unwrap();
     assert_eq!(resp.outcome(), Outcome::Invalid);
-    // Zu großer Rahmen: abgewiesen, Verbindung wird beendet.
+    // Frame too large: rejected, connection is terminated.
     let mut s = tokio::net::UnixStream::connect(&ipc.path).await.unwrap();
     s.write_all(&(u32::try_from(limits_max).unwrap() + 1).to_be_bytes())
         .await
@@ -1191,7 +1191,7 @@ async fn the_privileged_process_accepts_only_typed_values() {
     let mut rest = Vec::new();
     let _ = tokio::time::timeout(Duration::from_secs(3), s.read_to_end(&mut rest)).await;
     assert!(rest.is_empty());
-    // Nichts davon hat das Ziel berührt.
+    // None of this touched the target.
     assert!(ipc.backend.entries().is_empty());
     assert_eq!(ipc.core.status(now_ms()).await.current_version, 0);
 }

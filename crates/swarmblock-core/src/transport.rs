@@ -1,15 +1,15 @@
-//! Transportschicht: mTLS (tokio-rustls) plus hybride Kanalbindung auf dem
-//! rohen TLS-Stream, vor dem HTTP/2-Start (TECH_STACK Abschnitte 3, 5.2, 5.11).
+//! Transport layer: mTLS (tokio-rustls) plus hybrid channel binding on the raw TLS
+//! stream, before the HTTP/2 start (TECH_STACK sections 3, 5.2, 5.11).
 //!
-//! Rahmen: u32 big-endian Länge + prost-kodierte `ChannelBindingMessage`
-//! (max. 16 KiB). Der Initiator (TCP-Client) sendet zuerst, der Responder
-//! prüft und antwortet, der Initiator prüft. Geprüft wird immer gegen den
-//! erwarteten, registrierten bzw. gepinnten Schlüssel; einzige Ausnahme ist
-//! das Enrollment (siehe [`BindingMode::Enrollment`], [`connect_enrollment`]).
+//! Frame: u32 big-endian length + prost-encoded `ChannelBindingMessage`
+//! (max. 16 KiB). The initiator (TCP client) sends first, the responder checks and
+//! replies, the initiator checks. Checking is always against the expected,
+//! registered or pinned key; the only exception is enrollment (see
+//! [`BindingMode::Enrollment`], [`connect_enrollment`]).
 //!
-//! Im Enrollment gibt es kein Client-Zertifikat; als Fingerprint der
-//! fehlenden Zertifikatsseite geht der BLAKE3-Hash der leeren Eingabe in die
-//! Bindung ein.
+//! In enrollment there is no client certificate; the fingerprint of the missing
+//! certificate side is the BLAKE3 hash of the empty input, which enters the
+//! binding.
 
 use std::io;
 use std::net::{IpAddr, SocketAddr};
@@ -41,118 +41,118 @@ use crate::crypto::{CryptoError, HybridKeyPair, HybridPublicKey, HybridSignature
 use crate::pki::{identity_from_cert_der, Identity, PkiError};
 use crate::tls::{export_binding_material, ReloadableServerCert, TlsError};
 
-/// Maximale Größe eines Kanalbindungs-Rahmens (ohne Längenpräfix).
+/// Maximum size of a channel binding frame (without length prefix).
 pub const MAX_FRAME_LEN: usize = 16 * 1024;
-/// Protokollversion der Kanalbindung.
+/// Protocol version of the channel binding.
 pub const PROTOCOL_VERSION: u32 = 1;
-/// Timeout für TLS- und Bindungs-Handshake auf Client-Seite.
+/// Timeout for the TLS and binding handshake on the client side.
 pub const CLIENT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// HTTP/2-Keepalive der ausgehenden Verbindungen (erkennt tote Gegenstellen).
+/// HTTP/2 keepalive of outgoing connections (detects dead peers).
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
-/// Wartezeit auf die Antwort eines Keepalive-Pings.
+/// Waiting time for the response to a keepalive ping.
 const KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Fehler der Transportschicht.
+/// Errors of the transport layer.
 #[derive(Debug, Error)]
 pub enum TransportError {
-    /// I/O-Fehler (inkl. TLS-Handshake).
+    /// I/O error (incl. TLS handshake).
     #[error("io error: {0}")]
     Io(#[from] io::Error),
-    /// Handshake-Timeout.
+    /// Handshake timeout.
     #[error("handshake timed out")]
     Timeout,
-    /// Rahmen größer als erlaubt.
+    /// Frame larger than permitted.
     #[error("binding frame too large: {0} bytes")]
     FrameTooLarge(usize),
-    /// Rahmen nicht dekodierbar oder inhaltlich ungültig.
+    /// Frame cannot be decoded or is invalid in content.
     #[error("invalid binding frame")]
     InvalidFrame,
-    /// Gegenseite nutzt eine andere Protokollversion.
+    /// Counterpart uses a different protocol version.
     #[error("unsupported protocol version {0}")]
     UnsupportedVersion(u32),
-    /// Peer-Zertifikat fehlt.
+    /// Peer certificate missing.
     #[error("peer certificate missing")]
     MissingPeerCertificate,
-    /// Peer ist nicht bekannt/zugelassen.
+    /// Peer is not known/admitted.
     #[error("unknown or inactive peer")]
     UnknownPeer,
-    /// Resolver-Identität passt nicht zum Zertifikat.
+    /// Resolver identity does not match the certificate.
     #[error("resolved identity does not match certificate")]
     IdentityMismatch,
-    /// Key-ID im Rahmen passt nicht zum erwarteten Schlüssel.
+    /// Key ID in the frame does not match the expected key.
     #[error("key id does not match the expected key")]
     KeyIdMismatch,
-    /// Ungültige URI.
+    /// Invalid URI.
     #[error("invalid uri")]
     InvalidUri,
-    /// Zertifikat/Identität.
+    /// Certificate/identity.
     #[error(transparent)]
     Pki(#[from] PkiError),
-    /// Krypto-Fehler.
+    /// Crypto error.
     #[error(transparent)]
     Crypto(#[from] CryptoError),
-    /// Kanalbindung ungültig.
+    /// Channel binding invalid.
     #[error(transparent)]
     ChannelBinding(#[from] ChannelBindingError),
-    /// TLS-Fehler (Exporter).
+    /// TLS error (exporter).
     #[error(transparent)]
     Tls(#[from] TlsError),
-    /// tonic-Transportfehler.
+    /// tonic transport error.
     #[error("transport error: {0}")]
     Tonic(#[from] tonic::transport::Error),
 }
 
-/// Aufgelöster Peer: Identität und erwarteter (registrierter) Schlüssel.
+/// Resolved peer: identity and expected (registered) key.
 #[derive(Debug, Clone)]
 pub struct ResolvedPeer {
-    /// Identität (muss zum Zertifikat passen).
+    /// Identity (must match the certificate).
     pub identity: Identity,
-    /// Registrierter hybrider Public Key.
+    /// Registered hybrid public key.
     pub expected_key: HybridPublicKey,
 }
 
-/// Löst ein Peer-Zertifikat zu Identität und erwartetem Schlüssel auf.
+/// Resolves a peer certificate to identity and expected key.
 #[async_trait]
 pub trait PeerResolver: Send + Sync {
-    /// Unbekannte/inaktive Peers liefern `Err`.
+    /// Unknown/inactive peers return `Err`.
     async fn resolve(&self, peer_cert_der: &[u8]) -> Result<ResolvedPeer, TransportError>;
 }
 
-/// Betriebsmodus des Servers.
+/// Operating mode of the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BindingMode {
-    /// Pflicht-mTLS, Client-Schlüssel kommt vom Resolver.
+    /// Mandatory mTLS; the client key comes from the resolver.
     Strict,
-    /// Enrollment: kein Client-Zertifikat, Client-Schlüssel kommt aus dem Rahmen.
+    /// Enrollment: no client certificate; the client key comes from the frame.
     Enrollment,
 }
 
-/// Geprüfte Informationen über die Gegenseite, als Request-Extension.
+/// Checked information about the counterpart, as a request extension.
 #[derive(Debug, Clone)]
 pub struct PeerInfo {
-    /// Identität aus dem Zertifikat; `None` im Enrollment.
+    /// Identity from the certificate; `None` in enrollment.
     pub identity: Option<Identity>,
-    /// Key-ID des Peers.
+    /// Key ID of the peer.
     pub key_id: KeyId,
-    /// Hybrider Public Key des Peers.
+    /// Hybrid public key of the peer.
     pub public_key: HybridPublicKey,
-    /// Adresse des Peers.
+    /// Address of the peer.
     pub remote_addr: SocketAddr,
-    /// TLS-Exporter-Wert des Kanals (für kanalgebundene Beweise, z. B. Enrollment-Proof).
+    /// TLS exporter value of the channel (for channel-bound proofs, e.g. the enrollment proof).
     pub exporter: [u8; EXPORTER_LEN],
-    /// Leaf-Zertifikat des Peers (DER); `None`, wenn keines präsentiert wurde (Enrollment).
+    /// Leaf certificate of the peer (DER); `None` if none was presented (enrollment).
     pub peer_cert_der: Option<Vec<u8>>,
 }
 
-/// Server-Stream nach erfolgreicher Kanalbindung.
+/// Server stream after successful channel binding.
 pub struct BoundStream {
     inner: tokio_rustls::server::TlsStream<TcpStream>,
     info: PeerInfo,
 }
 
 impl BoundStream {
-    /// Geprüfte Peer-Informationen.
+    /// Checked peer information.
     #[must_use]
     pub fn peer_info(&self) -> &PeerInfo {
         &self.info
@@ -285,29 +285,29 @@ fn exporter_of<D>(conn: &ConnectionCommon<D>) -> Result<[u8; EXPORTER_LEN], Tran
     Ok(export_binding_material(conn)?)
 }
 
-/// Annehmende Seite: TLS-Accept plus Kanalbindung als Responder.
+/// Accepting side: TLS accept plus channel binding as responder.
 #[derive(Clone)]
 pub struct BindingAcceptor {
-    /// TLS-Acceptor (Strict: `server_config`, Enrollment: `enrollment_server_config`).
+    /// TLS acceptor (strict: `server_config`, enrollment: `enrollment_server_config`).
     pub tls_acceptor: TlsAcceptor,
-    /// Eigener hybrider Schlüssel.
+    /// Own hybrid key.
     pub own_key: Arc<HybridKeyPair>,
-    /// Eigenes Serverzertifikat; dieselbe Instanz, die der TLS-Konfiguration als
-    /// `ResolvesServerCert` dient. Der Fingerprint der Kanalbindung wird je
-    /// Verbindung aus dem aktuellen Leaf gebildet. Beim Austausch des Zertifikats
-    /// kann ein genau zeitgleich laufender Handshake scheitern (Bindung gegen das
-    /// andere Zertifikat); der Peer verbindet sich dann erneut.
+    /// Own server certificate; the same instance that serves the TLS configuration as
+    /// `ResolvesServerCert`. The channel binding fingerprint is formed per connection
+    /// from the current leaf. When the certificate is exchanged, a handshake running at
+    /// exactly the same time may fail (binding against the other certificate); the peer
+    /// then reconnects.
     pub own_cert: Arc<ReloadableServerCert>,
-    /// Auflösung der Client-Zertifikate (nur im Modus Strict genutzt).
+    /// Resolution of client certificates (used only in strict mode).
     pub resolver: Arc<dyn PeerResolver>,
-    /// Timeout für TLS-Accept plus Bindung.
+    /// Timeout for TLS accept plus binding.
     pub handshake_timeout: Duration,
-    /// Modus.
+    /// Mode.
     pub mode: BindingMode,
 }
 
 impl BindingAcceptor {
-    /// Führt TLS-Accept und Kanalbindung durch.
+    /// Performs TLS accept and channel binding.
     pub async fn accept(&self, tcp: TcpStream) -> Result<BoundStream, TransportError> {
         let remote_addr = tcp.peer_addr()?;
         tokio::time::timeout(self.handshake_timeout, self.accept_inner(tcp, remote_addr))
@@ -386,17 +386,17 @@ impl BindingAcceptor {
     }
 }
 
-/// Vorprüfung je Remote-IP vor dem TLS-Accept; `false` schließt die
-/// Verbindung sofort.
+/// Pre-check per remote IP before the TLS accept; `false` closes the
+/// connection immediately.
 pub type PreHandshakeCheck = Arc<dyn Fn(IpAddr) -> bool + Send + Sync>;
 
-/// Stream für `tonic::transport::Server::serve_with_incoming`.
+/// Stream for `tonic::transport::Server::serve_with_incoming`.
 ///
-/// Mit `pre_handshake` wird jede TCP-Verbindung vor dem TLS-Accept geprüft und
-/// bei `false` sofort geschlossen. Handshakes laufen in eigenen Tasks (höchstens `max_concurrent_handshakes`
-/// gleichzeitig); fehlgeschlagene werden geloggt und übersprungen. Muss in
-/// einer Tokio-Runtime aufgerufen werden. Der Hintergrundtask endet, wenn
-/// der Stream fallengelassen wird.
+/// With `pre_handshake`, every TCP connection is checked before the TLS accept and
+/// closed immediately on `false`. Handshakes run in their own tasks (at most
+/// `max_concurrent_handshakes` at the same time); failed ones are logged and skipped.
+/// Must be called within a Tokio runtime. The background task ends when the stream
+/// is dropped.
 pub fn incoming(
     listener: TcpListener,
     acceptor: BindingAcceptor,
@@ -465,8 +465,8 @@ type HandshakeOutcome = (
     [u8; EXPORTER_LEN],
 );
 
-/// Client-Seite des Handshakes (TCP, TLS, Bindung als Initiator). Liefert den
-/// verifizierten Server-Schlüssel.
+/// Client side of the handshake (TCP, TLS, binding as initiator). Returns the
+/// verified server key.
 async fn client_handshake(
     addr: SocketAddr,
     name: ServerName<'static>,
@@ -568,11 +568,11 @@ async fn connect_inner(
     Ok(endpoint.connect_with_connector(connector).await?)
 }
 
-/// Verbindet sich mit einem Master (mTLS plus Kanalbindung gegen den
-/// gepinnten `expected_server_key`). `uri` muss das Schema `http://` haben
-/// (TLS macht der eigene Connector); der Host der URI ist der TLS-Servername.
-/// `own_cert_der` ist das Leaf-Zertifikat aus `client_config` (für den
-/// Fingerprint in der Bindung).
+/// Connects to a master (mTLS plus channel binding against the pinned
+/// `expected_server_key`). `uri` must have the scheme `http://` (TLS is handled by
+/// our own connector); the host of the URI is the TLS server name.
+/// `own_cert_der` is the leaf certificate from `client_config` (for the fingerprint
+/// in the binding).
 pub async fn connect(
     uri: &str,
     addr: SocketAddr,
@@ -593,10 +593,10 @@ pub async fn connect(
     .await
 }
 
-/// Wie [`connect`], liefert zusätzlich den TLS-Exporter-Wert des aufgebauten
-/// Kanals (für kanalgebundene Beweise, z. B. den Erneuerungs-Proof). Der Kanal
-/// sollte nur für kurze Aufrufe genutzt werden: Baut tonic die Verbindung später
-/// neu auf, gilt der Exporter nicht mehr.
+/// Like [`connect`], additionally returns the TLS exporter value of the established
+/// channel (for channel-bound proofs, e.g. the renewal proof). The channel should
+/// only be used for short calls: if tonic re-establishes the connection later, the
+/// exporter no longer applies.
 pub async fn connect_with_exporter(
     uri: &str,
     addr: SocketAddr,
@@ -624,9 +624,9 @@ pub async fn connect_with_exporter(
     Ok((channel, exporter))
 }
 
-/// Enrollment-Verbindung ohne Client-Zertifikat. Der Master-Schlüssel wird
-/// gegen `expected_master_key_id` (Fingerprint aus dem Token) geprüft und
-/// zurückgegeben, ebenso der TLS-Exporter des Kanals (für den Enrollment-Proof).
+/// Enrollment connection without client certificate. The master key is checked
+/// against `expected_master_key_id` (fingerprint from the token) and returned, as
+/// is the TLS exporter of the channel (for the enrollment proof).
 pub async fn connect_enrollment(
     uri: &str,
     addr: SocketAddr,

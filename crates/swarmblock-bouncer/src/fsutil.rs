@@ -1,4 +1,4 @@
-//! Dateisystem-Helfer: private Verzeichnisse, atomares Schreiben, Secret-Dateien.
+//! Filesystem helpers: private directories, atomic writing, secret files.
 
 use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -8,18 +8,18 @@ use rustix::fs::OFlags;
 
 use crate::error::{BouncerError, Result};
 
-/// Obergrenze für Secret-Dateien (Token, Zugangsdaten).
+/// Upper limit for secret files (token, credentials).
 const MAX_SECRET_FILE: u64 = 64 * 1024;
 
-/// Legt `path` (rekursiv) an und setzt die Rechte des Verzeichnisses auf 0700.
+/// Creates `path` (recursively) and sets the permissions of the directory to 0700.
 pub fn ensure_private_dir(path: &Path) -> Result<()> {
     std::fs::create_dir_all(path)?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
     Ok(())
 }
 
-/// Schreibt `data` atomar (temporäre Datei im selben Verzeichnis, `fsync`,
-/// `rename`); die Datei erhält die Rechte `mode`.
+/// Writes `data` atomically (temporary file in the same directory, `fsync`,
+/// `rename`); the file receives the permissions `mode`.
 pub fn write_atomic(path: &Path, data: &[u8], mode: u32) -> Result<()> {
     let dir = path.parent().ok_or_else(|| {
         BouncerError::Config(format!("{} has no parent directory", path.display()))
@@ -49,9 +49,9 @@ pub fn write_atomic(path: &Path, data: &[u8], mode: u32) -> Result<()> {
     Ok(())
 }
 
-/// Führt `f` unter einer exklusiven Dateisperre (`flock`) auf `lock_path` aus
-/// (Schutz von Lesen-Ändern-Schreiben zwischen Daemon und CLI). Die Sperrdatei
-/// wird bei Bedarf mit 0600 angelegt.
+/// Runs `f` under an exclusive file lock (`flock`) on `lock_path`
+/// (protects read-modify-write between daemon and CLI). The lock file
+/// is created with 0600 if needed.
 pub fn with_lock<T>(lock_path: &Path, f: impl FnOnce() -> Result<T>) -> Result<T> {
     let file = std::fs::OpenOptions::new()
         .create(true)
@@ -67,15 +67,15 @@ pub fn with_lock<T>(lock_path: &Path, f: impl FnOnce() -> Result<T>) -> Result<T
     result
 }
 
-/// Änderungs-Signatur einer Datei (Änderungszeit, Länge, Inode); `None`, wenn
-/// die Datei fehlt. Eine atomare Ersetzung ändert den Inode.
+/// Change signature of a file (change time, length, inode); `None` if
+/// the file is missing. An atomic replacement changes the inode.
 #[must_use]
 pub fn file_signature(path: &Path) -> Option<(i64, i64, u64, u64)> {
     let m = std::fs::metadata(path).ok()?;
     Some((m.mtime(), m.mtime_nsec(), m.len(), m.ino()))
 }
 
-/// `fsync` auf das Verzeichnis, damit Umbenennungen und Löschungen dauerhaft sind.
+/// `fsync` on the directory, so that renames and deletions are durable.
 pub fn sync_dir(dir: &Path) -> Result<()> {
     std::fs::File::open(dir)?.sync_all()?;
     Ok(())
@@ -85,9 +85,9 @@ fn o_nofollow() -> i32 {
     i32::try_from(OFlags::NOFOLLOW.bits()).unwrap_or(0)
 }
 
-/// Liest eine Secret-Datei (API-Token, Zugangsdaten, Pull-Tokens): kein
-/// Symlink, reguläre Datei, Eigentümer root oder eigener Benutzer, keine Rechte
-/// für Gruppe/Andere (höchstens 0600), UTF-8, höchstens 64 KiB.
+/// Reads a secret file (API token, credentials, pull tokens): no
+/// symlink, regular file, owner root or own user, no permissions
+/// for group/others (at most 0600), UTF-8, at most 64 KiB.
 pub fn read_secret_file(path: &Path) -> Result<String> {
     let bad = |m: String| BouncerError::Config(format!("secret file {}: {m}", path.display()));
     let mut file = std::fs::OpenOptions::new()
@@ -119,7 +119,7 @@ pub fn read_secret_file(path: &Path) -> Result<String> {
     String::from_utf8(data).map_err(|_| bad("not valid UTF-8".into()))
 }
 
-/// Temporäres Verzeichnis für Tests.
+/// Temporary directory for tests.
 #[cfg(test)]
 pub struct TempDir(pub std::path::PathBuf);
 

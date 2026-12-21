@@ -1,4 +1,4 @@
-//! swarmblock-master: Kommandozeile (init, token create, run).
+//! swarmblock-master: command line (init, token create, run).
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -13,7 +13,7 @@ use swarmblock_master::token::create_enrollment_token;
 #[derive(Parser)]
 #[command(name = "swarmblock-master", version, about = "swarmblock master")]
 struct Cli {
-    /// Logausgabe als JSON (eine Zeile je Ereignis).
+    /// Log output as JSON (one line per event).
     #[arg(long, global = true)]
     log_json: bool,
     #[command(subcommand)]
@@ -22,50 +22,50 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Initialisiert Datenverzeichnis, Datenbank, CA und Schluessel (einmalig).
+    /// Initializes data directory, database, CA and keys (once).
     Init {
-        /// Pfad der TOML-Konfiguration.
+        /// Path of the TOML configuration.
         #[arg(long)]
         config: PathBuf,
-        /// Entfernt Datenbank und Keystore-Eintraege eines abgebrochenen `init`
-        /// (nur wenn `data_dir/.init-incomplete` existiert) und beginnt neu.
+        /// Removes database and key store entries of an aborted `init`
+        /// (only if `data_dir/.init-incomplete` exists) and starts again.
         #[arg(long)]
         force_cleanup: bool,
     },
-    /// Startet den Master (Listener, Hintergrundjobs) bis SIGTERM/SIGINT.
+    /// Starts the master (listeners, background jobs) until SIGTERM/SIGINT.
     Run {
-        /// Pfad der TOML-Konfiguration.
+        /// Path of the TOML configuration.
         #[arg(long)]
         config: PathBuf,
     },
-    /// Verwaltung von Enrollment-Tokens.
+    /// Management of enrollment tokens.
     Token {
         #[command(subcommand)]
         command: TokenCommand,
     },
-    /// Verwaltung von API-Tokens der Admin-API (lokal, direkt auf der Datenbank).
+    /// Management of API tokens of the admin API (local, directly on the database).
     ApiToken {
         #[command(subcommand)]
         command: ApiTokenCommand,
     },
-    /// Verwaltung lokaler Panel-Benutzer (Passwort + TOTP; lokal, direkt auf der Datenbank).
+    /// Management of local panel users (password + TOTP; local, directly on the database).
     User {
         #[command(subcommand)]
         command: UserCommand,
     },
-    /// Peering: Peer-Angebot dieses Masters (oeffentlich, nicht geheim).
+    /// Peering: peer offer of this master (public, not secret).
     Peer {
         #[command(subcommand)]
         command: PeerCommand,
     },
-    /// Signierte Szenario-Pakete fuer Clients erzeugen und pruefen.
+    /// Creates and verifies signed scenario packages for clients.
     Scenario {
         #[command(subcommand)]
         command: ScenarioCommand,
     },
-    /// Gibt das CA-Zertifikat des Masters als PEM auf stdout aus (zum Pinnen in `swarmblockctl`).
+    /// Prints the CA certificate of the master as PEM on stdout (for pinning in `swarmblockctl`).
     CaExport {
-        /// Pfad der TOML-Konfiguration.
+        /// Path of the TOML configuration.
         #[arg(long)]
         config: PathBuf,
     },
@@ -73,30 +73,30 @@ enum Command {
 
 #[derive(Subcommand)]
 enum ScenarioCommand {
-    /// Validiert ein Szenario-TOML (nur `[[scenario]]`-Tabellen, ohne `version`/`issued_at`)
-    /// mit den Regeln des Clients, signiert es mit dem Master-Schluessel und schreibt das
-    /// Paket atomar.
+    /// Validates a scenario TOML (only `[[scenario]]` tables, without `version`/`issued_at`)
+    /// with the rules of the client, signs it with the master key and writes the
+    /// package atomically.
     Sign {
-        /// Pfad der TOML-Konfiguration.
+        /// Path of the TOML configuration.
         #[arg(long)]
         config: PathBuf,
-        /// Szenario-TOML (Quelle).
+        /// Scenario TOML (source).
         #[arg(long)]
         input: PathBuf,
-        /// Zieldatei des signierten Pakets (`scenario_package` der Clients).
+        /// Target file of the signed package (`scenario_package` of the clients).
         #[arg(long)]
         output: PathBuf,
-        /// Paketversion (Standard: aktuelle Unix-Zeit in Sekunden). Clients lehnen
-        /// Versionen unter der zuletzt akzeptierten ab.
+        /// Package version (default: current Unix time in seconds). Clients reject
+        /// versions below the last accepted one.
         #[arg(long)]
         version: Option<u64>,
     },
-    /// Prueft ein Paket wie der Client gegen den Master-Schluessel.
+    /// Checks a package like the client against the master key.
     Verify {
-        /// Pfad der TOML-Konfiguration.
+        /// Path of the TOML configuration.
         #[arg(long)]
         config: PathBuf,
-        /// Signiertes Paket.
+        /// Signed package.
         #[arg(long)]
         input: PathBuf,
     },
@@ -104,43 +104,43 @@ enum ScenarioCommand {
 
 #[derive(Subcommand)]
 enum UserCommand {
-    /// Legt einen Benutzer an. Das Passwort wird von der Eingabe (TTY, ohne Echo, zweimal)
-    /// oder, wenn stdin kein Terminal ist, als eine Zeile von stdin gelesen. Das
-    /// TOTP-Geheimnis wird einmalig als `otpauth://`-URI und Base32 ausgegeben.
+    /// Creates a user. The password is read from input (TTY, without echo, twice)
+    /// or, if stdin is not a terminal, as one line from stdin. The
+    /// TOTP secret is printed once as an `otpauth://` URI and in Base32.
     Create {
-        /// Pfad der TOML-Konfiguration.
+        /// Path of the TOML configuration.
         #[arg(long)]
         config: PathBuf,
-        /// Benutzername, `[a-z0-9._-]{1,64}`.
+        /// User name, `[a-z0-9._-]{1,64}`.
         #[arg(long)]
         name: String,
-        /// Rolle: viewer, operator oder admin.
+        /// Role: viewer, operator or admin.
         #[arg(long, value_parser = |s: &str| s.parse::<ApiRole>().map_err(|e| e.to_string()))]
         role: ApiRole,
-        /// Geltungsbereich: `master` oder `zone:<id>`.
+        /// Scope: `master` or `zone:<id>`.
         #[arg(long, value_parser = |s: &str| s.parse::<ApiScope>().map_err(|e| e.to_string()))]
         scope: ApiScope,
     },
-    /// Erzeugt ein neues TOTP-Geheimnis (beendet alle Sessions des Benutzers) und gibt es
-    /// einmalig aus.
+    /// Creates a new TOTP secret (ends all sessions of the user) and prints it
+    /// once.
     ResetTotp {
-        /// Pfad der TOML-Konfiguration.
+        /// Path of the TOML configuration.
         #[arg(long)]
         config: PathBuf,
-        /// Benutzername.
+        /// User name.
         #[arg(long)]
         name: String,
     },
-    /// Sperrt einen Benutzer (beendet alle Sessions). Der letzte aktive Admin mit
-    /// Scope `master` wird nur mit `--force` gesperrt.
+    /// Blocks a user (ends all sessions). The last active admin with
+    /// scope `master` is only blocked with `--force`.
     Disable {
-        /// Pfad der TOML-Konfiguration.
+        /// Path of the TOML configuration.
         #[arg(long)]
         config: PathBuf,
-        /// Benutzername.
+        /// User name.
         #[arg(long)]
         name: String,
-        /// Auch den letzten aktiven `admin@master` sperren (Notfall).
+        /// Also block the last active `admin@master` (emergency).
         #[arg(long)]
         force: bool,
     },
@@ -148,11 +148,11 @@ enum UserCommand {
 
 #[derive(Subcommand)]
 enum PeerCommand {
-    /// Gibt das Peer-Angebot (JSON, base64) auf stdout aus; die Fingerprints zum
-    /// Out-of-band-Abgleich stehen auf stderr. Der andere Master importiert es
-    /// mit `swarmblockctl peer add <datei>`.
+    /// Prints the peer offer (JSON, base64) on stdout; the fingerprints for
+    /// out-of-band comparison are on stderr. The other master imports it
+    /// with `swarmblockctl peer add <file>`.
     Export {
-        /// Pfad der TOML-Konfiguration.
+        /// Path of the TOML configuration.
         #[arg(long)]
         config: PathBuf,
     },
@@ -160,21 +160,21 @@ enum PeerCommand {
 
 #[derive(Subcommand)]
 enum ApiTokenCommand {
-    /// Erzeugt ein API-Token und gibt es (nur) auf stdout aus.
+    /// Creates an API token and prints it (only) on stdout.
     Create {
-        /// Pfad der TOML-Konfiguration.
+        /// Path of the TOML configuration.
         #[arg(long)]
         config: PathBuf,
-        /// Name des Tokens (Audit-Akteur), `[a-z0-9][a-z0-9._-]{0,63}`.
+        /// Name of the token (audit actor), `[a-z0-9][a-z0-9._-]{0,63}`.
         #[arg(long)]
         name: String,
-        /// Rolle: viewer, operator oder admin.
+        /// Role: viewer, operator or admin.
         #[arg(long, value_parser = |s: &str| s.parse::<ApiRole>().map_err(|e| e.to_string()))]
         role: ApiRole,
-        /// Geltungsbereich: `master` oder `zone:<id>`.
+        /// Scope: `master` or `zone:<id>`.
         #[arg(long, value_parser = |s: &str| s.parse::<ApiScope>().map_err(|e| e.to_string()))]
         scope: ApiScope,
-        /// Gueltigkeit, z. B. 24h, 30d (hoechstens 365d).
+        /// Validity, e.g. 24h, 30d (at most 365d).
         #[arg(long, value_parser = parse_duration)]
         ttl: Duration,
     },
@@ -182,18 +182,18 @@ enum ApiTokenCommand {
 
 #[derive(Subcommand)]
 enum TokenCommand {
-    /// Erzeugt ein Token und gibt es auf stdout aus.
+    /// Creates a token and prints it on stdout.
     Create {
-        /// Pfad der TOML-Konfiguration.
+        /// Path of the TOML configuration.
         #[arg(long)]
         config: PathBuf,
-        /// Zone, an die das Token gebunden wird.
+        /// Zone to which the token is bound.
         #[arg(long)]
         zone: String,
-        /// Art des Teilnehmers.
+        /// Kind of the participant.
         #[arg(long, value_enum)]
         kind: KindArg,
-        /// Gueltigkeit, z. B. 15m, 24h, 7d.
+        /// Validity, e.g. 15m, 24h, 7d.
         #[arg(long, value_parser = parse_duration)]
         ttl: Duration,
     },
@@ -401,7 +401,7 @@ fn print_totp(name: &str, e: &swarmblock_master::users::TotpEnrollment) {
     println!("totp_secret: {}", e.secret_base32);
 }
 
-/// Liest ein Passwort: am Terminal ohne Echo (zweimal), sonst eine Zeile von stdin.
+/// Reads a password: at the terminal without echo (twice), otherwise one line from stdin.
 fn read_password() -> anyhow::Result<zeroize::Zeroizing<String>> {
     use std::io::{BufRead, Write};
     use zeroize::Zeroizing;
@@ -446,7 +446,7 @@ fn read_password() -> anyhow::Result<zeroize::Zeroizing<String>> {
     result
 }
 
-/// Wartet auf SIGINT oder SIGTERM.
+/// Waits for SIGINT or SIGTERM.
 async fn shutdown_signal() {
     use tokio::signal::unix::{signal, SignalKind};
     match signal(SignalKind::terminate()) {

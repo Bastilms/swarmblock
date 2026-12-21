@@ -1,13 +1,12 @@
-//! IP/CIDR-Primitive: Normalisierung, Präfixprüfung, geschützte Mengen
-//! (Never-Block + Allowlist) mit „Lücke ausschneiden“ und
-//! IPv6-/64-Aggregationsschlüssel.
+//! IP/CIDR primitives: normalization, prefix checks, protected sets
+//! (never-block + allowlist) with "cut out gaps" and
+//! IPv6 /64 aggregation keys.
 //!
-//! Normalisierung: Nur der IPv4-mapped-Bereich `::ffff:0:0/96` wird auf IPv4
-//! normalisiert. `64:ff9b::/96` (NAT64), `::/96` (IPv4-compatible) und
-//! `2002::/16` (6to4) gelten bewusst als eigene IPv6-Bereiche (keine
-//! Umrechnung auf IPv4). Damit ein IPv6-Block nicht ganze Übersetzungsbereiche
-//! trifft, lehnt [`check_prefix`] Netze ab, die `64:ff9b::/96` oder `::/96`
-//! ganz umfassen oder ihnen gleich sind.
+//! Normalization: only the IPv4-mapped range `::ffff:0:0/96` is normalized to IPv4.
+//! `64:ff9b::/96` (NAT64), `::/96` (IPv4-compatible) and `2002::/16` (6to4)
+//! deliberately count as separate IPv6 ranges (no conversion to IPv4). So that an
+//! IPv6 block does not cover entire translation ranges, [`check_prefix`] rejects
+//! networks that fully contain `64:ff9b::/96` or `::/96`, or are equal to them.
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv6Addr};
@@ -15,51 +14,51 @@ use std::net::{IpAddr, Ipv6Addr};
 use ipnet::{IpNet, Ipv4Net, Ipv6Net};
 use thiserror::Error;
 
-/// Fehler der Netz-Primitive.
+/// Errors of the network primitives.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum NetError {
-    /// `0.0.0.0/0` bzw. `::/0`: immer abgelehnt.
+    /// `0.0.0.0/0` or `::/0`: always rejected.
     #[error("default route {0} is always rejected")]
     DefaultRoute(IpNet),
-    /// Präfix ist breiter als erlaubt.
+    /// Prefix is broader than permitted.
     #[error("prefix {net} is wider than allowed (minimum prefix length /{min_prefix_len})")]
     TooWide {
-        /// Abgelehntes Netz.
+        /// Rejected network.
         net: IpNet,
-        /// Kleinste erlaubte Präfixlänge.
+        /// Smallest permitted prefix length.
         min_prefix_len: u8,
     },
-    /// IPv6-Netz umfasst den gesamten IPv4-mapped-Bereich `::ffff:0:0/96`
-    /// und würde damit ganz IPv4 treffen.
+    /// IPv6 network fully covers the IPv4-mapped range `::ffff:0:0/96`
+    /// and would thus hit all of IPv4.
     #[error("ipv6 prefix {0} covers the whole IPv4-mapped range")]
     CoversMappedRange(IpNet),
-    /// IPv6-Netz umfasst den NAT64-Bereich `64:ff9b::/96` bzw. den
-    /// IPv4-compatible-Bereich `::/96` ganz (oder ist gleich).
+    /// IPv6 network fully covers the NAT64 range `64:ff9b::/96` or the
+    /// IPv4-compatible range `::/96` (or is equal to them).
     #[error(
         "ipv6 prefix {0} covers the whole NAT64 (64:ff9b::/96) or IPv4-compatible (::/96) range"
     )]
     CoversTranslationRange(IpNet),
-    /// `cut_gaps_limited` würde mehr Teilpräfixe als erlaubt erzeugen.
+    /// `cut_gaps_limited` would produce more partial prefixes than permitted.
     #[error("splitting would produce more than {max_parts} parts")]
     TooManyParts {
-        /// Erlaubte Höchstzahl an Teilpräfixen.
+        /// Maximum permitted number of partial prefixes.
         max_parts: usize,
     },
-    /// Ungültige Limit-Konfiguration.
+    /// Invalid limit configuration.
     #[error("invalid prefix limits: {0}")]
     InvalidLimits(&'static str),
 }
 
-/// Ergebnis einer erfolgreichen Präfixprüfung.
+/// Result of a successful prefix check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrefixClass {
-    /// Innerhalb der Standardbreite.
+    /// Within the default width.
     Standard,
-    /// Breiter als Standard (nur per Admin-Ausnahme); erfordert TTL.
+    /// Wider than the default (only via admin exception); requires a TTL.
     Wide,
 }
 
-/// Präfix-Grenzen (kleinste erlaubte Präfixlänge je Familie).
+/// Prefix limits (smallest permitted prefix length per family).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PrefixLimits {
     max_width_v4: u8,
@@ -80,18 +79,18 @@ impl Default for PrefixLimits {
 }
 
 impl PrefixLimits {
-    /// Absolute Grenzen: breiter als IPv4 /16 bzw. IPv6 /32 ist nie erlaubt.
+    /// Absolute limits: wider than IPv4 /16 or IPv6 /32 is never permitted.
     pub const ABS_FLOOR_V4: u8 = 16;
-    /// Siehe [`Self::ABS_FLOOR_V4`].
+    /// See [`Self::ABS_FLOOR_V4`].
     pub const ABS_FLOOR_V6: u8 = 32;
-    /// Standardbreite IPv4.
+    /// Default width IPv4.
     pub const DEFAULT_MAX_WIDTH_V4: u8 = 24;
-    /// Standardbreite IPv6.
+    /// Default width IPv6.
     pub const DEFAULT_MAX_WIDTH_V6: u8 = 64;
 
-    /// Konfiguriert Grenzen; nur engere Werte als die Standards sind erlaubt.
-    /// `*_width`: kleinste Präfixlänge ohne Admin-Ausnahme; `admin_floor_*`:
-    /// kleinste Präfixlänge mit `admin_wide` (muss <= `*_width` sein).
+    /// Configures the limits; only stricter values than the defaults are permitted.
+    /// `*_width`: smallest prefix length without admin exception; `admin_floor_*`:
+    /// smallest prefix length with `admin_wide` (must be <= `*_width`).
     pub fn new(
         max_width_v4: u8,
         max_width_v6: u8,
@@ -127,16 +126,16 @@ impl PrefixLimits {
     }
 }
 
-/// Der IPv4-mapped-Bereich `::ffff:0:0/96`.
+/// The IPv4-mapped range `::ffff:0:0/96`.
 const MAPPED_RANGE: Ipv6Net = Ipv6Net::new_assert(Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0, 0), 96);
 
-/// NAT64-Bereich `64:ff9b::/96` (bleibt IPv6, siehe Moduldoku).
+/// NAT64 range `64:ff9b::/96` (remains IPv6, see module documentation).
 const NAT64_RANGE: Ipv6Net = Ipv6Net::new_assert(Ipv6Addr::new(0x64, 0xff9b, 0, 0, 0, 0, 0, 0), 96);
-/// IPv4-compatible-Bereich `::/96` (bleibt IPv6, siehe Moduldoku).
+/// IPv4-compatible range `::/96` (remains IPv6, see module documentation).
 const COMPAT_RANGE: Ipv6Net = Ipv6Net::new_assert(Ipv6Addr::UNSPECIFIED, 96);
 
-/// IPv4-mapped IPv6 (`::ffff:a.b.c.d`) wird zu IPv4. Nur `::ffff:0:0/96`
-/// wird normalisiert; NAT64, IPv4-compatible und 6to4 bleiben IPv6.
+/// IPv4-mapped IPv6 (`::ffff:a.b.c.d`) becomes IPv4. Only `::ffff:0:0/96`
+/// is normalized; NAT64, IPv4-compatible and 6to4 remain IPv6.
 #[must_use]
 pub fn normalize_ip(ip: IpAddr) -> IpAddr {
     match ip {
@@ -145,8 +144,8 @@ pub fn normalize_ip(ip: IpAddr) -> IpAddr {
     }
 }
 
-/// Normalisiert ein Netz: IPv4-mapped IPv6-Präfixe (`::ffff:0:0/96` und
-/// enger) werden zu IPv4, Host-Bits werden genullt.
+/// Normalizes a network: IPv4-mapped IPv6 prefixes (`::ffff:0:0/96` and
+/// narrower) become IPv4, host bits are zeroed.
 #[must_use]
 pub fn normalize_net(net: IpNet) -> IpNet {
     if let IpNet::V6(v6) = net {
@@ -161,9 +160,9 @@ pub fn normalize_net(net: IpNet) -> IpNet {
     net.trunc()
 }
 
-/// Prüft die Präfixbreite. Rückgabe [`PrefixClass::Wide`] bedeutet: nur mit
-/// `admin_wide` zulässig und TTL-pflichtig. `0.0.0.0/0`, `::/0` und alles
-/// breiter als die absolute Untergrenze wird immer abgelehnt.
+/// Checks the prefix width. Return value [`PrefixClass::Wide`] means: only permitted
+/// with `admin_wide` and requires a TTL. `0.0.0.0/0`, `::/0` and everything
+/// wider than the absolute lower bound is always rejected.
 pub fn check_prefix(
     net: &IpNet,
     limits: &PrefixLimits,
@@ -197,21 +196,21 @@ pub fn check_prefix(
     }
 }
 
-/// Aggregationsschlüssel: die Adresse wird normalisiert
-/// ([`normalize_ip`]); IPv4 ergibt `/32`, IPv6 das `/64` der Adresse
-/// (Zählung pro /64).
+/// Aggregation key: the address is normalized
+/// ([`normalize_ip`]); IPv4 yields `/32`, IPv6 the `/64` of the address
+/// (counting per /64).
 #[must_use]
 pub fn aggregation_key(ip: IpAddr) -> IpNet {
     match normalize_ip(ip) {
         IpAddr::V4(v4) => IpNet::V4(Ipv4Net::from(v4)),
-        // Präfixlänge 64 ist gültig; Fallback nur zur Vermeidung von `unwrap`.
+        // Prefix length 64 is valid; the fallback only avoids `unwrap`.
         IpAddr::V6(v6) => {
             IpNet::V6(Ipv6Net::new(v6, 64).map_or_else(|_| Ipv6Net::from(v6), |n| n.trunc()))
         }
     }
 }
 
-/// Start/Ende (einschließlich) eines Netzes als `u128` je Familie.
+/// Start/end (inclusive) of a network as `u128` per family.
 fn bounds(net: &IpNet) -> (u128, u128) {
     match net {
         IpNet::V4(n) => (
@@ -222,11 +221,11 @@ fn bounds(net: &IpNet) -> (u128, u128) {
     }
 }
 
-/// Menge geschützter Adressen/Netze (Never-Block + Allowlist).
+/// Set of protected addresses/networks (never-block + allowlist).
 ///
-/// Intern eine Menge disjunkter Netze (je Familie nach Startadresse
-/// sortiert): Einfügen und Überlappungsprüfung sind O(log n); in anderen
-/// Einträgen enthaltene Netze werden nicht gespeichert.
+/// Internally a set of disjoint networks (per family sorted by start address):
+/// insertion and overlap checks are O(log n); networks contained in other
+/// entries are not stored.
 #[derive(Debug, Clone, Default)]
 pub struct ProtectedSet {
     v4: BTreeMap<u128, IpNet>,
@@ -234,7 +233,7 @@ pub struct ProtectedSet {
 }
 
 impl ProtectedSet {
-    /// Leere Menge.
+    /// Empty set.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -247,12 +246,12 @@ impl ProtectedSet {
         }
     }
 
-    /// Alle gespeicherten Netze, die `net` (bereits normalisiert) schneiden.
+    /// All stored networks that intersect `net` (already normalized).
     fn overlapping(&self, net: &IpNet) -> Vec<IpNet> {
         let (start, end) = bounds(net);
         let map = self.map(net);
         let mut out = Vec::new();
-        // Ein Netz, das bei/vor `start` beginnt und `net` erreicht.
+        // A network that begins at or before `start` and reaches `net`.
         if let Some((_, p)) = map.range(..start).next_back() {
             if bounds(p).1 >= start {
                 out.push(*p);
@@ -262,7 +261,7 @@ impl ProtectedSet {
         out
     }
 
-    /// Fügt ein Netz hinzu (normalisiert). O(log n) amortisiert.
+    /// Adds a network (normalized). O(log n) amortized.
     pub fn insert(&mut self, net: IpNet) {
         let net = normalize_net(net);
         let (start, end) = bounds(&net);
@@ -270,13 +269,13 @@ impl ProtectedSet {
             IpNet::V4(_) => &mut self.v4,
             IpNet::V6(_) => &mut self.v6,
         };
-        // Bereits von einem gespeicherten Netz abgedeckt?
+        // Already covered by a stored network?
         if let Some((_, p)) = map.range(..=start).next_back() {
             if bounds(p).1 >= end {
                 return;
             }
         }
-        // Alle enthaltenen (engeren) Netze ersetzen.
+        // Replace all contained (narrower) networks.
         let inner: Vec<u128> = map.range(start..=end).map(|(k, _)| *k).collect();
         for k in inner {
             map.remove(&k);
@@ -284,26 +283,26 @@ impl ProtectedSet {
         map.insert(start, net);
     }
 
-    /// Fügt eine Einzeladresse hinzu.
+    /// Adds a single address.
     pub fn insert_addr(&mut self, ip: IpAddr) {
         let ip = normalize_ip(ip);
         self.insert(IpNet::from(ip));
     }
 
-    /// Anzahl der (disjunkten) Einträge.
+    /// Number of (disjoint) entries.
     #[must_use]
     pub fn len(&self) -> usize {
         self.v4.len() + self.v6.len()
     }
 
-    /// Ob die Menge leer ist.
+    /// Whether the set is empty.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.v4.is_empty() && self.v6.is_empty()
     }
 
-    /// Überlappt `net` (Gleichheit, Enthaltensein in beide Richtungen) mit
-    /// einem geschützten Eintrag?
+    /// Does `net` overlap (equality, containment in either direction) with
+    /// a protected entry?
     #[must_use]
     pub fn overlaps(&self, net: &IpNet) -> bool {
         let net = normalize_net(*net);
@@ -317,27 +316,27 @@ impl ProtectedSet {
         map.range(start..=end).next().is_some()
     }
 
-    /// Zerlegt `net` in die minimale Menge disjunkter Teilpräfixe, die alle
-    /// geschützten Adressen/Netze auslassen und sonst alles abdecken
-    /// (aufsteigend sortiert). Ist `net` vollständig geschützt, ist das
-    /// Ergebnis leer.
+    /// Splits `net` into the minimal set of disjoint partial prefixes that omit all
+    /// protected addresses/networks and otherwise cover everything
+    /// (sorted ascending). If `net` is fully protected, the
+    /// result is empty.
     ///
-    /// Die Ergebnisgröße ist nicht begrenzt (bei breiten Netzen bis zu
-    /// `Anzahl geschützter Einträge × Präfixtiefe`). Aufrufer müssen `net`
-    /// vorher mit [`check_prefix`] prüfen oder [`Self::cut_gaps_limited`]
+    /// The result size is not limited (for wide networks up to
+    /// `number of protected entries × prefix depth`). Callers must check `net`
+    /// beforehand with [`check_prefix`] or use [`Self::cut_gaps_limited`].
     /// verwenden.
     #[must_use]
     pub fn cut_gaps(&self, net: &IpNet) -> Vec<IpNet> {
         let net = normalize_net(*net);
         let relevant = self.overlapping(&net);
         let mut out = Vec::new();
-        // Ohne Limit kann `cut` nicht fehlschlagen.
+        // Without a limit, `cut` cannot fail.
         let _ = cut(net, &relevant, &mut out, usize::MAX);
         out
     }
 
-    /// Wie [`Self::cut_gaps`], bricht aber mit [`NetError::TooManyParts`] ab,
-    /// sobald mehr als `max_parts` Teilpräfixe entstünden.
+    /// Like [`Self::cut_gaps`], but aborts with [`NetError::TooManyParts`]
+    /// as soon as more than `max_parts` partial prefixes would arise.
     pub fn cut_gaps_limited(&self, net: &IpNet, max_parts: usize) -> Result<Vec<IpNet>, NetError> {
         let net = normalize_net(*net);
         let relevant = self.overlapping(&net);
@@ -372,8 +371,8 @@ fn cut(
     if relevant.iter().any(|p| p.contains(&net)) {
         return Ok(());
     }
-    // Ein geschütztes Netz liegt echt innerhalb von `net`, also ist `net`
-    // teilbar (prefix_len < max_prefix_len).
+    // A protected network lies strictly within `net`, so `net`
+    // is divisible (prefix_len < max_prefix_len).
     if let Ok(halves) = net.subnets(net.prefix_len() + 1) {
         for half in halves {
             cut(half, &relevant, out, max_parts)?;
@@ -487,8 +486,8 @@ mod tests {
         assert_eq!(normalize_net(n("::ffff:192.0.2.5/128")), n("192.0.2.5/32"));
         assert_eq!(normalize_net(n("192.0.2.77/24")), n("192.0.2.0/24"));
         assert_eq!(normalize_net(n("2001:db8::1234/64")), n("2001:db8::/64"));
-        // Mapped-Präfix mit Länge < 96 bleibt IPv6 und wird abgelehnt, da es
-        // den gesamten IPv4-Raum treffen würde.
+        // A mapped prefix with length < 96 stays IPv6 and is rejected, since it
+        // would hit the entire IPv4 space.
         assert!(matches!(
             check("::ffff:0:0/95", false),
             Err(NetError::CoversMappedRange(_))
@@ -501,7 +500,7 @@ mod tests {
             check("::/32", true),
             Err(NetError::CoversMappedRange(_))
         ));
-        // Gemappte Form folgt den IPv4-Regeln.
+        // The mapped form follows the IPv4 rules.
         assert_eq!(
             check("::ffff:192.0.2.0/120", false),
             Ok(PrefixClass::Standard)
@@ -519,19 +518,19 @@ mod tests {
         assert_eq!(aggregation_key(a), aggregation_key(b));
         assert_ne!(aggregation_key(a), aggregation_key(c));
         assert_eq!(aggregation_key(ip("192.0.2.5")), n("192.0.2.5/32"));
-        // IPv4-mapped wird normalisiert (nicht ::/64).
+        // IPv4-mapped is normalized (not ::/64).
         assert_eq!(aggregation_key(ip("::ffff:1.2.3.4")), n("1.2.3.4/32"));
         assert_eq!(
             aggregation_key(ip("::ffff:1.2.3.4")),
             aggregation_key(ip("1.2.3.4"))
         );
-        // NAT64 bleibt IPv6.
+        // NAT64 stays IPv6.
         assert_eq!(aggregation_key(ip("64:ff9b::1.2.3.4")), n("64:ff9b::/64"));
     }
 
     #[test]
     fn translation_ranges_are_own_ipv6_but_not_coverable() {
-        // Nicht normalisiert: bleiben IPv6.
+        // Not normalized: remain IPv6.
         assert_eq!(
             normalize_net(n("64:ff9b::102:304/128")),
             n("64:ff9b::102:304/128")
@@ -540,14 +539,14 @@ mod tests {
             normalize_net(n("2002:102:304::/48")),
             n("2002:102:304::/48")
         );
-        // Ganz umfassende/gleiche Blöcke werden abgelehnt.
+        // Fully covering or equal blocks are rejected.
         for s in ["64:ff9b::/96", "64:ff9b::/64", "64:ff9b::/48", "::/96"] {
             assert!(
                 matches!(check(s, true), Err(NetError::CoversTranslationRange(_))),
                 "{s}"
             );
         }
-        // Engere Blöcke darin sind erlaubt.
+        // Narrower blocks within them are permitted.
         assert!(check("64:ff9b::/97", false).is_ok());
         assert!(check("64:ff9b::1.2.3.0/120", false).is_ok());
         assert!(check("2002:102:304::/64", false).is_ok());
@@ -560,12 +559,12 @@ mod tests {
         for i in 0..100_000u32 {
             p.insert_addr(IpAddr::V4(std::net::Ipv4Addr::from(0x0a00_0000 + i * 2)));
         }
-        p.insert(n("10.0.0.0/32")); // Duplikat
+        p.insert(n("10.0.0.0/32")); // duplicate
         assert_eq!(p.len(), 100_000);
         assert!(p.overlaps(&n("10.0.0.0/8")));
         assert!(p.overlaps(&n("10.0.0.4/32")));
         assert!(!p.overlaps(&n("10.0.0.5/32")));
-        // Umfassendes Netz ersetzt enthaltene Einträge.
+        // A covering network replaces the contained entries.
         p.insert(n("10.0.0.0/16"));
         assert!(p.len() < 100_000);
         assert!(p.overlaps(&n("10.0.0.5/32")));
@@ -595,7 +594,7 @@ mod tests {
             p.cut_gaps_limited(&net, 15),
             Err(NetError::TooManyParts { max_parts: 15 })
         );
-        // Vollständig geschützt: leer, auch bei Limit 0.
+        // Fully protected: empty, even with limit 0.
         assert_eq!(p.cut_gaps_limited(&n("10.0.5.7/32"), 0), Ok(vec![]));
     }
 
@@ -616,8 +615,8 @@ mod tests {
         assert!(!q.is_empty());
     }
 
-    /// Prüft Disjunktheit, Vollständigkeit und Auslassung für IPv4 (/n mit
-    /// kleinem Adressraum durch Aufzählung).
+    /// Checks disjointness, completeness and omission for IPv4 (/n with a
+    /// small address space, by enumeration).
     fn assert_exact_cover(net: IpNet, protected: &ProtectedSet, parts: &[IpNet]) {
         for (i, a) in parts.iter().enumerate() {
             assert!(net.contains(a), "{a} not inside {net}");
@@ -640,7 +639,7 @@ mod tests {
         p.insert_addr("10.0.5.7".parse().unwrap());
         let net = n("10.0.0.0/16");
         let parts = p.cut_gaps(&net);
-        // Minimal: je Ebene ein Geschwister-Präfix, /17../32 = 16 Teile.
+        // Minimal: one sibling prefix per level, /17../32 = 16 parts.
         assert_eq!(parts.len(), 16);
         assert!(parts.contains(&n("10.0.128.0/17")));
         assert!(parts.contains(&n("10.0.5.6/32")));
@@ -653,7 +652,7 @@ mod tests {
         p.insert(n("10.0.5.7/32"));
         p.insert(n("10.0.8.0/22"));
         p.insert(n("10.0.0.0/32"));
-        p.insert(n("10.9.0.0/24")); // außerhalb
+        p.insert(n("10.9.0.0/24")); // outside
         let net = n("10.0.0.0/16");
         let parts = p.cut_gaps(&net);
         assert_exact_cover(net, &p, &parts);
@@ -664,17 +663,17 @@ mod tests {
     fn cut_gaps_edge_cases() {
         let mut p = ProtectedSet::new();
         p.insert(n("10.0.0.0/8"));
-        // vollständig geschützt
+        // fully protected
         assert!(p.cut_gaps(&n("10.1.0.0/24")).is_empty());
-        // kein Überlapp
+        // no overlap
         assert_eq!(p.cut_gaps(&n("192.0.2.0/24")), vec![n("192.0.2.0/24")]);
-        // identisch
+        // identical
         assert!(p.cut_gaps(&n("10.0.0.0/8")).is_empty());
-        // Einzeladresse geschützt, Netz == Adresse
+        // single address protected, network == address
         let mut q = ProtectedSet::new();
         q.insert_addr("192.0.2.1".parse().unwrap());
         assert!(q.cut_gaps(&n("192.0.2.1/32")).is_empty());
-        // IPv4-mapped Eingabe wird normalisiert
+        // IPv4-mapped input is normalized
         let parts = q.cut_gaps(&n("::ffff:192.0.2.0/120"));
         assert_exact_cover(n("192.0.2.0/24"), &q, &parts);
     }
@@ -693,7 +692,7 @@ mod tests {
                 assert!(!overlap(a, b));
             }
         }
-        // Summe der Adressräume == 2^64 - 1
+        // Sum of the address spaces == 2^64 - 1
         let total: u128 = parts.iter().map(|x| 1u128 << (128 - x.prefix_len())).sum();
         assert_eq!(total, (1u128 << 64) - 1);
     }

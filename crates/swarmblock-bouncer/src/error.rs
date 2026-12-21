@@ -1,46 +1,46 @@
-//! Fehlertypen des Bouncers.
+//! Error types of the bouncer.
 
 use thiserror::Error;
 
-/// Fehler des Bouncers (Konfiguration, Enrollment, Laufzeit).
+/// Errors of the bouncer (configuration, enrollment, runtime).
 #[derive(Debug, Error)]
 pub enum BouncerError {
-    /// Ungültige Konfiguration oder fehlende Zugangsdaten.
+    /// Invalid configuration or missing credentials.
     #[error("invalid configuration: {0}")]
     Config(String),
-    /// E/A-Fehler.
+    /// I/O error.
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
-    /// TLS-Konfiguration ungültig.
+    /// TLS configuration invalid.
     #[error("tls error: {0}")]
     Tls(String),
-    /// Netzwerk-/RPC-Fehler bei der Kommunikation mit dem Master.
+    /// Network or RPC error when communicating with the master.
     #[error("network error: {0}")]
     Network(String),
 }
 
-/// Ergebnis-Alias.
+/// Result alias.
 pub type Result<T> = std::result::Result<T, BouncerError>;
 
-/// Fehler eines Ziel-Backends. Enthält nie Zugangsdaten.
+/// Error of a target backend. Never contains credentials.
 #[derive(Debug, Error)]
 pub enum TargetError {
-    /// Zugangsdaten fehlen oder sind unbrauchbar.
+    /// Credentials missing or unusable.
     #[error("credentials: {0}")]
     Credentials(String),
-    /// Transportfehler (nach Wiederholungen).
+    /// Transport error (after retries).
     #[error("transport: {0}")]
     Transport(String),
-    /// Das Ziel antwortete mit einem Fehler.
+    /// The target answered with an error.
     #[error("api error: {0}")]
     Api(String),
-    /// Antwort nicht auswertbar.
+    /// Response cannot be evaluated.
     #[error("unexpected response: {0}")]
     Response(String),
-    /// Limit des Ziels würde überschritten.
+    /// The limit of the target would be exceeded.
     #[error("target limit exceeded: {0}")]
     Limit(String),
-    /// Zeitlimit.
+    /// Time limit.
     #[error("timeout: {0}")]
     Timeout(String),
 }

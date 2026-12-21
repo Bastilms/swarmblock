@@ -365,6 +365,14 @@ Mit diesen Werten sollen zwei Clients, die dieselbe IP melden, rechnerisch 2 × 
 erreichen (Deckel `per_client_cap` = 2.0 als Standard); der tatsächliche Beitrag hängt von den
 Signalen ab.
 
+**Start-Trust pro Client:** Ein Administrator kann einem einzelnen Client beim Freigeben einen höheren
+Start-Trust geben statt des `initial_trust` der Zone (das Feld `trust` im Freigabe-Request oder
+`client approve --trust`, siehe Abschnitt zur Client-Freigabe). Der Wert muss größer als 0 und höchstens
+`max_trust` sein; er ersetzt den aktuellen Trust des Clients. Sinnvoll ist das für einen Host, den Sie
+betreiben und voll vertrauen und der von Anfang an stärker zählen soll, zum Beispiel ein eigener Server in
+einer Zone mit einem Host. Ein solcher Client trägt von Beginn an mehr Gewicht; ein kompromittierter Client
+richtet deshalb mehr Schaden an, bis er erkannt und gesperrt wird. Sonst bei der Zonen-Vorgabe bleiben.
+
 Allowlists:
 
 ```sh
@@ -376,7 +384,7 @@ swarmblockctl allowlist get --zone kunde-a
 
 Der Master sperrt nie: die Admin- und Management-Netze (`admin_allowed_networks`, `admin_allowed_sources`; ein Wildcard `/0` zählt nicht), die Adressen der konfigurierten Peers und Community-Master sowie die Adressen aktiver eigener Clients der Zone. Automatische und eingehende Entscheidungen, die solche Adressen treffen, werden verworfen. Manuelle Blocks werden an diesen Bereichen ausgeschnitten; die Antwort nennt die ausgeschnittenen Bereiche (`cut_out`), und ist nichts übrig, wird die Anfrage mit 422 abgelehnt. Hostnamen der Peers werden beim Start, bei Änderungen und alle 10 Minuten neu aufgelöst; schlägt eine Auflösung fehl, gelten die letzten bekannten Adressen weiter. Passt eine Client-Adresse nicht mehr in die Adresstabelle (100.000 Einträge), ist dieser Client nicht geschützt; der Master meldet das als Alarm, höchstens einmal je Minute.
 
-Nach einer Änderung der Allowlist passt der Master die bestehenden aktiven Blocks im geänderten Geltungsbereich an: Vollständig erfasste Decisions werden zurückgezogen, teilweise überlappende durch die verbleibenden Teilnetze ersetzt (bei mehr Teilen als `max_block_parts` ebenfalls zurückgezogen). Decisions aus Peer- oder Community-Quellen werden immer ganz zurückgezogen. Die Antwort von `PUT /allowlist` nennt die Zahl der zurückgezogenen (`decisions_revoked`) und ersetzten (`decisions_cut`) Decisions.
+Nach einer Änderung der Allowlist passt der Master die bestehenden aktiven Blocks im geänderten Geltungsbereich an: Vollständig erfasste Decisions werden zurückgezogen, teilweise überlappende durch die verbleibenden Teilnetze ersetzt (bei mehr Teilen als `max_block_parts` ebenfalls zurückgezogen). Decisions aus Peer- oder Community-Quellen werden immer ganz zurückgezogen. Die Antwort von `PUT /allowlist` nennt die Zahl der zurückgezogenen (`decisions_revoked`) und ersetzten (`decisions_cut`) Decisions sowie `decisions_failed`: Decisions, die unverändert blieben, weil Widerruf oder Ersatz nicht gespeichert werden konnte.
 
 Enrollment-Token (einmalig verwendbar, an Zone und Art gebunden):
 
@@ -549,7 +557,7 @@ sudo install -m 0644 crates/swarmblock-client/packaging/systemd/swarmblockd.serv
 `swarmblock`; `swarmblock-enforcer` ist per Alternative auch durch `User=root` ersetzbar.
 Die Dateien `packaging/sysusers.d/swarmblock.conf` und `packaging/tmpfiles.d/swarmblock.conf` gehören
 bei manueller Installation nach `/usr/lib/sysusers.d/` bzw. `/usr/lib/tmpfiles.d/` (siehe
-`packaging/README.md`); das Paket aus 8.0 installiert sie automatisch.) Für den Docker-Reader (nur wenn Docker-Container-Logs gelesen werden) muss der Benutzer `swarmblock-docker` zusätzlich in der Gruppe `docker` sein. Die Gruppe steht bewusst nicht in der sysusers.d-Datei; nach der Installation von Docker ausführen: `sudo usermod -aG docker swarmblock-docker`. Der Daemon-Benutzer braucht Leserechte auf die
+`packaging/README.md`); das Paket aus 8.0 installiert sie automatisch.) Für den Docker-Reader (nur wenn Docker-Container-Logs gelesen werden) bekommt die Unit `swarmblock-docker-reader.service` die Gruppe `docker` zur Laufzeit (`SupplementaryGroups=docker`), nur solange der Reader läuft; eine dauerhafte Mitgliedschaft wird nicht angelegt (kein `usermod -aG docker`). Docker muss daher vor dem Start des Readers installiert sein (damit die Gruppe `docker` existiert); sonst kann systemd die Zusatzgruppe nicht auflösen und der Reader startet nicht (Status 216/GROUP). Der Daemon-Benutzer braucht Leserechte auf die
 Logs; die Unit setzt `SupplementaryGroups=systemd-journal adm`.
 
 ### 8.2 `client.toml`
@@ -628,6 +636,14 @@ swarmblockctl client list --zone default
 swarmblockctl client approve --zone default <client-id>
 ```
 
+Optional kann die Freigabe für diesen Client einen höheren Start-Trust setzen: `client approve --zone default --trust 0.5 <client-id>`.
+Der Wert muss größer als 0 und höchstens `max_trust` der Zone sein, und er braucht die Rolle Admin (ein Operator
+erhält mit `--trust` den Fehler 403). Ohne ihn gilt das `trust.initial_trust` der Zone. Einen höheren Wert nur für
+einen Host verwenden, den Sie kontrollieren und voll vertrauen (zum Beispiel ein eigener Server in einer Zone mit
+einem Host): Der Client trägt ab dem ersten Signal mehr Gewicht, ein kompromittierter Client richtet deshalb mehr
+Schaden an, bis er erkannt und gesperrt wird. Die API-Entsprechung ist das optionale Feld `trust` im Body von
+`POST /api/v1/zones/{zone}/clients/{client}/approve`.
+
 Weitere Befehle: `client suspend`, `client remove`, `client dry-run` (je `--zone <zone> <client-id>`).
 
 ### 8.4 Enforcer-Konfiguration `/etc/swarmblock/enforcer.toml`
@@ -670,9 +686,11 @@ peer_uid = 998                # UID des Benutzers "swarmblock" (id -u swarmblock
 Weitere optionale Schlüssel: `dry_run_alarm_interval_secs`, `master_silence_secs`, `tick_secs`,
 `protect_refresh_secs`. `master_endpoints` akzeptiert **nur IP-Literale** (kein Hostname): der Enforcer
 hat kein DNS, ein Hostname ist ein Konfigurationsfehler. Den Master-Hostnamen aus `client.toml`
-(`master.addr`) löst der Client-Daemon auf, meldet die Adressen beim Start und danach alle 10 Minuten
-an den Enforcer, und der Enforcer schützt sie automatisch. Schlägt die Auflösung fehl, bleibt die
-zuletzt gemeldete Menge gültig. Bei `backend = "ufw"` muss `limits.max_set_entries` höchstens 1000 sein (`MAX_ENTRIES` in `enforcer/ufw.rs`); der Standardwert 100000 wird bei der Konfigurationsprüfung abgelehnt. Mit iptables/ipset oder ufw sind
+(`master.addr`) löst der Client-Daemon auf und meldet die Adressen beim Start an den Enforcer. Bis der
+Enforcer sie annimmt, wiederholt er den Versuch alle 10 Sekunden; danach meldet er alle 10 Minuten neu. Nach
+einem fehlgeschlagenen Versuch (etwa bei einem Neustart des Enforcers) wird nach 10 Sekunden erneut gemeldet.
+Der Enforcer schützt die Adressen automatisch und hält sie nur im Speicher. Schlägt die Auflösung fehl, behält
+der Enforcer die zuletzt gemeldete Menge. Bei `backend = "ufw"` muss `limits.max_set_entries` höchstens 1000 sein (`MAX_ENTRIES` in `enforcer/ufw.rs`); der Standardwert 100000 wird bei der Konfigurationsprüfung abgelehnt. Mit iptables/ipset oder ufw sind
 Anpassungen der systemd-Unit nötig (siehe Kommentare am Ende von
 `swarmblock-enforcer.service`; ufw ist mit dem gehärteten Profil nicht unterstützt).
 
@@ -716,6 +734,36 @@ swarmblockctl decision list --zone default
 Im Dry-Run bleibt das Set leer; im Log erscheint der periodische Dry-Run-Alarm. Mit
 `swarmblockctl decision block --zone default 203.0.113.50 --ttl 1h --reason test` kann der Weg
 getestet werden (im Dry-Run erscheint der Eintrag im Master, aber nicht im nft-Set).
+
+Status des Enforcers (nur lesend, eine Anfrage über seinen lokalen Socket):
+
+```sh
+sudo -u swarmblock swarmblock-client status --config /etc/swarmblock/client.toml
+```
+
+Der Enforcer lässt nur seinen konfigurierten Peer-Benutzer zu (`ipc.peer_uid` in `enforcer.toml`, hier der
+Dienstbenutzer `swarmblock`); der Befehl muss deshalb als dieser Benutzer laufen, root wird ebenfalls abgewiesen.
+`client.toml` muss für diesen Benutzer lesbar sein. Exit-Code 0 bedeutet, dass der Enforcer geantwortet hat, unabhängig
+von aktiven Alarmen; jeder andere Exit-Code heißt, dass er nicht erreicht werden konnte oder die Anfrage abgelehnt hat,
+und die Meldung nennt den Benutzer, als dem der Befehl laufen muss. `--json` gibt dieselben Daten als ein JSON-Objekt
+aus. Beispielausgabe (Zähler gekürzt):
+
+```text
+backend: nftables
+dry run: inactive
+dry run sources: none
+alarms: none
+blocklist state: valid
+blocklist version: 42
+local immediate blocks: 0
+protected entries: 17
+additionally protected master addresses: none
+counters:
+  immediate_blocked: 0
+  immediate_rejected_invalid: 0
+  ...
+  peers_rejected: 0
+```
 
 ---
 
@@ -967,9 +1015,13 @@ unterstützt:** GitHub bietet für Benutzeranmeldungen kein OIDC, nur OAuth2, un
 verifizierte E-Mail-Adresse nur über einen zusätzlichen API-Aufruf.
 
 **Kanonisierung der E-Mail-Adressen:** Konten und Sperren hängen an einem Hash der kanonisierten
-Adresse. Der Master speichert beim ersten Portal-Start Version und Fingerabdruck dieser Regeln. Ändert
-eine neue Version die Regeln, startet das Portal nicht (Audit `access.portal_refused`); der übrige
-Master läuft weiter. Dann ist eine Migration nötig, die Konten und Sperren auf die neuen Regeln umstellt.
+Adresse. Die Einstellungen `dot_insensitive_domains` und `plus_insensitive` (Abschnitt `[access.portal]`)
+bestimmen, wie Adressen kanonisiert werden. Sie müssen vor der ersten Registrierung festgelegt sein. Der Master
+speichert beim ersten Portal-Start Version, Fingerabdruck und diese wirksamen Einstellungen. Findet ein späterer
+Start eine andere Implementierung oder andere Einstellungen, startet das Portal nicht (Audit
+`access.portal_refused`); der übrige Master läuft weiter. Wurden die Einstellungen geändert, setzt man sie auf
+die im Log genannten gespeicherten Werte zurück. Hat sich die Implementierung geändert, ist eine Migration nötig,
+die Konten und Sperren auf die neuen Regeln umstellt.
 
 **Netzwerkziele:** Der Master prüft jede Adresse, zu der er sich verbindet (Discovery, Schlüssel, Token):
 

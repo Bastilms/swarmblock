@@ -1,7 +1,7 @@
-//! Schluesselaufloesung fuer die Herkunftspruefung (TECH_STACK 5.2
-//! "Schluesselverzeichnis"). In 7b nur ueber die lokale Peer-Tabelle; das
-//! Schluesselverzeichnis des Community-Masters (7c) wird als weitere
-//! [`KeyDirectory`]-Implementierung ergaenzt.
+//! Key resolution for the origin check (TECH_STACK 5.2
+//! "Key directory"). In 7b only via the local peer table; the
+//! key directory of the community master (7c) is added as a further
+//! [`KeyDirectory`] implementation.
 
 use std::sync::Arc;
 
@@ -9,33 +9,33 @@ use swarmblock_core::crypto::{HybridPublicKey, KeyId};
 
 use super::registry::PeerRegistry;
 
-/// Aufgeloeste Identitaet eines Schluessels.
+/// Resolved identity of a key.
 #[derive(Debug, Clone)]
 pub struct DirectoryEntry {
-    /// Gepinnter hybrider Public Key.
+    /// Pinned hybrid public key.
     pub public_key: HybridPublicKey,
-    /// Master-ID des Schluesselinhabers.
+    /// Master ID of the key holder.
     pub master_id: String,
-    /// Betreiber-ID, falls bekannt.
+    /// Operator ID, if known.
     pub operator_id: Option<String>,
 }
 
-/// Verzeichnis von Master-Schluesseln (`key_id` -> Identitaet).
+/// Directory of master keys (`key_id` -> identity).
 pub trait KeyDirectory: Send + Sync {
-    /// Identitaet zur `key_id`; `None` = unbekannt oder nicht aktiv.
+    /// Identity for the `key_id`; `None` = unknown or not active.
     fn resolve(&self, key_id: &KeyId) -> Option<DirectoryEntry>;
 
-    /// Betreiber-ID des Masters, falls bekannt.
+    /// Operator ID of the master, if known.
     fn operator_of(&self, master_id: &str) -> Option<String>;
 }
 
-/// Verzeichnis aus der lokalen Peer-Tabelle (nur aktivierte Peers).
+/// Directory from the local peer table (only enabled peers).
 pub struct PeerTableDirectory {
     registry: Arc<PeerRegistry>,
 }
 
 impl PeerTableDirectory {
-    /// Verzeichnis ueber die Peer-Tabelle im Speicher.
+    /// Directory via the peer table in memory.
     #[must_use]
     pub fn new(registry: Arc<PeerRegistry>) -> Self {
         Self { registry }
@@ -64,14 +64,14 @@ impl KeyDirectory for PeerTableDirectory {
     }
 }
 
-/// Mehrere Verzeichnisse hintereinander: die erste Antwort gilt (lokale Pins
-/// zuerst, danach das Verzeichnis des Community-Masters).
+/// Several directories one after another: the first answer applies (local pins
+/// first, then the directory of the community master).
 pub struct CompositeDirectory {
     dirs: Vec<Arc<dyn KeyDirectory>>,
 }
 
 impl CompositeDirectory {
-    /// Verzeichnisse in Prioritaetsreihenfolge.
+    /// Directories in priority order.
     #[must_use]
     pub fn new(dirs: Vec<Arc<dyn KeyDirectory>>) -> Self {
         Self { dirs }

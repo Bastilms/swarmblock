@@ -1,5 +1,5 @@
-//! Gemeinsame Grundbausteine von swarmblock: hybride Signaturen
-//! (Ed25519 + ML-DSA-65), Kanalbindung und IP/CIDR-Primitive.
+//! Shared basic building blocks of swarmblock: hybrid signatures
+//! (Ed25519 + ML-DSA-65), channel binding and IP/CIDR primitives.
 
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used)]

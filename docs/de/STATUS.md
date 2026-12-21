@@ -20,6 +20,7 @@ Legende: **Implementiert** · **Teilweise** · **Teilweise gebaut** (Code vorhan
 | Interne CA je Master, Client-/Bouncer-/Server-Zertifikate (Ed25519) | Implementiert | `swarmblock-core/src/pki.rs`, `swarmblock-master/src/init.rs`, `identity.rs` |
 | TLS 1.3 mit X25519MLKEM768 für die eigenen Wege von Swarmblock, hybride Kanalbindung, hybride Signaturen (Ed25519 + ML-DSA-65). Externe Wege bevorzugen X25519MLKEM768 und fallen auf klassisch zurück (siehe [ARCHITECTURE.md](ARCHITECTURE.md), 6.1) | Implementiert | `swarmblock-core/src/tls.rs`, `channel_binding.rs`, `crypto.rs` |
 | Enrollment mit Einmal-Token, CA-Pinning, Besitznachweis, Freigabe (`pending` → `active`) | Implementiert | `swarmblock-master/src/enroll.rs`, `token.rs`, `swarmblock-core/src/enroll_token.rs`, `swarmblock-client/src/enroll.rs`, `swarmblock-bouncer/src/enroll.rs` |
+| Start-Trust pro Client bei der Freigabe (nur Admin, optional, `(0, max_trust]`), per API, `client approve --trust` und Panel | Implementiert | `swarmblock-master/src/admin.rs` (`approve_client_with`), `api/handlers.rs`, `swarmblock-cli/src/cli.rs`, `web/src/pages/Clients.tsx` |
 | Zertifikatserneuerung für Client, Bouncer und Bouncer-Agent (vor Ablauf, mit Besitznachweis) sowie für das Server-Zertifikat des Masters | Implementiert | `swarmblock-core/src/renewal.rs` (`request_renewal`), `swarmblock-master/src/service.rs` (`renew`), `identity.rs` (`renew_server_cert_if_due`) |
 | gRPC-Datenweg: `PushSignals`, `Subscribe`, `Heartbeat` mit Limits, Replay-Schutz, Vertrauensabzüge | Implementiert | `swarmblock-master/src/service.rs`, `signals.rs`, `sessions.rs` |
 | Scoring: Deduplizierung, Verfall, Vertrauen, Quorum `k` mit Hysterese, Backoff-TTL, IPv6-/64-Aggregation, Präfix-Aggregation | Implementiert | `swarmblock-core/src/scoring.rs` |
@@ -34,6 +35,7 @@ Legende: **Implementiert** · **Teilweise** · **Teilweise gebaut** (Code vorhan
 | Szenario-Paket: Signieren (`scenario sign`) und Prüfung durch den Client (signiert, Version, Rollback-Prüfung) | Implementiert | `swarmblock-master/src/scenario_pkg.rs` (`sign_scenarios`, `sign_cli`), `swarmblock-client/src/scenario.rs` |
 | Client-Enforcer (privilegiert): Selbstprüfung der Signaturen, eigene Never-Block-Menge, Limits, sofortige Sperren, Dry Run | Implementiert | `swarmblock-client/src/enforce/` |
 | Backends nftables, iptables+ipset | Implementiert | `swarmblock-client/src/enforcer/nft.rs`, `ipset.rs` |
+| Client-Befehl `status`: eine nur lesende Anfrage an den Enforcer, Text oder `--json` (Backend, Dry-Run, Alarme, Sperrliste, Zähler, zusätzlich geschützte Master-Adressen) | Implementiert | `swarmblock-client/src/status.rs`, `src/main.rs`, `tests/status_cli.rs` |
 | Backend ufw | Teilweise (experimentell; höchstens 1000 Einträge, `enforcer/ufw.rs` `MAX_ENTRIES`; nicht mit der gehärteten Unit) | `swarmblock-client/src/enforcer/ufw.rs` |
 | systemd-Units (Master, Daemon, Enforcer, Bouncer, Bouncer-Agent) | Implementiert | `packaging/systemd/`, `crates/*/packaging/systemd/` |
 | Client-Pakete (`.deb` und `.rpm`, x86_64 und aarch64) mit Woodpecker-Pipeline. Noch nicht auf einem echten Server ausgeführt | Implementiert (in der CI noch nicht auf einem echten Server ausgeführt) | `packaging/client/`, `.woodpecker/client-packages.yml` |
@@ -80,7 +82,6 @@ Legende: **Implementiert** · **Teilweise** · **Teilweise gebaut** (Code vorhan
 | Listen bekannter Dienste (zum Beispiel bekannter Anbieter) | Geplant | nicht vorhanden |
 | Selbstschutz des Masters (der Master sperrt seine eigenen Adressen nicht) | Geplant | nicht vorhanden |
 | Download der Community-Allowlist (für Mitglieder) | Geplant | Die Master-Allowlist ist in der signierten Nutzlast, einen eigenen Download für Community-Mitglieder gibt es nicht. |
-| Startvertrauen bei der Freigabe (Peers) | Geplant | Clients erhalten bei der Freigabe das `initial_trust` der Zone (`admin.rs`, `approve_client`). Ein neuer Peer startet mit Vertrauen 0 und muss von Hand angehoben werden (`peer/manage.rs`). |
 | Widerruf von Zertifikaten und Schlüsseln an Peers | Geplant | siehe Abschnitt 2 |
 | OIDC-Login für das Admin-Panel | Geplant | Das Panel nutzt Passwort + TOTP (`users.rs`). OIDC gibt es nur für das Zugangsportal. |
 | Großer Modus: PostgreSQL (`sqlx` postgres) | Geplant | nur `store/sqlite.rs`; keine Postgres-Abhängigkeit |

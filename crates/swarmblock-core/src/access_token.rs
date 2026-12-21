@@ -1,12 +1,12 @@
-//! Access-Enrollment-Token (TECH_STACK 2.12 "Enrollment-Token"): Einmal-Geheimnis
-//! plus die drei Pins (Fingerprint der Access-Master-CA, Key-ID des hybriden
-//! Access-Master-Schlüssels, Key-ID des hybriden Community-Master-Schlüssels) und
-//! der Endpunkt. Der Account steht nicht im Token, sondern ist serverseitig an den
+//! Access enrollment token (TECH_STACK 2.12 "Enrollment token"): one-time secret
+//! plus the three pins (fingerprint of the access-master CA, key ID of the hybrid
+//! access-master key, key ID of the hybrid community-master key) and the endpoint.
+//! The account is not in the token, but is bound server-side to the token hash.
 //! Token-Hash gebunden.
 //!
-//! Textform: `swba1.` + base64url (ohne Padding) der Binärkodierung
+//! Text form: `swba1.` + base64url (without padding) of the binary encoding
 //! `version u8 | secret[32] | ca_fp[32] | access_key_id[32] | community_key_id[32] |
-//!  endpoint_len u16 (BE) | endpoint`. Beim Parsen muss die Länge exakt passen.
+//!  endpoint_len u16 (BE) | endpoint`. When parsing, the length must match exactly.
 
 use std::fmt;
 
@@ -18,48 +18,48 @@ use zeroize::Zeroizing;
 use crate::crypto::{KeyId, KEY_ID_LEN};
 pub use crate::enroll_token::{MAX_ENDPOINT_LEN, SECRET_LEN};
 
-/// Präfix der Textform.
+/// Prefix of the text form.
 pub const TOKEN_PREFIX: &str = "swba1.";
-/// Aktuelle Token-Version.
+/// Current token version.
 pub const TOKEN_VERSION: u8 = 1;
 const MAX_TEXT_LEN: usize = 1024;
 const TOKEN_HASH_CONTEXT: &str = "swarmblock access-token v1";
 const FIXED_LEN: usize = 1 + SECRET_LEN + 32 + 2 * KEY_ID_LEN + 2;
 
-/// Fehler beim Kodieren/Parsen.
+/// Errors when encoding or parsing.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum AccessTokenError {
-    /// Präfix fehlt oder falsch.
+    /// Prefix missing or wrong.
     #[error("invalid token prefix")]
     Prefix,
-    /// Kein gültiges base64url.
+    /// Not valid base64url.
     #[error("invalid token encoding")]
     Encoding,
-    /// Nicht unterstützte Version.
+    /// Unsupported version.
     #[error("unsupported token version {0}")]
     Version(u8),
-    /// Länge passt nicht zur Struktur.
+    /// Length does not match the structure.
     #[error("invalid token length")]
     Length,
-    /// Endpunkt ungültig.
+    /// Endpoint invalid.
     #[error("invalid endpoint")]
     Endpoint,
 }
 
-/// Access-Enrollment-Token.
+/// Access enrollment token.
 #[derive(Clone)]
 pub struct AccessToken {
-    /// Version (aktuell 1).
+    /// Version (currently 1).
     pub version: u8,
-    /// Geheimnis (Einmal-Token).
+    /// Secret (one-time token).
     pub secret: Zeroizing<[u8; SECRET_LEN]>,
-    /// Fingerprint (`cert_fingerprint`) der Access-Master-CA.
+    /// Fingerprint (`cert_fingerprint`) of the access-master CA.
     pub access_ca_fingerprint: [u8; 32],
-    /// Key-ID des hybriden Access-Master-Schlüssels.
+    /// Key ID of the hybrid access-master key.
     pub access_key_id: KeyId,
-    /// Key-ID des hybriden Community-Master-Schlüssels.
+    /// Key ID of the hybrid community-master key.
     pub community_key_id: KeyId,
-    /// `host:port` des Enrollment-Listeners des Access-Masters.
+    /// `host:port` of the enrollment listener of the access master.
     pub endpoint: String,
 }
 
@@ -79,7 +79,7 @@ fn valid_endpoint(e: &str) -> bool {
 }
 
 impl AccessToken {
-    /// Kodiert das Token.
+    /// Encodes the token.
     pub fn encode(&self) -> Result<String, AccessTokenError> {
         if self.version != TOKEN_VERSION {
             return Err(AccessTokenError::Version(self.version));
@@ -99,7 +99,7 @@ impl AccessToken {
         Ok(format!("{TOKEN_PREFIX}{}", URL_SAFE_NO_PAD.encode(&*buf)))
     }
 
-    /// Parst die Textform strikt.
+    /// Parses the text form strictly.
     pub fn parse(text: &str) -> Result<Self, AccessTokenError> {
         if text.len() > MAX_TEXT_LEN {
             return Err(AccessTokenError::Length);
@@ -149,14 +149,14 @@ impl AccessToken {
         })
     }
 
-    /// Hash des Geheimnisses (nur dieser wird gespeichert).
+    /// Hash of the secret (only this one is stored).
     #[must_use]
     pub fn token_hash(&self) -> [u8; 32] {
         token_hash(&self.secret)
     }
 }
 
-/// BLAKE3-`derive_key("swarmblock access-token v1", secret)`.
+/// BLAKE3 `derive_key("swarmblock access-token v1", secret)`.
 #[must_use]
 pub fn token_hash(secret: &[u8; SECRET_LEN]) -> [u8; 32] {
     blake3::derive_key(TOKEN_HASH_CONTEXT, secret)
@@ -213,7 +213,7 @@ mod tests {
         let mut t = sample();
         t.endpoint = String::new();
         assert_eq!(t.encode().unwrap_err(), AccessTokenError::Endpoint);
-        // Ein Enrollment-Token ist kein Access-Token.
+        // An enrollment token is not an access token.
         assert_eq!(
             AccessToken::parse("swbe1.AAAA").unwrap_err(),
             AccessTokenError::Prefix

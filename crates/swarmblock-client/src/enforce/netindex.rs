@@ -1,5 +1,5 @@
-//! Index für "wird `net` von einem Eintrag der Menge abgedeckt?" in
-//! O(log n) (CIDR-Netze sind entweder verschachtelt oder disjunkt).
+//! Index for "is `net` covered by an entry of the set?" in
+//! O(log n) (CIDR networks are either nested or disjoint).
 
 use ipnet::IpNet;
 
@@ -13,7 +13,7 @@ fn bounds(net: &IpNet) -> (u128, u128) {
     }
 }
 
-/// Abdeckungsindex über maximale (nicht enthaltene) Netze.
+/// Coverage index over maximal (not contained) networks.
 #[derive(Debug, Default, Clone)]
 pub struct NetIndex {
     v4: Vec<(u128, u128)>,
@@ -21,7 +21,7 @@ pub struct NetIndex {
 }
 
 fn maximal(mut v: Vec<(u128, u128)>) -> Vec<(u128, u128)> {
-    // Start aufsteigend, bei gleichem Start das größere Netz zuerst.
+    // Start ascending; for equal starts the larger network first.
     v.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
     let mut out: Vec<(u128, u128)> = Vec::with_capacity(v.len());
     for (s, e) in v {
@@ -34,7 +34,7 @@ fn maximal(mut v: Vec<(u128, u128)>) -> Vec<(u128, u128)> {
 }
 
 impl NetIndex {
-    /// Baut den Index.
+    /// Builds the index.
     pub fn new<'a>(nets: impl IntoIterator<Item = &'a IpNet>) -> Self {
         let (mut v4, mut v6) = (Vec::new(), Vec::new());
         for n in nets {
@@ -49,7 +49,7 @@ impl NetIndex {
         }
     }
 
-    /// Ob `net` vollständig von einem Eintrag abgedeckt wird.
+    /// Whether `net` is completely covered by an entry.
     #[must_use]
     pub fn covers(&self, net: &IpNet) -> bool {
         let (s, e) = bounds(net);

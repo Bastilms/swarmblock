@@ -1,17 +1,17 @@
-//! OIDC-Login am Access-Portal (TECH_STACK 2.12, 5.10, 6.7; Meilenstein 7c3b Teil 2).
+//! OIDC login at the access portal (TECH_STACK 2.12, 5.10, 6.7; milestone 7c3b part 2).
 //!
-//! Authorization Code mit PKCE (S256), `state` und `nonce`; die ID-Token-Pruefung
-//! (Signatur ueber die JWKS des Anbieters, `iss`, `aud`, `exp`, `nonce`) uebernimmt
-//! `openidconnect`. Nur asymmetrische Algorithmen sind zugelassen (kein `none`, kein HMAC).
+//! Authorization code with PKCE (S256), `state` and `nonce`; the ID token check
+//! (signature via the provider's JWKS, `iss`, `aud`, `exp`, `nonce`) is done by
+//! `openidconnect`. Only asymmetric algorithms are allowed (no `none`, no HMAC).
 //!
-//! Die Identitaet bleibt die kanonische E-Mail-Adresse: Ein Anbieter-Login mit einer vom
-//! Anbieter bestaetigten Adresse meldet sich am Konto dieser Adresse an, gleich ob es per
-//! Anmelde-Link angelegt wurde. Zusaetzlich wird der Hash von Aussteller + Subject am Konto
-//! gehalten (`oidc_identity_hash`), damit ein Anbieter-Konto nicht an zwei Konten haengt.
+//! The identity remains the canonical email address: a provider login with an address
+//! confirmed by the provider signs in to the account of this address, whether it was created
+//! via a sign-in link or not. In addition the hash of issuer + subject is kept on the account
+//! (`oidc_identity_hash`), so that a provider account is not tied to two accounts.
 //!
-//! Die Verbindung zum Anbieter ist "extern, best effort": TLS 1.3 mit `X25519MLKEM768`
-//! bevorzugt, klassischer Fallback erlaubt (wie das Portal), Web-PKI-Wurzeln, keine
-//! Weiterleitungen, Zeitlimits. Dieses Modul nutzt ausschliesslich aws-lc-rs (kein `ring`).
+//! The connection to the provider is "external, best effort": TLS 1.3 with `X25519MLKEM768`
+//! preferred, classic fallback allowed (as in the portal), Web PKI roots, no
+//! redirects, time limits. This module uses exclusively aws-lc-rs (no `ring`).
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -36,50 +36,50 @@ use crate::error::MasterError;
 use crate::store::Millis;
 use crate::util::{hex, read_secret_file};
 
-/// Name des Cookies, das Login-Versuch (`state`) und Browser verbindet. `__Host-`: nur
-/// `Secure`, `Path=/`, ohne `Domain`.
+/// Name of the cookie that connects the sign-in attempt (`state`) and browser. `__Host-`: only
+/// `Secure`, `Path=/`, without `Domain`.
 pub const OIDC_COOKIE: &str = "__Host-swb_oidc";
-/// Lebensdauer eines Login-Versuchs (`state`, Cookie).
+/// Lifetime of a sign-in attempt (`state`, cookie).
 pub(crate) const STATE_TTL_MS: Millis = 600_000;
-/// Harte Obergrenze gleichzeitig offener Login-Versuche. Ist sie voll und raeumt auch das
-/// Ablaufen nichts frei, wird ein neuer Versuch abgelehnt (wie beim Limiter der Portals).
+/// Hard upper limit of simultaneously open sign-in attempts. If it is full and even
+/// expiry frees nothing, a new attempt is rejected (as with the portal's limiter).
 const STATE_MAX: usize = 10_000;
-/// Hoechstzahl gleichzeitig offener Login-Versuche je Client-IP (Schluessel wie bei den
-/// Portal-Limitern, [`ip_key`]). Ohne diese Grenze fuellen wenige Quell-IPs die globale
-/// Tabelle und sperren damit den Login aller Nutzer aus.
+/// Maximum number of simultaneously open sign-in attempts per client IP (keys as with the
+/// portal limiters, [`ip_key`]). Without this limit a few source IPs would fill the global
+/// table and thus lock out the login of all users.
 const MAX_OPEN_PER_IP: usize = 10;
-/// Zeitlimit je Verbindung zum Anbieter (Verbindung und Gesamtdauer).
+/// Time limit per connection to the provider (connection and total duration).
 const HTTP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-/// Groesste Antwort eines Anbieters (Discovery, JWKS, Token), die gelesen wird. Groessere
-/// Antworten brechen ab, damit ein Anbieter den Speicher nicht fuellen kann.
+/// Largest response of a provider (discovery, JWKS, token) that is read. Larger
+/// responses abort, so that a provider cannot fill the memory.
 const MAX_PROVIDER_RESPONSE_BYTES: usize = 1024 * 1024;
-/// Groesste Secret-Datei (eine Zeile).
+/// Largest secret file (one line).
 const MAX_SECRET_FILE_BYTES: u64 = 4 * 1024;
-/// Abstand der Discovery-Auffrischung, solange ein Stand vorliegt.
+/// Interval of the discovery refresh while a state is present.
 const REFRESH_EVERY_MS: Millis = 3_600_000;
-/// Abstand neuer Versuche, solange noch kein Stand vorliegt.
+/// Interval of new attempts while no state is present yet.
 const RETRY_EVERY_MS: Millis = 60_000;
-/// Kontext des Hashs der Login-Versuch-Schluessel (nicht geheim; nur Indexierung).
+/// Context of the hash of the login attempt keys (not secret; only indexing).
 const STATE_KEY_CONTEXT: &str = "swarmblock portal oidc state v1";
-/// Kontext des Hashs des Cookie-Werts (Bindung des Login-Versuchs an den Browser).
+/// Context of the hash of the cookie value (binding the login attempt to the browser).
 const BINDING_CONTEXT: &str = "swarmblock portal oidc binding v1";
 
-/// Meldung bei einem Anbieter-Konto, das an eine andere Adresse gebunden ist.
+/// Message for a provider account that is bound to a different address.
 pub(crate) const BOUND_MSG: &str =
     "Dieses Anbieter-Konto ist an eine andere Adresse gebunden. Wenden Sie sich an den Betreiber.";
-/// Meldung bei einem Account, der schon mit einem anderen Anbieter-Konto verbunden ist.
+/// Message for an account that is already connected with another provider account.
 pub(crate) const OTHER_SUBJECT_MSG: &str = "Dieser Account ist bereits mit einem anderen Anbieter-Konto verbunden. Wenden Sie sich an den Betreiber.";
 
-/// Fehler eines OIDC-Schritts.
+/// Error of an OIDC step.
 #[derive(Debug)]
 pub(crate) enum OidcError {
-    /// Anbieter nicht verfuegbar (keine gueltige Discovery bisher, Versuchstabelle voll).
+    /// Provider not available (no valid discovery so far, attempt table full).
     Unavailable,
-    /// Anmeldung fehlgeschlagen; die Seite bleibt neutral (Grund steht nur im Audit).
+    /// Sign-in failed; the page stays neutral (the reason is only in the audit).
     Failed,
-    /// Anmeldung abgelehnt; der Text darf dem Nutzer gezeigt werden.
+    /// Sign-in refused; the text may be shown to the user.
     Rejected(&'static str),
-    /// Interner Fehler.
+    /// Internal error.
     Internal,
 }
 
@@ -99,21 +99,21 @@ impl From<MasterError> for OidcError {
     }
 }
 
-/// Ergebnis des Starts: Ziel beim Anbieter und der Wert des Bindungs-Cookies.
+/// Result of the start: target at the provider and the value of the binding cookie.
 pub(crate) struct OidcStart {
     pub url: String,
     pub binding: String,
 }
 
-/// Ein Login-Versuch zwischen Start und Rueckkehr (nur im Speicher).
+/// A login attempt between start and return (in memory only).
 struct Pending {
     provider: String,
-    /// Hash des Cookie-Werts; der Rueckruf muss denselben Browser haben.
+    /// Hash of the cookie value; the callback must have the same browser.
     binding: [u8; 32],
     nonce: String,
     verifier: Zeroizing<String>,
     created_at: Millis,
-    /// Client-IP des Starts, als Schluessel ([`ip_key`]) fuer [`MAX_OPEN_PER_IP`].
+    /// Client IP of the start, as key ([`ip_key`]) for [`MAX_OPEN_PER_IP`].
     ip: IpAddr,
 }
 
@@ -121,36 +121,36 @@ fn pending_live(p: &Pending, now: Millis) -> bool {
     now.saturating_sub(p.created_at) < STATE_TTL_MS
 }
 
-/// Warum ein Login-Versuch nicht angelegt wurde.
+/// Why a login attempt was not created.
 enum Refused {
-    /// Die Tabelle ist voll (auch nach dem Entfernen abgelaufener Versuche).
+    /// The table is full (even after removing expired attempts).
     Full,
-    /// Diese Client-IP hat schon [`MAX_OPEN_PER_IP`] offene Versuche.
+    /// This client IP already has [`MAX_OPEN_PER_IP`] open attempts.
     IpBusy,
 }
 
-/// Ein Anbieter aus `[[access.portal.oidc]]` mit seinem letzten gueltigen Discovery-Stand.
+/// A provider from `[[access.portal.oidc]]` with its last valid discovery state.
 struct Provider {
     name: String,
     issuer: String,
     client_id: String,
     secret: Zeroizing<String>,
     scopes: Vec<String>,
-    /// `true` bei `allowed_email_domains = ["*"]`: alle Domains erlaubt.
+    /// `true` for `allowed_email_domains = ["*"]`: all domains allowed.
     allow_all_domains: bool,
-    /// Erlaubte Domains (normalisiert), nur wenn nicht `allow_all_domains`.
+    /// Allowed domains (normalized), only if not `allow_all_domains`.
     allowed_domains: Vec<String>,
-    /// `trust_unverified_email`: fehlendes oder falsches `email_verified` wird akzeptiert.
+    /// `trust_unverified_email`: a missing or false `email_verified` is accepted.
     trust_unverified_email: bool,
     redirect_uri: String,
-    /// Eigener Client je Anbieter: sein Resolver kennt den Issuer-Host dieses Anbieters.
+    /// Own client per provider: its resolver knows the issuer host of this provider.
     http: reqwest::Client,
     policy: Arc<HostPolicy>,
     known: Mutex<Known>,
 }
 
 impl Provider {
-    /// Ob die Adresse-Domain (wie eingegeben oder kanonisch) bei diesem Anbieter erlaubt ist.
+    /// Whether the address domain (as entered or canonical) is allowed at this provider.
     fn allows_domain(&self, domain: &str, canonical_domain: &str) -> bool {
         self.allow_all_domains
             || self
@@ -160,7 +160,7 @@ impl Provider {
     }
 }
 
-/// Discovery-Stand: letzte gueltige Metadaten (mit JWKS) und Zeitpunkte der Versuche.
+/// Discovery state: last valid metadata (with JWKS) and times of the attempts.
 #[derive(Default)]
 struct Known {
     metadata: Option<Arc<CoreProviderMetadata>>,
@@ -170,7 +170,7 @@ struct Known {
 
 impl std::fmt::Debug for Provider {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Das Secret erscheint nie in Debug-Ausgaben.
+        // The secret never appears in debug output.
         f.debug_struct("Provider")
             .field("name", &self.name)
             .field("issuer", &self.issuer)
@@ -178,11 +178,11 @@ impl std::fmt::Debug for Provider {
     }
 }
 
-/// Laufzeitzustand aller OIDC-Anbieter des Portals.
+/// Runtime state of all OIDC providers of the portal.
 pub(crate) struct OidcRuntime {
     providers: Vec<Provider>,
     pending: Mutex<HashMap<[u8; 32], Pending>>,
-    /// Ein Discovery-Lauf ist im Gang (keine ueberlappenden Laeufe).
+    /// A discovery run is in progress (no overlapping runs).
     busy: AtomicBool,
 }
 
@@ -198,7 +198,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Schluessel eines Login-Versuchs: Hash des `state`-Werts (der Wert selbst liegt nie im
+/// Key of a login attempt: hash of the `state` value (the value itself is never in the
 /// Speicher).
 fn state_key(state: &str) -> [u8; 32] {
     blake3::derive_key(STATE_KEY_CONTEXT, state.as_bytes())
@@ -208,7 +208,7 @@ fn binding_hash(cookie: &str) -> [u8; 32] {
     blake3::derive_key(BINDING_CONTEXT, cookie.as_bytes())
 }
 
-/// Algorithmen fuer ID-Token: nur asymmetrisch. `none` und HMAC sind nicht enthalten.
+/// Algorithms for ID tokens: asymmetric only. `none` and HMAC are not included.
 fn asymmetric_algs() -> [CoreJwsSigningAlgorithm; 10] {
     [
         CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256,
@@ -224,10 +224,11 @@ fn asymmetric_algs() -> [CoreJwsSigningAlgorithm; 10] {
     ]
 }
 
-/// HTTP-Client zu einem Anbieter: rustls mit aws-lc-rs, TLS 1.3, `X25519MLKEM768` bevorzugt
-/// mit klassischem Fallback, Web-PKI-Wurzeln (wie SMTP), keine Weiterleitungen, Zeitlimits.
-/// `extra` sind zusaetzliche Vertrauensanker; nur Tests nutzen sie (siehe
-/// [`PortalState::new_with_oidc_roots`]). Der Resolver prueft jede Zieladresse ([`PolicyResolver`]).
+/// HTTP client to a provider: rustls with aws-lc-rs, TLS 1.3, `X25519MLKEM768` preferred
+/// with classic fallback, Web PKI roots (as SMTP), no redirects, time limits.
+/// `extra` are additional trust anchors; only tests use them (see
+/// [`PortalState::new_with_oidc_roots`]). The resolver checks every target address
+/// ([`PolicyResolver`]).
 fn http_client(
     extra: &[CertificateDer<'static>],
     policy: Arc<HostPolicy>,
@@ -260,7 +261,7 @@ fn http_client(
         .connect_timeout(HTTP_TIMEOUT)
         .timeout(HTTP_TIMEOUT)
         .dns_resolver(Arc::new(PolicyResolver { policy }));
-    // Ohne `use_proxy` ignoriert der Client HTTP(S)_PROXY: der Resolver prueft dann jedes Ziel.
+    // Without `use_proxy` the client ignores HTTP(S)_PROXY: the resolver then checks every target.
     let builder = if use_proxy {
         builder
     } else {
@@ -271,20 +272,20 @@ fn http_client(
         .map_err(|_| bad("cannot build the HTTP client"))
 }
 
-/// Einordnung einer Zieladresse der Anbieter-Verbindung.
+/// Classification of a target address of the provider connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Class {
     /// Oeffentliche Adresse.
     Public,
-    /// Privat oder sonst nicht oeffentlich (RFC1918, CGNAT, ULA, reserviert, ...).
+    /// Private or otherwise not public (RFC1918, CGNAT, ULA, reserved, ...).
     Private,
-    /// Loopback (127.0.0.0/8, ::1); nur im Test-Opt-out erlaubt.
+    /// Loopback (127.0.0.0/8, ::1); allowed only in the test opt-out.
     Loopback,
-    /// Link-Local (169.254.0.0/16, fe80::/10), etwa Cloud-Metadaten; nie erlaubt.
+    /// Link-local (169.254.0.0/16, fe80::/10), e.g. cloud metadata; never allowed.
     LinkLocal,
 }
 
-/// IPv4-abgebildete IPv6-Adressen (`::ffff:a.b.c.d`) gelten als IPv4.
+/// IPv4-mapped IPv6 addresses (`::ffff:a.b.c.d`) count as IPv4.
 fn canonical_ip(ip: IpAddr) -> IpAddr {
     match ip {
         IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
@@ -315,7 +316,7 @@ fn classify_v4(a: Ipv4Addr) -> Class {
         || (o[0] == 192 && o[1] == 0 && o[2] == 0)        // 192.0.0/24 (IETF-Protokolle)
         || (o[0] == 192 && o[1] == 88 && o[2] == 99)      // 192.88.99/24 (6to4-Relay)
         || (o[0] == 198 && (o[1] & 0xfe) == 18)           // 198.18/15 (Benchmarking)
-        || (o[0] & 0xf0) == 0xf0; // 240/4 (reserviert, inkl. Broadcast)
+        || (o[0] & 0xf0) == 0xf0; // 240/4 (reserved, incl. broadcast)
     if private {
         Class::Private
     } else {
@@ -331,18 +332,18 @@ fn classify_v6(a: Ipv6Addr) -> Class {
     if (s[0] & 0xffc0) == 0xfe80 {
         return Class::LinkLocal;
     }
-    // Eingebettete IPv4-Adressen: 6to4 (2002::/16) und NAT64 (64:ff9b::/96) werden nach
-    // ihrer IPv4-Einordnung beurteilt.
+    // Embedded IPv4 addresses: 6to4 (2002::/16) and NAT64 (64:ff9b::/96) are assessed
+    // by their IPv4 classification.
     if s[0] == 0x2002 {
         return classify_v4(v4_of(s[1], s[2]));
     }
     if s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0 {
         return classify_v4(v4_of(s[6], s[7]));
     }
-    // Nur 2000::/3 ist globaler Unicast; alles uebrige gilt nicht als oeffentlich.
+    // Only 2000::/3 is global unicast; everything else does not count as public.
     let private = a.is_unspecified()                               // ::
         || (s[0] & 0xfe00) == 0xfc00                               // fc00::/7 (ULA)
-        || (s[0] & 0xffc0) == 0xfec0                               // fec0::/10 (Site-Local, veraltet)
+        || (s[0] & 0xffc0) == 0xfec0                 // fec0::/10 (site-local, deprecated)
         || a.is_multicast()                                        // ff00::/8
         || (s[0] == 0x0100 && s[1] == 0 && s[2] == 0 && s[3] == 0) // 100::/64 (Discard)
         || (s[0] == 0x2001 && s[1] == 0x0db8)                      // 2001:db8::/32 (Dokumentation)
@@ -363,8 +364,9 @@ fn v4_of(hi: u16, lo: u16) -> Ipv4Addr {
     Ipv4Addr::new(a, b, c, d)
 }
 
-/// Ob eine Verbindung zu einer Adresse erlaubt ist. Loopback nur mit dem Test-Opt-out,
-/// Link-Local nie, private Adressen nur fuer den Issuer-Host (`issuer_host`), oeffentliche immer.
+/// Whether a connection to an address is allowed. Loopback only with the test opt-out,
+/// link-local never, private addresses only for the issuer host (`issuer_host`), public ones
+/// always.
 fn target_allowed(ip: IpAddr, issuer_host: bool, allow_loopback_for_tests: bool) -> bool {
     match classify(ip) {
         Class::Public => true,
@@ -374,7 +376,7 @@ fn target_allowed(ip: IpAddr, issuer_host: bool, allow_loopback_for_tests: bool)
     }
 }
 
-/// Ein Host der Anbieter-Verbindung: Name oder IP-Literal.
+/// A host of the provider connection: name or IP literal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum HostKey {
     Name(String),
@@ -382,8 +384,8 @@ enum HostKey {
 }
 
 impl HostKey {
-    /// Schluessel eines Hosts, mit oder ohne Klammern eines IPv6-Literals. Namen sind
-    /// kleingeschrieben und ohne abschliessenden Punkt.
+    /// Key of a host, with or without the brackets of an IPv6 literal. Names are
+    /// lowercase and without a trailing dot.
     fn of(host: &str) -> Self {
         let bare = host.trim_start_matches('[').trim_end_matches(']');
         match bare.parse::<IpAddr>() {
@@ -393,12 +395,12 @@ impl HostKey {
     }
 }
 
-/// Richtlinie eines Anbieters. Private Ziele sind nur fuer dessen Issuer-Host erlaubt.
+/// Policy of a provider. Private targets are only allowed for its issuer host.
 #[derive(Debug)]
 struct HostPolicy {
     provider: String,
     issuer_host: Option<HostKey>,
-    /// Nur Tests (Hook `new_with_oidc_roots`): Loopback erlaubt. Kein Konfigurationsfeld.
+    /// Tests only (hook `new_with_oidc_roots`): loopback allowed. No configuration field.
     allow_loopback_for_tests: bool,
 }
 
@@ -413,7 +415,7 @@ impl HostPolicy {
         }
     }
 
-    /// Ob eine Verbindung zum Host `host` mit der Adresse `ip` erlaubt ist.
+    /// Whether a connection to the host `host` with the address `ip` is allowed.
     fn allows(&self, host: &HostKey, ip: IpAddr) -> bool {
         let issuer = self.issuer_host.as_ref() == Some(host);
         target_allowed(canonical_ip(ip), issuer, self.allow_loopback_for_tests)
@@ -422,9 +424,9 @@ impl HostPolicy {
 
 type DynError = Box<dyn std::error::Error + Send + Sync>;
 
-/// Loest den Namen einer Anbieter-Verbindung auf und behaelt nur erlaubte Adressen. Geprueft
-/// werden die Adressen, mit denen die Verbindung tatsaechlich aufgebaut wird; so greift das
-/// auch bei DNS-Rebinding (jede Namensaufloesung der Verbindung laeuft hier durch).
+/// Resolves the name of a provider connection and keeps only allowed addresses. Checked
+/// are the addresses with which the connection is actually established; this also applies
+/// to DNS rebinding (every name resolution of the connection runs through here).
 async fn resolve_allowed(
     policy: Arc<HostPolicy>,
     name: String,
@@ -448,7 +450,7 @@ async fn resolve_allowed(
     Ok(Box::new(allowed.into_iter()))
 }
 
-/// Resolver des Anbieter-Clients (siehe [`resolve_allowed`]).
+/// Resolver of the provider client (see [`resolve_allowed`]).
 struct PolicyResolver {
     policy: Arc<HostPolicy>,
 }
@@ -462,7 +464,7 @@ impl reqwest::dns::Resolve for PolicyResolver {
     }
 }
 
-/// Fehler einer Anbieter-Anfrage. Er enthaelt bewusst weder Adresse noch Antwortinhalt.
+/// Error of a provider request. It deliberately contains neither address nor response content.
 #[derive(Debug, thiserror::Error)]
 enum ProviderHttpError {
     #[error("the provider request failed")]
@@ -473,7 +475,7 @@ enum ProviderHttpError {
     Refused,
 }
 
-/// Ein IP-Literal im Ziel umgeht den Resolver, daher wird es vor dem Senden geprueft.
+/// An IP literal in the target bypasses the resolver, so it is checked before sending.
 fn check_literal(policy: &HostPolicy, url: &reqwest::Url) -> Result<(), ProviderHttpError> {
     let host = HostKey::of(url.host_str().unwrap_or_default());
     if let HostKey::Ip(ip) = &host {
@@ -485,8 +487,9 @@ fn check_literal(policy: &HostPolicy, url: &reqwest::Url) -> Result<(), Provider
     Ok(())
 }
 
-/// Fuehrt eine Anfrage ueber den gehaerteten Client aus (https, keine Weiterleitungen,
-/// Zeitlimits, geprueftes Ziel) und liest die Antwort hoechstens bis [`MAX_PROVIDER_RESPONSE_BYTES`].
+/// Executes a request via the hardened client (https, no redirects,
+/// time limits, checked target) and reads the response at most up to
+/// [`MAX_PROVIDER_RESPONSE_BYTES`].
 async fn send_capped(
     client: reqwest::Client,
     policy: Arc<HostPolicy>,
@@ -529,8 +532,8 @@ async fn send_capped(
 }
 
 impl OidcRuntime {
-    /// Baut den Laufzeitzustand aus der Konfiguration. Liest die Secret-Dateien (ein Fehler
-    /// ist ein Startfehler, das Secret landet nie in einer Meldung).
+    /// Builds the runtime state from the configuration. Reads the secret files (an error
+    /// is a startup error; the secret never ends up in a message).
     pub(crate) fn new(
         cfg: &[OidcProviderConfig],
         public_url: &str,
@@ -568,8 +571,8 @@ impl OidcRuntime {
                      resolves the target hostnames"
                 );
             }
-            // Die Konfiguration ist geprueft; eine nicht normalisierbare Domain fiele weg
-            // (Ablehnung statt Erlaubnis).
+            // The configuration is checked; a domain that cannot be normalized would drop out
+            // (rejection instead of permission).
             providers.push(Provider {
                 name: p.name.clone(),
                 issuer: p.issuer_url.clone(),
@@ -596,7 +599,7 @@ impl OidcRuntime {
         })
     }
 
-    /// Namen der konfigurierten Anbieter (Reihenfolge der Konfiguration).
+    /// Names of the configured providers (order of the configuration).
     pub(crate) fn names(&self) -> Vec<&str> {
         self.providers.iter().map(|p| p.name.as_str()).collect()
     }
@@ -605,8 +608,8 @@ impl OidcRuntime {
         self.providers.iter().find(|p| p.name == name)
     }
 
-    /// Holt die Discovery aller Anbieter, deren Stand fehlt oder veraltet ist. Schlaegt ein
-    /// Versuch fehl, bleibt der letzte gueltige Stand (Metadaten und JWKS) erhalten.
+    /// Fetches the discovery of all providers whose state is missing or outdated. If an
+    /// attempt fails, the last valid state (metadata and JWKS) is kept.
     pub(crate) async fn refresh_due(&self, now: Millis) {
         if self.providers.is_empty() || self.busy.swap(true, Ordering::AcqRel) {
             return;
@@ -657,18 +660,18 @@ impl OidcRuntime {
         self.busy.store(false, Ordering::Release);
     }
 
-    /// Letzter gueltiger Discovery-Stand eines Anbieters.
+    /// Last valid discovery state of a provider.
     fn metadata(&self, p: &Provider) -> Option<Arc<CoreProviderMetadata>> {
         lock(&p.known).metadata.clone()
     }
 
-    /// Wartungslauf: abgelaufene Login-Versuche entfernen.
+    /// Maintenance run: remove expired login attempts.
     pub(crate) fn sweep(&self, now: Millis) {
         lock(&self.pending).retain(|_, p| pending_live(p, now));
     }
 
-    /// Legt einen Login-Versuch an. Die offenen Versuche je IP werden bei jedem Aufruf aus
-    /// der Tabelle gezaehlt; ein verbrauchter oder abgelaufener Versuch zaehlt damit nicht mehr.
+    /// Creates a login attempt. The open attempts per IP are counted from the table on every call;
+    /// a used or expired attempt no longer counts.
     fn insert(&self, key: [u8; 32], pending: Pending, now: Millis) -> Result<(), Refused> {
         let mut map = lock(&self.pending);
         let open_for_ip = map
@@ -688,8 +691,8 @@ impl OidcRuntime {
         Ok(())
     }
 
-    /// Verbraucht einen Login-Versuch (einmalig, auch bei Fehlern); `None`, wenn er fehlt
-    /// oder abgelaufen ist.
+    /// Consumes a login attempt (one-time, also on errors); `None` if it is missing
+    /// or expired.
     fn take(&self, key: &[u8; 32], now: Millis) -> Option<Pending> {
         let p = lock(&self.pending).remove(key)?;
         pending_live(&p, now).then_some(p)
@@ -701,7 +704,7 @@ impl OidcRuntime {
     }
 }
 
-/// Baut den OIDC-Client eines Anbieters aus dem Discovery-Stand.
+/// Builds the OIDC client of a provider from the discovery state.
 macro_rules! client_of {
     ($p:expr, $meta:expr) => {{
         let client = CoreClient::from_provider_metadata(
@@ -717,8 +720,8 @@ macro_rules! client_of {
 }
 
 impl PortalState {
-    /// Startet einen Login-Versuch: PKCE, `state`, `nonce`; liefert die Adresse beim
-    /// Anbieter und den Wert des Bindungs-Cookies. `ip` ist die aufgeloeste Client-IP.
+    /// Starts a login attempt: PKCE, `state`, `nonce`; returns the address at the
+    /// provider and the value of the binding cookie. `ip` is the resolved client IP.
     pub(crate) async fn oidc_start(&self, name: &str, ip: IpAddr) -> Result<OidcStart, OidcError> {
         let oidc = &self.oidc;
         let p = oidc.provider(name).ok_or(OidcError::Unavailable)?;
@@ -739,7 +742,7 @@ impl PortalState {
                 move || Nonce::new(nonce_url),
             )
             .set_pkce_challenge(challenge);
-        // `openid` setzt die Bibliothek selbst; die uebrigen Scopes kommen hinzu.
+        // `openid` is set by the library itself; the remaining scopes are added.
         for s in p.scopes.iter().filter(|s| s.as_str() != "openid") {
             request = request.add_scope(Scope::new(s.clone()));
         }
@@ -771,9 +774,9 @@ impl PortalState {
         })
     }
 
-    /// Schluesselt den Rueckruf des Anbieters: Versuch, Bindung und Anbieter pruefen, Code
-    /// einloesen, ID-Token pruefen, E-Mail bestaetigt, Anmeldung am Konto. Jeder Fehler wird
-    /// im Audit festgehalten, ohne Adresse und ohne Anbieter-Antwort.
+    /// Keys the callback of the provider: checks attempt, binding and provider, redeems the code,
+    /// checks the ID token, email confirmed, sign-in to the account. Each error is recorded
+    /// in the audit, without address and without provider response.
     pub(crate) async fn oidc_finish(
         &self,
         name: &str,
@@ -784,7 +787,7 @@ impl PortalState {
     ) -> Result<Login, OidcError> {
         let oidc = &self.oidc;
         let now = self.master.now();
-        // Der Versuch wird in jedem Fall verbraucht (einmalig).
+        // The attempt is consumed in any case (one-time).
         let Some(pending) = oidc.take(&state_key(state), now) else {
             return Err(self.failed(name, "state_unknown", None).await);
         };
@@ -835,8 +838,8 @@ impl PortalState {
         let Some(email) = claims.email() else {
             return Err(self.failed(name, "email_missing", None).await);
         };
-        // Ohne `email_verified = true` nur, wenn der Anbieter per Konfiguration vertraut; die
-        // Domain-Liste (unten) gilt in jedem Fall.
+        // Without `email_verified = true` only if the provider is trusted by configuration; the
+        // domain list (below) applies in any case.
         let email_trust = if claims.email_verified() == Some(true) {
             None
         } else if p.trust_unverified_email {
@@ -879,14 +882,14 @@ impl PortalState {
         };
         match self.log_in(&id, Some(client_ip)).await {
             Ok(Some(login)) => Ok(login),
-            // Gesperrt (E-Mail oder Konto): neutral; die Sperrung ist im Audit vermerkt.
+            // Blocked (email or account): neutral; the block is noted in the audit.
             Ok(None) => Err(OidcError::Failed),
             Err(e) => Err(e.into()),
         }
     }
 
-    /// Haelt einen fehlgeschlagenen Login-Versuch im Audit fest (ohne Adresse) und liefert die
-    /// neutrale Antwort.
+    /// Records a failed login attempt in the audit (without address) and returns the
+    /// neutral response.
     async fn failed(
         &self,
         provider: &str,
@@ -897,7 +900,7 @@ impl PortalState {
         OidcError::Failed
     }
 
-    /// Wie [`Self::failed`], mit einer Meldung fuer den Nutzer.
+    /// As [`Self::failed`], with a message for the user.
     async fn reject(
         &self,
         provider: &str,
@@ -909,8 +912,8 @@ impl PortalState {
         OidcError::Rejected(message)
     }
 
-    /// Ein abgebrochener Anbieter-Dialog (der Anbieter meldet einen Fehler oder fehlende
-    /// Parameter) wird ebenfalls auditiert.
+    /// An aborted provider dialog (the provider reports an error or missing
+    /// parameters) is also audited.
     pub(crate) async fn oidc_note_failure(&self, provider: &str, reason: &'static str) {
         self.audit_oidc(provider, reason, None).await;
     }
@@ -934,7 +937,7 @@ impl PortalState {
         }
     }
 
-    /// Discovery-Lauf fuer alle faelligen Anbieter (Startlauf und Wartung).
+    /// Discovery run for all due providers (start run and maintenance).
     pub(crate) async fn oidc_refresh(&self) {
         let now = self.master.now();
         self.oidc.refresh_due(now).await;
@@ -968,7 +971,7 @@ mod tests {
             created_at: t,
             ip,
         };
-        // Jeder Versuch kommt von einer eigenen IP, damit nur die Tabellen-Grenze greift.
+        // Every attempt comes from its own IP, so that only the table limit applies.
         for i in 0..STATE_MAX {
             let mut k = [0u8; 32];
             k[..8].copy_from_slice(&(i as u64).to_be_bytes());
@@ -981,11 +984,11 @@ mod tests {
             "a full table refuses"
         );
         assert_eq!(oidc.pending_len(), STATE_MAX);
-        // Abgelaufene Versuche geben Platz frei.
+        // Expired attempts free room.
         assert!(oidc
             .insert([0xfe; 32], mk(STATE_TTL_MS + 10, fresh), STATE_TTL_MS + 10)
             .is_ok());
-        // Verbrauchen: einmalig, und abgelaufen gilt nicht.
+        // Consume: one-time, and expired does not count.
         let key = [0xfe; 32];
         assert!(oidc.take(&key, STATE_TTL_MS + 11).is_some());
         assert!(oidc.take(&key, STATE_TTL_MS + 11).is_none(), "single use");
@@ -1027,7 +1030,7 @@ mod tests {
             oidc.insert(key(101), mk(b), 0).is_ok(),
             "another IP still gets an attempt"
         );
-        // Ein verbrauchter Versuch zaehlt nicht mehr: die erste IP darf wieder starten.
+        // A used attempt no longer counts: the first IP may start again.
         assert!(oidc.take(&key(0), 1).is_some());
         assert!(oidc.insert(key(102), mk(a), 1).is_ok());
     }

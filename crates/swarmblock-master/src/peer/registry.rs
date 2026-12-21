@@ -1,6 +1,6 @@
-//! Speicherabbild der Peer-Tabelle: synchroner Zugriff fuer den TLS-Verifier und
-//! die Peer-Sessions. Die Datenbank bleibt die Quelle der Wahrheit; jede
-//! Aenderung laedt das Abbild neu ([`PeerRegistry::replace_all`]).
+//! Memory image of the peer table: synchronous access for the TLS verifier and
+//! the peer sessions. The database remains the source of truth; every
+//! change reloads the image ([`PeerRegistry::replace_all`]).
 
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
@@ -10,7 +10,7 @@ use tokio::sync::watch;
 
 use crate::store::PeerRecord;
 
-/// Aktuelle Peer-Tabelle im Speicher.
+/// Current peer table in memory.
 pub struct PeerRegistry {
     peers: RwLock<HashMap<String, Arc<PeerRecord>>>,
     changed: watch::Sender<u64>,
@@ -32,7 +32,7 @@ impl std::fmt::Debug for PeerRegistry {
 }
 
 impl PeerRegistry {
-    /// Ersetzt das Abbild und benachrichtigt Beobachter.
+    /// Replaces the image and notifies observers.
     pub fn replace_all(&self, peers: Vec<PeerRecord>) {
         let map = peers
             .into_iter()
@@ -45,7 +45,7 @@ impl PeerRegistry {
         self.changed.send_modify(|v| *v = v.wrapping_add(1));
     }
 
-    /// Peer anhand der ID (gleich der Master-ID des Peers).
+    /// Peer by ID (equal to the master ID of the peer).
     #[must_use]
     pub fn get(&self, peer_id: &str) -> Option<Arc<PeerRecord>> {
         self.peers
@@ -55,7 +55,7 @@ impl PeerRegistry {
             .cloned()
     }
 
-    /// Peer anhand der Key-ID seines gepinnten Schluessels.
+    /// Peer by the key ID of its pinned key.
     #[must_use]
     pub fn by_key_id(&self, key_id: &[u8; 32]) -> Option<Arc<PeerRecord>> {
         self.peers
@@ -66,7 +66,7 @@ impl PeerRegistry {
             .cloned()
     }
 
-    /// Aktualisiert nur den Trust-Wert im Abbild (ohne Beobachter zu wecken).
+    /// Updates only the trust value in the image (without waking observers).
     pub fn set_trust_score(&self, peer_id: &str, score: f64) {
         let mut map = self
             .peers
@@ -79,7 +79,7 @@ impl PeerRegistry {
         }
     }
 
-    /// Alle Peers.
+    /// All peers.
     #[must_use]
     pub fn all(&self) -> Vec<Arc<PeerRecord>> {
         let mut v: Vec<_> = self
@@ -93,14 +93,14 @@ impl PeerRegistry {
         v
     }
 
-    /// Beobachter fuer Aenderungen (Zaehler).
+    /// Observer for changes (counter).
     #[must_use]
     pub fn subscribe(&self) -> watch::Receiver<u64> {
         self.changed.subscribe()
     }
 }
 
-/// Nur aktivierte Peers liefern ihre gepinnte CA.
+/// Only enabled peers supply their pinned CA.
 impl PeerCaSource for PeerRegistry {
     fn ca_for_master(&self, master_id: &str) -> Option<Vec<u8>> {
         self.get(master_id)

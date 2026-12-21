@@ -1,6 +1,6 @@
-// Liest die im Peer-Angebot angegebenen Fingerprints (zur Anzeige vor dem Import).
-// Der Master berechnet die Werte beim Import selbst neu; massgeblich ist die
-// Anzeige der gepinnten Werte nach dem Import.
+// Reads the fingerprints given in the peer offer (for display before import).
+// The master recalculates the values itself on import; decisive is the
+// display of the pinned values after import.
 
 export interface OfferInfo {
   master_id: string;

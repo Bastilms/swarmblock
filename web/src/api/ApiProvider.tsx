@@ -11,7 +11,7 @@ export function ApiProvider({ children, options }: { children: ReactNode; option
     () =>
       endpoints(
         createApiClient(adapter, {
-          // 401: Sitzung verwerfen, App zeigt die Login-Seite.
+          // 401: discard the session, the app shows the login page.
           onUnauthorized: () => adapter.logout(),
           ...options,
         }),

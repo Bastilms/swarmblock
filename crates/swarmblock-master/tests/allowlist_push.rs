@@ -1,6 +1,6 @@
-//! Master-Allowlist in der signierten Verteilung (TECH_STACK 2.2/2.10): eine
-//! Änderung der Allowlist erreicht laufende Subscriptions als neuer signierter
-//! Snapshot mit der neuen Liste (echte TCP-Verbindung, mTLS).
+//! Master allowlist in the signed distribution (TECH_STACK 2.2/2.10): a
+//! change of the allowlist reaches running subscriptions as a new signed
+//! snapshot with the new list (real TCP connection, mTLS).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::net::SocketAddr;
@@ -139,7 +139,7 @@ impl Env {
         }
     }
 
-    /// Enrollt und gibt einen Teilnehmer frei.
+    /// Enrolls and approves a participant.
     async fn active(&self, kind: ClientKind) -> TestClient {
         let text = create_enrollment_token(&self.cfg, ZONE, kind, Duration::from_secs(600))
             .await
@@ -203,12 +203,8 @@ impl Env {
     /// in api/handlers.rs: replace the list, bump the version per effective change, signal.
     /// Persisting and the `allowlist_lock` (internal only) are omitted here.
     async fn set_allowlist(&self, zone: Option<&str>, nets: Vec<IpNet>) {
-        let before = (*self.state.allow()).clone();
         self.state.replace_allowlist(zone, nets);
-        self.state
-            .bump_allowlist_versions(&before, zone)
-            .await
-            .unwrap();
+        self.state.bump_allowlist_versions(zone).await.unwrap();
         self.state.bump_control();
     }
 
@@ -286,7 +282,7 @@ struct Sub {
 }
 
 impl Sub {
-    /// Liest die nächste Nachricht und wendet sie an.
+    /// Reads the next message and applies it.
     async fn step(&mut self) {
         let msg = match tokio::time::timeout(Duration::from_secs(10), self.stream.message()).await {
             Ok(Ok(Some(m))) => m,
@@ -307,7 +303,7 @@ impl Sub {
         }
     }
 
-    /// Liest, bis mindestens `n` Snapshots angekommen sind.
+    /// Reads until at least `n` snapshots have arrived.
     async fn until_snapshots(&mut self, n: u32) {
         while self.snapshots < n {
             self.step().await;
@@ -323,13 +319,13 @@ async fn allowlist_change_reaches_subscribed_bouncer_as_signed_snapshot() {
     sub.until_snapshots(1).await;
     assert!(sub.bl.master_allowlist().is_empty());
 
-    // Das, was `PUT /api/v1/allowlist/global` (api/handlers.rs `put_allowlist`) tut:
-    // Liste ersetzen und die Steuer-Benachrichtigung auslösen.
+    // What `PUT /api/v1/allowlist/global` (api/handlers.rs `put_allowlist`) does:
+    // replace the list and trigger the control notification.
     env.set_allowlist(None, vec![net("198.51.100.0/24")]).await;
     sub.until_snapshots(2).await;
     assert_eq!(sub.bl.master_allowlist(), &[net("198.51.100.0/24")]);
 
-    // Zonale Liste wird ebenfalls verteilt (zusätzlich zur globalen).
+    // A zonal list is also distributed (in addition to the global one).
     env.set_allowlist(Some(ZONE), vec![net("203.0.113.0/24")])
         .await;
     sub.until_snapshots(3).await;

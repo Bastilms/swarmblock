@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import { useApi } from '../api/ApiProvider';
 
-/** Angemeldeter Aufrufer (Rolle, Geltungsbereich). */
+/** Signed-in caller (role, scope). */
 export function useMe() {
   const api = useApi();
   return useQuery({ queryKey: ['me'], queryFn: () => api.me(), staleTime: 60_000 });
@@ -13,7 +13,7 @@ export function useZones() {
   return useQuery({ queryKey: ['zones'], queryFn: () => api.zones() });
 }
 
-/** Aktive Zone aus ?zone=…, sonst die erste Zone. */
+/** Active zone from ?zone=…, otherwise the first zone. */
 export function useZoneSelection() {
   const zones = useZones();
   const [params, setParams] = useSearchParams();

@@ -1,4 +1,4 @@
-//! Aufruf externer Programme ohne Shell mit fester Argumentliste.
+//! Calling external programs without a shell and with a fixed argument list.
 
 use std::io;
 use std::process::Stdio;
@@ -10,15 +10,15 @@ use tokio::process::Command;
 
 use crate::error::BackendError;
 
-/// Fester `PATH` für aufgerufene Programme (die Umgebung wird sonst geleert).
+/// Fixed `PATH` for called programs (otherwise the environment is cleared).
 #[cfg(unix)]
 pub const SAFE_PATH: &str = "/sbin:/usr/sbin:/bin:/usr/bin";
-/// Fester `PATH` für aufgerufene Programme (die Umgebung wird sonst geleert).
+/// Fixed `PATH` for called programs (otherwise the environment is cleared).
 #[cfg(windows)]
 pub const SAFE_PATH: &str = r"C:\Windows\System32";
 
-/// Setzt eine bereinigte Umgebung: nur `PATH` (fest) und `LC_ALL=C`; unter
-/// Windows zusätzlich `SystemRoot`/`windir`, ohne die PowerShell nicht startet.
+/// Sets a cleaned environment: only `PATH` (fixed) and `LC_ALL=C`; under
+/// Windows additionally `SystemRoot`/`windir`, without which PowerShell does not start.
 pub fn sanitize_env(cmd: &mut Command) -> &mut Command {
     cmd.env_clear().env("PATH", SAFE_PATH).env("LC_ALL", "C");
     #[cfg(windows)]
@@ -29,30 +29,30 @@ pub fn sanitize_env(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
-/// Ergebnis eines Programmaufrufs.
+/// Result of a program call.
 #[derive(Debug, Clone, Default)]
 pub struct ExecOutput {
-    /// Exit-Code (`None`, wenn durch Signal beendet).
+    /// Exit code (`None` if terminated by a signal).
     pub code: Option<i32>,
-    /// Standardausgabe.
+    /// Standard output.
     pub stdout: String,
-    /// Fehlerausgabe.
+    /// Standard error output.
     pub stderr: String,
 }
 
 impl ExecOutput {
-    /// Erfolg (Exit-Code 0).
+    /// Success (exit code 0).
     #[must_use]
     pub fn success(&self) -> bool {
         self.code == Some(0)
     }
 }
 
-/// Ausführung externer Programme (austauschbar für Tests).
+/// Execution of external programs (exchangeable for tests).
 #[async_trait]
 pub trait Exec: Send + Sync + 'static {
-    /// Startet `program` mit `args` (kein Shell-Aufruf), schreibt optional
-    /// `stdin` und wartet auf das Ende.
+    /// Starts `program` with `args` (no shell call), optionally writes `stdin`
+    /// and waits for the end.
     async fn run(
         &self,
         program: &str,
@@ -61,10 +61,10 @@ pub trait Exec: Send + Sync + 'static {
     ) -> io::Result<ExecOutput>;
 }
 
-/// Echte Ausführung über `tokio::process`.
+/// Real execution via `tokio::process`.
 #[derive(Debug, Clone, Copy)]
 pub struct SystemExec {
-    /// Zeitlimit je Aufruf.
+    /// Time limit per call.
     pub timeout: Duration,
 }
 
@@ -111,7 +111,7 @@ impl Exec for SystemExec {
     }
 }
 
-/// Kürzt Fehlerausgaben für Meldungen.
+/// Truncates error outputs for messages.
 fn clip(s: &str) -> String {
     let t = s.trim();
     if t.chars().count() > 400 {
@@ -123,7 +123,7 @@ fn clip(s: &str) -> String {
     }
 }
 
-/// Führt aus, liefert den Output unabhängig vom Exit-Code.
+/// Executes, returns the output regardless of the exit code.
 pub(crate) async fn run(
     exec: &dyn Exec,
     program: &str,
@@ -139,7 +139,7 @@ pub(crate) async fn run(
         })
 }
 
-/// Führt aus und verlangt Exit-Code 0.
+/// Executes and requires exit code 0.
 pub(crate) async fn run_ok(
     exec: &dyn Exec,
     program: &str,
@@ -164,7 +164,7 @@ pub(crate) fn failed(program: &str, action: &str, out: &ExecOutput) -> BackendEr
     }
 }
 
-/// Aufgezeichneter Aufruf (Tests).
+/// Recorded call (tests).
 #[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Call {
@@ -173,7 +173,7 @@ pub struct Call {
     pub stdin: Option<String>,
 }
 
-/// Exec-Attrappe: zeichnet Aufrufe auf und antwortet über eine Funktion.
+/// Exec dummy: records calls and answers via a function.
 #[cfg(test)]
 pub struct FakeExec {
     pub calls: std::sync::Mutex<Vec<Call>>,

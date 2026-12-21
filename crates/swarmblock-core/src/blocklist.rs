@@ -1,45 +1,40 @@
-//! Signierte Blockliste und Dry-Run-Steuerinformation (TECH_STACK.md
-//! Abschnitt 3 "Signatur der Blockliste", 2.2, 5.5, 6.2).
+//! Signed blocklist and dry-run control information (TECH_STACK.md section 3
+//! "Signature of the blocklist", 2.2, 5.5, 6.2).
 //!
-//! * Master-Seite: [`sign_snapshot`], [`sign_delta`], [`sign_control`].
-//! * Empfänger: [`BlocklistReceiver`] (Snapshots/Deltas) und
-//!   [`ControlReceiver`] (Dry-Run-Steuerinformation).
-//! * [`BlocklistReceiver::desired_blocks`] berechnet die effektive
-//!   Sperrmenge (Allow-Vorrang, Never-Block/Allowlist ausschneiden).
-//! * Die Master-Allowlist der Zone (global + zonal, ohne eingebaute
-//!   Schutznetze) ist Teil der signierten Snapshots und Deltas; der Empfänger
-//!   schneidet sie zusätzlich zu seinen lokalen Listen aus
+//! * Master side: [`sign_snapshot`], [`sign_delta`], [`sign_control`].
+//! * Recipient: [`BlocklistReceiver`] (snapshots/deltas) and
+//!   [`ControlReceiver`] (dry-run control information).
+//! * [`BlocklistReceiver::desired_blocks`] computes the effective block set
+//!   (allow takes precedence; never-block/allowlist carved out).
+//! * The master allowlist of the zone (global + zonal, without built-in
+//!   protected networks) is part of the signed snapshots and deltas; the recipient
+//!   additionally carves it out of its local lists
 //!   ([`BlocklistReceiver::master_allowlist`],
 //!   [`BlocklistReceiver::protected_with_allowlist`]).
 //!
-//! # Entscheidungen
+//! # Decisions
 //!
-//! * **Prüfreihenfolge** (alle Empfänger): `key_id` == Key-ID des *gepinnten*
-//!   Schlüssels (ein mitgelieferter Schlüssel wird nie benutzt) →
-//!   Größenlimit → hybride Signatur mit dem Kontext der Nachrichtenart →
-//!   erst dann Dekodierung → Zone → Version → `valid_until` → Inhalt.
-//! * **Ungültige Einträge** in einem gültig signierten Snapshot/Delta werden
-//!   *einzeln* verworfen und gezählt ([`ReceiverStats::discarded_entries`]);
-//!   die übrige Liste bleibt nutzbar. Begründung: die Signatur belegt, dass
-//!   der Master die Liste so ausgegeben hat; ein einzelner fehlerhafter
-//!   Eintrag (z. B. zu breites Präfix) darf nicht die gesamte Durchsetzung
-//!   lahmlegen. Der fehlerhafte Eintrag selbst wird nie durchgesetzt.
-//!   Einträge mit fremder `zone_id` zählen ebenfalls als ungültig.
-//! * **Fehler** lassen den Zustand unverändert (Änderungen werden auf einer
-//!   Kopie berechnet und erst am Ende übernommen).
-//! * **Ablauf**: Der letzte gültige Stand bleibt gespeichert, wird aber ab
-//!   seinem eigenen `valid_until` nicht mehr geliefert
-//!   ([`BlocklistReceiver::status`] = [`ListStatus::Expired`],
-//!   [`BlocklistReceiver::current_entries`] leer).
-//! * **Verdrängung** bei `max_entries`: zuerst abgelaufene Einträge, dann
-//!   Nicht-Allow-Einträge vor Allow-Einträgen (ein verdrängtes Allow würde
-//!   einen Block wieder scharf schalten), dann niedrigster Score, dann
-//!   kürzeste Rest-TTL.
-//! * **`max_parts`** in [`BlocklistReceiver::desired_blocks`] ist ein
-//!   Gesamtbudget für alle durch Ausschneiden entstehenden Teilpräfixe; wird
-//!   es überschritten, wird der betreffende Eintrag mit Report abgelehnt
-//!   (nie teilweise gesperrt).
-//! * Zeiten sind Unix-Millisekunden (`i64`), wie im Proto.
+//! * **Check order** (all recipients): `key_id` == key ID of the *pinned* key (a
+//!   supplied key is never used) → size limit → hybrid signature with the context
+//!   of the message type → only then decoding → zone → version → `valid_until` → content.
+//! * **Invalid entries** in a validly signed snapshot/delta are discarded
+//!   *individually* and counted ([`ReceiverStats::discarded_entries`]); the rest of
+//!   the list remains usable. Rationale: the signature proves that the master issued
+//!   the list in this form; a single faulty entry (e.g. a prefix that is too broad)
+//!   must not cripple enforcement as a whole. The faulty entry itself is never
+//!   enforced. Entries with a foreign `zone_id` likewise count as invalid.
+//! * **Errors** leave the state unchanged (changes are computed on a copy and only
+//!   applied at the end).
+//! * **Expiry**: the last valid state stays stored, but is no longer delivered from
+//!   its own `valid_until` onwards ([`BlocklistReceiver::status`] = [`ListStatus::Expired`],
+//!   [`BlocklistReceiver::current_entries`] empty).
+//! * **Eviction** at `max_entries`: first expired entries, then non-allow entries
+//!   before allow entries (an evicted allow would re-activate a block), then lowest
+//!   score, then shortest remaining TTL.
+//! * **`max_parts`** in [`BlocklistReceiver::desired_blocks`] is a total budget for
+//!   all partial prefixes produced by carving out; if it is exceeded, the entry in
+//!   question is rejected with a report (never partially blocked).
+//! * Times are Unix milliseconds (`i64`), as in the proto.
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -59,72 +54,72 @@ use crate::crypto::{
 };
 use crate::net::{check_prefix, normalize_net, NetError, PrefixClass, PrefixLimits, ProtectedSet};
 
-/// Standard-Größenlimit für den Payload (16 MiB).
+/// Default size limit for the payload (16 MiB).
 pub const DEFAULT_MAX_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;
 
-/// Obergrenze für die Master-Allowlist im signierten Payload: globale und
-/// zonale Liste mit je höchstens 1.000 Einträgen (Master-Grenze
+/// Upper limit for the master allowlist in the signed payload: global and
+/// zonal list with at most 1,000 entries each (master limit
 /// `allowlist::MAX_ALLOWLIST_ENTRIES`).
 pub const MAX_SIGNED_ALLOWLIST_ENTRIES: usize = 2_000;
 
-/// Fehler bei Prüfung und Anwendung signierter Listen.
+/// Errors when checking and applying signed lists.
 #[derive(Debug, Error)]
 pub enum BlocklistError {
-    /// `key_id` passt nicht zum gepinnten Master-Schlüssel.
+    /// `key_id` does not match the pinned master key.
     #[error("key_id does not match the pinned master key")]
     KeyIdMismatch,
-    /// Payload überschreitet das Größenlimit.
+    /// Payload exceeds the size limit.
     #[error("payload of {len} bytes exceeds limit of {max} bytes")]
     PayloadTooLarge {
-        /// Tatsächliche Größe.
+        /// Actual size.
         len: usize,
-        /// Erlaubte Größe.
+        /// Permitted size.
         max: usize,
     },
-    /// Signatur ungültig oder nicht parsbar.
+    /// Signature invalid or not parseable.
     #[error("signature verification failed: {0}")]
     Signature(#[source] CryptoError),
-    /// Signieren fehlgeschlagen.
+    /// Signing failed.
     #[error("signing failed: {0}")]
     Signing(#[source] CryptoError),
-    /// Payload nicht dekodierbar.
+    /// Payload cannot be decoded.
     #[error("payload decoding failed: {0}")]
     Decode(#[from] prost::DecodeError),
-    /// Fremde Zone.
+    /// Foreign zone.
     #[error("zone mismatch: expected {expected:?}, got {got:?}")]
     ZoneMismatch {
-        /// Erwartete Zone.
+        /// Expected zone.
         expected: String,
-        /// Gelieferte Zone.
+        /// Delivered zone.
         got: String,
     },
-    /// Version älter als die zuletzt akzeptierte (Rollback-Schutz).
+    /// Version older than the last accepted one (rollback protection).
     #[error("rollback: version {got} is older than last accepted {last}")]
     Rollback {
-        /// Gelieferte Version.
+        /// Delivered version.
         got: u64,
-        /// Zuletzt akzeptierte Version.
+        /// Last accepted version.
         last: u64,
     },
-    /// `valid_until` ist abgelaufen.
+    /// `valid_until` has expired.
     #[error("valid_until {valid_until_ms} is not after now {now_ms}")]
     Expired {
-        /// Gelieferter Ablaufzeitpunkt.
+        /// Delivered expiry time.
         valid_until_ms: i64,
-        /// Aktuelle Zeit.
+        /// Current time.
         now_ms: i64,
     },
-    /// Delta passt nicht auf den aktuellen Stand: Snapshot nötig.
+    /// Delta does not fit the current state: snapshot required.
     #[error(
         "delta does not apply (current version {current:?}, delta from {from}): snapshot needed"
     )]
     NeedSnapshot {
-        /// Aktuelle Version, falls vorhanden.
+        /// Current version, if any.
         current: Option<u64>,
-        /// `from_version` des Deltas.
+        /// `from_version` of the delta.
         from: u64,
     },
-    /// `to_version` nicht größer als `from_version`.
+    /// `to_version` not greater than `from_version`.
     #[error("delta to_version {to} is not greater than from_version {from}")]
     InvalidDeltaVersions {
         /// `from_version`.
@@ -132,86 +127,86 @@ pub enum BlocklistError {
         /// `to_version`.
         to: u64,
     },
-    /// Master-Allowlist überschreitet [`MAX_SIGNED_ALLOWLIST_ENTRIES`].
+    /// Master allowlist exceeds [`MAX_SIGNED_ALLOWLIST_ENTRIES`].
     #[error("allowlist of {len} entries exceeds limit of {max}")]
     AllowlistTooLarge {
-        /// Tatsächliche Anzahl.
+        /// Actual number.
         len: usize,
-        /// Erlaubte Anzahl.
+        /// Permitted number.
         max: usize,
     },
-    /// Ein Eintrag der Master-Allowlist ist ungültig (Länge, Präfix /0).
+    /// An entry of the master allowlist is invalid (length, prefix /0).
     #[error("invalid allowlist entry: {0}")]
     AllowlistMalformed(String),
 }
 
-/// Fehler bei Konvertierung/Validierung einzelner Einträge.
+/// Errors when converting/validating individual entries.
 #[derive(Debug, Error, PartialEq)]
 pub enum DecisionError {
-    /// Adresse hat nicht 4 oder 16 Byte.
+    /// Address is neither 4 nor 16 bytes.
     #[error("address must be 4 or 16 bytes, got {0}")]
     BadAddressLength(usize),
-    /// Präfixlänge außerhalb des Bereichs.
+    /// Prefix length out of range.
     #[error("prefix length {0} out of range")]
     BadPrefixLength(u32),
-    /// Präfix verletzt die Grenzen.
+    /// Prefix violates the bounds.
     #[error("prefix rejected: {0}")]
     Prefix(#[from] NetError),
-    /// `decision_id` nicht 16 Byte.
+    /// `decision_id` is not 16 bytes.
     #[error("decision_id must be 16 bytes, got {0}")]
     BadDecisionId(usize),
-    /// Ziel fehlt.
+    /// Target missing.
     #[error("target missing")]
     MissingTarget,
-    /// Unbekannte oder unspezifizierte Action.
+    /// Unknown or unspecified action.
     #[error("unknown action {0}")]
     BadAction(i32),
-    /// Unbekannte Quelle.
+    /// Unknown source.
     #[error("unknown source {0}")]
     BadSource(i32),
-    /// Unbekannte Override-Klasse.
+    /// Unknown override class.
     #[error("unknown override class {0}")]
     BadOverrideClass(i32),
-    /// Score oder Confidence nicht endlich.
+    /// Score or confidence not finite.
     #[error("score/confidence must be finite")]
     NonFinite,
     /// `strike` > 255.
     #[error("strike {0} exceeds 255")]
     BadStrike(u32),
-    /// `expires_at` nicht nach `created_at`.
+    /// `expires_at` not after `created_at`.
     #[error("expires_at must be after created_at")]
     BadLifetime,
-    /// Breites Präfix ohne `ADMIN_WIDE`.
+    /// Broad prefix without `ADMIN_WIDE`.
     #[error("wide prefix requires override_class ADMIN_WIDE")]
     WideWithoutAdminWide,
-    /// `ADMIN_WIDE` ohne `source == MANUAL`.
+    /// `ADMIN_WIDE` without `source == MANUAL`.
     #[error("ADMIN_WIDE requires source MANUAL")]
     AdminWideNotManual,
-    /// `ADMIN_WIDE` ohne `audit_id`.
+    /// `ADMIN_WIDE` without `audit_id`.
     #[error("ADMIN_WIDE requires a non-empty audit_id")]
     AdminWideNoAudit,
-    /// `ADMIN_WIDE` mit `shareable == true`.
+    /// `ADMIN_WIDE` with `shareable == true`.
     #[error("ADMIN_WIDE must not be shareable")]
     AdminWideShareable,
-    /// TTL über dem Deckel für `ADMIN_WIDE`.
+    /// TTL above the cap for `ADMIN_WIDE`.
     #[error("ADMIN_WIDE TTL {ttl_ms} ms exceeds cap {cap_ms} ms")]
     AdminWideTtl {
-        /// Tatsächliche TTL.
+        /// Actual TTL.
         ttl_ms: i64,
-        /// Deckel.
+        /// Cap.
         cap_ms: i64,
     },
-    /// Eintrag gehört zu einer anderen Zone.
+    /// Entry belongs to another zone.
     #[error("decision belongs to another zone")]
     ZoneMismatch,
 }
 
-/// Grenzen für die Validierung von Decisions.
+/// Limits for validating decisions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DecisionLimits {
-    /// Präfixgrenzen.
+    /// Prefix bounds.
     pub prefix: PrefixLimits,
-    /// Maximale TTL (ms) für `ADMIN_WIDE`-Einträge.
+    /// Maximum TTL (ms) for `ADMIN_WIDE` entries.
     pub admin_wide_max_ttl_ms: i64,
 }
 
@@ -224,38 +219,38 @@ impl Default for DecisionLimits {
     }
 }
 
-/// Validierte Decision.
+/// Validated decision.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ValidDecision {
-    /// UUIDv7 (16 Byte).
+    /// UUIDv7 (16 bytes).
     pub decision_id: Vec<u8>,
-    /// Version der Decision.
+    /// Version of the decision.
     pub version: u64,
-    /// Normalisiertes Ziel.
+    /// Normalized target.
     pub net: IpNet,
-    /// Aktion.
+    /// Action.
     pub action: Action,
-    /// Quelle.
+    /// Source.
     pub source: DecisionSource,
     /// Score.
     pub score: f32,
     /// Confidence.
     pub confidence: f32,
-    /// Erzeugungszeit (ms).
+    /// Creation time (ms).
     pub created_at_ms: i64,
-    /// Ablaufzeit (ms).
+    /// Expiry time (ms).
     pub expires_at_ms: i64,
-    /// Backoff-Stufe.
+    /// Backoff level.
     pub strike: u8,
-    /// Breite des Ziels.
+    /// Width of the target.
     pub class: PrefixClass,
     /// `override_class == ADMIN_WIDE`.
     pub admin_wide: bool,
-    /// Audit-Verweis.
+    /// Audit reference.
     pub audit_id: String,
 }
 
-/// `IpPrefix` → `IpNet` (Längen geprüft, normalisiert).
+/// `IpPrefix` → `IpNet` (lengths checked, normalized).
 pub fn ip_prefix_to_net(p: &IpPrefix) -> Result<IpNet, DecisionError> {
     let ip = match p.addr.len() {
         4 => {
@@ -276,7 +271,7 @@ pub fn ip_prefix_to_net(p: &IpPrefix) -> Result<IpNet, DecisionError> {
     Ok(normalize_net(net))
 }
 
-/// `IpNet` → `IpPrefix` (normalisiert).
+/// `IpNet` → `IpPrefix` (normalized).
 #[must_use]
 pub fn net_to_ip_prefix(net: &IpNet) -> IpPrefix {
     let net = normalize_net(*net);
@@ -290,7 +285,7 @@ pub fn net_to_ip_prefix(net: &IpNet) -> IpPrefix {
     }
 }
 
-/// Validiert eine Decision (Details siehe Moduldokumentation und TECH_STACK 6.2).
+/// Validates a decision (details see module documentation and TECH_STACK 6.2).
 pub fn validate_decision(
     body: &DecisionBody,
     limits: &DecisionLimits,
@@ -360,7 +355,7 @@ pub fn validate_decision(
 }
 
 // ---------------------------------------------------------------------
-// Signieren (Master-Seite)
+// Signing (master side)
 // ---------------------------------------------------------------------
 
 fn sign_payload(
@@ -376,22 +371,22 @@ fn sign_payload(
     })
 }
 
-/// Signiert einen Snapshot (Kontext `CTX_BLOCKLIST_SNAPSHOT`).
+/// Signs a snapshot (context `CTX_BLOCKLIST_SNAPSHOT`).
 pub fn sign_snapshot(key: &HybridKeyPair, s: &BlocklistSnapshot) -> Result<Signed, BlocklistError> {
     sign_payload(key, CTX_BLOCKLIST_SNAPSHOT, s.encode_to_vec())
 }
 
-/// Signiert ein Delta (Kontext `CTX_BLOCKLIST_DELTA`).
+/// Signs a delta (context `CTX_BLOCKLIST_DELTA`).
 pub fn sign_delta(key: &HybridKeyPair, d: &BlocklistDelta) -> Result<Signed, BlocklistError> {
     sign_payload(key, CTX_BLOCKLIST_DELTA, d.encode_to_vec())
 }
 
-/// Signiert eine Steuerinformation (Kontext `CTX_CONTROL_INFO`).
+/// Signs control information (context `CTX_CONTROL_INFO`).
 pub fn sign_control(key: &HybridKeyPair, c: &ControlInfo) -> Result<Signed, BlocklistError> {
     sign_payload(key, CTX_CONTROL_INFO, c.encode_to_vec())
 }
 
-/// Gemeinsame Prüfung: key_id, Größe, Signatur (vor der Dekodierung).
+/// Common check: key_id, size, signature (before decoding).
 fn verify_signed(
     signed: &Signed,
     pinned: &HybridPublicKey,
@@ -415,26 +410,26 @@ fn verify_signed(
 }
 
 // ---------------------------------------------------------------------
-// Blocklisten-Empfänger
+// Blocklist receiver
 // ---------------------------------------------------------------------
 
-/// Zähler des Empfängers (kumulativ, nur bei erfolgreichen Anwendungen).
+/// Counters of the receiver (cumulative, only for successful applications).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ReceiverStats {
-    /// Einzeln verworfene ungültige Einträge.
+    /// Individually discarded invalid entries.
     pub discarded_entries: u64,
-    /// Wegen `max_entries` verdrängte Einträge.
+    /// Entries evicted because of `max_entries`.
     pub evicted_entries: u64,
 }
 
-/// Zustand der Liste relativ zur Zeit.
+/// State of the list relative to the time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListStatus {
-    /// Noch nie ein gültiger Stand empfangen.
+    /// No valid state received yet.
     Empty,
-    /// Gültig.
+    /// Valid.
     Valid,
-    /// `valid_until` des letzten gültigen Standes ist abgelaufen.
+    /// `valid_until` of the last valid state has expired.
     Expired,
 }
 
@@ -445,74 +440,74 @@ struct ListState {
     entries: BTreeMap<Vec<u8>, ValidDecision>,
 }
 
-/// Empfängerzustand.
+/// Receiver state.
 #[derive(Debug, Clone, Default)]
 pub struct ReceiverState {
     last_accepted_version: u64,
     current: Option<ListState>,
     stats: ReceiverStats,
-    /// Master-Allowlist des zuletzt akzeptierten Standes.
+    /// Master allowlist of the last accepted state.
     allowlist: Vec<IpNet>,
 }
 
-/// Grund der Ablehnung eines Eintrags in [`DesiredSet`].
+/// Reason for rejecting an entry in [`DesiredSet`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RejectReason {
-    /// Ausschneiden würde das Teilpräfix-Budget überschreiten.
+    /// Carving out would exceed the partial-prefix budget.
     TooManyParts,
 }
 
-/// Ein Eintrag wurde um geschützte/erlaubte Adressen beschnitten.
+/// An entry was trimmed by protected/allowed addresses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CutReport {
-    /// Betroffene Decision.
+    /// Affected decision.
     pub decision_id: Vec<u8>,
-    /// Ursprüngliches Ziel.
+    /// Original target.
     pub original: IpNet,
-    /// Anzahl entstandener Teilpräfixe (0 = vollständig geschützt).
+    /// Number of resulting partial prefixes (0 = fully protected).
     pub parts: usize,
 }
 
-/// Ein Eintrag wurde nicht durchgesetzt.
+/// An entry was not enforced.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RejectReport {
-    /// Betroffene Decision.
+    /// Affected decision.
     pub decision_id: Vec<u8>,
-    /// Ziel.
+    /// Target.
     pub target: IpNet,
-    /// Grund.
+    /// Reason.
     pub reason: RejectReason,
 }
 
-/// Effektive Sperrmenge.
+/// Effective block set.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DesiredSet {
-    /// `(Netz, expires_at_ms, decision_id)`.
+    /// `(network, expires_at_ms, decision_id)`.
     pub blocks: Vec<(IpNet, i64, Vec<u8>)>,
-    /// Beschnittene Einträge.
+    /// Trimmed entries.
     pub cut: Vec<CutReport>,
-    /// Abgelehnte Einträge.
+    /// Rejected entries.
     pub rejected: Vec<RejectReport>,
 }
 
-/// Prüft und hält die signierte Blockliste einer Zone.
+/// Checks and holds the signed blocklist of a zone.
 #[derive(Debug, Clone)]
 pub struct BlocklistReceiver {
-    /// Gepinnter hybrider Master-Schlüssel.
+    /// Pinned hybrid master key.
     pub pinned_master_key: HybridPublicKey,
-    /// Eigene Zone.
+    /// Own zone.
     pub zone_id: String,
-    /// Validierungsgrenzen.
+    /// Validation bounds.
     pub limits: DecisionLimits,
-    /// Maximale Zahl gehaltener Einträge.
+    /// Maximum number of held entries.
     pub max_entries: usize,
-    /// Größenlimit für den signierten Payload.
+    /// Size limit for the signed payload.
     pub max_payload_bytes: usize,
-    /// Zustand.
+    /// State.
     pub state: ReceiverState,
 }
 
-/// Prüft die Master-Allowlist aus einem signierten Payload (Länge, Präfixe).
+/// Checks the master allowlist from a signed payload (length, prefixes).
 fn parse_allowlist(entries: &[IpPrefix]) -> Result<Vec<IpNet>, BlocklistError> {
     if entries.len() > MAX_SIGNED_ALLOWLIST_ENTRIES {
         return Err(BlocklistError::AllowlistTooLarge {
@@ -568,7 +563,7 @@ fn evict_to_limit(
 }
 
 impl BlocklistReceiver {
-    /// Neuer Empfänger ohne Zustand.
+    /// New receiver without state.
     #[must_use]
     pub fn new(
         pinned_master_key: HybridPublicKey,
@@ -586,31 +581,31 @@ impl BlocklistReceiver {
         }
     }
 
-    /// Zähler.
+    /// Counters.
     #[must_use]
     pub fn stats(&self) -> ReceiverStats {
         self.state.stats
     }
 
-    /// Zuletzt akzeptierte Version (Rollback-Schutz).
+    /// Last accepted version (rollback protection).
     #[must_use]
     pub fn last_accepted_version(&self) -> u64 {
         self.state.last_accepted_version
     }
 
-    /// Version des aktuellen Standes.
+    /// Version of the current state.
     #[must_use]
     pub fn current_version(&self) -> Option<u64> {
         self.state.current.as_ref().map(|c| c.version)
     }
 
-    /// `valid_until` des aktuellen Standes (Unix-Millisekunden).
+    /// `valid_until` of the current state (Unix milliseconds).
     #[must_use]
     pub fn valid_until_ms(&self) -> Option<i64> {
         self.state.current.as_ref().map(|c| c.valid_until_ms)
     }
 
-    /// Status zum Zeitpunkt `now_ms`.
+    /// Status at time `now_ms`.
     #[must_use]
     pub fn status(&self, now_ms: i64) -> ListStatus {
         match &self.state.current {
@@ -620,9 +615,9 @@ impl BlocklistReceiver {
         }
     }
 
-    /// Einträge des aktuellen Standes; leer, wenn kein Stand oder abgelaufen
-    /// (`valid_until`). Einträge mit eigener abgelaufener TTL sind enthalten
-    /// und werden erst in [`Self::desired_blocks`] gefiltert.
+    /// Entries of the current state; empty if there is no state or it has expired
+    /// (`valid_until`). Entries with their own expired TTL are included and are only
+    /// filtered in [`Self::desired_blocks`].
     #[must_use]
     pub fn current_entries(&self, now_ms: i64) -> Vec<&ValidDecision> {
         match &self.state.current {
@@ -631,15 +626,15 @@ impl BlocklistReceiver {
         }
     }
 
-    /// Master-Allowlist der Zone aus dem zuletzt akzeptierten Stand (ohne
-    /// eingebaute Schutznetze). Bleibt auch nach Ablauf von `valid_until`
-    /// erhalten: Abgelaufene Stände heben keine Schutzwirkung auf.
+    /// Master allowlist of the zone from the last accepted state (without built-in
+    /// protected networks). Remains in effect even after `valid_until` has expired:
+    /// expired states do not cancel the protective effect.
     #[must_use]
     pub fn master_allowlist(&self) -> &[IpNet] {
         &self.state.allowlist
     }
 
-    /// `base` zuzüglich der Master-Allowlist: Menge, die nie gesperrt wird.
+    /// `base` plus the master allowlist: set that is never blocked.
     #[must_use]
     pub fn protected_with_allowlist(&self, base: &ProtectedSet) -> ProtectedSet {
         let mut set = base.clone();
@@ -667,7 +662,7 @@ impl BlocklistReceiver {
         validate_decision(body, &self.limits)
     }
 
-    /// Wendet einen signierten Snapshot an (ersetzt den Stand).
+    /// Applies a signed snapshot (replaces the state).
     pub fn apply_snapshot(&mut self, signed: &Signed, now_ms: i64) -> Result<(), BlocklistError> {
         verify_signed(
             signed,
@@ -713,7 +708,7 @@ impl BlocklistReceiver {
         Ok(())
     }
 
-    /// Wendet ein signiertes Delta an.
+    /// Applies a signed delta.
     pub fn apply_delta(&mut self, signed: &Signed, now_ms: i64) -> Result<(), BlocklistError> {
         verify_signed(
             signed,
@@ -780,12 +775,12 @@ impl BlocklistReceiver {
         Ok(())
     }
 
-    /// Effektive Sperrmenge zum Zeitpunkt `now_ms`.
+    /// Effective block set at time `now_ms`.
     ///
-    /// Nur `BLOCK` mit `expires_at > now` (und gültigem Stand); `ALLOW` hat
-    /// Vorrang, `protected` (Never-Block/Allowlist) wird ausgeschnitten,
-    /// `OBSERVE` nie durchgesetzt. `max_parts` ist das Gesamtbudget für
-    /// beim Ausschneiden entstehende Teilpräfixe.
+    /// Only `BLOCK` with `expires_at > now` (and a valid state); `ALLOW` takes
+    /// precedence, `protected` (never-block/allowlist) is carved out,
+    /// `OBSERVE` is never enforced. `max_parts` is the total budget for
+    /// partial prefixes produced by carving out.
     #[must_use]
     pub fn desired_blocks(
         &self,
@@ -835,59 +830,59 @@ impl BlocklistReceiver {
 }
 
 // ---------------------------------------------------------------------
-// Dry-Run-Steuerinformation
+// Dry-run control information
 // ---------------------------------------------------------------------
 
-/// Eigene Identität für die Bindung des Ziel-Schalters.
+/// Own identity for binding the target switch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TargetRef {
-    /// Client-ID.
+    /// Client ID.
     Client(String),
-    /// Bouncer-ID.
+    /// Bouncer ID.
     Bouncer(String),
 }
 
-/// Lokaler Dry-Run-Schalter (Konfiguration, nur root/Enforcer ändert ihn).
+/// Local dry-run switch (configuration; only root/enforcer changes it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LocalDryRun {
-    /// Eingeschaltet.
+    /// Switched on.
     pub enabled: bool,
-    /// Optionale lokale Befristung (monotone Zeit).
+    /// Optional local time limit (monotonic time).
     pub until: Option<Instant>,
 }
 
-/// Quelle eines wirksamen Dry-Runs.
+/// Source of an effective dry run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DryRunSource {
-    /// Lokaler Schalter.
+    /// Local switch.
     Local,
     /// Master-global.
     MasterGlobal,
     /// Zone.
     Zone,
-    /// Ziel (Client/Bouncer).
+    /// Target (client/bouncer).
     Target,
-    /// Es wurde noch nie ein gültiges Control-Frame akzeptiert (fail-safe:
-    /// bis dahin keine neuen Sperren).
+    /// No valid control frame has ever been accepted (fail-safe: until then no
+    /// new blocks).
     AwaitingControl,
 }
 
-/// Alarm im Dry-Run-Status.
+/// Alarm in dry-run status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DryRunAlarm {
-    /// `valid_until` der Steuerinformation abgelaufen, Master unerreichbar;
-    /// der zuletzt gültige Zustand bleibt wirksam.
+    /// `valid_until` of the control information has expired, master unreachable;
+    /// the last valid state remains in effect.
     ControlExpired,
 }
 
-/// Wirksamer Dry-Run.
+/// Effective dry run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DryRunStatus {
-    /// Dry-Run wirksam (Oder-Verknüpfung).
+    /// Dry run in effect (OR combination).
     pub active: bool,
-    /// Beteiligte Quellen.
+    /// Contributing sources.
     pub sources: Vec<DryRunSource>,
-    /// Ggf. Alarm.
+    /// Alarm, if any.
     pub alarm: Option<DryRunAlarm>,
 }
 
@@ -922,30 +917,30 @@ struct ActiveControl {
     target: Option<Switch>,
 }
 
-/// Zustand des Steuerinformations-Empfängers.
+/// State of the control information receiver.
 #[derive(Debug, Clone, Default)]
 pub struct ControlState {
     last_accepted_version: u64,
     current: Option<ActiveControl>,
 }
 
-/// Prüft und hält die signierte Dry-Run-Steuerinformation.
+/// Checks and holds the signed dry-run control information.
 #[derive(Debug, Clone)]
 pub struct ControlReceiver {
-    /// Gepinnter hybrider Master-Schlüssel.
+    /// Pinned hybrid master key.
     pub pinned_master_key: HybridPublicKey,
-    /// Eigene Zone.
+    /// Own zone.
     pub zone_id: String,
-    /// Eigene Ziel-Identität.
+    /// Own target identity.
     pub own_target: TargetRef,
-    /// Größenlimit für den signierten Payload.
+    /// Size limit for the signed payload.
     pub max_payload_bytes: usize,
-    /// Zustand.
+    /// State.
     pub state: ControlState,
 }
 
 impl ControlReceiver {
-    /// Neuer Empfänger ohne Zustand.
+    /// New receiver without state.
     #[must_use]
     pub fn new(
         pinned_master_key: HybridPublicKey,
@@ -961,9 +956,9 @@ impl ControlReceiver {
         }
     }
 
-    /// Wendet signierte Steuerinformation an. `now_wall_ms` dient nur der
-    /// Prüfung von `valid_until` beim Empfang; Fristen danach laufen über
-    /// `now_monotonic`. Bei Fehlern bleibt der Zustand unverändert.
+    /// Applies signed control information. `now_wall_ms` is only used for checking
+    /// `valid_until` on receipt; deadlines afterwards run via `now_monotonic`.
+    /// On errors the state remains unchanged.
     pub fn apply_control(
         &mut self,
         signed: &Signed,
@@ -1017,16 +1012,14 @@ impl ControlReceiver {
         Ok(())
     }
 
-    /// Wirksamer Dry-Run. Solange noch nie ein gültiges Control-Frame
-    /// akzeptiert wurde, gilt fail-safe Dry-Run
-    /// ([`DryRunSource::AwaitingControl`]). Ablaufzeitpunkte (`until_ms`) werden gegen
-    /// "signierte Master-Zeit + monoton verstrichene Zeit seit Empfang"
-    /// geprüft; eine abgelaufene bewusste Frist schaltet nur diesen Schalter
-    /// aus. Läuft `valid_until` ab und ist der Master nicht erreichbar,
-    /// bleibt der zuletzt gültige Zustand bestehen und es gibt
-    /// [`DryRunAlarm::ControlExpired`]. Ist der Master erreichbar, bleibt der
-    /// Zustand ebenfalls bestehen (kein Scharfschalten durch bloßen Ablauf
-    /// der Signaturgültigkeit), ohne Alarm.
+    /// Effective dry run. As long as no valid control frame has ever been accepted,
+    /// fail-safe dry run applies ([`DryRunSource::AwaitingControl`]). Expiry times
+    /// (`until_ms`) are checked against "signed master time + monotonic time elapsed
+    /// since receipt"; an expired deliberate deadline only switches off this switch.
+    /// If `valid_until` expires and the master is unreachable, the last valid state
+    /// remains in place and [`DryRunAlarm::ControlExpired`] is raised. If the master
+    /// is reachable, the state likewise remains in place (no switch to live enforcement
+    /// merely because the signature validity has expired), without an alarm.
     #[must_use]
     pub fn effective_dry_run(
         &self,
@@ -1165,7 +1158,7 @@ mod tests {
             r.apply_snapshot(&s, NOW),
             Err(BlocklistError::KeyIdMismatch)
         ));
-        // richtige key_id, Signatur aber vom fremden Schlüssel
+        // correct key_id, but signature from the foreign key
         let mut forged = sign_snapshot(&other, &snap).unwrap();
         forged.key_id = key.key_id().as_bytes().to_vec();
         assert!(matches!(
@@ -1187,7 +1180,7 @@ mod tests {
                 Err(BlocklistError::Signature(_))
             ));
         }
-        // und umgekehrt: Snapshot-Kontext für Delta
+        // and vice versa: snapshot context for delta
         let d = sign_payload(
             &key,
             CTX_BLOCKLIST_SNAPSHOT,
@@ -1261,7 +1254,7 @@ mod tests {
             r.apply_snapshot(&sign_snapshot(&key, &snap).unwrap(), NOW),
             Err(BlocklistError::Expired { .. })
         ));
-        // gültiger Stand läuft später ab: bleibt gespeichert, wird nicht geliefert
+        // valid state expires later: stays stored, is not delivered
         r.apply_snapshot(
             &sign_snapshot(
                 &key,
@@ -1521,7 +1514,7 @@ mod tests {
         assert_eq!(r.stats().evicted_entries, 1);
     }
 
-    // ----- Dry-Run -----
+    // ----- Dry run -----
 
     const MASTER_TIME: i64 = 5_000_000;
 
@@ -1591,7 +1584,7 @@ mod tests {
             until: None,
         };
         assert_eq!(r.effective_dry_run(local, t0, true).sources.len(), 3);
-        // Nichts gesetzt: aus
+        // Nothing set: off
         let mut r2 = ctl_receiver(&key);
         r2.apply_control(&sign_control(&key, &control(1)).unwrap(), MASTER_TIME, t0)
             .unwrap();
@@ -1611,7 +1604,7 @@ mod tests {
         r.apply_control(&sign_control(&key, &c).unwrap(), MASTER_TIME, t0)
             .unwrap();
         assert!(!r.effective_dry_run(off(), t0, true).active);
-        // Bouncer-ID gleichen Wertes bindet nicht an einen Client
+        // A bouncer ID of the same value does not bind to a client
         c.target_dry_run = Some(TargetDryRun {
             target: Some(target_dry_run::Target::BouncerId("client-1".into())),
             setting: setting(true, None),
@@ -1628,7 +1621,7 @@ mod tests {
         let t0 = Instant::now();
         let mut c = control(1);
         c.master_dry_run = setting(true, Some(MASTER_TIME + 10_000));
-        // Wanduhr beim Empfang beliebig (nur valid_until-Prüfung)
+        // Wall clock on receipt arbitrary (only the valid_until check)
         r.apply_control(
             &sign_control(&key, &c).unwrap(),
             MASTER_TIME - 1_000_000,
@@ -1672,7 +1665,7 @@ mod tests {
         on.master_dry_run = setting(true, None);
         r.apply_control(&sign_control(&key, &on).unwrap(), MASTER_TIME, t0)
             .unwrap();
-        // gefälscht (fremder Schlüssel), falscher Kontext, Rollback: Zustand bleibt
+        // forged (foreign key), wrong context, rollback: state remains
         let off_info = control(2);
         assert!(r
             .apply_control(&sign_control(&other, &off_info).unwrap(), MASTER_TIME, t0)
@@ -1743,7 +1736,7 @@ mod tests {
             ..snapshot(1, vec![])
         };
         let s = sign_snapshot(&key, &snap).unwrap();
-        // Manipulation: zusätzliches Netz in den signierten Bytes, alte Signatur.
+        // Manipulation: additional network in the signed bytes, old signature.
         let mut forged = BlocklistSnapshot::decode(s.payload.as_slice()).unwrap();
         forged.allowlist.clear();
         let tampered = Signed {
@@ -1775,7 +1768,7 @@ mod tests {
         };
         r.apply_delta(&sign_delta(&key, &d).unwrap(), NOW).unwrap();
         assert_eq!(r.master_allowlist(), &[net("198.51.100.0/24")]);
-        // Ungültige Allowlist (/0) im Delta: abgelehnt, Stand unverändert.
+        // Invalid allowlist (/0) in the delta: rejected, state unchanged.
         let bad = BlocklistDelta {
             allowlist: vec![allow_prefix("0.0.0.0/0")],
             ..delta(2, 3, vec![])
@@ -1827,7 +1820,7 @@ mod tests {
             Err(BlocklistError::AllowlistMalformed(_))
         ));
         assert_eq!(r.status(NOW), ListStatus::Empty);
-        // Exakt die Obergrenze ist erlaubt.
+        // Exactly the upper limit is permitted.
         let max: Vec<IpPrefix> = (0..MAX_SIGNED_ALLOWLIST_ENTRIES)
             .map(|i| allow_prefix(&format!("10.{}.{}.1/32", i / 256 % 256, i % 256)))
             .collect();

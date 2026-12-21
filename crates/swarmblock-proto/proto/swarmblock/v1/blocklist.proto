@@ -5,20 +5,20 @@ package swarmblock.v1;
 import "swarmblock/v1/common.proto";
 import "swarmblock/v1/decision.proto";
 
-// Blocklisten-Synchronisation (TECH_STACK.md Abschnitt 3).
-// Snapshots, Deltas und ControlInfo werden jeweils als Payload eines
-// `Signed` (Master-Signatur) uebertragen, siehe SyncMessage.
+// Blocklist synchronization (TECH_STACK.md section 3).
+// Snapshots, deltas and ControlInfo are each transmitted as the payload of a
+// `Signed` (master signature), see SyncMessage.
 
-// Payload von Signed: kompletter Stand einer Zone.
+// Payload of Signed: complete state of a zone.
 message BlocklistSnapshot {
   string zone_id = 1;
   uint64 version = 2;
   int64 valid_until_ms = 3;
-  // Signierte Master-Zeit (Unix-Millisekunden).
+  // Signed master time (Unix milliseconds).
   int64 master_time_ms = 4;
   repeated DecisionBody decisions = 5;
-  // Master-Allowlist der Zone (globale plus zonale Netze, ohne eingebaute
-  // Schutznetze). Vollstaendige Liste, ersetzt den Stand des Empfaengers.
+  // Master allowlist of the zone (global plus zonal networks, without built-in
+  // protected networks). Complete list; replaces the recipient's state.
   repeated IpPrefix allowlist = 6;
 }
 
@@ -30,11 +30,11 @@ message DeltaOp {
 }
 
 message Remove {
-  // UUIDv7, 16 Byte.
+  // UUIDv7, 16 bytes.
   bytes decision_id = 1;
 }
 
-// Payload von Signed: Aenderungen von from_version nach to_version.
+// Payload of Signed: changes from from_version to to_version.
 message BlocklistDelta {
   string zone_id = 1;
   uint64 from_version = 2;
@@ -42,19 +42,19 @@ message BlocklistDelta {
   int64 valid_until_ms = 4;
   int64 master_time_ms = 5;
   repeated DeltaOp ops = 6;
-  // Vollstaendige Master-Allowlist der Zone nach diesem Delta (ersetzt den
-  // Stand des Empfaengers), siehe BlocklistSnapshot.allowlist.
+  // Complete master allowlist of the zone after this delta (replaces the
+  // recipient's state), see BlocklistSnapshot.allowlist.
   repeated IpPrefix allowlist = 7;
 }
 
-// Dry-Run-Schalter mit optionalem Ablaufzeitpunkt.
+// Dry-run switch with optional expiry time.
 message DryRunSetting {
   bool enabled = 1;
-  // Ablaufzeitpunkt (Unix-Millisekunden); nicht gesetzt = unbegrenzt.
+  // Expiry time (Unix milliseconds); not set = unlimited.
   optional int64 until_ms = 2;
 }
 
-// Dry-Run-Schalter, gebunden an einen Client bzw. Remote-Bouncer.
+// Dry-run switch, bound to a client or remote bouncer.
 message TargetDryRun {
   oneof target {
     string client_id = 1;
@@ -63,8 +63,8 @@ message TargetDryRun {
   DryRunSetting setting = 3;
 }
 
-// Payload von Signed: signierte Steuerinformation (Dry-Run).
-// Wirksam ist die Oder-Verknuepfung aus lokal, Master, Zone und Ziel.
+// Payload of Signed: signed control information (dry run).
+// Effective is the OR combination of local, master, zone and target.
 message ControlInfo {
   string zone_id = 1;
   uint64 version = 2;
@@ -72,7 +72,7 @@ message ControlInfo {
   int64 master_time_ms = 4;
   DryRunSetting master_dry_run = 5;
   DryRunSetting zone_dry_run = 6;
-  // Nur gesetzt, wenn fuer den empfangenden Client/Bouncer ein eigener
-  // Schalter existiert; gebunden an dessen client_id bzw. bouncer_id.
+  // Only set if a separate switch exists for the receiving client/bouncer;
+  // bound to its client_id or bouncer_id.
   optional TargetDryRun target_dry_run = 7;
 }

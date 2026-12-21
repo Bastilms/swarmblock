@@ -1,39 +1,38 @@
-//! Pull-Endpunkt (nur lesend) für Reverse-Proxys und Bouncer-Agents
+//! Pull endpoint (read-only) for reverse proxies and bouncer agents
 //! (TECH_STACK 2.10, 5.11).
 //!
-//! * HTTPS mit rustls, TLS 1.3 und ausschließlich `X25519MLKEM768`
-//!   (`swarmblock_core::tls::crypto_provider`), kein Fallback.
-//! * Authentifizierung: Bearer-Token aus dem Token-Speicher
-//!   (`crate::pull_tokens`, Verwaltung per `swarmblock-bouncer pull-token`):
-//!   je Token Zone, erlaubte Abnehmer-Netze, Ablaufdatum, Name; gespeichert
-//!   werden nur Hashes; Widerruf wirkt sofort. Zusätzlich optional nur aus den
-//!   konfigurierten Netzen (`allowed_networks`). Bouncer-Agents nutzen diesen
-//!   Endpunkt nicht, sondern den mTLS-Listener (`crate::agent_pull`).
-//! * Rate-Limit je Quell-IP (vor der Authentifizierung) und je Token (ID); IPv6
-//!   zählt je /64. Auth und Rate-Limit laufen vor jeder Auswertung von Pfad-
-//!   oder Query-Parametern.
-//! * Vor dem TLS-Handshake (direkt nach `accept()`): Netzfilter
-//!   (`allowed_networks`, sonst die Vereinigung der Netze aller aktiven Tokens
-//!   der Zone) und Accept-Limit je Quell-IP bzw. /64; abgewiesene Verbindungen
-//!   werden ohne Handshake geschlossen (`pull_connections_refused_total`).
-//! * Höchstzahl gleichzeitiger Verbindungen je Quell-IP (IPv6 je /64), kurze
-//!   Handshake-, Header-Lese- und Verbindungs-Zeitlimits.
-//! * `GET /v1/snapshot`: letzter akzeptierter, signierter Snapshot unverändert
+//! * HTTPS with rustls, TLS 1.3 and exclusively `X25519MLKEM768`
+//!   (`swarmblock_core::tls::crypto_provider`), no fallback.
+//! * Authentication: bearer token from the token store
+//!   (`crate::pull_tokens`, managed via `swarmblock-bouncer pull-token`):
+//!   per token: zone, permitted consumer networks, expiry date, name; only hashes
+//!   are stored; revocation takes effect immediately. Additionally optionally only
+//!   from the configured networks (`allowed_networks`). Bouncer agents do not use
+//!   this endpoint but the mTLS listener (`crate::agent_pull`).
+//! * Rate limit per source IP (before authentication) and per token (ID); IPv6
+//!   counts per /64. Authentication and rate limit run before any evaluation of path
+//!   or query parameters.
+//! * Before the TLS handshake (directly after `accept()`): network filter
+//!   (`allowed_networks`, otherwise the union of the networks of all active tokens
+//!   of the zone) and accept limit per source IP or /64; rejected connections
+//!   are closed without a handshake (`pull_connections_refused_total`).
+//! * Maximum number of simultaneous connections per source IP (IPv6 per /64), short
+//!   handshake, header-read and connection time limits.
+//! * `GET /v1/snapshot`: last accepted, signed snapshot, unchanged
 //!   (`application/x-protobuf`, `swarmblock.v1.Signed`).
-//! * `GET /v1/deltas?from=N`: signierte Deltas seit diesem Snapshot mit
-//!   `from_version >= N`, unverändert, aneinandergereiht als längenpräfixierte
-//!   (`prost`, Varint) `Signed`-Nachrichten.
-//! * `GET /v1/blocklist.txt`: Textliste, eine CIDR je Zeile (`text/plain`).
-//!   Für Konsumenten, die keine Signaturen prüfen; sie vertrauen dem Bouncer.
+//! * `GET /v1/deltas?from=N`: signed deltas since this snapshot with
+//!   `from_version >= N`, unchanged, concatenated as length-prefixed
+//!   (`prost`, varint) `Signed` messages.
+//! * `GET /v1/blocklist.txt`: text list, one CIDR per line (`text/plain`).
+//!   For consumers that do not check signatures; they trust the bouncer.
 //!
-//! # Dry-Run
+//! # Dry run
 //!
-//! Ist für den Bouncer Dry-Run wirksam, werden keine neuen Sperreinträge
-//! ausgeliefert: die Protobuf-Nachrichten bleiben auf dem Stand vor Eintritt
-//! eingefroren (sie laufen über ihr `valid_until` aus; Entfernungen kommen
-//! daher erst mit dem Ablauf bzw. nach dem Verlassen des Dry-Runs), die
-//! Textliste enthält nur noch Einträge, die schon vorher ausgeliefert wurden
-//! und weiterhin gewünscht sind.
+//! If dry run is effective for the bouncer, no new block entries are delivered:
+//! the protobuf messages stay frozen at the state from before entry (they run out
+//! via their `valid_until`; removals therefore only come with the expiry or after
+//! leaving dry run), and the text list contains only entries that were
+//! already delivered before and are still wanted.
 
 use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
@@ -68,10 +67,10 @@ use crate::pull_tokens::{Denied, TokenStore};
 
 pub(crate) const MAX_CONNECTIONS: usize = 256;
 pub(crate) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
-/// Zeit, in der die Anfrage-Header vollständig eintreffen müssen (auch
-/// zwischen Anfragen einer Verbindung).
+/// Time within which the request headers must fully arrive (also
+/// between requests of one connection).
 pub(crate) const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
-/// Höchstdauer einer Verbindung.
+/// Maximum duration of a connection.
 pub(crate) const CONNECTION_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) const H2_KEEP_ALIVE: Duration = Duration::from_secs(10);
 
@@ -83,23 +82,23 @@ struct PullData {
     text: BTreeSet<IpNet>,
 }
 
-/// Veröffentlichter Stand für den Pull-Endpunkt.
+/// Published state for the pull endpoint.
 #[derive(Debug, Default)]
 pub struct Publisher {
     data: RwLock<PullData>,
 }
 
 impl Publisher {
-    /// Neuer, noch leerer Stand (der Endpunkt antwortet 503, bis der erste
-    /// gültige Listenstand vorliegt).
+    /// New, still empty state (the endpoint responds 503 until the first valid
+    /// list state is available).
     #[must_use]
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
     }
 
-    /// Übernimmt den aktuellen Stand. `list_known`: ob jemals ein gültiger
-    /// Stand empfangen wurde. Im Dry-Run (`dry`) bleibt das Veröffentlichte
-    /// eingefroren; die Textliste kann nur schrumpfen.
+    /// Takes over the current state. `list_known`: whether a valid state has ever
+    /// been received. In dry run (`dry`) the published state remains frozen;
+    /// the text list can only shrink.
     pub fn update(&self, live: &Published, desired: &BTreeSet<IpNet>, dry: bool, list_known: bool) {
         if !list_known {
             return;
@@ -119,8 +118,8 @@ impl Publisher {
 }
 
 impl Publisher {
-    /// Antwort für `GET /v1/snapshot` (ohne Authentifizierung; die ruft der
-    /// Aufrufer vorher).
+    /// Response for `GET /v1/snapshot` (without authentication; the caller checks it
+    /// beforehand).
     pub(crate) fn snapshot_response(&self) -> Response {
         let d = self.data.read();
         match d.as_deref() {
@@ -141,7 +140,7 @@ impl Publisher {
         }
     }
 
-    /// Antwort für `GET /v1/deltas?from=N` (Query bereits ausgewertet).
+    /// Response for `GET /v1/deltas?from=N` (query already evaluated).
     pub(crate) fn deltas_response(&self, from: u64) -> Response {
         match self.data.read().as_deref() {
             Ok(PullData {
@@ -152,7 +151,7 @@ impl Publisher {
                 let mut body = Vec::new();
                 for (f, _, s) in deltas {
                     if *f >= from {
-                        // Schreiben in einen Vec scheitert nicht.
+                        // Writing into a Vec does not fail.
                         let _ = s.encode_length_delimited(&mut body);
                     }
                 }
@@ -176,15 +175,15 @@ struct App {
 #[derive(Clone, Copy)]
 pub(crate) struct PeerAddr(pub(crate) IpAddr);
 
-/// Schlüssel für Limits: IPv4 je Adresse, IPv6 je /64.
+/// Key for limits: IPv4 per address, IPv6 per /64.
 pub(crate) fn limit_key(ip: IpAddr) -> IpNet {
     swarmblock_core::net::aggregation_key(ip)
 }
 
-/// Entscheidung vor dem TLS-Handshake (direkt nach `accept()`): erst das
-/// Netzfilter (`None` = keine Einschränkung), dann das Accept-Limit je
-/// Quell-IP bzw. /64 (Token-Bucket). Abgewiesene Verbindungen werden ohne
-/// Handshake geschlossen; der Fehler ist das Label der Metrik
+/// Decision before the TLS handshake (directly after `accept()`): first the
+/// network filter (`None` = no restriction), then the accept limit per
+/// source IP or /64 (token bucket). Rejected connections are closed without a
+/// handshake; the error is the label of the metric
 /// `pull_connections_refused_total`.
 pub(crate) fn pre_handshake(
     nets: Option<&[IpNet]>,
@@ -203,7 +202,7 @@ pub(crate) fn pre_handshake(
     Ok(())
 }
 
-/// Zählt gleichzeitige Verbindungen je Quell-IP (IPv6 je /64).
+/// Counts simultaneous connections per source IP (IPv6 per /64).
 pub(crate) struct ConnTracker {
     pub(crate) max: usize,
     pub(crate) map: Mutex<HashMap<IpNet, usize>>,
@@ -328,7 +327,7 @@ async fn deltas(
 ) -> Response {
     let r = match app.guard(peer, &headers) {
         Err(s) => denied(s),
-        // Die Query wird erst nach Auth und Rate-Limit ausgewertet.
+        // The query is evaluated only after authentication and the rate limit.
         Ok(()) => match Query::<DeltaQuery>::try_from_uri(&uri) {
             Err(_) => StatusCode::BAD_REQUEST.into_response(),
             Ok(Query(q)) => app.publisher.deltas_response(q.from),
@@ -361,8 +360,8 @@ async fn text_list(
     app.respond("text", r)
 }
 
-/// TLS-Konfiguration des Servers: TLS 1.3, nur X25519MLKEM768, keine
-/// Sitzungswiederaufnahme.
+/// TLS configuration of the server: TLS 1.3, only X25519MLKEM768, no
+/// session resumption.
 pub fn server_tls(
     cert_pem: &std::path::Path,
     key_pem: &std::path::Path,
@@ -371,7 +370,7 @@ pub fn server_tls(
         .map_err(|e| BouncerError::Config(format!("cannot read {}: {e}", cert_pem.display())))?
         .collect::<std::result::Result<_, _>>()
         .map_err(|e| BouncerError::Config(format!("invalid {}: {e}", cert_pem.display())))?;
-    // Schlüsselmaterial mit derselben Rechteprüfung wie andere Secrets lesen.
+    // Read key material with the same permission check as other secrets.
     let key_text = read_secret_file(key_pem)?;
     let key = PrivateKeyDer::from_pem_slice(key_text.as_bytes())
         .map_err(|e| BouncerError::Config(format!("invalid {}: {e}", key_pem.display())))?;
@@ -390,19 +389,19 @@ pub fn server_tls(
     Ok(Arc::new(cfg))
 }
 
-/// Laufender Pull-Server.
+/// Running pull server.
 pub struct PullServer {
     listener: TcpListener,
     acceptor: TlsAcceptor,
     app: Arc<App>,
     conns: Arc<ConnTracker>,
-    /// Accept-Limit je IP bzw. /64 vor dem Handshake.
+    /// Accept limit per IP or /64 before the handshake.
     accept_limiter: DefaultKeyedRateLimiter<IpNet>,
     header_read_timeout: Duration,
 }
 
 impl PullServer {
-    /// Bindet den Listener gemäß Konfiguration (liest Zertifikat und Schlüssel).
+    /// Binds the listener according to the configuration (reads certificate and key).
     pub async fn bind(
         cfg: &PullSection,
         tokens: Arc<TokenStore>,
@@ -437,12 +436,12 @@ impl PullServer {
         })
     }
 
-    /// Lokale Adresse.
+    /// Local address.
     pub fn local_addr(&self) -> std::io::Result<SocketAddr> {
         self.listener.local_addr()
     }
 
-    /// Bedient Verbindungen bis `shutdown` fertig ist.
+    /// Serves connections until `shutdown` is complete.
     pub async fn run(self, shutdown: impl Future<Output = ()> + Send) {
         let router = axum::Router::new()
             .route("/v1/snapshot", get(snapshot))
@@ -464,10 +463,10 @@ impl PullServer {
                 }
                 accepted = self.listener.accept() => {
                     let Ok((tcp, peer)) = accepted else { continue };
-                    // Vor Handshake und Auth: Netzfilter und Accept-Limit. Ohne
-                    // `allowed_networks` gilt die Vereinigung der Netze aller
-                    // aktiven Tokens der Zone (ein Token gilt ohnehin nur aus
-                    // seinen Netzen); ohne aktive Tokens wird nichts angenommen.
+                    // Before handshake and authentication: network filter and accept limit.
+                    // Without `allowed_networks` the union of the networks of all active
+                    // tokens of the zone applies (a token only applies from its own networks
+                    // anyway); without active tokens nothing is accepted.
                     let union;
                     let nets: Option<&[IpNet]> = if self.app.nets.is_empty() {
                         union = self.app.tokens.allowed_union(&self.app.zone_id, crate::agents::now_ms());
@@ -577,7 +576,7 @@ mod tests {
             false,
             true,
         );
-        // Dry-Run: neuer Snapshot und neue Einträge werden NICHT ausgeliefert.
+        // Dry run: new snapshot and new entries are NOT delivered.
         p.update(
             &live(2, &[]),
             &set(&["2.2.2.2/32", "3.3.3.3/32"]),
@@ -588,7 +587,7 @@ mod tests {
         assert_eq!(d.snapshot.as_ref().unwrap().0, 1);
         assert_eq!(d.text, set(&["2.2.2.2/32"]));
         drop(d);
-        // Nach dem Dry-Run: voller Stand.
+        // After dry run: full state.
         p.update(
             &live(2, &[]),
             &set(&["2.2.2.2/32", "3.3.3.3/32"]),
@@ -737,7 +736,7 @@ mod tests {
     async fn serves_formats_with_token_auth() {
         let f = start(&[], 1000).await;
         let c = good_client(&f);
-        // 503 vor dem ersten gültigen Stand
+        // 503 before the first valid state
         assert_eq!(
             get(&c, &f, "/v1/blocklist.txt", Some(&f.tok1))
                 .await
@@ -757,7 +756,7 @@ mod tests {
             .status(),
             401
         );
-        // Veröffentlichen
+        // Publish
         let l = live(5, &[(5, 6), (6, 7)]);
         f.publisher
             .update(&l, &set(&["1.2.3.4/32", "2001:db8::/64"]), false, true);
@@ -798,7 +797,7 @@ mod tests {
                 &[("endpoint", "text"), ("status", "401")]
             ) >= 2
         );
-        // nur lesend
+        // read only
         let r = c
             .post(url(&f, "/v1/snapshot"))
             .bearer_auth(&f.tok1)
@@ -825,8 +824,8 @@ mod tests {
         assert_eq!(&codes[..3], &[200, 200, 200]);
         assert!(codes[3..].iter().all(|c| *c == 429), "{codes:?}");
 
-        // Nicht erlaubtes Netz: die Verbindung wird vor dem TLS-Handshake
-        // geschlossen (kein HTTP-Status).
+        // Disallowed network: the connection is closed before the TLS handshake
+        // (no HTTP status).
         let f2 = start(&["10.0.0.0/8"], 100).await;
         let c2 = good_client(&f2);
         assert!(c2
@@ -852,7 +851,7 @@ mod tests {
         );
     }
 
-    /// `true`, wenn der Server die Verbindung ohne ein Byte zu senden schließt.
+    /// `true` if the server closes the connection without sending a byte.
     async fn closed_by_server(addr: SocketAddr) -> bool {
         use tokio::io::AsyncReadExt;
         let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
@@ -867,15 +866,15 @@ mod tests {
     async fn without_allowed_networks_the_union_of_the_token_networks_applies_before_the_handshake()
     {
         let f = start(&[], 1000).await;
-        // Token-Netze enthalten Loopback: Verbindung bleibt offen (wartet auf den
+        // Token networks contain loopback: the connection remains open (waits for the
         // ClientHello).
         assert!(!closed_by_server(f.addr).await);
         let now = crate::agents::now_ms();
         f.store.revoke("t1", now).unwrap();
         f.store.revoke("t2", now).unwrap();
-        // Keine aktiven Tokens: nichts wird angenommen.
+        // No active tokens: nothing is accepted.
         assert!(closed_by_server(f.addr).await);
-        // Ein Token nur für ein anderes Netz: Loopback bleibt ausgeschlossen.
+        // A token only for another network: loopback remains excluded.
         f.store
             .create(
                 "far",
@@ -937,7 +936,7 @@ mod tests {
         assert_eq!(pre_handshake(Some(&nets), &l, inside), Err("accept_rate"));
         assert_eq!(pre_handshake(Some(&[]), &l, inside), Err("network"));
         assert_eq!(pre_handshake(None, &l, outside), Ok(()));
-        // IPv4-mapped IPv6 wird wie IPv4 behandelt
+        // IPv4-mapped IPv6 is treated like IPv4
         let mapped: IpAddr = "::ffff:192.0.2.5".parse().unwrap();
         assert_eq!(pre_handshake(Some(&nets), &l, mapped), Err("accept_rate"));
     }
@@ -945,7 +944,7 @@ mod tests {
     #[tokio::test]
     async fn tls_requires_x25519mlkem768() {
         let f = start(&[], 100).await;
-        // Klassischer Handshake (nur X25519) scheitert, es gibt keinen Fallback.
+        // Classic handshake (X25519 only) fails; there is no fallback.
         let mut classic = rustls::crypto::aws_lc_rs::default_provider();
         classic.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519];
         let c = client(&f, classic);
@@ -969,7 +968,7 @@ mod tests {
                 .status(),
             200
         );
-        // Widerruf per Speicher (wie das CLI): wirkt sofort, ohne Neustart.
+        // Revocation via storage (like the CLI): takes effect immediately, no restart.
         f.store.revoke("t1", crate::agents::now_ms()).unwrap();
         assert_eq!(
             get(&c, &f, "/v1/blocklist.txt", Some(&f.tok1))
@@ -983,7 +982,7 @@ mod tests {
                 .status(),
             200
         );
-        // Anderes Netz als das des Tokens: 403.
+        // Other network than the token's: 403.
         let (other, _) = f
             .store
             .create(
@@ -1000,7 +999,7 @@ mod tests {
                 .status(),
             403
         );
-        // Anderer Zone zugeordnet: 401.
+        // Assigned to another zone: 401.
         let (wrong_zone, _) = f
             .store
             .create(
@@ -1017,7 +1016,7 @@ mod tests {
                 .status(),
             401
         );
-        // Abgelaufen: 401.
+        // Expired: 401.
         let (old, _) = f
             .store
             .create(
@@ -1044,7 +1043,7 @@ mod tests {
         let v4a: IpAddr = "192.0.2.1".parse().unwrap();
         let v4b: IpAddr = "192.0.2.2".parse().unwrap();
         assert_ne!(limit_key(v4a), limit_key(v4b));
-        // Rate-Limit teilen sich alle Adressen eines /64.
+        // All addresses of a /64 share the rate limit.
         let l: DefaultKeyedRateLimiter<IpNet> =
             RateLimiter::keyed(Quota::per_minute(std::num::NonZeroU32::new(2).unwrap()));
         assert!(l.check_key(&limit_key(a)).is_ok());
@@ -1075,7 +1074,7 @@ mod tests {
         let f = start_with(&[], 100, 2, HEADER_READ_TIMEOUT).await;
         let c1 = tokio::net::TcpStream::connect(f.addr).await.unwrap();
         let c2 = tokio::net::TcpStream::connect(f.addr).await.unwrap();
-        // Die ersten beiden bleiben offen (Server wartet auf den Handshake).
+        // The first two remain open (server waits for the handshake).
         tokio::time::sleep(Duration::from_millis(200)).await;
         let mut c3 = tokio::net::TcpStream::connect(f.addr).await.unwrap();
         let mut buf = [0u8; 8];
@@ -1091,7 +1090,7 @@ mod tests {
                 .counter("pull_connections_refused_total", &[("reason", "per_ip")]),
             1
         );
-        // Nach dem Schließen wird wieder angenommen.
+        // After closing, connections are accepted again.
         drop(c1);
         drop(c2);
         tokio::time::sleep(Duration::from_millis(300)).await;
@@ -1124,7 +1123,7 @@ mod tests {
             .await
             .unwrap();
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        // Unvollständige Header, danach Stille.
+        // Incomplete headers, then silence.
         tls.write_all(b"GET /v1/blocklist.txt HTTP/1.1\r\nHost: localhost\r\n")
             .await
             .unwrap();
@@ -1132,7 +1131,7 @@ mod tests {
         let r = tokio::time::timeout(Duration::from_secs(5), tls.read(&mut buf))
             .await
             .expect("the server must give up on slow headers");
-        // 408 oder Verbindungsende, aber nicht ewiges Warten
+        // 408 or end of connection, but not waiting forever
         if let Ok(n) = r {
             let text = String::from_utf8_lossy(&buf[..n]);
             assert!(n == 0 || text.contains("408"), "{text}");
@@ -1145,9 +1144,9 @@ mod tests {
         let c = good_client(&f);
         f.publisher
             .update(&live(1, &[(1, 2)]), &set(&[]), false, true);
-        // ohne Token: 401, nicht 400, trotz kaputter Query
+        // without token: 401, not 400, despite the broken query
         assert_eq!(get(&c, &f, "/v1/deltas?from=abc", None).await.status(), 401);
-        // mit Token, kaputte Query: 400
+        // with token, broken query: 400
         assert_eq!(
             get(&c, &f, "/v1/deltas?from=abc", Some(&f.tok1))
                 .await
@@ -1160,7 +1159,7 @@ mod tests {
                 .status(),
             200
         );
-        // Kontingent (3) aufgebraucht: kaputte Query wird gar nicht erst geprüft
+        // Quota (3) used up: the broken query is not even checked
         assert_eq!(
             get(&c, &f, "/v1/deltas?from=abc", Some(&f.tok1))
                 .await

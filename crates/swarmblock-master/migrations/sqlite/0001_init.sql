@@ -1,4 +1,4 @@
--- Zeitstempel: Unix-Millisekunden (INTEGER). IDs: [a-z0-9-]{1,64}.
+-- Timestamp: Unix milliseconds (INTEGER). IDs: [a-z0-9-]{1,64}.
 
 CREATE TABLE zones (
     zone_id           TEXT PRIMARY KEY CHECK (length(zone_id) BETWEEN 1 AND 64),
@@ -6,9 +6,9 @@ CREATE TABLE zones (
     dry_run           INTEGER NOT NULL DEFAULT 0 CHECK (dry_run IN (0, 1)),
     dry_run_until     INTEGER,
     created_at        INTEGER NOT NULL,
-    -- Letzte vergebene Decision-Version dieser Zone (monoton).
+    -- Last assigned decision version of this zone (monotonic).
     version           INTEGER NOT NULL DEFAULT 0,
-    -- Log-Eintraege mit version <= compacted_through wurden entfernt.
+    -- Log entries with version <= compacted_through have been removed.
     compacted_through INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 
@@ -93,8 +93,8 @@ CREATE TABLE audit_events (
     details_json TEXT NOT NULL
 ) STRICT;
 
--- Append-only: Aenderungen sind verboten; Loeschen nur durch die
--- Aufbewahrungs-Bereinigung (DELETE).
+-- Append-only: changes are forbidden; deletion only by the
+-- retention cleanup (DELETE).
 CREATE TRIGGER audit_events_no_update BEFORE UPDATE ON audit_events
 BEGIN
     SELECT RAISE(ABORT, 'audit_events is append-only');

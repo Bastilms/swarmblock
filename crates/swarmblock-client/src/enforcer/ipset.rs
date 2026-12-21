@@ -1,10 +1,10 @@
-//! iptables/ipset-Backend (Legacy).
+//! iptables/ipset backend (legacy).
 //!
-//! Aufruf von `ipset`, `iptables` und `ip6tables` mit fester Argumentliste
-//! (keine Shell); Adressen stammen ausschließlich aus formatierten
-//! [`IpNet`]-Werten. Eigene Objekte: ipset-Sets `swarmblock4`/`swarmblock6`
-//! (`hash:net timeout`) und je eine `DROP`-Regel mit dem Kommentar
-//! `swarmblock` in `INPUT` und, falls vorhanden, `DOCKER-USER`.
+//! Invocation of `ipset`, `iptables` and `ip6tables` with a fixed argument list
+//! (no shell); addresses come exclusively from formatted
+//! [`IpNet`] values. Own objects: ipset sets `swarmblock4`/`swarmblock6`
+//! (`hash:net timeout`) and one `DROP` rule each with the comment
+//! `swarmblock` in `INPUT` and, if present, `DOCKER-USER`.
 
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
@@ -20,14 +20,14 @@ use crate::error::Result;
 pub const SET_V4: &str = "swarmblock4";
 /// IPv6-Set.
 pub const SET_V6: &str = "swarmblock6";
-/// Kommentar der eigenen Regeln.
+/// Comment of the own rules.
 pub const COMMENT: &str = "swarmblock";
-/// Docker-Chain für Regeln des Betreibers.
+/// Docker chain for the operator's rules.
 pub const DOCKER_USER: &str = "DOCKER-USER";
 
 const ENSURE_INTERVAL: Duration = Duration::from_secs(60);
 
-/// Argumente für `ipset create`.
+/// Arguments for `ipset create`.
 #[must_use]
 pub fn create_args(set: &str, v6: bool, maxelem: u32) -> Vec<String> {
     [
@@ -47,7 +47,7 @@ pub fn create_args(set: &str, v6: bool, maxelem: u32) -> Vec<String> {
     .collect()
 }
 
-/// Regel-Spezifikation (ohne Aktion/Chain) für `-C`/`-I`/`-D`.
+/// Rule specification (without action/chain) for `-C`/`-I`/`-D`.
 #[must_use]
 pub fn rule_spec(set: &str) -> Vec<String> {
     [
@@ -75,7 +75,7 @@ fn set_for(net: &IpNet) -> &'static str {
     }
 }
 
-/// Skript für `ipset restore -exist` (erst `del`, dann `add`).
+/// Script for `ipset restore -exist` (first `del`, then `add`).
 #[must_use]
 pub fn restore_script(add: &[(IpNet, u32)], del: &[IpNet]) -> String {
     let mut s = String::new();
@@ -88,7 +88,7 @@ pub fn restore_script(add: &[(IpNet, u32)], del: &[IpNet]) -> String {
     s
 }
 
-/// Parst die Ausgabe von `ipset save <set>`.
+/// Parses the output of `ipset save <set>`.
 #[must_use]
 pub fn parse_save(text: &str, set: &str, now_ms: i64) -> Vec<Present> {
     let mut out = Vec::new();
@@ -114,7 +114,7 @@ pub fn parse_save(text: &str, set: &str, now_ms: i64) -> Vec<Present> {
     out
 }
 
-/// iptables/ipset-Backend.
+/// iptables/ipset backend.
 pub struct IpsetBackend {
     exec: Arc<dyn Exec>,
     bins: BinPaths,
@@ -123,13 +123,13 @@ pub struct IpsetBackend {
 }
 
 impl IpsetBackend {
-    /// Backend mit echter Prozessausführung; `maxelem` = Obergrenze je Set.
+    /// Backend with real process execution; `maxelem` = upper limit per set.
     #[must_use]
     pub fn new(maxelem: u32, bins: BinPaths) -> Self {
         Self::with_exec(Arc::new(SystemExec::default()), maxelem, bins)
     }
 
-    /// Backend mit austauschbarer Ausführung (Tests).
+    /// Backend with replaceable execution (tests).
     #[must_use]
     pub fn with_exec(exec: Arc<dyn Exec>, maxelem: u32, bins: BinPaths) -> Self {
         Self {
@@ -324,7 +324,7 @@ pub(crate) mod fake {
         program.rsplit('/').next().unwrap_or(program)
     }
 
-    /// Zeichnet Aufrufe auf und antwortet über eine Funktion.
+    /// Records invocations and responds via a function.
     pub struct FakeExec {
         pub calls: Mutex<Vec<Call>>,
         responder: Box<Responder>,
@@ -338,7 +338,7 @@ pub(crate) mod fake {
             }
         }
 
-        /// Aufrufe mit dem Dateinamen des Programms (ohne Verzeichnis).
+        /// Invocations by the program's file name (without directory).
         pub fn calls(&self) -> Vec<Call> {
             self.calls
                 .lock()
@@ -348,7 +348,7 @@ pub(crate) mod fake {
                 .collect()
         }
 
-        /// Die vollständigen Programmpfade aller Aufrufe.
+        /// The full program paths of all invocations.
         pub fn programs(&self) -> Vec<String> {
             self.calls
                 .lock()
@@ -534,7 +534,7 @@ mod tests {
         assert!(lines.iter().any(|l| l == "ipset flush swarmblock6"));
     }
 
-    // ---- Integration (nur wenn ipset/iptables im Image vorhanden sind) ----
+    // ---- Integration (only if ipset/iptables are present in the image) ----
 
     #[tokio::test]
     #[ignore = "braucht root, CAP_NET_ADMIN sowie ipset/iptables/ip6tables"]

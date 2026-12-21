@@ -1,18 +1,18 @@
-//! AWS Signature Version 4 (nur das Nötige für JSON-POST-Aufrufe), auf Basis
-//! von `aws-lc-rs` (kein `ring`, keine AWS-SDK-Crates).
+//! AWS Signature Version 4 (only what is needed for JSON POST calls), based
+//! on `aws-lc-rs` (no `ring`, no AWS SDK crates).
 
 use std::fmt::Write;
 
 use aws_lc_rs::{digest, hmac};
 
-/// Zugangsdaten.
+/// Credentials.
 #[derive(Clone)]
 pub struct Credentials {
-    /// Access-Key-ID.
+    /// Access key ID.
     pub access_key: String,
-    /// Geheimer Schlüssel.
+    /// Secret key.
     pub secret_key: String,
-    /// Optionales Session-Token (temporäre Zugangsdaten).
+    /// Optional session token (temporary credentials).
     pub session_token: Option<String>,
 }
 
@@ -24,25 +24,25 @@ impl std::fmt::Debug for Credentials {
     }
 }
 
-/// Eingaben der Signatur. `headers` enthält alle zu signierenden Header
-/// (Namen klein geschrieben, inklusive `host` und `x-amz-date`).
+/// Inputs of the signature. `headers` contains all headers to be signed
+/// (names in lowercase, including `host` and `x-amz-date`).
 #[derive(Debug)]
 pub struct SignInput<'a> {
-    /// HTTP-Methode.
+    /// HTTP method.
     pub method: &'a str,
-    /// Kanonischer, bereits kodierter Pfad.
+    /// Canonical, already encoded path.
     pub path: &'a str,
-    /// Kanonische Query (sortiert, kodiert); leer ohne Query.
+    /// Canonical query (sorted, encoded); empty without a query.
     pub query: &'a str,
-    /// Zu signierende Header.
+    /// Headers to sign.
     pub headers: &'a [(&'a str, &'a str)],
-    /// Anfragekörper.
+    /// Request body.
     pub body: &'a [u8],
     /// Region.
     pub region: &'a str,
-    /// Dienstname im Signaturbereich (`wafv2`).
+    /// Service name in the signing scope (`wafv2`).
     pub service: &'a str,
-    /// Zeitstempel `YYYYMMDDTHHMMSSZ`.
+    /// Timestamp `YYYYMMDDTHHMMSSZ`.
     pub amz_date: &'a str,
 }
 
@@ -63,7 +63,7 @@ fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
     hmac::sign(&k, data).as_ref().to_vec()
 }
 
-/// Leitet den Signierschlüssel ab.
+/// Derives the signing key.
 #[must_use]
 pub fn signing_key(secret: &str, date: &str, region: &str, service: &str) -> Vec<u8> {
     let k_date = hmac_sha256(format!("AWS4{secret}").as_bytes(), date.as_bytes());
@@ -72,12 +72,12 @@ pub fn signing_key(secret: &str, date: &str, region: &str, service: &str) -> Vec
     hmac_sha256(&k_service, b"aws4_request")
 }
 
-/// Ergebnis der Signatur.
+/// Result of the signature.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Signature {
-    /// Wert des `Authorization`-Headers.
+    /// Value of the `Authorization` header.
     pub authorization: String,
-    /// Hex-Signatur.
+    /// Hex signature.
     pub signature: String,
 }
 
@@ -85,7 +85,7 @@ fn canonical_value(v: &str) -> String {
     v.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Berechnet den `Authorization`-Header.
+/// Computes the `Authorization` header.
 #[must_use]
 pub fn sign(creds: &Credentials, input: &SignInput<'_>) -> Signature {
     let mut headers: Vec<(String, String)> = input
@@ -130,12 +130,12 @@ pub fn sign(creds: &Credentials, input: &SignInput<'_>) -> Signature {
     }
 }
 
-/// Formatiert Unix-Sekunden als `YYYYMMDDTHHMMSSZ` (UTC).
+/// Formats Unix seconds as `YYYYMMDDTHHMMSSZ` (UTC).
 #[must_use]
 pub fn amz_date(unix_secs: u64) -> String {
     let days = i64::try_from(unix_secs / 86_400).unwrap_or(0);
     let rem = unix_secs % 86_400;
-    // Datum aus Tagen seit 1970-01-01 (Algorithmus von H. Hinnant).
+    // Date from days since 1970-01-01 (algorithm by H. Hinnant).
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
@@ -167,7 +167,7 @@ mod tests {
         }
     }
 
-    /// Beispiel der AWS-Dokumentation ("Examples of how to derive a signing key").
+    /// Example from the AWS documentation ("Examples of how to derive a signing key").
     #[test]
     fn signing_key_matches_aws_documentation() {
         let k = signing_key(SECRET, "20150830", "us-east-1", "iam");
@@ -177,7 +177,7 @@ mod tests {
         );
     }
 
-    /// Testfall `get-vanilla` der AWS-Signature-V4-Testsuite.
+    /// Test case `get-vanilla` of the AWS Signature Version 4 test suite.
     #[test]
     fn get_vanilla_test_vector() {
         let s = sign(
@@ -208,7 +208,7 @@ mod tests {
         );
     }
 
-    /// Testfall `post-vanilla` der AWS-Signature-V4-Testsuite.
+    /// Test case `post-vanilla` of the AWS Signature Version 4 test suite.
     #[test]
     fn post_vanilla_test_vector() {
         let s = sign(

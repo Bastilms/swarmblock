@@ -1,6 +1,6 @@
-//! `AccessService` (access.proto): `Join` auf dem Enrollment-Listener, `Renew` und
-//! `Exchange` auf dem Strict-mTLS-Listener. Account und Rolle stammen ausschliesslich
-//! aus dem Zertifikat (`small_setup`) und dem Store.
+//! `AccessService` (access.proto): `Join` on the enrollment listener, `Renew` and
+//! `Exchange` on the strict-mTLS listener. Account and role come exclusively
+//! from the certificate (`small_setup`) and the store.
 
 use std::pin::Pin;
 use std::sync::Arc;
@@ -20,7 +20,7 @@ use crate::peer::{run_session, InboundMessage, PeerBody, PeerInbox};
 use crate::state::{MasterState, MasterStore};
 use crate::store::{AccessStatus, PeerRole};
 
-/// Implementierung des `AccessService`.
+/// Implementation of the `AccessService`.
 pub struct AccessServiceImpl<S> {
     pub(super) state: Arc<MasterState<S>>,
     pub(super) limiter: IpRateLimiter,
@@ -28,7 +28,7 @@ pub struct AccessServiceImpl<S> {
 }
 
 impl<S: MasterStore> AccessServiceImpl<S> {
-    /// Neuer Dienst; das Join-Rate-Limit stammt aus `[limits] enroll_*`.
+    /// New service; the join rate limit comes from `[limits] enroll_*`.
     pub fn new(
         state: Arc<MasterState<S>>,
         cfg: &crate::config::MasterConfig,
@@ -44,9 +44,9 @@ impl<S: MasterStore> AccessServiceImpl<S> {
     }
 }
 
-/// Nimmt die Nachrichten kleiner Master entgegen: Decisions und Aggregate werden je
-/// Account bewertet ([`MasterState::handle_small_decision`],
-/// [`MasterState::handle_small_aggregates`]); alles andere wird verworfen und gezaehlt.
+/// Accepts the messages of small masters: decisions and aggregates are evaluated per
+/// account ([`MasterState::handle_small_decision`],
+/// [`MasterState::handle_small_aggregates`]); everything else is discarded and counted.
 struct AccessInbox<S> {
     state: Arc<MasterState<S>>,
 }
@@ -57,7 +57,7 @@ impl<S: MasterStore> PeerInbox for AccessInbox<S> {
         let st = &self.state;
         let label = match msg.body {
             PeerBody::Decision(d) => st.handle_small_decision(&msg.peer_id, d).await,
-            // Aggregate zaehlen nur im Account-Quorum, nie im normalen Aggregat-Speicher.
+            // Aggregates count only in the account quorum, never in the normal aggregate store.
             PeerBody::Aggregates(a) => st.handle_small_aggregates(&msg.peer_id, a).await,
             _ => "unsupported",
         };
@@ -66,8 +66,8 @@ impl<S: MasterStore> PeerInbox for AccessInbox<S> {
     }
 }
 
-/// Metadaten-Schluessel, mit dem der kleine Master seinen `receive_mode` mitteilt
-/// (`apply`, `observe` oder `none`; bei `none` wird der Downstream nicht abonniert).
+/// Metadata key with which the small master communicates its `receive_mode`
+/// (`apply`, `observe` or `none`; with `none` the downstream is not subscribed).
 pub const RECEIVE_MODE_HEADER: &str = "x-swarmblock-receive-mode";
 
 type ExchangeStream = Pin<Box<dyn Stream<Item = Result<Signed, Status>> + Send>>;
@@ -171,7 +171,7 @@ impl<S: MasterStore> AccessService for AccessServiceImpl<S> {
         if !st.access.cfg.enabled {
             return Err(Status::permission_denied("permission denied"));
         }
-        // Zustand je Aufruf erneut pruefen: Verbindungen leben laenger als ein Status.
+        // Re-check the state on each call: connections live longer than a status.
         let account = st
             .store
             .get_access_account(&account_id)
@@ -189,8 +189,8 @@ impl<S: MasterStore> AccessService for AccessServiceImpl<S> {
                     && p.account_id.as_deref() == Some(account.account_id.as_str())
             })
             .ok_or_else(|| unauthenticated("peer unknown, disabled or key mismatch"))?;
-        // Abonnement-Wunsch des kleinen Masters (additiv, im authentifizierten Kanal);
-        // fehlt er, gilt das bisherige Verhalten (Downstream wird gesendet).
+        // Subscription request of the small master (additive, in the authenticated channel);
+        // if it is missing, the previous behavior applies (downstream is sent).
         let wants_downstream = request
             .metadata()
             .get(RECEIVE_MODE_HEADER)
@@ -207,8 +207,8 @@ impl<S: MasterStore> AccessService for AccessServiceImpl<S> {
         tokio::spawn(async move {
             let peer_id = peer.peer_id.clone();
             run_session(st.clone(), inbox, peer, inbound, session).await;
-            // Nur Eigenes abraeumen: bei einem Reconnect ist die neue Session schon
-            // registriert, wenn die alte endet.
+            // Only clean up one's own: on a reconnect the new session is already
+            // registered when the old one ends.
             st.access.forget_addr(&peer_id, session_id);
             st.access.forget_downstream(&peer_id, session_id);
         });

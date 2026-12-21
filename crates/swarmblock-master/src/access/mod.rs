@@ -1,25 +1,25 @@
-//! Access-Master (TECH_STACK 2.12, 5.4, 5.8, 6.4, 6.7), Meilenstein 7c3a: Kern und
-//! Join kleiner Master; 7c3b Teil 1: oeffentliches Portal mit E-Mail-Registrierung
-//! ([`portal`], ohne OIDC).
+//! Access master (TECH_STACK 2.12, 5.4, 5.8, 6.4, 6.7), milestone 7c3a: core and
+//! join of small masters; 7c3b part 1: public portal with email registration
+//! ([`portal`], without OIDC).
 //!
 //! # Rollen
 //!
-//! * **Access-Master** (`[access] enabled`): ein normaler Sub-Master mit einem
-//!   `upstream_community`-Peer. Er verwaltet Accounts, Schluessel und Enrollment-Tokens
-//!   ([`accounts`]), nimmt kleine Master ueber [`join`] auf, bewertet deren Meldungen
-//!   je Account ([`aggregate`]) und reicht Community-Vorschlaege und das Verzeichnis
-//!   des Community-Masters unveraendert weiter (`peer/forward.rs`).
+//! * **Access master** (`[access] enabled`): a normal sub-master with an
+//!   `upstream_community` peer. It manages accounts, keys and enrollment tokens
+//!   ([`accounts`]), takes up small masters via [`join`], evaluates their messages
+//!   per account ([`aggregate`]) and passes on community proposals and the directory
+//!   of the community master unchanged (`peer/forward.rs`).
 //! * **Kleiner Master**: tritt per `swarmblock-master`-Admin-API/`swarmblockctl community
-//!   join` bei ([`client`]). Der hybride Master-Schluessel verlaesst den Master nie; die
-//!   Verbindung zum Access-Master baut ein eigener Dialer auf.
+//!   join` via ([`client`]). The hybrid master key never leaves the master; the
+//!   connection to the access master is set up by a separate dialer.
 //!
 //! # Verbindungen
 //!
-//! Die Verbindung kleiner Master -> Access-Master laeuft ueber den Strict-mTLS-Listener
-//! (`grpc_listen`) mit dem Zertifikat der Access-Master-CA (Identitaet `small_setup`);
-//! Account und Schluessel stammen aus Zertifikat und Store, nie aus Nachrichten. Jede
-//! registrierte Verbindung hat eine Zeile in `peers` (Rolle `small_setup`, `account_id`),
-//! damit Huellen, Sequenzen, Limits und Sessions die vorhandene Peer-Infrastruktur nutzen.
+//! The connection of small masters -> access master runs via the strict-mTLS listener
+//! (`grpc_listen`) with the certificate of the access-master CA (identity `small_setup`);
+//! account and key come from the certificate and store, never from messages. Each
+//! registered connection has a row in `peers` (role `small_setup`, `account_id`),
+//! so that envelopes, sequences, limits and sessions use the existing peer infrastructure.
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
@@ -52,48 +52,48 @@ pub use identity::{
 
 type KeyedLimiter = RateLimiter<String, DefaultKeyedStateStore<String>, DefaultClock>;
 
-/// Ableitungskontext des Schluessels fuer Kontaktadressen und Anmelde-Links.
+/// Derivation context of the key for contact addresses and sign-in links.
 const SEAL_CONTEXT: &str = "swarmblock access seal v1";
-/// AAD-Praefix der versiegelten Portal-Daten (nicht der der TOTP-Geheimnisse).
+/// AAD prefix of the sealed portal data (not that of the TOTP secrets).
 const SEAL_AAD_PREFIX: &str = "swarmblock access seal v1:";
 
-/// Hoechstzahl gemerkter Konten in den Laufzeittabellen.
+/// Maximum number of remembered accounts in the runtime tables.
 const MAX_TRACKED: usize = 100_000;
 
-/// Kleinster Abstand zweier Aufraeumlaeufe, die wegen erreichter Grenze der Zaehl-Schluessel
-/// ausgeloest werden (ein Angreifer an der Grenze erzeugt so nur begrenzte CPU-Last).
+/// Smallest interval between two cleanup runs that are triggered because the limit of counting keys
+/// was reached (an attacker at the limit thus generates only limited CPU load).
 const SWEEP_MIN_INTERVAL_MS: Millis = 1_000;
 
-/// Zaehler eines Accounts (im Speicher, geht beim Neustart verloren).
+/// Counters of an account (in memory, lost on restart).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
 pub struct AccountStats {
     /// Angenommene Meldungen.
     pub accepted: u64,
-    /// Verworfene Meldungen nach Grund.
+    /// Discarded messages by reason.
     pub rejected: std::collections::BTreeMap<String, u64>,
-    /// Aus Beitraegen dieses Accounts entstandene (oder mitgetragene) Decisions.
+    /// Decisions arising from (or co-carried by) contributions of this account.
     pub decisions: u64,
-    /// Zeitpunkt der letzten angenommenen Meldung.
+    /// Time of the last accepted message.
     pub last_accepted_at: Option<Millis>,
 }
 
-/// Letzte Meldung eines Accounts zu einem Zaehl-Schluessel.
+/// Last message of an account to a counting key.
 #[derive(Debug, Clone)]
 pub(crate) struct Report {
     pub at: Millis,
-    /// Wirksames Gewicht (Trust, in der Karenzzeit das Minimalgewicht).
+    /// Effective weight (trust; the minimum weight during the grace period).
     pub weight: f64,
-    /// Schluessel noch in der Karenzzeit.
+    /// Key still in the grace period.
     pub graced: bool,
-    /// Subnetz der Verbindungs-IP (/24 bzw. /48).
+    /// Subnet of the connection IP (/24 or /48).
     pub subnet: IpNet,
     pub scenarios: BTreeSet<String>,
 }
 
-/// Beitragstabelle (Ziel -> Account -> letzte Meldung) samt Accounts, deren Stimmen nicht
-/// mehr zaehlen duerfen (gesperrt, entfernt, ohne gueltigen Schluessel). Beides liegt unter
-/// demselben Lock: wer eine Stimme einlegt, prueft die Sperre unter dem Lock, unter dem
-/// er sie einlegt.
+/// Contribution table (target -> account -> last message) including accounts whose votes may
+/// no longer count (blocked, removed, without a valid key). Both are under the
+/// same lock: whoever files a vote checks the block under the lock under which
+/// they file it.
 #[derive(Debug, Default)]
 pub(crate) struct Contrib {
     pub targets: HashMap<IpNet, HashMap<String, Report>>,
@@ -101,13 +101,13 @@ pub(crate) struct Contrib {
 }
 
 impl Contrib {
-    /// Zaehlen die Stimmen des Accounts nicht (mehr)?
+    /// Do the account's votes not count (any more)?
     pub(crate) fn is_barred(&self, account: &str) -> bool {
         self.barred.contains(account)
     }
 }
 
-/// Entfernt abgelaufene Beitraege und leere Ziele; liefert die Zahl entfernter Beitraege.
+/// Removes expired contributions and empty targets; returns the number of removed contributions.
 pub(crate) fn sweep_targets(
     targets: &mut HashMap<IpNet, HashMap<String, Report>>,
     now: Millis,
@@ -123,48 +123,49 @@ pub(crate) fn sweep_targets(
     removed
 }
 
-/// Laufzeitzustand des Access-Masters (Teil von `MasterState`).
+/// Runtime state of the access master (part of `MasterState`).
 pub struct AccessRuntime {
     /// Konfiguration `[access]`.
     pub cfg: AccessConfig,
-    /// Oeffentlicher Endpunkt des Enrollment-Listeners (kommt ins Token).
+    /// Public endpoint of the enrollment listener (goes into the token).
     pub endpoint: String,
     rate: KeyedLimiter,
     seen: Mutex<HashMap<String, SeenSignals>>,
     new_targets: Mutex<HashMap<String, VecDeque<Millis>>>,
-    /// Adresse der laufenden Session je Peer (mit der Session-Kennung, die sie gesetzt hat).
+    /// Address of the running session per peer (with the session identifier that set it).
     addrs: Mutex<HashMap<String, (u64, IpAddr)>>,
     contrib: Mutex<Contrib>,
     stats: Mutex<HashMap<String, AccountStats>>,
-    /// Peer-IDs kleiner Master, die den Downstream abbestellt haben (`receive_mode = none`),
-    /// mit der Session-Kennung, die den Wunsch gemeldet hat.
+    /// Peer IDs of small masters that have unsubscribed the downstream (`receive_mode = none`),
+    /// with the session identifier that reported the request.
     no_downstream: Mutex<HashMap<String, u64>>,
-    /// Zeitpunkt des letzten Aufraeumens der Beitragstabelle (Drosselung an der Grenze).
+    /// Time of the last cleanup of the contribution table (throttled at the limit).
     last_sweep: AtomicI64,
-    /// Schliesst parallele Beitritte am kleinen Master aus.
+    /// Excludes parallel joins at the small master.
     join_lock: tokio::sync::Mutex<()>,
-    /// Serialisiert Statuswechsel (Sperren, Freigeben, Entfernen, Selbstloeschung): Status
-    /// pruefen und schreiben geschieht unter diesem Lock, damit kein Wechsel dazwischen liegt.
+    /// Serializes status changes (block, release, remove, self-deletion): status
+    /// check and write happen under this lock, so that no change takes place in between.
     status_lock: tokio::sync::Mutex<()>,
-    /// Kanonisierungsregeln der Login-Identitaet (`[access.portal] dot_insensitive_domains`, `plus_insensitive`).
+    /// Canonicalization rules of the login identity (`[access.portal] dot_insensitive_domains`,
+    /// `plus_insensitive`).
     pub rules: CanonRules,
-    /// Schluessel fuer Identitaets-Hash und versiegelte Kontaktadressen (beim ersten
-    /// Zugriff aus dem Keystore geladen bzw. erzeugt).
+    /// Key for identity hash and sealed contact addresses (loaded or created from the
+    /// keystore on first access).
     keys: tokio::sync::OnceCell<AccessKeys>,
-    /// Warteschlange fuer Benachrichtigungs-Mails (gesetzt, wenn das Portal laeuft).
+    /// Queue for notification emails (set when the portal runs).
     mail: std::sync::OnceLock<portal::mail::MailQueue>,
-    /// Sessions des Portals (gesetzt, wenn das Portal laeuft): Admin-Aktionen beenden sie.
+    /// Sessions of the portal (set when the portal runs): admin actions end them.
     portal_sessions: std::sync::OnceLock<std::sync::Arc<portal::Sessions>>,
 }
 
-/// Schluessel des Access-Masters, abgeleitet aus dem Schluesselspeicher (nie geloggt).
+/// Key of the access master, derived from the key store (never logged).
 pub struct AccessKeys {
-    /// Geheimer Schluessel des Identitaets-Hashes.
+    /// Secret key of the identity hash.
     pub identity: IdentityKey,
-    /// Eigener Schluessel fuer den Hash von Aussteller + Subject eines OIDC-Kontos (eigener
-    /// Ableitungskontext, nicht der E-Mail-Schluessel).
+    /// Own key for the hash of issuer + subject of an OIDC account (own
+    /// derivation context, not the email key).
     pub oidc: IdentityKey,
-    /// Eigener Teilschluessel fuer verschluesselte Kontaktadressen und Anmelde-Links.
+    /// Own sub-key for encrypted contact addresses and sign-in links.
     pub seal: crate::users::UserKey,
 }
 
@@ -185,7 +186,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl AccessRuntime {
-    /// Neuer Zustand aus der Konfiguration.
+    /// New state from the configuration.
     pub fn new(master: &MasterConfig) -> Result<Self, MasterError> {
         let cfg = &master.access;
         let per_minute = NonZeroU32::new(cfg.account_decisions_per_minute)
@@ -215,7 +216,7 @@ impl AccessRuntime {
         })
     }
 
-    /// Schluessel des Access-Masters; beim ersten Zugriff aus dem Keystore geladen, sonst
+    /// Key of the access master; loaded from the keystore on first access, otherwise
     /// dort erzeugt.
     pub async fn keys(
         &self,
@@ -231,26 +232,26 @@ impl AccessRuntime {
                     oidc: IdentityKey::from_bytes(
                         user.derive("swarmblock access oidc-identity-hmac v1"),
                     ),
-                    // Eigener Teilschluessel und eigener AAD-Praefix: Portal-Daten und
-                    // TOTP-Geheimnisse teilen weder Schluessel noch Kontext.
+                    // Own sub-key and own AAD prefix: portal data and
+                    // TOTP secrets share neither key nor context.
                     seal: user.derived(SEAL_CONTEXT, SEAL_AAD_PREFIX),
                 })
             })
             .await
     }
 
-    /// Registriert die Mail-Warteschlange (einmalig; spaetere Aufrufe bleiben wirkungslos).
+    /// Registers the mail queue (once; later calls remain without effect).
     pub(crate) fn set_mail(&self, q: portal::mail::MailQueue) {
         let _ = self.mail.set(q);
     }
 
-    /// Registriert die Portal-Sessions (einmalig; spaetere Aufrufe bleiben wirkungslos).
+    /// Registers the portal sessions (once; later calls remain without effect).
     pub(crate) fn set_portal_sessions(&self, s: std::sync::Arc<portal::Sessions>) {
         let _ = self.portal_sessions.set(s);
     }
 
-    /// Beendet alle Portal-Sessions des Accounts (Sperre, Entfernung, Widerruf durch einen
-    /// Admin). Ohne laufendes Portal ohne Wirkung.
+    /// Ends all portal sessions of the account (block, removal, revocation by an
+    /// admin). Without a running portal, no effect.
     pub(crate) fn end_portal_sessions(&self, account_id: &str) {
         if let Some(s) = self.portal_sessions.get() {
             s.delete_account(account_id);
@@ -269,7 +270,7 @@ impl AccessRuntime {
         self.rate.check_key(&account.to_owned()).is_ok()
     }
 
-    /// Merkt die `decision_id`; `false`, wenn der Account sie schon gemeldet hat.
+    /// Notes the `decision_id`; `false` if the account has already reported it.
     pub(crate) fn first_sight(
         &self,
         account: &str,
@@ -287,7 +288,7 @@ impl AccessRuntime {
             .insert(id, now, window_ms, capacity)
     }
 
-    /// Quellen-Limit: hoechstens `max` neue Ziele je Account und Stunde.
+    /// Source limit: at most `max` new targets per account and hour.
     pub(crate) fn new_target_allowed(&self, account: &str, now: Millis) -> bool {
         const HOUR: Millis = 3_600_000;
         let mut map = lock(&self.new_targets);
@@ -305,7 +306,7 @@ impl AccessRuntime {
         true
     }
 
-    /// Merkt den Abonnement-Wunsch der Session `session` des kleinen Masters.
+    /// Notes the subscription request of the session `session` of the small master.
     pub(crate) fn set_downstream(&self, peer_id: &str, session: u64, wanted: bool) {
         let mut map = lock(&self.no_downstream);
         if wanted {
@@ -315,8 +316,8 @@ impl AccessRuntime {
         }
     }
 
-    /// Vergisst den Wunsch, aber nur den der Session `session`: eine neuere Session
-    /// desselben Peers behaelt ihren.
+    /// Forgets the request, but only that of the session `session`: a newer session
+    /// of the same peer keeps its own.
     pub(crate) fn forget_downstream(&self, peer_id: &str, session: u64) {
         let mut map = lock(&self.no_downstream);
         if map.get(peer_id) == Some(&session) {
@@ -324,7 +325,7 @@ impl AccessRuntime {
         }
     }
 
-    /// Hat der kleine Master den Downstream abbestellt?
+    /// Has the small master unsubscribed the downstream?
     pub(crate) fn downstream_declined(&self, peer_id: &str) -> bool {
         lock(&self.no_downstream).contains_key(peer_id)
     }
@@ -336,7 +337,7 @@ impl AccessRuntime {
         }
     }
 
-    /// Vergisst die Adresse, aber nur die der Session `session`.
+    /// Forgets the address, but only that of the session `session`.
     pub(crate) fn forget_addr(&self, peer_id: &str, session: u64) {
         let mut map = lock(&self.addrs);
         if map.get(peer_id).is_some_and(|(s, _)| *s == session) {
@@ -352,9 +353,9 @@ impl AccessRuntime {
         lock(&self.contrib)
     }
 
-    /// Nimmt alle Beitraege eines Accounts aus der Quorum-Berechnung und sperrt seine
-    /// Stimmen, bis [`Self::unbar_account`] sie freigibt (auch laufende Meldungen, die
-    /// ihre Stimme noch einlegen wollen, scheitern dann unter demselben Lock).
+    /// Takes all contributions of an account out of the quorum calculation and blocks its
+    /// votes until [`Self::unbar_account`] releases them (also running messages that
+    /// still want to file their vote then fail under the same lock).
     pub(crate) fn bar_account(&self, account: &str) {
         let mut c = lock(&self.contrib);
         for m in c.targets.values_mut() {
@@ -366,30 +367,30 @@ impl AccessRuntime {
         }
     }
 
-    /// Gibt die Stimmen eines Accounts wieder frei (Freigabe, neuer Schluessel).
+    /// Releases the votes of an account again (release, new key).
     pub(crate) fn unbar_account(&self, account: &str) {
         lock(&self.contrib).barred.remove(account);
     }
 
-    /// Zaehlen die Stimmen des Accounts nicht (mehr)?
+    /// Do the account's votes not count (any more)?
     pub(crate) fn is_barred(&self, account: &str) -> bool {
         lock(&self.contrib).is_barred(account)
     }
 
-    /// Zahl der Ziele in der Beitragstabelle (Anzeige und Tests).
+    /// Number of targets in the contribution table (display and tests).
     #[must_use]
     pub fn tracked_targets(&self) -> usize {
         lock(&self.contrib).targets.len()
     }
 
-    /// Entfernt abgelaufene Beitraege und leere Ziele (periodischer Wartungslauf).
+    /// Removes expired contributions and empty targets (periodic maintenance run).
     pub(crate) fn sweep(&self, now: Millis, window_ms: Millis) -> usize {
         self.last_sweep.store(now, Ordering::Relaxed);
         sweep_targets(&mut lock(&self.contrib).targets, now, window_ms)
     }
 
-    /// Raeumt auf Anforderung (Grenze der Ziele erreicht) hoechstens alle
-    /// [`SWEEP_MIN_INTERVAL_MS`] auf; `None`, wenn gedrosselt.
+    /// Cleans up on request (limit of targets reached) at most every
+    /// [`SWEEP_MIN_INTERVAL_MS`]; `None` if throttled.
     pub(crate) fn sweep_throttled(
         &self,
         targets: &mut HashMap<IpNet, HashMap<String, Report>>,
@@ -408,12 +409,12 @@ impl AccessRuntime {
         Some(sweep_targets(targets, now, window_ms))
     }
 
-    /// Schliesst parallele Beitritte aus; `None`, wenn schon einer laeuft.
+    /// Excludes parallel joins; `None` if one is already running.
     pub(crate) fn try_join_lock(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
         self.join_lock.try_lock().ok()
     }
 
-    /// Lock fuer Statuswechsel eines Accounts (siehe `status_lock`).
+    /// Lock for status changes of an account (see `status_lock`).
     pub(crate) async fn lock_status(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.status_lock.lock().await
     }
@@ -426,20 +427,20 @@ impl AccessRuntime {
         f(map.entry(account.to_owned()).or_default());
     }
 
-    /// Zaehler eines Accounts.
+    /// Counters of an account.
     #[must_use]
     pub fn stats(&self, account: &str) -> AccountStats {
         lock(&self.stats).get(account).cloned().unwrap_or_default()
     }
 }
 
-/// Peer-ID der Zeile in `peers` zu einem registrierten Schluessel.
+/// Peer ID of the row in `peers` for a registered key.
 #[must_use]
 pub fn small_peer_id(key_id: &[u8; 32]) -> String {
     format!("ss-{}", &crate::util::hex(key_id)[..24])
 }
 
-/// Subnetz (/24 bzw. /48) einer Verbindungs-IP.
+/// Subnet (/24 or /48) of a connection IP.
 #[must_use]
 pub(crate) fn subnet_of(addr: IpAddr) -> IpNet {
     use ipnet::{Ipv4Net, Ipv6Net};
@@ -467,7 +468,7 @@ mod tests {
             "203.0.113.5".parse().unwrap(),
             "198.51.100.9".parse().unwrap(),
         );
-        // Reconnect: die neue Session (2) ist registriert, bevor die alte (1) endet.
+        // Reconnect: the new session (2) is registered before the old one (1) ends.
         rt.set_addr("ss-1", 1, old_ip);
         rt.set_downstream("ss-1", 1, false);
         rt.set_addr("ss-1", 2, new_ip);
@@ -476,7 +477,7 @@ mod tests {
         rt.forget_downstream("ss-1", 1);
         assert_eq!(rt.addr_of("ss-1"), Some(new_ip), "the new address stays");
         assert!(rt.downstream_declined("ss-1"), "receive_mode none stays");
-        // Die neue Session raeumt ihr Eigenes ab.
+        // The new session cleans up its own.
         rt.forget_addr("ss-1", 2);
         rt.forget_downstream("ss-1", 2);
         assert_eq!(rt.addr_of("ss-1"), None);

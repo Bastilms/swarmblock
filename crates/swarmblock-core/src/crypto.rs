@@ -1,9 +1,9 @@
-//! Hybride Signaturen (Ed25519 UND ML-DSA-65, beide müssen gültig sein),
-//! ausschließlich über `aws-lc-rs`.
+//! Hybrid signatures (Ed25519 AND ML-DSA-65; both must be valid),
+//! exclusively via `aws-lc-rs`.
 //!
-//! Domänentrennung: signiert wird `len(context) || context || msg` mit der
-//! Länge als `u32` big-endian. Der ML-DSA-eigene Kontext-Parameter wird nicht
-//! verwendet (er liegt hinter dem `unstable`-Feature von `aws-lc-rs`).
+//! Domain separation: what is signed is `len(context) || context || msg`, with the
+//! length as `u32` big-endian. The ML-DSA-specific context parameter is not
+//! used (it lies behind the `unstable` feature of `aws-lc-rs`).
 
 use std::fmt;
 
@@ -15,59 +15,59 @@ use aws_lc_rs::signature::{
 use thiserror::Error;
 use zeroize::Zeroizing;
 
-// Jedes Kontext-Label gilt für genau EINE Proto-Nachricht und wird nie für
-// eine andere wiederverwendet (Typverwechslung: z. B. `ControlInfo` und
-// `BlocklistSnapshot` sind in den ersten Feldern wire-kompatibel).
+// Each context label applies to exactly ONE proto message and is never reused for
+// another (type confusion: e.g. `ControlInfo` and `BlocklistSnapshot` are
+// wire-compatible in their first fields).
 
-/// Kontext-Label für `SignalBatch` (client.proto).
+/// Context label for `SignalBatch` (client.proto).
 pub const CTX_SIGNAL_BATCH: &[u8] = b"swarmblock-signal-batch-v1";
-/// Kontext-Label für `DecisionBody` (Origin-Signatur, decision.proto).
+/// Context label for `DecisionBody` (origin signature, decision.proto).
 pub const CTX_DECISION_ORIGIN: &[u8] = b"swarmblock-decision-origin-v1";
-/// Kontext-Label für `HopStatement` (Hop-Signatur, decision.proto).
+/// Context label for `HopStatement` (hop signature, decision.proto).
 pub const CTX_HOP: &[u8] = b"swarmblock-hop-v1";
-/// Kontext-Label für `BlocklistSnapshot` (blocklist.proto).
+/// Context label for `BlocklistSnapshot` (blocklist.proto).
 pub const CTX_BLOCKLIST_SNAPSHOT: &[u8] = b"swarmblock-blocklist-snapshot-v1";
-/// Kontext-Label für `BlocklistDelta` (blocklist.proto).
+/// Context label for `BlocklistDelta` (blocklist.proto).
 pub const CTX_BLOCKLIST_DELTA: &[u8] = b"swarmblock-blocklist-delta-v1";
-/// Kontext-Label für `ControlInfo` (blocklist.proto).
+/// Context label for `ControlInfo` (blocklist.proto).
 pub const CTX_CONTROL_INFO: &[u8] = b"swarmblock-control-info-v1";
-/// Kontext-Label für `PeerEnvelope` (peer.proto).
+/// Context label for `PeerEnvelope` (peer.proto).
 pub const CTX_PEER_ENVELOPE: &[u8] = b"swarmblock-peer-envelope-v1";
-/// Kontext-Label für den Enrollment-Proof (`EnrollRequest.proof`,
+/// Context label for the enrollment proof (`EnrollRequest.proof`,
 /// enrollment.proto).
 pub const CTX_ENROLL: &[u8] = b"swarmblock-enroll-v1";
-/// Kontext-Label für den Erneuerungs-Proof (`RenewRequest.proof`, client.proto).
+/// Context label for the renewal proof (`RenewRequest.proof`, client.proto).
 pub const CTX_RENEW: &[u8] = b"swarmblock-renew-v1";
-/// Kontext-Label für signierte Szenario-Pakete (Szenario-Set).
+/// Context label for signed scenario packages (scenario set).
 pub const CTX_SCENARIO_SET: &[u8] = b"swarmblock-scenario-set-v1";
-/// Kontext-Label für die Kanalbindung (`ChannelBindingMessage`).
+/// Context label for the channel binding (`ChannelBindingMessage`).
 pub const CTX_CHANNEL_BINDING: &[u8] = b"swarmblock-channel-binding-v1";
-/// Kontext-Label für Widerruf von Zertifikaten/Schlüsseln (Sperrliste).
+/// Context label for revocation of certificates/keys (revocation list).
 pub const CTX_REVOCATION: &[u8] = b"swarmblock-revocation-v1";
-/// Kontext-Label für `DecisionRevocation` (Rücknahme einer Decision durch den
-/// Ursprungs-Master, peer.proto).
+/// Context label for `DecisionRevocation` (revocation of a decision by the
+/// origin master, peer.proto).
 pub const CTX_DECISION_REVOCATION: &[u8] = b"swarmblock-decision-revocation-v1";
-/// Kontext-Label für `KeyDirectory` (Schlüsselverzeichnis, peer.proto).
+/// Context label for `KeyDirectory` (key directory, peer.proto).
 pub const CTX_KEY_DIRECTORY: &[u8] = b"swarmblock-key-directory-v1";
-/// Kontext-Label für `Dispute` (Einspruch gegen eine Community-Decision, peer.proto).
+/// Context label for `Dispute` (dispute against a community decision, peer.proto).
 pub const CTX_DISPUTE: &[u8] = b"swarmblock-dispute-v1";
 
-/// Kontext-Label für den Join-Proof eines kleinen Masters beim Access-Master
+/// Context label for the join proof of a small master at the access master
 /// (`JoinRequest.proof`, access.proto).
 pub const CTX_ACCESS_JOIN: &[u8] = b"swarmblock-access-join-v1";
 
-/// Kontext-Label für den Enrollment-Proof eines Bouncer-Agents am Pull-Endpunkt
-/// des Remote-Bouncers (`AgentEnrollRequest.proof`, `pull_transport`).
+/// Context label for the enrollment proof of a bouncer agent at the pull endpoint
+/// of the remote bouncer (`AgentEnrollRequest.proof`, `pull_transport`).
 pub const CTX_AGENT_ENROLL: &[u8] = b"swarmblock-agent-enroll-v1";
-/// Kontext-Label für den Erneuerungs-Proof eines Bouncer-Agents
+/// Context label for the renewal proof of a bouncer agent
 /// (`AgentRenewRequest.proof`, `pull_transport`).
 pub const CTX_AGENT_RENEW: &[u8] = b"swarmblock-agent-renew-v1";
-/// Kontext-Label (und TLS-Exporter-Label) der Kanalbindung am Pull-Endpunkt;
-/// getrennt von [`CTX_CHANNEL_BINDING`] der Master-Kanäle.
+/// Context label (and TLS exporter label) of the channel binding at the pull endpoint;
+/// separate from [`CTX_CHANNEL_BINDING`] of the master channels.
 pub const CTX_PULL_CHANNEL_BINDING: &[u8] = b"swarmblock-pull-channel-binding-v1";
 
-/// Alle Kontext-Labels (für den Eindeutigkeitstest). Neue Labels hier
-/// ergänzen.
+/// All context labels (for the uniqueness test). Add new labels here
+/// as well.
 pub const ALL_CONTEXTS: &[&[u8]] = &[
     CTX_SIGNAL_BATCH,
     CTX_DECISION_ORIGIN,
@@ -90,68 +90,68 @@ pub const ALL_CONTEXTS: &[&[u8]] = &[
     CTX_PULL_CHANNEL_BINDING,
 ];
 
-/// `derive_key`-Kontext der [`KeyId`].
+/// `derive_key` context of the [`KeyId`].
 const KEY_ID_DERIVE_CONTEXT: &str = "swarmblock key-id v1";
 
-/// Länge des Ed25519-Public-Keys.
+/// Length of the Ed25519 public key.
 pub const ED25519_PUBLIC_KEY_LEN: usize = 32;
-/// Länge des ML-DSA-65-Public-Keys.
+/// Length of the ML-DSA-65 public key.
 pub const ML_DSA_65_PUBLIC_KEY_LEN: usize = 1952;
-/// Länge des hybriden Public Keys.
+/// Length of the hybrid public key.
 pub const HYBRID_PUBLIC_KEY_LEN: usize = ED25519_PUBLIC_KEY_LEN + ML_DSA_65_PUBLIC_KEY_LEN;
-/// Länge der Ed25519-Signatur.
+/// Length of the Ed25519 signature.
 pub const ED25519_SIGNATURE_LEN: usize = 64;
-/// Länge der ML-DSA-65-Signatur.
+/// Length of the ML-DSA-65 signature.
 pub const ML_DSA_65_SIGNATURE_LEN: usize = 3309;
-/// Länge der hybriden Signatur.
+/// Length of the hybrid signature.
 pub const HYBRID_SIGNATURE_LEN: usize = ED25519_SIGNATURE_LEN + ML_DSA_65_SIGNATURE_LEN;
-/// Länge des exportierten Geheimnisses (Ed25519-Seed 32 B + ML-DSA-Seed 32 B).
+/// Length of the exported secret (Ed25519 seed 32 B + ML-DSA seed 32 B).
 pub const HYBRID_SEED_LEN: usize = 64;
 const SEED_PART_LEN: usize = 32;
-/// Länge einer [`KeyId`].
+/// Length of a [`KeyId`].
 pub const KEY_ID_LEN: usize = 32;
 
-/// Fehler der Krypto-Primitive.
+/// Errors of the crypto primitives.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum CryptoError {
-    /// Eingabe hat nicht die erwartete Länge.
+    /// Input does not have the expected length.
     #[error("{what}: expected {expected} bytes, got {actual}")]
     InvalidLength {
-        /// Bezeichnung des Objekts.
+        /// Name of the object.
         what: &'static str,
-        /// Erwartete Länge.
+        /// Expected length.
         expected: usize,
-        /// Tatsächliche Länge.
+        /// Actual length.
         actual: usize,
     },
-    /// Schlüsselmaterial wurde abgelehnt.
+    /// Key material was rejected.
     #[error("invalid key material")]
     InvalidKey,
-    /// Schlüsselerzeugung oder -export fehlgeschlagen.
+    /// Key generation or export failed.
     #[error("key generation or export failed")]
     KeyOperation,
-    /// Signieren fehlgeschlagen.
+    /// Signing failed.
     #[error("signing failed")]
     SigningFailed,
-    /// Der Kontext ist zu lang für die u32-Längenkodierung.
+    /// The context is too long for the u32 length encoding.
     #[error("context too long")]
     ContextTooLong,
-    /// Mindestens eine Teilsignatur ist ungültig.
+    /// At least one partial signature is invalid.
     #[error("invalid signature")]
     InvalidSignature,
 }
 
-/// Ed25519-Punkte kleiner Ordnung (die 8 kanonischen Kodierungen plus die
-/// nicht-kanonischen Varianten, wie in libsodium gesperrt).
+/// Ed25519 points of small order (the 8 canonical encodings plus the
+/// non-canonical variants, as blocked in libsodium).
 const SMALL_ORDER_ED25519: [[u8; 32]; 11] = [
-    // y = 0 (Ordnung 4)
+    // y = 0 (order 4)
     [0; 32],
-    // Identität (y = 1)
+    // identity (y = 1)
     [
         0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         0, 0, 0,
     ],
-    // Ordnung 8
+    // order 8
     [
         0xc7, 0x17, 0x6a, 0x70, 0x3d, 0x4d, 0xd8, 0x4f, 0xba, 0x3c, 0x0b, 0x76, 0x0d, 0x10, 0x67,
         0x0f, 0x2a, 0x20, 0x53, 0xfa, 0x2c, 0x39, 0xcc, 0xc6, 0x4e, 0xc7, 0xfd, 0x77, 0x92, 0xac,
@@ -162,13 +162,13 @@ const SMALL_ORDER_ED25519: [[u8; 32]; 11] = [
         0xf0, 0xd5, 0xdf, 0xac, 0x05, 0xd3, 0xc6, 0x33, 0x39, 0xb1, 0x38, 0x02, 0x88, 0x6d, 0x53,
         0xfc, 0x05,
     ],
-    // y = -1 (Ordnung 2)
+    // y = -1 (order 2)
     [
         0xec, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
         0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
         0xff, 0x7f,
     ],
-    // nicht-kanonisch: y = p und y = p + 1
+    // non-canonical: y = p and y = p + 1
     [
         0xed, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
         0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -179,7 +179,7 @@ const SMALL_ORDER_ED25519: [[u8; 32]; 11] = [
         0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
         0xff, 0x7f,
     ],
-    // Vorzeichenbit-Varianten
+    // sign-bit variants
     [
         0x26, 0xe8, 0x95, 0x8f, 0xc2, 0xb2, 0x27, 0xb0, 0x45, 0xc3, 0xf4, 0x89, 0xf2, 0xef, 0x98,
         0xf0, 0xd5, 0xdf, 0xac, 0x05, 0xd3, 0xc6, 0x33, 0x39, 0xb1, 0x38, 0x02, 0x88, 0x6d, 0x53,
@@ -212,7 +212,7 @@ fn check_len(what: &'static str, bytes: &[u8], expected: usize) -> Result<(), Cr
     }
 }
 
-/// Baut `len(context) || context || msg` (Länge als u32 big-endian).
+/// Builds `len(context) || context || msg` (length as u32 big-endian).
 fn signing_input(context: &[u8], msg: &[u8]) -> Result<Vec<u8>, CryptoError> {
     let len = u32::try_from(context.len()).map_err(|_| CryptoError::ContextTooLong)?;
     let mut out = Vec::with_capacity(4 + context.len() + msg.len());
@@ -222,13 +222,13 @@ fn signing_input(context: &[u8], msg: &[u8]) -> Result<Vec<u8>, CryptoError> {
     Ok(out)
 }
 
-/// BLAKE3-`derive_key` (Kontext `swarmblock key-id v1`) über die
-/// serialisierten hybriden Public Keys `ed25519 || ml_dsa`.
+/// BLAKE3 `derive_key` (context `swarmblock key-id v1`) over the
+/// serialized hybrid public keys `ed25519 || ml_dsa`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct KeyId([u8; KEY_ID_LEN]);
 
 impl KeyId {
-    /// Leitet die Key-ID aus dem Public Key ab.
+    /// Derives the key ID from the public key.
     #[must_use]
     pub fn from_public_key(key: &HybridPublicKey) -> Self {
         let mut hasher = blake3::Hasher::new_derive_key(KEY_ID_DERIVE_CONTEXT);
@@ -237,13 +237,13 @@ impl KeyId {
         Self(*hasher.finalize().as_bytes())
     }
 
-    /// Erzeugt eine Key-ID aus rohen Bytes.
+    /// Creates a key ID from raw bytes.
     #[must_use]
     pub fn from_bytes(bytes: [u8; KEY_ID_LEN]) -> Self {
         Self(bytes)
     }
 
-    /// Rohe Bytes der Key-ID.
+    /// Raw bytes of the key ID.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8; KEY_ID_LEN] {
         &self.0
@@ -265,7 +265,7 @@ impl fmt::Debug for KeyId {
     }
 }
 
-/// Hybrider Public Key (Ed25519 32 B + ML-DSA-65 1.952 B).
+/// Hybrid public key (Ed25519 32 B + ML-DSA-65 1,952 B).
 #[derive(Clone, PartialEq, Eq)]
 pub struct HybridPublicKey {
     ed25519: [u8; ED25519_PUBLIC_KEY_LEN],
@@ -273,16 +273,16 @@ pub struct HybridPublicKey {
 }
 
 impl HybridPublicKey {
-    /// Parst `ed25519 || ml_dsa` mit Längenprüfung.
+    /// Parses `ed25519 || ml_dsa` with a length check.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, CryptoError> {
         check_len("hybrid public key", bytes, HYBRID_PUBLIC_KEY_LEN)?;
         let (ed, ml) = bytes.split_at(ED25519_PUBLIC_KEY_LEN);
-        // aws-lc prüft Ed25519-Public-Keys bei `verify` nicht auf kleine
-        // Ordnung, daher hier explizit.
+        // aws-lc does not check Ed25519 public keys for small order during `verify`,
+        // therefore done explicitly here.
         if SMALL_ORDER_ED25519.iter().any(|p| p[..] == *ed) {
             return Err(CryptoError::InvalidKey);
         }
-        // ML-DSA-65-Teil muss strukturell parsebar sein.
+        // The ML-DSA-65 part must be structurally parseable.
         ParsedPublicKey::new(&ML_DSA_65, ml).map_err(|_| CryptoError::InvalidKey)?;
         Ok(Self {
             ed25519: ed.try_into().map_err(|_| CryptoError::InvalidKey)?,
@@ -290,7 +290,7 @@ impl HybridPublicKey {
         })
     }
 
-    /// Serialisiert als `ed25519 || ml_dsa` (1.984 B).
+    /// Serialized as `ed25519 || ml_dsa` (1,984 B).
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(HYBRID_PUBLIC_KEY_LEN);
@@ -299,14 +299,14 @@ impl HybridPublicKey {
         out
     }
 
-    /// Key-ID dieses Schlüssels.
+    /// Key ID of this key.
     #[must_use]
     pub fn key_id(&self) -> KeyId {
         KeyId::from_public_key(self)
     }
 
-    /// Verifiziert eine hybride Signatur. Erfolgreich nur, wenn BEIDE
-    /// Teilsignaturen gültig sind (günstige Ed25519-Prüfung zuerst).
+    /// Verifies a hybrid signature. Succeeds only if BOTH
+    /// partial signatures are valid (cheap Ed25519 check first).
     pub fn verify(
         &self,
         context: &[u8],
@@ -329,7 +329,7 @@ impl fmt::Debug for HybridPublicKey {
     }
 }
 
-/// Hybride Signatur (Ed25519 64 B + ML-DSA-65 3.309 B).
+/// Hybrid signature (Ed25519 64 B + ML-DSA-65 3,309 B).
 #[derive(Clone, PartialEq, Eq)]
 pub struct HybridSignature {
     ed25519: [u8; ED25519_SIGNATURE_LEN],
@@ -337,7 +337,7 @@ pub struct HybridSignature {
 }
 
 impl HybridSignature {
-    /// Parst `ed25519 || ml_dsa` mit Längenprüfung.
+    /// Parses `ed25519 || ml_dsa` with a length check.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, CryptoError> {
         check_len("hybrid signature", bytes, HYBRID_SIGNATURE_LEN)?;
         let (ed, ml) = bytes.split_at(ED25519_SIGNATURE_LEN);
@@ -347,7 +347,7 @@ impl HybridSignature {
         })
     }
 
-    /// Serialisiert als `ed25519 || ml_dsa` (3.373 B).
+    /// Serialized as `ed25519 || ml_dsa` (3,373 B).
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(HYBRID_SIGNATURE_LEN);
@@ -363,10 +363,10 @@ impl fmt::Debug for HybridSignature {
     }
 }
 
-/// PKCS#8-DER der beiden privaten Schlüssel `(Ed25519, ML-DSA-65)`.
+/// PKCS#8 DER of the two private keys `(Ed25519, ML-DSA-65)`.
 pub type Pkcs8Pair = (Zeroizing<Vec<u8>>, Zeroizing<Vec<u8>>);
 
-/// Hybrides Schlüsselpaar (Ed25519 + ML-DSA-65).
+/// Hybrid key pair (Ed25519 + ML-DSA-65).
 pub struct HybridKeyPair {
     ed25519: Ed25519KeyPair,
     ml_dsa: PqdsaKeyPair,
@@ -374,7 +374,7 @@ pub struct HybridKeyPair {
 }
 
 impl HybridKeyPair {
-    /// Erzeugt ein neues Schlüsselpaar.
+    /// Generates a new key pair.
     pub fn generate() -> Result<Self, CryptoError> {
         let ed = Ed25519KeyPair::generate().map_err(|_| CryptoError::KeyOperation)?;
         let ml =
@@ -382,8 +382,8 @@ impl HybridKeyPair {
         Self::from_parts(ed, ml)
     }
 
-    /// Stellt ein Schlüsselpaar aus `to_seed()` (Ed25519-Seed 32 B ||
-    /// ML-DSA-Seed 32 B) wieder her.
+    /// Restores a key pair from `to_seed()` (Ed25519 seed 32 B ||
+    /// ML-DSA seed 32 B).
     pub fn from_seed(seed: &[u8]) -> Result<Self, CryptoError> {
         check_len("hybrid seed", seed, HYBRID_SEED_LEN)?;
         let (ed_seed, ml_seed) = seed.split_at(SEED_PART_LEN);
@@ -397,7 +397,7 @@ impl HybridKeyPair {
         Self::from_parts(ed, ml)
     }
 
-    /// Exportiert das Geheimnis als 64-Byte-Seed (wird beim Drop genullt).
+    /// Exports the secret as a 64-byte seed (zeroed on drop).
     pub fn to_seed(&self) -> Result<Zeroizing<[u8; HYBRID_SEED_LEN]>, CryptoError> {
         let ed_seed = self.ed25519.seed().map_err(|_| CryptoError::KeyOperation)?;
         let ed_bytes = ed_seed
@@ -415,7 +415,7 @@ impl HybridKeyPair {
         Ok(out)
     }
 
-    /// Exportiert beide privaten Schlüssel als PKCS#8 v1 DER
+    /// Exports both private keys as PKCS#8 v1 DER
     /// `(Ed25519, ML-DSA-65)`.
     pub fn to_pkcs8(&self) -> Result<Pkcs8Pair, CryptoError> {
         let ed = self
@@ -432,7 +432,7 @@ impl HybridKeyPair {
         ))
     }
 
-    /// Importiert beide privaten Schlüssel aus PKCS#8-DER (Ed25519, ML-DSA-65).
+    /// Imports both private keys from PKCS#8 DER (Ed25519, ML-DSA-65).
     pub fn from_pkcs8(ed25519_pkcs8: &[u8], ml_dsa_pkcs8: &[u8]) -> Result<Self, CryptoError> {
         let ed = Ed25519KeyPair::from_pkcs8(ed25519_pkcs8).map_err(|_| CryptoError::InvalidKey)?;
         let ml = PqdsaKeyPair::from_pkcs8(&ML_DSA_65_SIGNING, ml_dsa_pkcs8)
@@ -456,19 +456,19 @@ impl HybridKeyPair {
         })
     }
 
-    /// Öffentlicher Schlüssel.
+    /// Public key.
     #[must_use]
     pub fn public_key(&self) -> &HybridPublicKey {
         &self.public
     }
 
-    /// Key-ID des öffentlichen Schlüssels.
+    /// Key ID of the public key.
     #[must_use]
     pub fn key_id(&self) -> KeyId {
         self.public.key_id()
     }
 
-    /// Signiert `len(context) || context || msg` hybrid.
+    /// Signs `len(context) || context || msg` hybrid.
     pub fn sign(&self, context: &[u8], msg: &[u8]) -> Result<HybridSignature, CryptoError> {
         let input = signing_input(context, msg)?;
         let ed_sig = self
@@ -685,8 +685,8 @@ mod tests {
     fn unparsable_ml_dsa_public_key_is_rejected() {
         let kp = HybridKeyPair::generate().unwrap();
         let mut bytes = kp.public_key().to_bytes();
-        // Der ML-DSA-65-Public-Key enthält keine Struktur, die beliebige
-        // Bytes ausschließt; Test dokumentiert das Verhalten der Parse-API.
+        // The ML-DSA-65 public key contains no structure that excludes arbitrary
+        // bytes; the test documents the behavior of the parse API.
         let parsed = ParsedPublicKey::new(&ML_DSA_65, &bytes[ED25519_PUBLIC_KEY_LEN..]);
         assert!(parsed.is_ok());
         bytes[ED25519_PUBLIC_KEY_LEN..].fill(0xff);

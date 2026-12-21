@@ -2,7 +2,7 @@
 Description=swarmblock enforcer (privileged firewall process)
 After=network-pre.target
 Wants=network-pre.target
-# Der Parser-/Netzwerkprozess verbindet sich mit dem Socket dieses Dienstes.
+# The parser/network process connects to the socket of this service.
 Before=swarmblockd.service
 
 [Service]
@@ -11,17 +11,17 @@ ExecStart=/usr/bin/swarmblock-client enforcer --config /etc/swarmblock/enforcer.
 Restart=on-failure
 RestartSec=2s
 
-# Eigener Benutzer; die Gruppe `swarmblock` ist die Gruppe des unprivilegierten
-# Parser-Prozesses (Socket 0660, Verzeichnis 0750, zusätzlich SO_PEERCRED-Prüfung
-# gegen ipc.peer_uid/ipc.peer_gid in der Konfiguration).
-# Alternative: User=root (CapabilityBoundingSet bleibt wirksam).
+# Own user; the group `swarmblock` is the group of the unprivileged
+# parser process (socket 0660, directory 0750, additionally SO_PEERCRED check
+# against ipc.peer_uid/ipc.peer_gid in the configuration).
+# Alternative: User=root (CapabilityBoundingSet remains effective).
 User=swarmblock-enforcer
 Group=swarmblock
 AmbientCapabilities=CAP_NET_ADMIN
 CapabilityBoundingSet=CAP_NET_ADMIN
 NoNewPrivileges=yes
 
-# Dateisystem: nur Socket-Verzeichnis ist beschreibbar.
+# Filesystem: only the socket directory is writable.
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
@@ -35,13 +35,13 @@ ProtectHostname=yes
 RuntimeDirectory=swarmblock
 RuntimeDirectoryMode=0750
 ReadWritePaths=/run/swarmblock
-# Zustand (zuletzt akzeptierte Listenversion, Rollback-Schutz): /var/lib/swarmblock-enforcer
+# State (most recently accepted list version, rollback protection): /var/lib/swarmblock-enforcer
 StateDirectory=swarmblock-enforcer
 StateDirectoryMode=0700
 ConfigurationDirectory=swarmblock
 UMask=0077
 
-# Netz: nur lokale IPC und netlink (nftables). Kein IP-Netzwerkzugriff.
+# Network: only local IPC and netlink (nftables). No IP network access.
 RestrictAddressFamilies=AF_UNIX AF_NETLINK
 RestrictNamespaces=yes
 RestrictRealtime=yes
@@ -52,13 +52,13 @@ SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
 
-# Backend iptables/ipset statt nftables (backend = "iptables"):
+# Backend iptables/ipset instead of nftables (backend = "iptables"):
 #   AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
 #   CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
 #   RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
 #   ReadWritePaths=/run/swarmblock /run/xtables.lock
-# Das ufw-Backend (experimentell) benötigt Schreibzugriff auf /etc/ufw und
-# /lib/ufw und wird mit diesem gehärteten Profil nicht unterstützt.
+# The ufw backend (experimental) requires write access to /etc/ufw and
+# /lib/ufw and is not supported with this hardened profile.
 
 [Install]
 WantedBy=multi-user.target

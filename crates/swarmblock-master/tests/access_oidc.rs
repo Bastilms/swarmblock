@@ -1,6 +1,7 @@
-//! Integrationstests des OIDC-Logins am Access-Portal (Meilenstein 7c3b Teil 2, TECH_STACK 2.12,
-//! 5.10, 6.7). Ein lokaler Fake-Anbieter (TLS mit Test-CA, JWKS mit ES256, Token-Endpunkt mit
-//! PKCE-Pruefung) spricht per echtem HTTPS mit dem Portal; die Konten liegen in einer echten
+//! Integration tests of the OIDC login at the access portal (milestone 7c3b part 2, TECH_STACK
+//! 2.12,
+//! 5.10, 6.7). A local fake provider (TLS with test CA, JWKS with ES256, token endpoint with
+//! PKCE check) talks via real HTTPS to the portal; the accounts are in a real
 //! SQLite-Datenbank.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -39,7 +40,7 @@ use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs
 use tokio_rustls::rustls::ServerConfig;
 use tokio_rustls::TlsAcceptor;
 
-/// Name des Pre-Session-Cookies (siehe `access::portal::oidc`).
+/// Name of the pre-session cookie (see `access::portal::oidc`).
 const OIDC_COOKIE: &str = "__Host-swb_oidc";
 const SESSION_COOKIE: &str = "__Host-swb_portal";
 const CLIENT_ID: &str = "swb-test-client";
@@ -82,7 +83,7 @@ fn now_ms() -> i64 {
     swarmblock_master::util::now_millis()
 }
 
-/// Sammelt alle Log-Zeilen des Testprozesses (um zu pruefen, dass nichts Geheimes drinsteht).
+/// Collects all log lines of the test process (to check that nothing secret is in them).
 static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
 struct LogWriter;
@@ -133,8 +134,8 @@ fn write_secret(path: &Path, text: &str) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
 }
 
-/// Serverzertifikat des Portals (`localhost`) aus einer frischen Test-CA, als PEM-Dateien.
-/// Liefert die CA (DER) fuer den Test-Client.
+/// Server certificate of the portal (`localhost`) from a fresh test CA, as PEM files.
+/// Returns the CA (DER) for the test client.
 fn write_portal_cert(dir: &Path) -> Vec<u8> {
     let ca = CertificateAuthority::generate("portal-test-ca").unwrap();
     let (cert, key) = ca
@@ -152,7 +153,7 @@ fn write_portal_cert(dir: &Path) -> Vec<u8> {
     ca.cert_der().to_vec()
 }
 
-/// TLS-Client, der nur die Test-CA akzeptiert.
+/// TLS client that accepts only the test CA.
 fn client_config(ca: &[u8]) -> tokio_rustls::rustls::ClientConfig {
     use tokio_rustls::rustls::{ClientConfig, RootCertStore};
     let mut roots = RootCertStore::empty();
@@ -168,26 +169,26 @@ fn client_config(ca: &[u8]) -> tokio_rustls::rustls::ClientConfig {
 
 // ------------------------------------------------------------ Fake-Anbieter
 
-/// Welches Token der Anbieter als Naechstes ausstellt.
+/// Which token the provider issues next.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Token {
-    /// Korrekt signiert (ES256), passende Nonce, gueltig.
+    /// Correctly signed (ES256), matching nonce, valid.
     Good,
     /// Falsche Nonce.
     WrongNonce,
     /// Abgelaufen.
     Expired,
-    /// `alg: none` ohne Signatur.
+    /// `alg: none` without signature.
     AlgNone,
-    /// HMAC mit dem Client-Secret (symmetrisch: darf nie akzeptiert werden).
+    /// HMAC with the client secret (symmetric: must never be accepted).
     Hs256,
 }
 
-/// Wer sich am Anbieter anmeldet.
+/// Who signs in at the provider.
 #[derive(Clone, Debug)]
 struct Who {
     email: String,
-    /// `None`: der Claim `email_verified` fehlt im Token.
+    /// `None`: the claim `email_verified` is missing from the token.
     verified: Option<bool>,
     sub: String,
     token: Token,
@@ -202,7 +203,7 @@ fn who(email: &str, verified: bool, sub: &str) -> Who {
     }
 }
 
-/// Wie [`who`], aber ohne den Claim `email_verified` im ID-Token.
+/// As [`who`], but without the claim `email_verified` in the ID token.
 fn who_without_email_verified(email: &str, sub: &str) -> Who {
     Who {
         verified: None,
@@ -223,11 +224,11 @@ struct IdpInner {
     token_calls: AtomicUsize,
 }
 
-/// Lokaler Anbieter: Discovery, JWKS, Autorisierung (Weiterleitung mit Code), Token.
+/// Local provider: discovery, JWKS, authorization (redirect with code), token.
 struct Idp {
     addr: SocketAddr,
     issuer: String,
-    /// Vertrauensanker des Anbieters (DER), fuer das Portal.
+    /// Trust anchor of the provider (DER), for the portal.
     ca: Vec<u8>,
     inner: Arc<IdpInner>,
 }
@@ -306,7 +307,7 @@ impl Idp {
     }
 }
 
-/// Minimaler HTTP/1.1-Leser (eine Anfrage je Verbindung).
+/// Minimal HTTP/1.1 reader (one request per connection).
 async fn read_request<S: AsyncReadExt + Unpin>(
     s: &mut S,
 ) -> Option<(String, String, Vec<(String, String)>, Vec<u8>)> {
@@ -448,7 +449,7 @@ fn route(
                     &serde_json::json!({ "error": "invalid_grant" }),
                 );
             };
-            // PKCE: der Verifier muss zur Challenge der Autorisierung passen (S256).
+            // PKCE: the verifier must match the challenge of the authorization (S256).
             let verifier = f.get("code_verifier").cloned().unwrap_or_default();
             let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, verifier.as_bytes());
             if URL_SAFE_NO_PAD.encode(digest.as_ref()) != issued.challenge {
@@ -473,7 +474,7 @@ fn route(
     }
 }
 
-/// Stellt ein ID-Token aus, je nach `who.token` korrekt oder fehlerhaft.
+/// Issues an ID token, either correct or faulty depending on `who.token`.
 fn id_token(inner: &IdpInner, who: &Who, nonce: &str) -> String {
     let now = now_secs();
     let exp = if who.token == Token::Expired {
@@ -528,7 +529,7 @@ fn id_token(inner: &IdpInner, who: &Who, nonce: &str) -> String {
 struct Portal {
     addr: SocketAddr,
     url: String,
-    /// Vertrauensanker des Portal-Zertifikats (DER) fuer Test-Clients.
+    /// Trust anchor of the portal certificate (DER) for test clients.
     ca: Vec<u8>,
     store: Arc<SqliteStore>,
     state: Arc<PortalState>,
@@ -536,8 +537,8 @@ struct Portal {
     _tmp: TempDir,
 }
 
-/// Startet einen Access-Master mit Portal und den angegebenen OIDC-Anbietern
-/// (`name`, Issuer-URL). `idp_ca` ist der Vertrauensanker der Anbieter.
+/// Starts an access master with the portal and the given OIDC providers
+/// (`name`, issuer URL). `idp_ca` is the trust anchor of the providers.
 async fn start_portal(
     providers: &[(&str, String)],
     idp_ca: Vec<u8>,
@@ -550,7 +551,7 @@ async fn start_portal(
     start_portal_with_domains(&all, idp_ca, tune).await
 }
 
-/// Wie [`start_portal`], mit je Anbieter erlaubten E-Mail-Domains (`allowed_email_domains`).
+/// As [`start_portal`], with the allowed email domains per provider (`allowed_email_domains`).
 async fn start_portal_with_domains(
     providers: &[(&str, String, &[&str])],
     idp_ca: Vec<u8>,
@@ -563,7 +564,7 @@ async fn start_portal_with_domains(
     start_portal_with_trust(&trusting, idp_ca, tune).await
 }
 
-/// Wie [`start_portal_with_domains`], zusätzlich mit `trust_unverified_email` je Anbieter.
+/// As [`start_portal_with_domains`], additionally with `trust_unverified_email` per provider.
 async fn start_portal_with_trust(
     providers: &[(&str, String, &[&str], bool)],
     idp_ca: Vec<u8>,
@@ -630,7 +631,7 @@ async fn start_portal_with_trust(
             timeout: Duration::from_secs(5),
         }),
         oidc,
-        // Kein Limit soll die Tests stoeren, ausser sie pruefen es.
+        // No limit should disturb the tests, unless they check it.
         link_ip_per_hour: 1_000,
         link_address_per_hour: 1_000,
         link_domain_per_hour: 1_000,
@@ -707,7 +708,7 @@ fn idp_client(idp: &Idp) -> Client {
         .unwrap()
 }
 
-/// Antwort einer Anfrage.
+/// Response to a request.
 struct Got {
     status: StatusCode,
     headers: HeaderMap,
@@ -731,7 +732,7 @@ impl Got {
             .collect()
     }
 
-    /// Wert des Cookies `name` aus dem Set-Cookie (ohne Attribute).
+    /// Value of the cookie `name` from the Set-Cookie (without attributes).
     fn cookie_value(&self, name: &str) -> Option<String> {
         self.set_cookies().into_iter().find_map(|c| {
             let pair = c.split(';').next()?.to_owned();
@@ -759,7 +760,7 @@ async fn get(c: &Client, url: &str, cookie: Option<&str>) -> Got {
     }
 }
 
-/// Wie [`get`], mit `X-Forwarded-For` (der Test-Proxy ist vertrauenswuerdig).
+/// As [`get`], with `X-Forwarded-For` (the test proxy is trusted).
 async fn get_via(c: &Client, url: &str, client_ip: &str) -> Got {
     let r = c
         .get(url)
@@ -795,7 +796,7 @@ async fn post_form(p: &Portal, path: &str, pairs: &[(&str, &str)]) -> Got {
     }
 }
 
-/// Setzt einen Query-Parameter einer URL.
+/// Sets a query parameter of a URL.
 fn with_query(url: &str, key: &str, value: &str) -> String {
     let mut u = Url::parse(url).unwrap();
     let kept: Vec<(String, String)> = u
@@ -810,8 +811,8 @@ fn with_query(url: &str, key: &str, value: &str) -> String {
     u.to_string()
 }
 
-/// Startet den Login bei `name`: liefert das Bindungs-Cookie des Versuchs und die
-/// Rueckruf-URL, die der Anbieter nach der Zustimmung schickt.
+/// Starts the login at `name`: returns the binding cookie of the attempt and the
+/// callback URL that the provider sends after consent.
 async fn begin(p: &Portal, idp: &Idp, name: &str) -> (String, String) {
     let start = get(
         &portal_client(p),
@@ -833,13 +834,13 @@ async fn begin(p: &Portal, idp: &Idp, name: &str) -> (String, String) {
     (format!("{OIDC_COOKIE}={binding}"), at_idp.location())
 }
 
-/// Ein kompletter Login ueber den Anbieter; liefert die Antwort des Rueckrufs am Portal.
+/// A complete login via the provider; returns the response of the callback at the portal.
 async fn oidc_login(p: &Portal, idp: &Idp, name: &str) -> Got {
     let (binding, callback) = begin(p, idp, name).await;
     get(&portal_client(p), &callback, Some(&binding)).await
 }
 
-/// Die Anmeldung scheitert neutral (kein Konto, keine Session).
+/// The sign-in fails neutrally (no account, no session).
 fn assert_failed(r: &Got) {
     assert_eq!(
         r.status,
@@ -855,7 +856,7 @@ async fn accounts(p: &Portal) -> Vec<swarmblock_master::store::AccessAccount> {
     p.store.list_access_accounts().await.unwrap()
 }
 
-/// Alle Audit-Ereignisse als Text (fuer Pruefungen auf Klartext).
+/// All audit events as text (for checks for plaintext).
 async fn audit_text(p: &Portal) -> String {
     let events = p
         .store
@@ -927,7 +928,7 @@ async fn a_verified_login_creates_one_account_and_the_next_login_lands_in_it() {
         "the OIDC identity is bound"
     );
 
-    // Das Pre-Session-Cookie: nur Bindung, HttpOnly, Secure, Lax (Top-Level-Rueckkehr).
+    // The pre-session cookie: only binding, HttpOnly, Secure, Lax (top-level return).
     let start = get(
         &portal_client(&p),
         &format!("{}/oidc/{PROVIDER}/start", p.url),
@@ -942,7 +943,7 @@ async fn a_verified_login_creates_one_account_and_the_next_login_lands_in_it() {
     assert!(c.contains("HttpOnly; Secure; SameSite=Lax"), "{c}");
     assert!(c.contains("Max-Age=600"), "{c}");
 
-    // Kein Klartext: weder Adresse noch Secret in Audit oder Log.
+    // No plaintext: neither address nor secret in audit or log.
     assert!(!audit_text(&p).await.contains("ana@example.com"));
     assert!(
         !logs().contains(CLIENT_SECRET),
@@ -1038,7 +1039,7 @@ async fn a_banned_email_identity_blocks_the_oidc_login() {
 async fn a_banned_provider_subject_blocks_the_login_even_with_another_address() {
     let idp = Idp::start().await;
     let p = start_portal(&[(PROVIDER, idp.issuer.clone())], idp.ca.clone(), |_| {}).await;
-    // Eine frueher entfernte Anmeldung: Sperreintrag mit dem Anbieter-Konto, anderer Adresse.
+    // A sign-in removed earlier: block entry with the provider account, different address.
     let keys = p.state.master.access_keys().await.unwrap();
     let sub_hash = keys.oidc.hash(&format!("{}\n{}", idp.issuer, "sub-ben"));
     let old = p
@@ -1093,7 +1094,7 @@ async fn callback_protocol_errors_are_rejected() {
     let forged = with_query(&callback, "state", "forged-state");
     assert_failed(&get(&client, &forged, Some(&binding)).await);
 
-    // Wiederverwendeter state (ein Versuch gilt einmal).
+    // Reused state (an attempt counts once).
     let (binding, callback) = begin(&p, &idp, PROVIDER).await;
     assert_eq!(
         get(&client, &callback, Some(&binding)).await.status,
@@ -1105,13 +1106,13 @@ async fn callback_protocol_errors_are_rejected() {
     let (_binding, callback) = begin(&p, &idp, PROVIDER).await;
     assert_failed(&get(&client, &callback, None).await);
 
-    // Cookie eines anderen Versuchs.
+    // Cookie of another attempt.
     let (binding_a, callback_a) = begin(&p, &idp, PROVIDER).await;
     let (binding_b, _callback_b) = begin(&p, &idp, PROVIDER).await;
     assert_ne!(binding_a, binding_b);
     assert_failed(&get(&client, &callback_a, Some(&binding_b)).await);
 
-    // Der Anbieter meldet einen Abbruch.
+    // The provider reports an abort.
     let abort = get(
         &client,
         &format!("{}/oidc/{PROVIDER}/callback?error=access_denied", p.url),
@@ -1184,7 +1185,7 @@ async fn an_unknown_provider_name_is_not_found() {
 #[tokio::test]
 async fn the_state_store_is_capped_and_refuses_new_attempts_when_full() {
     let idp = Idp::start().await;
-    // Je Client-IP sind nur zehn offene Versuche erlaubt: die Versuche kommen von 1000 IPs.
+    // Only ten open attempts are allowed per client IP: the attempts come from 1000 IPs.
     let p = start_portal(&[(PROVIDER, idp.issuer.clone())], idp.ca.clone(), |c| {
         c.trusted_proxies = vec!["127.0.0.0/8".into()];
     })
@@ -1275,7 +1276,7 @@ async fn config_validation_rejects_http_issuers_and_duplicate_names() {
 #[tokio::test]
 async fn a_failing_discovery_keeps_the_provider_unavailable_and_the_portal_running() {
     let idp = Idp::start().await;
-    // Ein Port ohne Anbieter: die Discovery schlaegt fehl (Startlauf ist kein Startfehler).
+    // A port without a provider: discovery fails (the startup run is not a startup error).
     let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let dead_port = closed.local_addr().unwrap().port();
     drop(closed);
@@ -1326,13 +1327,13 @@ async fn a_failed_callback_keeps_the_existing_portal_session() {
     .await;
     assert_eq!(before.status, StatusCode::OK, "the session works before");
 
-    // Rueckruf mit falschem state, die alte Sitzung ist mitgesendet.
+    // Callback with wrong state; the old session is sent along.
     let (binding, callback) = begin(&p, &idp, PROVIDER).await;
     let forged = with_query(&callback, "state", "forged-state");
     let cookies = format!("{session_header}; {binding}");
     assert_failed(&get(&client, &forged, Some(&cookies)).await);
 
-    // Die alte Sitzung lebt weiter.
+    // The old session lives on.
     let after = get(
         &client,
         &format!("{}/account", p.url),
@@ -1351,7 +1352,7 @@ async fn a_subject_in_cooldown_cannot_be_bound_to_another_account() {
     let idp = Idp::start().await;
     let p = start_portal(&[(PROVIDER, idp.issuer.clone())], idp.ca.clone(), |_| {}).await;
 
-    // OIDC-Konto mit Subject S und Adresse A.
+    // OIDC account with subject S and address A.
     idp.set(who("ana@example.com", true, "sub-ana"));
     assert_eq!(
         oidc_login(&p, &idp, PROVIDER).await.status,
@@ -1361,14 +1362,14 @@ async fn a_subject_in_cooldown_cannot_be_bound_to_another_account() {
     assert_eq!(first.len(), 1);
     let account_id = first[0].account_id.clone();
 
-    // Der Inhaber loescht sein Konto: S geht in die Wartezeit.
+    // The owner deletes their account: S goes into the waiting time.
     p.state
         .master
         .access_self_delete(&account_id)
         .await
         .unwrap();
 
-    // Konto per Anmelde-Link fuer eine andere Adresse B.
+    // Account via sign-in link for another address B.
     let sent = post_form(&p, "/login", &[("email", "bo@example.com")]).await;
     assert_eq!(sent.status, StatusCode::OK);
     let mail = wait_for_mail(&p).await;
@@ -1392,7 +1393,7 @@ async fn a_subject_in_cooldown_cannot_be_bound_to_another_account() {
         .expect("the email-link account for B exists");
     assert!(b_account.oidc_identity_hash.is_none());
 
-    // OIDC mit S und Adresse B: abgelehnt, S wird nicht an das Konto von B gebunden.
+    // OIDC with S and address B: rejected, S is not bound to the account of B.
     idp.set(who("bo@example.com", true, "sub-ana"));
     let r = oidc_login(&p, &idp, PROVIDER).await;
     assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
@@ -1410,9 +1411,9 @@ async fn a_subject_in_cooldown_cannot_be_bound_to_another_account() {
     );
 }
 
-/// Lokaler Anbieter: die Discovery ist gueltig, aber durch ein Auffuellfeld knapp 2 MiB gross;
-/// die JWKS ist klein. Ohne Groessenbegrenzung wuerde die Discovery also gelingen.
-/// Liefert Port und Vertrauensanker (DER) fuer das Portal.
+/// Local provider: the discovery is valid, but with a padding field just under 2 MiB in size;
+/// the JWKS is small. Without a size limit the discovery would therefore succeed.
+/// Returns port and trust anchor (DER) for the portal.
 async fn oversized_discovery_server() -> (u16, Vec<u8>) {
     let ca = CertificateAuthority::generate("oidc-oversized-ca").unwrap();
     let (cert, key) = ca
@@ -1510,7 +1511,7 @@ async fn a_self_delete_racing_an_oidc_bind_never_leaves_the_subject_unbanned() {
     let idp = Idp::start().await;
     let p = start_portal(&[(PROVIDER, idp.issuer.clone())], idp.ca.clone(), |_| {}).await;
 
-    // Konto per Anmelde-Link fuer ana@example.com (noch ohne Anbieter-Subject).
+    // Account via sign-in link for ana@example.com (still without provider subject).
     let sent = post_form(&p, "/login", &[("email", "ana@example.com")]).await;
     assert_eq!(sent.status, StatusCode::OK);
     let mail = wait_for_mail(&p).await;
@@ -1525,7 +1526,7 @@ async fn a_self_delete_racing_an_oidc_bind_never_leaves_the_subject_unbanned() {
     assert_eq!(before.len(), 1);
     let account_id = before[0].account_id.clone();
 
-    // OIDC-Anmeldung mit verifizierter Adresse, neuem Subject, parallel zur Selbstloeschung.
+    // OIDC sign-in with verified address, new subject, in parallel to the self-deletion.
     let keys = p.state.master.access_keys().await.unwrap();
     let sub_hash = keys
         .oidc
@@ -1537,8 +1538,8 @@ async fn a_self_delete_racing_an_oidc_bind_never_leaves_the_subject_unbanned() {
     );
     removed.unwrap();
 
-    // Invariante: Ist das Subject an das Konto gebunden, muss der Sperr-/Wartezeiteintrag
-    // das Subject enthalten. Sonst darf die Anmeldung nicht gelungen sein.
+    // Invariant: if the subject is bound to the account, the block/waiting-time entry
+    // must contain the subject. Otherwise the sign-in must not have succeeded.
     let now = now_ms();
     let row = p
         .store
@@ -1574,7 +1575,7 @@ async fn new_oidc_accounts_from_one_ip_are_limited_but_logins_of_known_accounts_
     })
     .await;
 
-    // Zwei neue Konten (je eigenes Subject und eigene Adresse) aus derselben Quelle.
+    // Two new accounts (each with its own subject and own address) from the same source.
     idp.set(who("ana@example.com", true, "sub-ana"));
     assert_eq!(
         oidc_login(&p, &idp, PROVIDER).await.status,
@@ -1587,7 +1588,7 @@ async fn new_oidc_accounts_from_one_ip_are_limited_but_logins_of_known_accounts_
     );
     assert_eq!(accounts(&p).await.len(), 2);
 
-    // Das dritte neue Konto aus derselben Quelle ist abgelehnt; es entsteht nichts.
+    // The third new account from the same source is rejected; nothing arises.
     idp.set(who("cy@example.com", true, "sub-cy"));
     let r = oidc_login(&p, &idp, PROVIDER).await;
     assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
@@ -1596,7 +1597,7 @@ async fn new_oidc_accounts_from_one_ip_are_limited_but_logins_of_known_accounts_
     assert_eq!(audit_rejections(&p, "rate_limited").await, 1);
     assert_eq!(accounts(&p).await.len(), 2);
 
-    // Ein bestehendes OIDC-Konto meldet sich aus derselben Quelle weiterhin an.
+    // An existing OIDC account still signs in from the same source.
     idp.set(who("ana@example.com", true, "sub-ana"));
     let login = oidc_login(&p, &idp, PROVIDER).await;
     assert_eq!(login.status, StatusCode::SEE_OTHER, "{}", login.body);
@@ -1655,7 +1656,7 @@ async fn binding_a_subject_to_an_existing_account_sends_one_notice_and_later_log
     let idp = Idp::start().await;
     let p = start_portal(&[(PROVIDER, idp.issuer.clone())], idp.ca.clone(), |_| {}).await;
 
-    // Registrierung per Anmelde-Link: die erste Mail ist der Link selbst.
+    // Registration via sign-in link: the first mail is the link itself.
     let sent = post_form(&p, "/login", &[("email", "ana@example.com")]).await;
     assert_eq!(sent.status, StatusCode::OK);
     let mail = wait_for_mail(&p).await;
@@ -1669,7 +1670,7 @@ async fn binding_a_subject_to_an_existing_account_sends_one_notice_and_later_log
     wait_for_mails(&p, 1).await;
     assert_eq!(p.mailer.sent().len(), 1);
 
-    // Erste OIDC-Anmeldung: bindet das Subject und schickt genau einen Hinweis.
+    // First OIDC sign-in: binds the subject and sends exactly one notice.
     let first = oidc_login(&p, &idp, PROVIDER).await;
     assert_eq!(first.status, StatusCode::SEE_OTHER);
     wait_for_mails(&p, 2).await;
@@ -1681,18 +1682,18 @@ async fn binding_a_subject_to_an_existing_account_sends_one_notice_and_later_log
     assert!(!notice.body.contains("sub-ana"), "no subject in the mail");
     assert!(!notice.body.contains("/confirm?t="), "no token in the mail");
 
-    // Zweite Anmeldung (schon gebunden): keine weitere Mail.
+    // Second sign-in (already bound): no further mail.
     let second = oidc_login(&p, &idp, PROVIDER).await;
     assert_eq!(second.status, StatusCode::SEE_OTHER);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(p.mailer.sent().len(), 2, "a bound subject sends no mail");
 }
 
-// ------------------------------------------ Ziele des Anbieters (SSRF-Schutz)
+// ------------------------------------------ Provider targets (SSRF protection)
 
-/// Anbieter mit frei waehlbaren `jwks_uri` und `token_endpoint` (Funktion des Ausstellers).
-/// Liefert Discovery und eine leere JWKS; die Zieladressen selbst beantwortet er nie.
-/// Liefert Port und Vertrauensanker (DER) fuer das Portal.
+/// Provider with freely selectable `jwks_uri` and `token_endpoint` (function of the issuer).
+/// Returns discovery and an empty JWKS; it never answers the target addresses themselves.
+/// Returns port and trust anchor (DER) for the portal.
 async fn provider_with_endpoints(endpoints: fn(&str) -> (String, String)) -> (u16, Vec<u8>) {
     let ca = CertificateAuthority::generate("oidc-targets-ca").unwrap();
     let (cert, key) = ca
@@ -1760,7 +1761,7 @@ async fn provider_with_endpoints(endpoints: fn(&str) -> (String, String)) -> (u1
     (port, ca.cert_der().to_vec())
 }
 
-/// Wartet (begrenzt), bis ein Teiltext in den Logs steht.
+/// Waits (bounded) until a partial text appears in the logs.
 async fn wait_for_log(text: &str) -> bool {
     for _ in 0..100 {
         if logs().contains(text) {
@@ -1824,7 +1825,7 @@ async fn a_token_endpoint_on_link_local_metadata_is_never_contacted() {
     )
     .await;
     let client = portal_client(&p);
-    // Die Discovery gelingt (JWKS erreichbar), also startet der Login.
+    // The discovery succeeds (JWKS reachable), so the login starts.
     let start = get(&client, &format!("{}/oidc/{PROVIDER}/start", p.url), None).await;
     assert_eq!(start.status, StatusCode::SEE_OTHER, "start redirects");
     let binding = start

@@ -1,10 +1,10 @@
--- Access-Portal, Sperren: ein Sperreintrag kann mehrere OIDC-Konten halten. Eine erneute
--- Sperre mit einem anderen OIDC-Hash gibt den alten Hash nicht frei (Entscheidung: das
--- Strengere gewinnt). Bisher konnte `access_bans` nur einen OIDC-Hash je Eintrag speichern.
+-- Access portal, blocks: a block entry can hold several OIDC accounts. A renewed
+-- block with another OIDC hash does not release the old hash (decision: the
+-- stricter one wins). Previously `access_bans` could store only one OIDC hash per entry.
 --
--- 1. Zuordnung Sperreintrag -> OIDC-Hash. `ban_key` ist `access_bans.identity_hash`; beim
---    Entfernen eines Sperreintrags (und bei der Bereinigung abgelaufener Eintraege) gehen
---    die Zuordnungen mit.
+-- 1. Assignment block entry -> OIDC hash. `ban_key` is `access_bans.identity_hash`; when
+--    a block entry is removed (and when expired entries are cleaned up), the
+--    assignments go with it.
 CREATE TABLE access_ban_oidc (
     ban_key           BLOB NOT NULL REFERENCES access_bans (identity_hash) ON DELETE CASCADE
                       CHECK (length(ban_key) = 32),
@@ -14,10 +14,10 @@ CREATE TABLE access_ban_oidc (
 
 CREATE INDEX access_ban_oidc_identity ON access_ban_oidc (oidc_identity_hash);
 
--- 2. Bestehende Zuordnungen uebernehmen.
+-- 2. Take over existing assignments.
 INSERT INTO access_ban_oidc (ban_key, oidc_identity_hash)
 SELECT identity_hash, oidc_identity_hash FROM access_bans WHERE oidc_identity_hash IS NOT NULL;
 
--- 3. Die alte Spalte entfaellt (ihr Index zuerst).
+-- 3. The old column is dropped (its index first).
 DROP INDEX access_bans_oidc_identity;
 ALTER TABLE access_bans DROP COLUMN oidc_identity_hash;

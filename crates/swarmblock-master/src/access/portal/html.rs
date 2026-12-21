@@ -1,5 +1,5 @@
-//! Serverseitig gerendertes HTML des Portals: schlicht, ohne JavaScript und ohne externe
-//! Ressourcen (nur das eigene Stylesheet). JEDE dynamische Ausgabe laeuft durch [`esc`].
+//! Server-rendered HTML of the portal: plain, without JavaScript and without external
+//! resources (only its own stylesheet). EVERY dynamic output goes through [`esc`].
 //! Sprache: Deutsch.
 
 use std::fmt::Write as _;
@@ -8,12 +8,12 @@ use super::service::AccountView;
 use crate::store::{AccessStatus, Millis};
 use crate::util::hex;
 
-/// Content-Security-Policy aller Portal-Seiten: nichts ausser dem eigenen Stylesheet,
-/// Formulare nur an die eigene Herkunft, keine Einbettung.
+/// Content Security Policy of all portal pages: nothing except the own stylesheet,
+/// forms only to the own origin, no embedding.
 pub const CSP: &str = "default-src 'none'; style-src 'self'; form-action 'self'; \
 frame-ancestors 'none'; base-uri 'none'";
 
-/// Stylesheet des Portals (`/portal.css`).
+/// Stylesheet of the portal (`/portal.css`).
 pub const CSS: &str = "\
 body{font-family:system-ui,sans-serif;max-width:46rem;margin:2rem auto;padding:0 1rem;line-height:1.5;color:#1b1b1b;background:#fafafa}\
 h1{font-size:1.6rem}h2{font-size:1.2rem;margin-top:2rem}\
@@ -28,7 +28,7 @@ code,pre{font-family:ui-monospace,monospace;word-break:break-all;white-space:pre
 pre{background:#f0f0f0;padding:.6rem}\
 nav form{display:inline}small{color:#555}";
 
-/// Maskiert Text fuer HTML (Text und Attributwerte in doppelten Anfuehrungszeichen).
+/// Escapes text for HTML (text and attribute values in double quotes).
 #[must_use]
 pub fn esc(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 8);
@@ -45,12 +45,12 @@ pub fn esc(s: &str) -> String {
     out
 }
 
-/// Art eines Hinweises.
+/// Kind of a notice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
     /// Information.
     Info,
-    /// Fehler.
+    /// Error.
     Error,
 }
 
@@ -85,7 +85,7 @@ fn format_time(ms: Millis) -> String {
     let secs = ms.div_euclid(1000);
     let days = secs.div_euclid(86_400);
     let rem = secs.rem_euclid(86_400);
-    // Zivildatum aus Tagen seit 1970 (Howard Hinnant).
+    // Civil date from days since 1970 (Howard Hinnant).
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
@@ -102,12 +102,12 @@ fn format_time(ms: Millis) -> String {
     )
 }
 
-/// Startseite: Registrierung und Anmeldung in einem Formular.
+/// Start page: registration and sign-in in one form.
 #[must_use]
 pub fn index(note: Option<(Tone, &str)>, email_value: &str, providers: &[&str]) -> String {
     let n = note.map(|(t, m)| notice(t, m)).unwrap_or_default();
-    // Je konfiguriertem OIDC-Anbieter ein einfacher Link (ohne JavaScript); beschriftet mit dem
-    // Namen des Anbieters.
+    // For each configured OIDC provider a simple link (without JavaScript), labeled with the
+    // name of the provider.
     let oidc = if providers.is_empty() {
         String::new()
     } else {
@@ -135,7 +135,7 @@ pub fn index(note: Option<(Tone, &str)>, email_value: &str, providers: &[&str]) 
     )
 }
 
-/// Neutrale Fehlerseite des OIDC-Logins (der Grund steht nur im Audit).
+/// Neutral error page of the OIDC login (the reason is only in the audit).
 #[must_use]
 pub fn oidc_failed() -> String {
     message(
@@ -146,7 +146,7 @@ pub fn oidc_failed() -> String {
     )
 }
 
-/// Neutrale Antwort auf die Link-Anfrage (gleich fuer neue, bekannte, gesperrte und
+/// Neutral response to the link request (the same for new, known, blocked and
 /// limitierte Adressen).
 #[must_use]
 pub fn link_requested(minutes: u64) -> String {
@@ -161,7 +161,7 @@ pub fn link_requested(minutes: u64) -> String {
     )
 }
 
-/// Bestaetigungsseite des Links: der Link selbst loest nichts aus, erst der Knopf (POST).
+/// Confirmation page of the link: the link itself triggers nothing, only the button (POST) does.
 #[must_use]
 pub fn confirm(token: &str) -> String {
     page(
@@ -178,7 +178,7 @@ pub fn confirm(token: &str) -> String {
     )
 }
 
-/// Ungueltiger, abgelaufener oder schon benutzter Link (auch bei gesperrter Identitaet).
+/// Invalid, expired or already used link (also for a blocked identity).
 #[must_use]
 pub fn invalid_link() -> String {
     page(
@@ -227,7 +227,7 @@ fn actor_text(kind: &str) -> &'static str {
     }
 }
 
-/// Konto-Seite des angemeldeten Inhabers.
+/// Account page of the signed-in owner.
 #[must_use]
 pub(crate) fn account(v: &AccountView, csrf: &str, note: Option<(Tone, &str)>) -> String {
     let mut b = String::new();
@@ -274,7 +274,7 @@ pub(crate) fn account(v: &AccountView, csrf: &str, note: Option<(Tone, &str)>) -
         "<form method=\"post\" action=\"/account/tokens/invalidate\">{csrf_f}\
          <button type=\"submit\">Offene Tokens ungültig machen</button></form>"
     );
-    // Schluessel
+    // Keys
     b.push_str("<h2>Registrierte Schlüssel</h2>");
     if v.keys.is_empty() {
         b.push_str("<p>Noch kein Schlüssel registriert.</p>");
@@ -335,7 +335,7 @@ pub(crate) fn account(v: &AccountView, csrf: &str, note: Option<(Tone, &str)>) -
     page("Account", &b)
 }
 
-/// Einmalige Anzeige des Tokens.
+/// One-time display of the token.
 #[must_use]
 pub fn token_issued(token: &str, expires_at: Millis) -> String {
     page(
@@ -354,7 +354,7 @@ pub fn token_issued(token: &str, expires_at: Millis) -> String {
     )
 }
 
-/// Bestaetigung der Selbstloeschung.
+/// Confirmation of the self-deletion.
 #[must_use]
 pub fn delete_confirm(csrf: &str) -> String {
     page(
@@ -374,7 +374,7 @@ pub fn delete_confirm(csrf: &str) -> String {
     )
 }
 
-/// Seite nach der Selbstloeschung.
+/// Page after the self-deletion.
 #[must_use]
 pub fn deleted() -> String {
     message(

@@ -1,5 +1,5 @@
-//! TLS-Listener der Admin-API (TLS 1.3, nur X25519MLKEM768, kein Client-Zertifikat,
-//! keine Session-Wiederaufnahme, kein 0-RTT).
+//! TLS listener of the admin API (TLS 1.3, only X25519MLKEM768, no client certificate,
+//! no session resumption, no 0-RTT).
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -30,22 +30,22 @@ use super::openapi::ApiDoc;
 use crate::error::MasterError;
 use crate::identity::MasterIdentity;
 
-/// Hoechstgroesse eines Request-Bodys.
+/// Maximum size of a request body.
 const MAX_BODY_BYTES: usize = 256 * 1024;
-/// Zeitlimit je Anfrage.
+/// Time limit per request.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-/// Gleichzeitig offene Verbindungen.
+/// Concurrently open connections.
 const MAX_CONNECTIONS: usize = 256;
-/// Gleichzeitig offene Verbindungen je Peer-IP.
+/// Concurrently open connections per peer IP.
 const MAX_CONNECTIONS_PER_IP: usize = 32;
-/// Intervall der Limiter-Bereinigung.
+/// Interval of the limiter cleanup.
 const CLEANUP_INTERVAL: Duration = Duration::from_secs(300);
 
 async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
     Json(ApiDoc::openapi())
 }
 
-/// Router der Admin-API.
+/// Router of the admin API.
 pub fn router(state: Arc<ApiState>) -> Router {
     Router::new()
         .route("/api/v1/openapi.json", get(openapi_json))
@@ -199,7 +199,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .with_state(state)
 }
 
-/// Prueft, ob `addr` gebunden werden darf: Loopback immer, sonst nur in `networks`.
+/// Checks whether `addr` may be bound: loopback always, otherwise only in `networks`.
 pub fn check_bind_allowed(addr: SocketAddr, networks: &[ipnet::IpNet]) -> Result<(), String> {
     let ip = swarmblock_core::net::normalize_ip(addr.ip());
     if ip.is_loopback() || networks.iter().any(|n| n.contains(&ip)) {
@@ -211,10 +211,10 @@ pub fn check_bind_allowed(addr: SocketAddr, networks: &[ipnet::IpNet]) -> Result
     }
 }
 
-/// TLS-Konfiguration der Admin-API: Serverzertifikat des Masters, ohne Client-Zertifikat.
+/// TLS configuration of the admin API: the master's server certificate, without client certificate.
 pub fn admin_tls_config(identity: &MasterIdentity) -> Result<Arc<ServerConfig>, MasterError> {
     let provider = Arc::new(swarmblock_core::tls::crypto_provider());
-    // Austauschbares Zertifikat: neue Handshakes nutzen nach einer Erneuerung das neue.
+    // Replaceable certificate: new handshakes use the new one after a renewal.
     let mut config = ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&tokio_rustls::rustls::version::TLS13])
         .map_err(swarmblock_core::tls::TlsError::from)?
@@ -227,7 +227,7 @@ pub fn admin_tls_config(identity: &MasterIdentity) -> Result<Arc<ServerConfig>, 
     Ok(Arc::new(config))
 }
 
-/// Bindet den Admin-Listener (mit Pruefung gegen `admin_allowed_networks`).
+/// Binds the admin listener (checked against `admin_allowed_networks`).
 pub async fn bind_admin(
     addr: SocketAddr,
     networks: &[ipnet::IpNet],
@@ -236,20 +236,20 @@ pub async fn bind_admin(
     Ok(TcpListener::bind(addr).await?)
 }
 
-/// Verbindungs-Timeouts und -Grenzen des Admin-Listeners.
+/// Connection timeouts and limits of the admin listener.
 #[derive(Debug, Clone, Copy)]
 pub struct AdminListenerOptions {
-    /// Zeitlimit des TLS-Handshakes.
+    /// Time limit of the TLS handshake.
     pub handshake_timeout: Duration,
-    /// HTTP/1: Zeitlimit fuer das Lesen der Request-Header.
+    /// HTTP/1: time limit for reading the request headers.
     pub header_read_timeout: Duration,
-    /// Verbindung ohne laufende Anfrage wird nach dieser Zeit geschlossen.
+    /// A connection without a running request is closed after this time.
     pub idle_timeout: Duration,
-    /// HTTP/2: Intervall der Keepalive-Pings.
+    /// HTTP/2: interval of the keepalive pings.
     pub h2_keepalive_interval: Duration,
-    /// HTTP/2: Zeitlimit der Antwort auf einen Keepalive-Ping.
+    /// HTTP/2: time limit for the response to a keepalive ping.
     pub h2_keepalive_timeout: Duration,
-    /// Gleichzeitige Verbindungen je Peer-IP.
+    /// Concurrent connections per peer IP.
     pub max_connections_per_ip: usize,
 }
 
@@ -266,11 +266,11 @@ impl Default for AdminListenerOptions {
     }
 }
 
-/// Offene Verbindungen je Peer-IP.
+/// Open connections per peer IP.
 #[derive(Default)]
 struct IpConnections(Mutex<HashMap<IpAddr, usize>>);
 
-/// Gibt den Platz einer Verbindung beim Drop frei.
+/// Releases the slot of a connection on drop.
 struct IpSlot {
     conns: Arc<IpConnections>,
     ip: IpAddr,
@@ -303,7 +303,7 @@ impl Drop for IpSlot {
     }
 }
 
-/// Aktivitaet einer Verbindung: laufende Anfragen und Zeitpunkt der letzten Aktivitaet.
+/// Activity of a connection: running requests and time of the last activity.
 struct Activity {
     started: Instant,
     inflight: AtomicUsize,
@@ -354,7 +354,7 @@ async fn track_activity(
     next.run(req).await
 }
 
-/// Betreibt die Admin-API auf `listener`, bis `shutdown` fertig ist.
+/// Runs the admin API on `listener` until `shutdown` is done.
 pub async fn serve_admin(
     listener: TcpListener,
     state: Arc<ApiState>,
@@ -369,24 +369,24 @@ pub async fn serve_admin(
     serve_admin_with(listener, state, tls, opts, shutdown).await
 }
 
-/// Verbindungsgrenzen eines TLS-HTTP-Listeners (gemeinsam fuer Admin-API und Portal).
+/// Connection limits of a TLS-HTTP listener (shared by the admin API and the portal).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ListenerLimits {
-    /// Name fuer Logs.
+    /// Name for logs.
     pub name: &'static str,
-    /// Gleichzeitige Verbindungen insgesamt.
+    /// Concurrently open connections in total.
     pub max_connections: usize,
-    /// Abstand des periodischen Wartungslaufs ([`ListenerHooks::tick`]).
+    /// Interval of the periodic maintenance run ([`ListenerHooks::tick`]).
     pub tick_interval: Duration,
 }
 
-/// Anpassungen eines TLS-HTTP-Listeners: Vorpruefung je Quelladresse und Wartung.
+/// Hooks of a TLS-HTTP listener: pre-check per source address and maintenance.
 #[async_trait::async_trait]
 pub(crate) trait ListenerHooks: Send + Sync {
-    /// Vor dem TLS-Handshake: `None` schliesst die Verbindung; sonst Schluessel und
-    /// Hoechstzahl gleichzeitiger Verbindungen dieses Schluessels.
+    /// Before the TLS handshake: `None` closes the connection; otherwise a key and the
+    /// maximum number of concurrent connections of this key.
     fn admit(&self, peer: IpAddr) -> Option<(IpAddr, usize)>;
-    /// Periodische Wartung.
+    /// Periodic maintenance.
     async fn tick(&self);
 }
 
@@ -398,8 +398,8 @@ struct AdminHooks {
 #[async_trait::async_trait]
 impl ListenerHooks for AdminHooks {
     fn admit(&self, peer_ip: IpAddr) -> Option<(IpAddr, usize)> {
-        // Vor dem Handshake: nur Trusted Proxys und erlaubte Quellen duerfen
-        // ueberhaupt TLS sprechen (die genaue Pruefung folgt je Anfrage).
+        // Before the handshake: only trusted proxies and allowed sources may
+        // speak TLS at all (the exact check follows per request).
         let known = self
             .state
             .trusted_proxies
@@ -424,11 +424,11 @@ impl ListenerHooks for AdminHooks {
     }
 }
 
-/// Wie [`serve_admin`] mit einstellbaren Verbindungs-Timeouts und -Grenzen.
+/// As [`serve_admin`], with adjustable connection timeouts and limits.
 ///
-/// Reihenfolge je Verbindung: Quell-IP-Vorpruefung (vor dem TLS-Handshake), Limit je
-/// Peer-IP, globale Obergrenze, TLS-Handshake mit Zeitlimit, dann HTTP mit
-/// Header-Read-Timeout (HTTP/1), Keepalive (HTTP/2) und Leerlauf-Timeout.
+/// Order per connection: source IP pre-check (before the TLS handshake), limit per
+/// peer IP, global cap, TLS handshake with time limit, then HTTP with
+/// header read timeout (HTTP/1), keepalive (HTTP/2) and idle timeout.
 pub async fn serve_admin_with(
     listener: TcpListener,
     state: Arc<ApiState>,
@@ -449,8 +449,8 @@ pub async fn serve_admin_with(
     serve_tls_http(listener, app, tls, opts, limits, &hooks, shutdown).await
 }
 
-/// Gemeinsame Annahmeschleife: Vorpruefung, Verbindungslimits, TLS-Handshake mit
-/// Zeitlimit, HTTP mit Header-Read-Timeout, Keepalive und Leerlauf-Timeout.
+/// Common accept loop: pre-check, connection limits, TLS handshake with
+/// time limit, HTTP with header read timeout, keepalive and idle timeout.
 pub(crate) async fn serve_tls_http(
     listener: TcpListener,
     app: Router,

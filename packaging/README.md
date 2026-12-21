@@ -14,7 +14,7 @@ English | [Deutsch](README.de.md)
   sudo install -m 0644 packaging/tmpfiles.d/swarmblock.conf /usr/lib/tmpfiles.d/swarmblock.conf
   sudo systemd-sysusers swarmblock.conf && sudo systemd-tmpfiles --create swarmblock.conf
   ```
-  Users: `swarmblock` (daemon, group `swarmblock`), `swarmblock-enforcer` (member of group `swarmblock`, socket 0660 in the directory `/run/swarmblock` 0750), `swarmblock-bouncer`, `swarmblock-docker` (Docker reader, `swarmblock-docker-reader.service`; member of group `docker`, which is deliberately not declared in sysusers.d: after Docker is installed, run `usermod -aG docker swarmblock-docker`; the client package does this in its post-installation script). tmpfiles creates `/etc/swarmblock` (root 0755), `master.pub` (root:root 0644), `/var/lib/swarmblock` and `/var/lib/swarmblock/keys` (service user 0700), `/var/lib/swarmblock-enforcer` (enforcer user 0700; if `User=root` is set in the unit, change it to root:root) and `/var/lib/swarmblock-bouncer`. `swarmblock-client enroll` run as root then hands `state_dir` over to `service_user` from `client.toml` (default `swarmblock`, changeable with `--owner <user>`; keys 0600, directories 0700); `master.pub` stays root-owned, otherwise the enforcer rejects it. Without root, `enroll` warns that neither is correct.
+  Users: `swarmblock` (daemon, group `swarmblock`), `swarmblock-enforcer` (member of group `swarmblock`, socket 0660 in the directory `/run/swarmblock` 0750), `swarmblock-bouncer`, `swarmblock-docker` (Docker reader, `swarmblock-docker-reader.service`; the unit gets the group `docker` at runtime through `SupplementaryGroups=docker`, only while the reader runs; there is no permanent membership, and the package does not add one). Docker must be installed (group `docker` exists) before the reader is started. tmpfiles creates `/etc/swarmblock` (root 0755), `master.pub` (root:root 0644), `/var/lib/swarmblock` and `/var/lib/swarmblock/keys` (service user 0700), `/var/lib/swarmblock-enforcer` (enforcer user 0700; if `User=root` is set in the unit, change it to root:root) and `/var/lib/swarmblock-bouncer`. `swarmblock-client enroll` run as root then hands `state_dir` over to `service_user` from `client.toml` (default `swarmblock`, changeable with `--owner <user>`; keys 0600, directories 0700); `master.pub` stays root-owned, otherwise the enforcer rejects it. Without root, `enroll` warns that neither is correct.
 
 ## Client packages (`.deb` and `.rpm`)
 
@@ -125,6 +125,8 @@ appeared during the run and was not compared; the script stops and says so.
 
 Security: `CI_FORGE_URL` must be `https://`. `http://` is accepted only for `127.0.0.1` and `localhost`
 (used by the mock test). curl never follows redirects, so the token is never sent to a redirect target.
+The tag must be `v<MAJOR>.<MINOR>.<PATCH>` (digits and dots only; pre-releases are refused), and the token
+must not contain control characters; both are checked before any request.
 
 Not verified against a live Forgejo 17 instance: the download route of the `.rpm` version string
 (`<version>-1`) and whether an existing package is found by these routes. If the RPM lookup returns 404
@@ -140,17 +142,29 @@ Create this secret in Woodpecker for the repository, and allow the event `tag` f
   package write (registries) and repository write (releases). Use a dedicated account or a token that
   can be revoked, and do not reuse a personal login token.
 
+The publish step runs `publish.sh` from the tagged commit. Whoever may push a `v*` tag can therefore make
+that step run any script in the repository and use the token. Protect this:
+
+- Forgejo: protect the tag pattern `v*` (repository settings, protected tags) so that only trusted users
+  can create or change such tags.
+- Woodpecker: restrict the secret `forgejo_token` to the event `tag`, and, if the Woodpecker version
+  supports it, to the publish image (`alpine:3.22`) only.
+- Use a token of a dedicated user that has only package write and repository write access, with no other
+  rights and no admin rights, and rotate it when people leave the team.
+
 Woodpecker settings: x86_64 runners with a Docker backend (the build cross-compiles aarch64 with zig).
 The pipeline does not need privileged mode or the Docker socket: the container install tests
 (`test-install.sh`) are not run in CI and are done locally with `make client-packages-install-test`.
 
 ### Notes and limits
 
-- The membership of `swarmblock-docker` in the group `docker` is not declared in `sysusers.d`. The RPM
-  builder turns every `m` line into a hard `Requires` on the group, which would block installs on hosts
-  without Docker. The post-installation script adds the membership when the group exists and prints a
-  warning otherwise (run `usermod -aG docker swarmblock-docker` after installing Docker). The other users
-  and directories are created either way.
+- The group `docker` is not declared in `sysusers.d`, and no membership of `swarmblock-docker` in it is
+  made permanent. The RPM builder turns every `m` line into a hard `Requires` on the group, which would
+  block installs on hosts without Docker. The Docker socket is root-equivalent, so only the running reader
+  gets the group, through `SupplementaryGroups=docker` in its unit. Docker must be installed before the
+  reader is started; if the group does not exist, systemd fails the unit start (status 216/GROUP). The
+  post-installation script neither adds a membership nor warns about a missing group. The users and
+  directories are created in every case.
 - The `.rpm` files are not signed (no `rpmsign` step). Forgejo's generated repo file
   (`/api/packages/<owner>/rpm.repo`) sets `gpgcheck=1`, which makes dnf refuse these packages. The dnf steps in
   `docs/en/SETUP.md` 8.0 therefore set `gpgcheck=0` and `repo_gpgcheck=1` (signed repository metadata, which lists the

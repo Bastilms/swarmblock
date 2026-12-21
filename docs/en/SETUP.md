@@ -359,6 +359,14 @@ affect clients that have already been approved. With these values, two clients t
 should reach 2 × (0.9 × 2.0) = 3.6 ≥ 3.0 (cap `per_client_cap` = 2.0 as default); the actual contribution
 depends on the signals.
 
+**Starting trust per client:** an administrator can give a single client a higher starting trust when
+approving it, instead of the zone's `initial_trust` (the `trust` field of the approve request, or
+`client approve --trust`, see the client approval section). The value must be greater than 0 and at most
+`max_trust`; it replaces the client's current trust. This is reasonable for a host that you operate and fully
+trust and that should count more from the start, for example a server of your own in a zone with one host.
+Such a client carries more weight from the beginning, so a compromised client does more harm until it is
+detected and suspended. Keep the zone default otherwise.
+
 Allowlists:
 
 ```sh
@@ -381,7 +389,7 @@ After a change to the allowlist, the master adjusts the existing active blocks i
 decisions that are fully covered are revoked; partially overlapping ones are replaced by the remaining
 subnets (if that yields more parts than `max_block_parts`, they are revoked as well). Decisions from peer or
 community sources are always revoked completely. The response of `PUT /allowlist` gives the number of
-revoked (`decisions_revoked`) and replaced (`decisions_cut`) decisions.
+revoked (`decisions_revoked`) and replaced (`decisions_cut`) decisions; `decisions_failed` counts decisions left unchanged because their revocation or replacement could not be stored.
 
 Enrollment token (single use, bound to zone and kind):
 
@@ -549,9 +557,11 @@ sudo install -m 0644 crates/swarmblock-client/packaging/systemd/swarmblockd.serv
 `swarmblock-enforcer` can alternatively be replaced by `User=root`. With a manual installation, the files
 `packaging/sysusers.d/swarmblock.conf` and `packaging/tmpfiles.d/swarmblock.conf` belong in
 `/usr/lib/sysusers.d/` and `/usr/lib/tmpfiles.d/` respectively (see `packaging/README.md`); the package from
-8.0 installs them automatically.) For the Docker reader (only if Docker container logs are read), the user
-`swarmblock-docker` must additionally be in the group `docker`. The group is deliberately not in the
-sysusers.d file; after installing Docker, run: `sudo usermod -aG docker swarmblock-docker`. The daemon user
+8.0 installs them automatically.) For the Docker reader (only if Docker container logs are read), the unit
+`swarmblock-docker-reader.service` gets the group `docker` at runtime (`SupplementaryGroups=docker`), only
+while the reader runs; no permanent membership is made (no `usermod -aG docker`). Docker must therefore be
+installed (so that the group `docker` exists) before the reader is started; otherwise systemd cannot resolve
+the supplementary group and the reader fails to start (status 216/GROUP). The daemon user
 needs read permission on the logs; the unit sets `SupplementaryGroups=systemd-journal adm`.
 
 ### 8.2 `client.toml`
@@ -629,6 +639,13 @@ swarmblockctl client list --zone default
 swarmblockctl client approve --zone default <client-id>
 ```
 
+Optionally, the approval can set a higher starting trust for this client: `client approve --zone default --trust 0.5 <client-id>`.
+The value must be greater than 0 and at most the zone's `max_trust`, and it needs the admin role (an operator gets
+403 with `--trust`). Without it the zone's `trust.initial_trust` applies. Use a higher value only for a host you
+control and fully trust (for example your own server in a zone with one host): the client carries more weight from
+the first signal on, so a compromised client does more harm until it is detected and suspended. The API equivalent is
+the optional `trust` field in the body of `POST /api/v1/zones/{zone}/clients/{client}/approve`.
+
 Further commands: `client suspend`, `client remove`, `client dry-run` (each with `--zone <zone> <client-id>`).
 
 ### 8.4 Enforcer configuration `/etc/swarmblock/enforcer.toml`
@@ -670,9 +687,10 @@ peer_uid = 998                # UID of the user "swarmblock" (id -u swarmblock)
 Further optional keys: `dry_run_alarm_interval_secs`, `master_silence_secs`, `tick_secs`,
 `protect_refresh_secs`. `master_endpoints` accepts **only IP literals** (no hostname): the enforcer has no
 DNS, so a hostname is a configuration error. The client daemon resolves the master hostname from
-`client.toml` (`master.addr`), reports the addresses to the enforcer at startup and every 10 minutes
-thereafter, and the enforcer protects them automatically. If the resolution fails, the last reported set
-stays valid. With `backend = "ufw"`, `limits.max_set_entries` must be at most 1000 (`MAX_ENTRIES` in `enforcer/ufw.rs`); the default of 100000 is rejected by the configuration check. With iptables/ipset or ufw,
+`client.toml` (`master.addr`), reports the addresses to the enforcer at startup and retries every 10 seconds
+until the enforcer accepts them; after that it reports every 10 minutes. After a failed attempt (for example
+during an enforcer restart) it retries after 10 seconds. The enforcer protects the addresses automatically
+and keeps them in memory only. If the resolution fails, the enforcer keeps the last reported set. With `backend = "ufw"`, `limits.max_set_entries` must be at most 1000 (`MAX_ENTRIES` in `enforcer/ufw.rs`); the default of 100000 is rejected by the configuration check. With iptables/ipset or ufw,
 adjustments to the systemd unit are required (see the comments at the end of `swarmblock-enforcer.service`;
 ufw is not supported with the hardened profile).
 
@@ -714,6 +732,35 @@ swarmblockctl decision list --zone default
 In dry run, the set stays empty; the periodic dry-run alarm appears in the log. The path can be tested with
 `swarmblockctl decision block --zone default 203.0.113.50 --ttl 1h --reason test` (in dry run, the entry appears
 in the master, but not in the nft set).
+
+Enforcer status (read only, one request over its local socket):
+
+```sh
+sudo -u swarmblock swarmblock-client status --config /etc/swarmblock/client.toml
+```
+
+The enforcer admits only its configured peer user (`ipc.peer_uid` in `enforcer.toml`, here the service user
+`swarmblock`), so run the command as that user; root is refused as well. `client.toml` must be readable by that
+user. Exit code 0 means that the enforcer answered, whatever the alarms say; any other exit code means that it could
+not be reached or refused the request, and the message names the user to run it as. `--json` prints the same data as
+one JSON object. Example output (counters abridged):
+
+```text
+backend: nftables
+dry run: inactive
+dry run sources: none
+alarms: none
+blocklist state: valid
+blocklist version: 42
+local immediate blocks: 0
+protected entries: 17
+additionally protected master addresses: none
+counters:
+  immediate_blocked: 0
+  immediate_rejected_invalid: 0
+  ...
+  peers_rejected: 0
+```
 
 ---
 
@@ -961,10 +1008,13 @@ Entra, GitLab or Keycloak. Without `[[access.portal.oidc]]` entries, everything 
 `<issuer>/.well-known/openid-configuration`). **GitHub is not supported:** for user sign-in, GitHub offers no
 OIDC, only OAuth2, and it provides a verified email address only through an additional API call.
 
-**Canonicalization of email addresses:** accounts and bans are tied to a hash of the canonicalized address. On
-the portal's first start, the master stores the version and fingerprint of these rules. If a new version changes
-the rules, the portal does not start (audit `access.portal_refused`); the rest of the master keeps running. A
-migration is then needed that moves accounts and bans to the new rules.
+**Canonicalization of email addresses:** accounts and bans are tied to a hash of the canonicalized address. The
+settings `dot_insensitive_domains` and `plus_insensitive` (section `[access.portal]`) decide how addresses are
+canonicalized. They must be fixed before the first registration. On the portal's first start, the master stores
+the version, the fingerprint and these effective settings. If a later start finds a different implementation or
+different settings, the portal does not start (audit `access.portal_refused`); the rest of the master keeps
+running. If the settings were changed, set them back to the stored values named in the log. If the implementation
+changed, a migration is needed that moves accounts and bans to the new rules.
 
 **Network targets:** the master checks every address it connects to (discovery, keys, token):
 

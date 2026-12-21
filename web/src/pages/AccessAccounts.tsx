@@ -8,7 +8,7 @@ import { canMaster } from '../lib/permissions';
 import { useMe } from '../lib/queries';
 import type { AccessTokenResponse } from '../api/types';
 
-/** 409 vom Master: die Access-Rolle ist nicht aktiv. */
+/** 409 from the master: the access role is not active. */
 function RoleInactive({ error }: { error: unknown }) {
   if (error instanceof ApiError && error.status === 409) {
     return <Notice kind="warn">Die Access-Rolle ist auf diesem Master nicht aktiv. ({error.message})</Notice>;
@@ -54,7 +54,7 @@ function Detail({ id, canWrite, onGone }: { id: string; canWrite: boolean; onGon
   const api = useApi();
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ['access-account', id], queryFn: () => api.accessAccount(id), refetchInterval: 15_000 });
-  // Das Token liegt nur im Komponentenzustand, nie im Query-/Mutation-Cache.
+  // The token only lives in component state, never in the query/mutation cache.
   const [secret, setSecret] = useState<AccessTokenResponse | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [banOnRemove, setBanOnRemove] = useState(false);

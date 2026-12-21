@@ -41,7 +41,7 @@ rustix = { version = "1", default-features = false, features = ["std", "fs", "pr
 if-addrs = "0.13"
 tonic = { version = "0.14", default-features = false, features = ["transport", "codegen"] }
 aws-lc-rs = "1.20"
-# Docker-API nur ueber den lokalen Unix-Socket (kein TLS, kein ring).
+# Docker API only via the local Unix socket (no TLS, no ring).
 bollard = { version = "0.22", default-features = false, features = ["http", "pipe"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 clap = { version = "4", features = ["derive"] }

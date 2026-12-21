@@ -1,8 +1,8 @@
-//! Verbindung des unprivilegierten Prozesses zum privilegierten Prozess.
+//! Connection of the unprivileged process to the privileged process.
 //!
-//! [`Applier`] ist die Schnittstelle, die [`crate::agent::Agent`] nutzt:
-//! [`IpcApplier`] spricht über die lokale IPC mit dem `apply-daemon`,
-//! [`LocalApplier`] ruft den Kern im selben Prozess auf (nur für Tests).
+//! [`Applier`] is the interface that [`crate::agent::Agent`] uses:
+//! [`IpcApplier`] talks to the `apply-daemon` via the local IPC,
+//! [`LocalApplier`] calls the core in the same process (tests only).
 
 use std::net::IpAddr;
 use std::path::PathBuf;
@@ -17,14 +17,14 @@ use crate::apply::ApplyCore;
 use crate::error::{AgentError, Result};
 use crate::ipc::{call, ForwardKind, Request, Response, StatusInfo};
 
-/// Schnittstelle zum privilegierten Prozess.
+/// Interface to the privileged process.
 #[async_trait]
 pub trait Applier: Send + Sync {
-    /// Reicht eine ORIGINAL signierte Nachricht weiter.
+    /// Forwards an ORIGINAL signed message.
     async fn forward(&self, kind: ForwardKind, signed: Signed) -> Result<Response>;
-    /// Meldet die aufgelösten Adressen des Pull-Endpunkts (nur schützend).
+    /// Reports the resolved addresses of the pull endpoint (protecting only).
     async fn endpoints(&self, addrs: &[IpAddr]) -> Result<Response>;
-    /// Liest den Status.
+    /// Reads the status.
     async fn status(&self) -> Result<StatusInfo>;
 }
 
@@ -33,7 +33,7 @@ fn status_of(resp: Response) -> Result<StatusInfo> {
         .ok_or_else(|| AgentError::Ipc("response without a status".into()))
 }
 
-/// Über die lokale IPC.
+/// Via the local IPC.
 pub struct IpcApplier {
     socket: PathBuf,
     max_frame_bytes: usize,
@@ -41,7 +41,7 @@ pub struct IpcApplier {
 }
 
 impl IpcApplier {
-    /// Neuer Client für den Socket bzw. die Named Pipe `socket`.
+    /// New client for the socket or the named pipe `socket`.
     #[must_use]
     pub fn new(socket: PathBuf, max_frame_bytes: usize, timeout: Duration) -> Self {
         Self {
@@ -80,7 +80,7 @@ impl Applier for IpcApplier {
     }
 }
 
-/// Im selben Prozess (Tests); durchläuft dieselbe Anfrage-Verarbeitung wie die
+/// In the same process (tests); runs through the same request processing as the
 /// IPC.
 pub struct LocalApplier(pub Arc<ApplyCore>);
 

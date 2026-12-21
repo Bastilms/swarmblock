@@ -1,4 +1,4 @@
-//! Kleine gemeinsame Helfer.
+//! Small shared helpers.
 
 use std::io::Read;
 use std::path::Path;
@@ -8,7 +8,7 @@ use zeroize::Zeroizing;
 
 use crate::store::Millis;
 
-/// Aktuelle Unix-Zeit in Millisekunden.
+/// Current Unix time in milliseconds.
 #[must_use]
 pub fn now_millis() -> Millis {
     SystemTime::now()
@@ -18,15 +18,15 @@ pub fn now_millis() -> Millis {
         .unwrap_or(0)
 }
 
-/// Liest eine regulaere Datei vollstaendig, hoechstens `max_len` Bytes. Sonderdateien (FIFO,
-/// Socket, Geraet) werden mit einem Fehler abgelehnt und blockieren nie: die Datei wird mit
-/// `O_NONBLOCK` geoeffnet (ein Open auf eine FIFO ohne Schreiber kehrt damit sofort zurueck),
-/// danach wird am offenen Handle geprueft (kein Zeitfenster zwischen Pruefung und Oeffnen).
-/// Symlinks werden wie bisher aufgeloest. Die Groesse wird beim Lesen begrenzt, also auch
-/// fuer eine Datei, die waehrend des Lesens waechst.
+/// Reads a regular file completely, at most `max_len` bytes. Special files (FIFO,
+/// socket, device) are rejected with an error and never block: the file is opened with
+/// `O_NONBLOCK` (so an open on a FIFO without a writer returns immediately),
+/// and then checked on the open handle (no time window between check and open).
+/// Symlinks are resolved as before. The size is limited while reading, so also
+/// for a file that grows during reading.
 ///
 /// # Errors
-/// E/A-Fehler, keine regulaere Datei, oder mehr als `max_len` Bytes (`InvalidData`).
+/// I/O errors, not a regular file, or more than `max_len` bytes (`InvalidData`).
 pub fn read_regular_file(path: &Path, max_len: u64) -> std::io::Result<Vec<u8>> {
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
@@ -42,7 +42,7 @@ pub fn read_regular_file(path: &Path, max_len: u64) -> std::io::Result<Vec<u8>> 
             "not a regular file",
         ));
     }
-    // Ein Byte mehr lesen als erlaubt: wer mehr liefert, ist zu gross.
+    // Read one byte more than allowed: anyone who delivers more is too large.
     let mut buf = Vec::new();
     file.take(max_len.saturating_add(1)).read_to_end(&mut buf)?;
     if u64::try_from(buf.len()).unwrap_or(u64::MAX) > max_len {
@@ -54,24 +54,24 @@ pub fn read_regular_file(path: &Path, max_len: u64) -> std::io::Result<Vec<u8>> 
     Ok(buf)
 }
 
-/// Wie [`read_regular_file`], als UTF-8-Text.
+/// As [`read_regular_file`], as UTF-8 text.
 ///
 /// # Errors
-/// Wie `read_regular_file`; ungueltiges UTF-8 ist `InvalidData`.
+/// As `read_regular_file`; invalid UTF-8 is `InvalidData`.
 pub fn read_regular_file_to_string(path: &Path, max_len: u64) -> std::io::Result<String> {
     String::from_utf8(read_regular_file(path, max_len)?)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
 }
 
-/// Liest eine Geheimnisdatei (SMTP-Passwort, OIDC-Client-Secret), hoechstens `max_len` Bytes.
-/// Symlinks werden abgelehnt, Sonderdateien ebenso (Oeffnen mit `O_NONBLOCK`, danach Pruefung
-/// am offenen Handle). Auf unix darf die Datei keinen Zugriff fuer Gruppe oder Andere haben
-/// (`mode & 0o077 == 0`), ebenfalls am offenen Handle geprueft. Abschliessende `\n`/`\r` werden
-/// entfernt; eine leere Datei ist ein Fehler. Der Inhalt liegt in `Zeroizing`.
+/// Reads a secret file (SMTP password, OIDC client secret), at most `max_len` bytes.
+/// Symlinks are rejected, special files likewise (open with `O_NONBLOCK`, then checked
+/// on the open handle). On unix the file must not grant access to group or others
+/// (`mode & 0o077 == 0`), also checked on the open handle. A trailing `\n`/`\r` is
+/// removed; an empty file is an error. The content lies in `Zeroizing`.
 ///
 /// # Errors
-/// Symlink oder keine regulaere Datei (`InvalidInput`), Rechte mit Zugriff fuer Gruppe/Andere
-/// (`PermissionDenied`), zu gross, leer oder kein UTF-8 (`InvalidData`), sonst E/A-Fehler.
+/// Symlink or not a regular file (`InvalidInput`), permissions granting access to group/others
+/// (`PermissionDenied`), too large, empty or not UTF-8 (`InvalidData`), otherwise I/O errors.
 pub fn read_secret_file(path: &Path, max_len: u64) -> std::io::Result<Zeroizing<String>> {
     if std::fs::symlink_metadata(path)?.file_type().is_symlink() {
         return Err(std::io::Error::new(
@@ -111,7 +111,7 @@ pub fn read_secret_file(path: &Path, max_len: u64) -> std::io::Result<Zeroizing<
             "file too large",
         ));
     }
-    // Ein Byte mehr lesen als erlaubt: wer mehr liefert, ist zu gross.
+    // Read one byte more than allowed: anyone who delivers more is too large.
     let mut text = Zeroizing::new(String::new());
     file.take(max_len.saturating_add(1))
         .read_to_string(&mut text)?;
@@ -131,7 +131,7 @@ pub fn read_secret_file(path: &Path, max_len: u64) -> std::io::Result<Zeroizing<
     Ok(Zeroizing::new(trimmed.to_owned()))
 }
 
-/// Hex-Kodierung (Kleinbuchstaben).
+/// Hex encoding (lowercase).
 #[must_use]
 pub fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
@@ -141,8 +141,8 @@ pub fn hex(bytes: &[u8]) -> String {
     })
 }
 
-/// Erzeugt eine UUIDv7 (RFC 9562): 48 Bit Unix-Millisekunden, Version 7,
-/// Variante 10, Rest zufaellig.
+/// Creates a UUIDv7 (RFC 9562): 48 bits of Unix milliseconds, version 7,
+/// variant 10, the rest random.
 #[must_use]
 pub fn uuid_v7(now_ms: Millis) -> Option<[u8; 16]> {
     let mut out = [0u8; 16];
@@ -194,7 +194,7 @@ mod tests {
             0,
         )
         .unwrap();
-        // Laeuft in einem Thread mit Zeitgrenze: ein blockierendes Open wuerde haengen.
+        // Runs in a thread with a time limit: a blocking open would hang.
         let (tx, rx) = std::sync::mpsc::channel();
         let q = p.clone();
         std::thread::spawn(move || {

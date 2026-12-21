@@ -1,8 +1,8 @@
 //! swarmblock remote bouncer.
 //!
-//! Rollen: `run` (Daemon), `enroll` (Enrollment; das Token kommt aus einer
-//! Datei oder von stdin, nie als Argument), `agent` (Enrollment-Token, Liste und
-//! Widerruf der Bouncer-Agents) und `pull-token` (Tokens für Reverse-Proxys).
+//! Roles: `run` (daemon), `enroll` (enrollment; the token comes from a file or stdin,
+//! never as an argument), `agent` (enrollment token, list and revocation of the
+//! bouncer agents) and `pull-token` (tokens for reverse proxies).
 
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used)]
@@ -28,32 +28,32 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Bezieht die Blockliste und gleicht die Ziele ab.
+    /// Fetches the blocklist and reconciles the targets.
     Run {
-        /// Pfad der Konfiguration (TOML).
+        /// Path of the configuration (TOML).
         #[arg(long)]
         config: PathBuf,
-        /// Setzt den Rollback-Schutz bewusst zurück (löscht die Versionsdatei
-        /// und ihren Marker), z. B. nach einem Reset des Masters oder wenn die
-        /// Versionsdatei fehlt/defekt ist und der Start verweigert wird.
+        /// Deliberately resets the rollback protection (deletes the version file
+        /// and its marker), e.g. after a reset of the master or if the version file
+        /// is missing or defective and the start is refused.
         #[arg(long)]
         reset_rollback_state: bool,
     },
-    /// Enrollment beim Master mit einem Einmal-Token (Rolle bouncer).
+    /// Enrollment at the master with a one-time token (role bouncer).
     Enroll {
-        /// Pfad der Konfiguration (TOML).
+        /// Path of the configuration (TOML).
         #[arg(long)]
         config: PathBuf,
-        /// Datei mit dem Enrollment-Token; `-` liest von stdin.
+        /// File with the enrollment token; `-` reads from stdin.
         #[arg(long)]
         token_file: PathBuf,
     },
-    /// Verwaltet die Bouncer-Agents am Pull-Endpunkt (mTLS).
+    /// Manages the bouncer agents at the pull endpoint (mTLS).
     Agent {
         #[command(subcommand)]
         command: AgentCommand,
     },
-    /// Verwaltet die Pull-Tokens für Reverse-Proxys und Provider.
+    /// Manages the pull tokens for reverse proxies and providers.
     PullToken {
         #[command(subcommand)]
         command: PullTokenCommand,
@@ -62,39 +62,39 @@ enum Command {
 
 #[derive(Debug, Subcommand)]
 enum AgentCommand {
-    /// Legt ein Einmal-Enrollment-Token für einen Bouncer-Agent an und gibt es
-    /// auf stdout aus.
+    /// Creates a one-time enrollment token for a bouncer agent and outputs it
+    /// on stdout.
     Token {
         #[command(subcommand)]
         command: AgentTokenCommand,
     },
-    /// Listet die Agents und offene Enrollment-Tokens.
+    /// Lists the agents and open enrollment tokens.
     List {
-        /// Pfad der Konfiguration (TOML).
+        /// Path of the configuration (TOML).
         #[arg(long)]
         config: PathBuf,
     },
-    /// Widerruft einen Agent (ID oder Name); wirkt sofort.
+    /// Revokes an agent (ID or name); takes effect immediately.
     Revoke {
-        /// Pfad der Konfiguration (TOML).
+        /// Path of the configuration (TOML).
         #[arg(long)]
         config: PathBuf,
-        /// Agent-ID oder -Name.
+        /// Agent ID or name.
         agent: String,
     },
 }
 
 #[derive(Debug, Subcommand)]
 enum AgentTokenCommand {
-    /// Neues Enrollment-Token.
+    /// New enrollment token.
     Create {
-        /// Pfad der Konfiguration (TOML).
+        /// Path of the configuration (TOML).
         #[arg(long)]
         config: PathBuf,
-        /// Gültigkeit (z. B. 30m, 1h, 2d; höchstens 7 Tage).
+        /// Validity (e.g. 30m, 1h, 2d; at most 7 days).
         #[arg(long, default_value = "1h")]
         ttl: String,
-        /// Name, unter dem der Agent geführt wird.
+        /// Name under which the agent is kept.
         #[arg(long)]
         name: String,
     },
@@ -102,36 +102,36 @@ enum AgentTokenCommand {
 
 #[derive(Debug, Subcommand)]
 enum PullTokenCommand {
-    /// Neues Pull-Token (wird einmalig auf stdout ausgegeben).
+    /// New pull token (output once on stdout).
     Create {
-        /// Pfad der Konfiguration (TOML).
+        /// Path of the configuration (TOML).
         #[arg(long)]
         config: PathBuf,
-        /// Name des Abnehmers.
+        /// Name of the consumer.
         #[arg(long)]
         name: String,
-        /// Erlaubtes Abnehmer-Netz (CIDR); mindestens einmal angeben.
+        /// Permitted consumer network (CIDR); specify at least once.
         #[arg(long = "network", required = true)]
         networks: Vec<String>,
-        /// Gültigkeit (z. B. 30d; Standard 90d, höchstens 366 Tage).
+        /// Validity (e.g. 30d; default 90d, at most 366 days).
         #[arg(long, default_value = "90d")]
         ttl: String,
-        /// Zone (Standard: Zone dieses Bouncers).
+        /// Zone (default: zone of this bouncer).
         #[arg(long)]
         zone: Option<String>,
     },
-    /// Listet die Pull-Tokens (ohne Geheimnis).
+    /// Lists the pull tokens (without secret).
     List {
-        /// Pfad der Konfiguration (TOML).
+        /// Path of the configuration (TOML).
         #[arg(long)]
         config: PathBuf,
     },
-    /// Widerruft ein Pull-Token (ID oder Name); wirkt sofort.
+    /// Revokes a pull token (ID or name); takes effect immediately.
     Revoke {
-        /// Pfad der Konfiguration (TOML).
+        /// Path of the configuration (TOML).
         #[arg(long)]
         config: PathBuf,
-        /// Token-ID oder -Name.
+        /// Token ID or name.
         token: String,
     },
 }
@@ -334,7 +334,7 @@ mod tests {
             "192.0.2.0/24"
         ])
         .is_ok());
-        // mindestens ein Netz ist Pflicht
+        // at least one network is mandatory
         assert!(Cli::try_parse_from([
             "swarmblock-bouncer",
             "pull-token",
@@ -362,7 +362,7 @@ mod tests {
             "x"
         ])
         .is_ok());
-        // Das Token wird nie als Argument akzeptiert.
+        // The token is never accepted as an argument.
         assert!(Cli::try_parse_from([
             "swarmblock-bouncer",
             "enroll",

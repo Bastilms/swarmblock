@@ -1,39 +1,39 @@
-//! Fehlertyp des Szenario-Crates.
+//! Error type of the scenario crate.
 
 use thiserror::Error;
 
-/// Fehler beim Parsen, Prüfen und Laden von Szenarien.
+/// Errors when parsing, checking and loading scenarios.
 #[derive(Debug, Error)]
 pub enum ScenarioError {
-    /// Szenario-Definition ungültig.
+    /// Scenario definition invalid.
     #[error("invalid scenario: {0}")]
     Invalid(String),
-    /// Szenario-Paket zu groß.
+    /// Scenario package too large.
     #[error("scenario package too large ({size} > {max} bytes)")]
     TooLarge {
-        /// Tatsächliche Größe.
+        /// Actual size.
         size: usize,
-        /// Erlaubte Höchstgröße.
+        /// Maximum permitted size.
         max: usize,
     },
-    /// Paket nicht dekodierbar oder Payload kein UTF-8/TOML.
+    /// Package not decodable, or payload is not UTF-8/TOML.
     #[error("malformed scenario package: {0}")]
     Malformed(String),
-    /// `key_id` des Pakets passt nicht zum gepinnten Schlüssel.
+    /// `key_id` of the package does not match the pinned key.
     #[error("scenario package signed by unknown key")]
     UnknownKey,
-    /// Signaturprüfung fehlgeschlagen.
+    /// Signature check failed.
     #[error("scenario package signature invalid")]
     BadSignature,
-    /// Paketversion älter als die zuletzt akzeptierte.
+    /// Package version older than the last accepted one.
     #[error("scenario package version {got} is older than {min}")]
     Rollback {
-        /// Version des Pakets.
+        /// Version of the package.
         got: u64,
-        /// Mindestens akzeptierte Version.
+        /// Minimum accepted version.
         min: u64,
     },
-    /// Unsignierte lokale Szenarien sind nicht freigeschaltet.
+    /// Unsigned local scenarios are not enabled.
     #[error("unsigned local scenarios are disabled (allow_unsigned_local_scenarios = false)")]
     UnsignedNotAllowed,
 }

@@ -1,6 +1,6 @@
-//! Integrationstests des oeffentlichen Access-Portals (Meilenstein 7c3b, TECH_STACK 2.12):
-//! echter HTTPS-Listener mit Test-CA, In-Memory-Postfach, echte Master (`com-c` Community,
-//! `acc-a` Access-Master mit Portal, kleine Master `sm-*`).
+//! Integration tests of the public access portal (milestone 7c3b, TECH_STACK 2.12):
+//! real HTTPS listener with test CA, in-memory mailbox, real masters (`com-c` community,
+//! `acc-a` access master with portal, small masters `sm-*`).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::future::Future;
@@ -68,7 +68,7 @@ fn admin() -> Actor {
     Actor::admin("tester")
 }
 
-/// Sammelt alle Log-Zeilen des Testprozesses (um zu pruefen, dass nichts Geheimes drinsteht).
+/// Collects all log lines of the test process (to check that nothing secret is in them).
 static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
 struct LogWriter;
@@ -120,7 +120,7 @@ fn write_secret(path: &Path, text: &str) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
 }
 
-/// Serverzertifikat fuer `localhost` aus einer frischen Test-CA, als PEM-Dateien.
+/// Server certificate for `localhost` from a fresh test CA, as PEM files.
 fn write_web_pki(dir: &Path, name: &str) -> Vec<u8> {
     let ca = CertificateAuthority::generate("portal-test-ca").unwrap();
     let (cert, key) = ca
@@ -183,7 +183,7 @@ struct PortalHandle {
     ca: Vec<u8>,
 }
 
-/// Speichert alle eingehenden Nachrichten und reicht sie an die Bewertung weiter.
+/// Stores all incoming messages and passes them on to the evaluation.
 struct Capture {
     inner: FederationInbox<SqliteStore>,
 }
@@ -249,8 +249,8 @@ impl Node {
         (o.tune)(&mut cfg);
         init(&cfg).await.unwrap();
 
-        // Portal-Konfiguration nach `init` (die Tests setzen auch Werte unterhalb der
-        // Validierungsgrenzen, z. B. sehr kurze Link-Laufzeiten).
+        // Portal configuration after `init` (the tests also set values below the
+        // validation limits, e.g. very short link lifetimes).
         let mut pdata = None;
         if let (true, Some(p)) = (o.access, o.portal) {
             let dir = tmp.0.clone();
@@ -280,7 +280,7 @@ impl Node {
                     ca_file: None,
                     timeout: Duration::from_secs(5),
                 }),
-                // Kein Limit soll die Tests stoeren, die es nicht pruefen.
+                // No limit should disturb the tests that do not check it.
                 link_ip_per_hour: 1_000,
                 link_address_per_hour: 1_000,
                 link_domain_per_hour: 1_000,
@@ -407,7 +407,7 @@ impl Node {
         self.state.import_peer(&offer, p).await.unwrap();
     }
 
-    /// Eigene Beobachtung als lokale Decision, die an den Access-Master weitergegeben wird.
+    /// Own observation as local decision that is passed on to the access master.
     async fn contribute(&self, ip: [u8; 4]) {
         let mut id = [0u8; 16];
         aws_lc_rs::rand::fill(&mut id).unwrap();
@@ -461,7 +461,7 @@ where
     }
 }
 
-/// Community `com-c` und Access-Master `acc-a` mit Portal.
+/// Community `com-c` and access master `acc-a` with portal.
 struct Base {
     c: Node,
     a: Node,
@@ -522,7 +522,7 @@ async fn base(p: PortalOpts) -> Base {
     Base { c, a }
 }
 
-/// Nur ein Access-Master mit Portal (ohne Community: keine Tokens, alles andere geht).
+/// Only an access master with portal (without community: no tokens, everything else works).
 async fn solo(p: PortalOpts) -> Node {
     Node::start(
         "acc-a",
@@ -558,7 +558,7 @@ struct Resp {
 }
 
 impl Resp {
-    /// `name=wert` aus dem ersten `Set-Cookie`.
+    /// `name=value` from the first `Set-Cookie`.
     fn cookie(&self) -> Option<String> {
         let h = self.headers.get("set-cookie")?.to_str().ok()?;
         Some(h.split(';').next()?.to_owned())
@@ -613,7 +613,7 @@ impl Web {
         self.send(rb).await
     }
 
-    /// POST mit dem richtigen `Origin`.
+    /// POST with the correct `Origin`.
     async fn post(&self, path: &str, form: &[(&str, &str)], cookie: Option<&str>) -> Resp {
         let origin = self.base.clone();
         self.post_with_origin(path, form, cookie, Some(&origin))
@@ -654,7 +654,7 @@ fn link_token(mail: &Mail) -> String {
     rest[..rest.find(|c: char| c.is_whitespace()).unwrap_or(rest.len())].to_owned()
 }
 
-/// Wartet, bis die Anzahl der gesendeten Mails `n` erreicht.
+/// Waits until the number of sent mails reaches `n`.
 async fn mails(p: &PortalHandle, n: usize) -> Vec<Mail> {
     wait_until("mails", || async { p.mailer.sent().len() >= n }).await;
     p.mailer.sent()
@@ -672,7 +672,7 @@ async fn quiet_period() {
     tokio::time::sleep(Duration::from_millis(300)).await;
 }
 
-/// Fordert einen Anmelde-Link an (neutrale Antwort) und liefert das Token aus der Mail.
+/// Requests a sign-in link (neutral response) and returns the token from the mail.
 async fn request_link(n: &Node, web: &Web, email: &str, cookie: Option<&str>) -> String {
     let p = n.p();
     let before = link_mails(p).len();
@@ -682,7 +682,7 @@ async fn request_link(n: &Node, web: &Web, email: &str, cookie: Option<&str>) ->
     link_token(&link_mails(p)[before])
 }
 
-/// Link anfordern, bestaetigen: liefert Cookie und Kontoseite.
+/// Request link, confirm: returns cookie and account page.
 async fn sign_in(n: &Node, web: &Web, email: &str) -> (String, String) {
     let token = request_link(n, web, email, None).await;
     let r = web.post("/confirm", &[("t", &token)], None).await;
@@ -728,7 +728,7 @@ async fn registration_to_token_and_join_of_a_small_master_end_to_end() {
     assert_eq!(list[0].status, AccessStatus::Active);
     assert!(page.contains("Account angelegt"));
 
-    // Token ausstellen: Klartext nur in dieser Antwort.
+    // Issues a token: plaintext only in this response.
     let csrf = csrf_of(&page);
     let r = web
         .post("/account/token", &[("csrf", &csrf)], Some(&cookie))
@@ -750,7 +750,7 @@ async fn registration_to_token_and_join_of_a_small_master_end_to_end() {
     assert!(!again.body.contains(&token), "the token is shown only once");
     assert!(again.body.contains("Offene Tokens: <strong>1</strong>"));
 
-    // Einloesen durch einen kleinen Master (echter Join).
+    // Redeemed by a small master (real join).
     let sm = Node::start("sm-1", plain()).await;
     sm.state
         .join_community(&admin(), &token, join_params())
@@ -766,14 +766,14 @@ async fn registration_to_token_and_join_of_a_small_master_end_to_end() {
         1
     );
 
-    // Benachrichtigungen: Ausstellung, Einloesung, Schluesselregistrierung (Mail + Portal).
+    // Notifications: issuance, redemption, key registration (mail + portal).
     let all = mails(w.a.p(), 4).await;
     let subjects: Vec<_> = all[1..].iter().map(|m| m.subject.clone()).collect();
     assert_eq!(subjects.len(), 3, "{subjects:?}");
     assert!(subjects[0].contains("Token ausgestellt"));
     assert!(subjects[1].contains("eingelöst"));
     assert!(subjects[2].contains("Schlüssel registriert"));
-    // Die Mails gehen an die zuletzt bestaetigte Zustelladresse und enthalten kein Token.
+    // The mails go to the last confirmed delivery address and contain no token.
     for m in &all[1..] {
         assert_eq!(m.to, "Zebra.Owner+shop@example.org");
         assert!(!m.body.contains("swba1."));
@@ -789,7 +789,7 @@ async fn registration_to_token_and_join_of_a_small_master_end_to_end() {
     }
     assert!(page.contains("<td>ja</td>"), "the key shows as connected");
 
-    // Ein vom Admin ausgestelltes Token benachrichtigt den Inhaber ebenfalls.
+    // A token issued by the admin also notifies the owner.
     w.a.state
         .access_issue_token(&admin(), &account_id)
         .await
@@ -798,7 +798,7 @@ async fn registration_to_token_and_join_of_a_small_master_end_to_end() {
     assert!(all[4].subject.contains("Token ausgestellt"));
     assert!(all[4].body.contains("durch einen Administrator"));
 
-    // Offene Tokens ungueltig machen (Formular).
+    // Invalidate open tokens (form).
     let csrf = csrf_of(&page);
     let r = web
         .post(
@@ -821,7 +821,7 @@ async fn registration_to_token_and_join_of_a_small_master_end_to_end() {
         0
     );
 
-    // Schluessel widerrufen: Sperrliste und Verbindung.
+    // Revoke key: revocation list and connection.
     let key =
         w.a.store
             .list_access_keys(&account_id)
@@ -847,7 +847,7 @@ async fn registration_to_token_and_join_of_a_small_master_end_to_end() {
         !w.a.state.peers.is_connected(&id)
     })
     .await;
-    // Ein fremder oder unbekannter Schluessel wird abgelehnt.
+    // A foreign or unknown key is rejected.
     let r = web
         .post(
             "/account/keys/revoke",
@@ -857,7 +857,7 @@ async fn registration_to_token_and_join_of_a_small_master_end_to_end() {
         .await;
     assert_eq!(r.status, StatusCode::CONFLICT);
 
-    // Audit: Registrierung, Login, Token, Invalidierung, Widerruf (ohne Adresse, ohne Token).
+    // Audit: registration, login, token, invalidation, revocation (without address, without token).
     for action in [
         "access.portal_registered",
         "access.portal_login",
@@ -877,7 +877,7 @@ async fn new_and_known_addresses_get_the_same_answer() {
     let fresh = web
         .post("/login", &[("email", "fresh@example.org")], None)
         .await;
-    // Bekannt: Account anlegen, dann erneut anfordern.
+    // Known: create account, then request again.
     sign_in(&n, &web, "known@example.org").await;
     let known = web
         .post("/login", &[("email", "known@example.org")], None)
@@ -885,8 +885,8 @@ async fn new_and_known_addresses_get_the_same_answer() {
     assert_eq!(fresh.status, StatusCode::OK);
     assert_eq!(fresh.status, known.status);
     assert_eq!(fresh.body, known.body, "no account enumeration");
-    // Auch gesperrte Adressen: gleiche Antwort UND gleicher Weg (auch hier geht eine Mail
-    // raus, der Link ist beim Bestaetigen wirkungslos), damit kein Zeitunterschied den
+    // Also blocked addresses: same response AND same path (here too a mail
+    // goes out, the link is ineffective on confirmation), so that no timing difference reveals the
     // Sperrstatus verraet.
     let id = n
         .state
@@ -922,7 +922,7 @@ async fn the_link_is_inert_on_get_single_use_and_expires() {
     assert!(mail.body.contains(&format!("{}/confirm?t=", n.p().url)));
     assert!(mail.body.contains("15 Minuten"));
     let token = link_token(&mail);
-    // GET (Mail-Scanner) loest nichts aus und verbraucht nichts.
+    // GET (mail scanner) triggers nothing and consumes nothing.
     for _ in 0..3 {
         let r = web.get(&format!("/confirm?t={token}"), None).await;
         assert_eq!(r.status, StatusCode::OK);
@@ -932,7 +932,7 @@ async fn the_link_is_inert_on_get_single_use_and_expires() {
         assert!(r.headers.get("set-cookie").is_none());
     }
     assert!(accounts(&n).await.is_empty(), "GET created no account");
-    // Eine kaputte Form wird abgelehnt, ohne die Datenbank zu fragen.
+    // A broken form is rejected without querying the database.
     assert_eq!(
         web.get("/confirm?t=zzz", None).await.status,
         StatusCode::BAD_REQUEST
@@ -944,7 +944,7 @@ async fn the_link_is_inert_on_get_single_use_and_expires() {
     let again = web.post("/confirm", &[("t", &token)], None).await;
     assert_eq!(again.status, StatusCode::BAD_REQUEST);
     assert!(again.body.contains("ungültig, abgelaufen oder"));
-    // Abgelaufen: 15 Minuten + 1 s.
+    // Expired: 15 minutes + 1 s.
     web.post("/login", &[("email", "link@example.org")], None)
         .await;
     let mail = mails(n.p(), 2).await.remove(1);
@@ -953,8 +953,8 @@ async fn the_link_is_inert_on_get_single_use_and_expires() {
         .post("/confirm", &[("t", &link_token(&mail))], None)
         .await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
-    // P-03: ein weiterer Link derselben Adresse verdraengt den alten NICHT (ein Dritter
-    // koennte sonst mit Anfragen das Anmelden der fremden Adresse verhindern).
+    // P-03: another link for the same address does NOT displace the old one (a third party
+    // could otherwise prevent sign-in of the foreign address with requests).
     web.post("/login", &[("email", "link@example.org")], None)
         .await;
     web.post("/login", &[("email", "link@example.org")], None)
@@ -972,7 +972,7 @@ async fn the_link_is_inert_on_get_single_use_and_expires() {
     );
 }
 
-/// P-03: je Adresse bleiben hoechstens drei offene Links, der aelteste weicht.
+/// P-03: at most three open links per address remain; the oldest gives way.
 #[tokio::test]
 async fn at_most_three_links_stay_open_per_address_and_the_oldest_gives_way() {
     let n = solo(portal()).await;
@@ -992,13 +992,13 @@ async fn at_most_three_links_stay_open_per_address_and_the_oldest_gives_way() {
     }
 }
 
-/// P-06: eine volle Link-Tabelle blockiert die Anmeldung nicht; abgelaufene Links gehen
-/// zuerst, dann weichen die aeltesten.
+/// P-06: a full link table does not block sign-in; expired links go
+/// first, then the oldest give way.
 #[tokio::test]
 async fn a_full_link_table_evicts_expired_then_oldest_links_instead_of_blocking() {
     use swarmblock_master::store::PortalLink;
-    // Die Uhr des Portals steht still bei 0: die Wartung (`prune_portal_links(now)`) loescht
-    // damit keine der Zeilen unter dem Test weg; "abgelaufen" entscheidet nur der Store.
+    // The portal clock stands still at 0: the maintenance (`prune_portal_links(now)`) deletes
+    // none of the rows under the test; "expired" is decided only by the store.
     let n = solo(PortalOpts {
         clock: Some(Arc::new(ManualClock::new(0))),
         ..portal()
@@ -1012,7 +1012,7 @@ async fn a_full_link_table_evicts_expired_then_oldest_links_instead_of_blocking(
         expires_at: expires,
     };
     let store = &n.store;
-    // Tabelle mit Grenze 3: zwei abgelaufene, ein gueltiger.
+    // Table with limit 3: two expired, one valid.
     assert_eq!(
         store
             .put_portal_link(&link(1, 1, 1, 10), 3, 3)
@@ -1034,7 +1034,7 @@ async fn a_full_link_table_evicts_expired_then_oldest_links_instead_of_blocking(
             .unwrap(),
         0
     );
-    // Voll: die abgelaufenen weichen, kein gueltiger Link wird verdraengt.
+    // Full: the expired ones give way, no valid link is displaced.
     assert_eq!(
         store
             .put_portal_link(&link(4, 4, 100, 10_000), 3, 3)
@@ -1052,7 +1052,7 @@ async fn a_full_link_table_evicts_expired_then_oldest_links_instead_of_blocking(
         .await
         .unwrap()
         .is_some());
-    // Voll mit lauter gueltigen Links: der aelteste weicht, der neue wird angelegt.
+    // Full with only valid links: the oldest gives way, the new one is created.
     for i in 10..13u8 {
         store
             .put_portal_link(&link(i, i, i64::from(i), 10_000), 3, 3)
@@ -1093,7 +1093,7 @@ async fn banned_identities_cannot_register_and_the_hint_is_only_in_the_audit() {
         .await;
     assert_eq!(r.status, StatusCode::OK);
     assert!(!r.body.to_lowercase().contains("gesperrt") && !r.body.contains("ban"));
-    // Gleicher Weg wie bei jeder Adresse: die Mail geht raus, der Link ist wirkungslos.
+    // Same path as for every address: the mail goes out, the link is ineffective.
     let mail = mails(n.p(), before + 1).await.pop().unwrap();
     assert!(audit(&n, "access.portal_banned_attempt").await.is_empty());
     for _ in 0..3 {
@@ -1102,7 +1102,7 @@ async fn banned_identities_cannot_register_and_the_hint_is_only_in_the_audit() {
             .await;
         assert_eq!(r.status, StatusCode::BAD_REQUEST);
     }
-    // Weitere Versuche derselben Identitaet werden im Audit gedrosselt (hoechstens einer je Stunde).
+    // Further attempts of the same identity are throttled in the audit (at most one per hour).
     for _ in 0..2 {
         let m = request_link(&n, &web, "evil@example.org", None).await;
         let r = web.post("/confirm", &[("t", &m)], None).await;
@@ -1117,7 +1117,7 @@ async fn banned_identities_cannot_register_and_the_hint_is_only_in_the_audit() {
         .contains("approve_banned"));
     assert!(!ev[0].target.clone().unwrap().contains('@'));
 
-    // Ein Link, der vor der Sperre ausgestellt wurde, ist beim Bestaetigen wirkungslos.
+    // A link issued before the block is ineffective on confirmation.
     web.post("/login", &[("email", "late@example.org")], None)
         .await;
     let mail = mails(n.p(), before + 1).await.pop().unwrap();
@@ -1141,7 +1141,7 @@ async fn banned_identities_cannot_register_and_the_hint_is_only_in_the_audit() {
             .count(),
         0
     );
-    // Mit Freigabe durch einen Admin ist die Anlage moeglich.
+    // With release by an admin the creation is possible.
     n.state
         .access_create_account(&admin(), Some("evil@example.org"), true)
         .await
@@ -1175,7 +1175,7 @@ async fn disposable_domains_and_their_subdomains_are_rejected() {
         .await;
     assert_eq!(ok.status, StatusCode::OK);
     assert_eq!(mails(n.p(), 1).await.len(), 1);
-    // Fehlende Datei -> Startfehler; geaenderte Datei wird neu geladen.
+    // Missing file -> startup error; changed file is reloaded.
     let cfg = PortalConfig {
         disposable_domains_file: Some("/nonexistent/swb-disposable".into()),
         ..n.cfg.access.portal.clone()
@@ -1199,19 +1199,19 @@ async fn disposable_domains_and_their_subdomains_are_rejected() {
 async fn variants_of_one_mailbox_map_to_one_account() {
     let n = solo(portal()).await;
     let web = Web::new(n.p());
-    // Gmail: Punkte, Plus-Suffix, googlemail.com als Alias.
+    // Gmail: dots, plus suffix, googlemail.com as alias.
     sign_in(&n, &web, "A.l.i.c.e+one@Gmail.com").await;
     sign_in(&n, &web, "alice@googlemail.com").await;
     sign_in(&n, &web, "ＡＬＩＣＥ+x@gmail.com.").await;
     assert_eq!(accounts(&n).await.len(), 1);
-    // Andere Anbieter: Punkte zaehlen; NFKC, IDNA und der Punkt der Domain nicht.
+    // Other providers: dots count; NFKC, IDNA and the dot of the domain do not.
     sign_in(&n, &web, "bob@b\u{fc}cher.example").await;
     assert_eq!(accounts(&n).await.len(), 2);
     sign_in(&n, &web, "BOB+tag@xn--bcher-kva.example.").await;
     assert_eq!(accounts(&n).await.len(), 2);
     sign_in(&n, &web, "b.ob@xn--bcher-kva.example").await;
     assert_eq!(accounts(&n).await.len(), 3);
-    // Dieselbe Identitaet ueber die Admin-API ist derselbe Account (gleiche Funktion).
+    // The same identity via the admin API is the same account (same function).
     let err = n
         .state
         .access_create_account(&admin(), Some("a.lice@gmail.com"), false)
@@ -1255,7 +1255,7 @@ async fn the_identity_hash_is_keyed_per_keystore() {
             .await
             .unwrap()
     );
-    // Das Klartext-Blake3 der Adresse ist nicht der gespeicherte Hash.
+    // The plaintext BLAKE3 of the address is not the stored hash.
     assert_ne!(h1, *blake3::hash(b"alice@example.org").as_bytes());
     assert_ne!(
         h1,
@@ -1265,7 +1265,7 @@ async fn the_identity_hash_is_keyed_per_keystore() {
 
 #[tokio::test]
 async fn rate_limits_apply_per_ip_address_and_domain_without_a_visible_difference() {
-    // Je Adresse: 2 Links.
+    // Per address: 2 links.
     let n = solo(PortalOpts {
         tune: Box::new(|p| p.link_address_per_hour = 2),
         ..portal()
@@ -1287,13 +1287,13 @@ async fn rate_limits_apply_per_ip_address_and_domain_without_a_visible_differenc
         2,
         "no mail beyond the address limit"
     );
-    // Andere Adresse derselben Domain/IP bleibt moeglich.
+    // Another address of the same domain/IP remains possible.
     web.post("/login", &[("email", "other@example.org")], None)
         .await;
     assert_eq!(mails(n.p(), 3).await.len(), 3);
 
-    // Je Domain: nur Alarmschwelle (P-03), sie sperrt nie: alle Nutzer einer grossen Domain
-    // bekommen ihren Link.
+    // Per domain: only alarm threshold (P-03), it never blocks: all users of a large domain
+    // get their link.
     let n = solo(PortalOpts {
         tune: Box::new(|p| p.link_domain_per_hour = 2),
         ..portal()
@@ -1312,7 +1312,7 @@ async fn rate_limits_apply_per_ip_address_and_domain_without_a_visible_differenc
         "the alert is logged"
     );
 
-    // Je Client-Netz (IPv4 /24): zusaetzlich zum Limit je IP.
+    // Per client network (IPv4 /24): in addition to the limit per IP.
     let n = solo(PortalOpts {
         tune: Box::new(|p| p.link_net_per_hour = 2),
         ..portal()
@@ -1326,7 +1326,7 @@ async fn rate_limits_apply_per_ip_address_and_domain_without_a_visible_differenc
     quiet_period().await;
     assert_eq!(n.p().mailer.sent().len(), 2, "the /24 limit applies");
 
-    // Je IP: 3 Links ueber verschiedene Adressen und Domains.
+    // Per IP: 3 links via different addresses and domains.
     let n = solo(PortalOpts {
         tune: Box::new(|p| p.link_ip_per_hour = 3),
         ..portal()
@@ -1340,7 +1340,7 @@ async fn rate_limits_apply_per_ip_address_and_domain_without_a_visible_differenc
     quiet_period().await;
     assert_eq!(n.p().mailer.sent().len(), 3);
 
-    // Token-Ausgabe je Account (die Community fehlt hier: das Limit greift vorher).
+    // Token issuance per account (the community is missing here: the limit applies earlier).
     let n = solo(PortalOpts {
         tune: Box::new(|p| p.token_account_per_hour = 2),
         ..portal()
@@ -1364,8 +1364,8 @@ async fn rate_limits_apply_per_ip_address_and_domain_without_a_visible_differenc
     assert!(!bodies[1].contains("Zu viele Tokens in kurzer Zeit"));
 }
 
-/// Ein Client, der sein Limit je IP schon ueberschreitet, verbraucht das Adress-Limit einer
-/// fremden Adresse nicht: sonst liesse sich jede Adresse von aussen sperren.
+/// A client that already exceeds its limit per IP does not consume the address limit of a
+/// foreign address: otherwise every address could be blocked from outside.
 #[tokio::test]
 async fn a_rate_limited_client_does_not_use_up_a_victim_addresses_budget() {
     let n = solo(PortalOpts {
@@ -1390,10 +1390,10 @@ async fn a_rate_limited_client_does_not_use_up_a_victim_addresses_budget() {
         .await
     }
 
-    // Der Angreifer verbraucht sein Limit je IP mit einer eigenen Adresse ...
+    // The attacker consumes its limit per IP with an own address ...
     let r = login_from(&web, "198.51.100.1", "own@example.org").await;
     assert_eq!(r.status, StatusCode::OK);
-    // ... und fragt danach die Adresse des Opfers an: abgelehnt, aber neutral.
+    // ... and then requests the victim's address: rejected, but neutral.
     let r = login_from(&web, "198.51.100.1", "victim@example.org").await;
     assert_eq!(r.status, StatusCode::OK);
     quiet_period().await;
@@ -1403,7 +1403,7 @@ async fn a_rate_limited_client_does_not_use_up_a_victim_addresses_budget() {
         "only the attacker's own link so far"
     );
 
-    // Das Opfer fordert aus einem anderen Netz an: sein Link kommt an.
+    // The victim requests from another network: their link arrives.
     let r = login_from(&web, "203.0.113.9", "victim@example.org").await;
     assert_eq!(r.status, StatusCode::OK);
     let sent = mails(n.p(), 2).await;
@@ -1418,7 +1418,7 @@ async fn a_rate_limited_client_does_not_use_up_a_victim_addresses_budget() {
 async fn csrf_origin_cookie_attributes_and_security_headers() {
     let n = solo(portal()).await;
     let web = Web::new(n.p());
-    // Security-Header auf allen Seiten, auch auf Fehlern.
+    // Security headers on all pages, also on errors.
     for path in ["/", "/portal.css", "/does-not-exist", "/confirm?t=bad"] {
         let r = web.get(path, None).await;
         let h = |name: &str| r.headers.get(name).map(|v| v.to_str().unwrap().to_owned());
@@ -1441,7 +1441,7 @@ async fn csrf_origin_cookie_attributes_and_security_headers() {
     assert!(!page.body.contains("<script") && !page.body.contains("http://"));
     assert!(!page.body.contains("https://"), "no external resources");
 
-    // Origin: fehlend oder fremd -> 403, ohne Wirkung.
+    // Origin: missing or foreign -> 403, without effect.
     for origin in [None, Some("https://evil.example"), Some("null")] {
         let r = web
             .post_with_origin("/login", &[("email", "o@example.org")], None, origin)
@@ -1480,7 +1480,7 @@ async fn csrf_origin_cookie_attributes_and_security_headers() {
     let value = cookie.split_once('=').unwrap().1;
     assert!(value.len() >= 43, "256 bit session id");
 
-    // CSRF: fehlendes oder falsches Token, fremder Origin, ohne Session.
+    // CSRF: missing or wrong token, foreign origin, without session.
     let csrf = csrf_of(&page);
     let action = "/account/tokens/invalidate";
     for bad in [None, Some("wrong")] {
@@ -1506,10 +1506,10 @@ async fn csrf_origin_cookie_attributes_and_security_headers() {
     assert_eq!(r.location(), Some("/"));
     let r = web.post(action, &[("csrf", &csrf)], Some(&cookie)).await;
     assert_eq!(r.status, StatusCode::OK);
-    // Ohne Session ist die Kontoseite nicht erreichbar.
+    // Without a session the account page is not reachable.
     let r = web.get("/account", None).await;
     assert_eq!(r.status, StatusCode::SEE_OTHER);
-    // Logout beendet die Session serverseitig.
+    // Logout ends the session server-side.
     let r = web.post("/logout", &[("csrf", &csrf)], Some(&cookie)).await;
     assert_eq!(r.status, StatusCode::SEE_OTHER);
     assert!(r.set_cookie().contains("Max-Age=0"));
@@ -1549,7 +1549,7 @@ async fn sessions_expire_when_idle_and_after_the_absolute_lifetime() {
         web.get("/account", Some(&cookie)).await.status,
         StatusCode::OK
     );
-    // Absolute Dauer (30 min) trotz Aktivitaet.
+    // Absolute duration (30 min) despite activity.
     clock.set(t0 + 1_900_000);
     assert_eq!(
         web.get("/account", Some(&cookie)).await.status,
@@ -1583,10 +1583,10 @@ async fn html_output_is_escaped() {
         assert!(!r.body.contains("<svg"), "{}", r.body);
         assert!(r.body.contains("&lt;") || r.body.contains("&quot;") || r.body.contains("&#39;"));
     }
-    // Manipulierter Token im Link wird nie ungefiltert ausgegeben.
+    // A manipulated token in the link is never output unfiltered.
     let r = web.get("/confirm?t=%22%3E%3Cscript%3E", None).await;
     assert!(!r.body.contains("<script>"));
-    // Auch die Kontoseite: alles Dynamische stammt aus escapten Quellen.
+    // Also the account page: everything dynamic comes from escaped sources.
     let (_, page) = sign_in(&n, &web, "ok@example.org").await;
     assert!(!page.contains("<script"));
 }
@@ -1596,7 +1596,7 @@ async fn a_new_session_id_is_issued_at_login_and_chosen_ids_are_never_adopted() 
     let n = solo(portal()).await;
     let web = Web::new(n.p());
     let (first, _) = sign_in(&n, &web, "fix@example.org").await;
-    // Der Angreifer kennt/waehlt einen Wert und schickt ihn beim Bestaetigen mit.
+    // The attacker knows/chooses a value and sends it along on confirmation.
     for presented in ["__Host-swb_portal=attacker-chosen-value", first.as_str()] {
         let token = request_link(&n, &web, "fix@example.org", Some(presented)).await;
         let r = web
@@ -1623,11 +1623,11 @@ async fn a_suspended_account_can_sign_in_but_gets_no_token() {
     let (cookie, page) = sign_in(&w.a, &web, "susp@example.org").await;
     let id = accounts(&w.a).await[0].account_id.clone();
     w.a.state.access_suspend(&admin(), &id).await.unwrap();
-    // Login funktioniert weiter und zeigt den Hinweis.
+    // Login continues to work and shows the notice.
     let (cookie2, page2) = sign_in(&w.a, &web, "susp@example.org").await;
     assert!(page2.contains("Ihr Account ist gesperrt"));
     assert!(!page2.contains("Neues Token ausstellen"));
-    // P-12: die Session von vor der Sperre wurde mit der Sperre beendet.
+    // P-12: the session from before the block was ended with the block.
     let old = web.get("/account", Some(&cookie)).await;
     assert_eq!(old.status, StatusCode::SEE_OTHER);
     assert_eq!(old.location(), Some("/"));
@@ -1647,7 +1647,7 @@ async fn a_suspended_account_can_sign_in_but_gets_no_token() {
             .unwrap(),
         0
     );
-    // Nach der Freigabe geht es wieder.
+    // After the release it works again.
     w.a.state.access_resume(&admin(), &id).await.unwrap();
     let r = web
         .post(
@@ -1663,8 +1663,8 @@ async fn a_suspended_account_can_sign_in_but_gets_no_token() {
 
 #[tokio::test]
 async fn self_deletion_removes_everything_without_a_ban_and_withdraws_decisions() {
-    // Ohne Wartezeit: dieser Test prueft die erneute Registrierung (die Wartezeit hat einen
-    // eigenen Test).
+    // Without waiting time: this test checks the re-registration (the waiting time has its
+    // own test).
     let w = base(PortalOpts {
         tune: Box::new(|p| p.reregister_cooldown = Duration::ZERO),
         ..portal()
@@ -1679,7 +1679,7 @@ async fn self_deletion_removes_everything_without_a_ban_and_withdraws_decisions(
             .access_identity_hash("gone@example.org")
             .await
             .unwrap();
-    // Ein kleiner Master mit Beitrag.
+    // A small master with contribution.
     let t = web
         .post(
             "/account/token",
@@ -1716,7 +1716,7 @@ async fn self_deletion_removes_everything_without_a_ban_and_withdraws_decisions(
     let page = web.get("/account", Some(&cookie)).await.body;
     let csrf = csrf_of(&page);
 
-    // Die Bestaetigungsseite loest nichts aus; ohne Haken passiert nichts.
+    // The confirmation page triggers nothing; without the checkbox nothing happens.
     let r = web.get("/account/delete", Some(&cookie)).await;
     assert_eq!(r.status, StatusCode::OK);
     assert!(r.body.contains("name=\"confirm\""));
@@ -1736,7 +1736,7 @@ async fn self_deletion_removes_everything_without_a_ban_and_withdraws_decisions(
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert!(r.set_cookie().contains("Max-Age=0"));
     assert!(r.body.contains("gelöscht"));
-    // Account: entfernt, Identitaet und Kontakt weg, KEIN Sperreintrag.
+    // Account: removed, identity and contact gone, NO block entry.
     let acc = w.a.store.get_access_account(&id).await.unwrap().unwrap();
     assert_eq!(acc.status, AccessStatus::Removed);
     assert!(acc.identity_hash.is_none() && acc.identity_masked.is_none());
@@ -1749,7 +1749,7 @@ async fn self_deletion_removes_everything_without_a_ban_and_withdraws_decisions(
         .await
         .unwrap()
         .is_empty());
-    // Schluessel und Zertifikate auf der Sperrliste, Verbindung getrennt, Decision zurueck.
+    // Keys and certificates on the revocation list, connection disconnected, decision withdrawn.
     assert!(w
         .a
         .store
@@ -1775,7 +1775,7 @@ async fn self_deletion_removes_everything_without_a_ban_and_withdraws_decisions(
         .unwrap()
         .iter()
         .all(|d| !d.target.as_ref().is_some_and(|t| t.addr == ip.to_vec())));
-    // Die Session ist weg; die Person kann sich spaeter neu registrieren.
+    // The session is gone; the person can register again later.
     assert_eq!(
         web.get("/account", Some(&cookie)).await.status,
         StatusCode::SEE_OTHER
@@ -1817,11 +1817,11 @@ async fn no_plaintext_address_in_audit_database_api_views_or_logs() {
         .unwrap();
     let link_mail = w.a.p().mailer.sent().remove(0);
     let link = link_token(&link_mail);
-    // Admin-Sicht: nur die Maske.
+    // Admin view: only the mask.
     let list = accounts(&w.a).await;
     assert_eq!(list[0].identity_masked.as_deref(), Some("z***@e***.org"));
     let admin_view = format!("{list:?}");
-    // Audit, Datenbank (inkl. WAL), Admin-Sicht und Logs.
+    // Audit, database (incl. WAL), admin view and logs.
     let events =
         w.a.store
             .list_filtered(&AuditFilter::default(), 10_000, None)
@@ -1845,7 +1845,7 @@ async fn no_plaintext_address_in_audit_database_api_views_or_logs() {
         assert!(!contains(&wal, needle), "wal: {needle}");
         assert!(!log.contains(needle), "log: {needle}");
     }
-    // Weder Tokens noch Link-Token noch Session-IDs stehen in Audit, Logs oder der Datenbank.
+    // Neither tokens nor link tokens nor session IDs appear in audit, logs or the database.
     let session = cookie.split_once('=').unwrap().1;
     for secret in [token.as_str(), link.as_str(), session] {
         assert!(!audit_dump.contains(secret) && !log.contains(secret));
@@ -1914,7 +1914,7 @@ async fn tls_prefers_the_pq_hybrid_with_a_classical_fallback_and_reloads_the_cer
             .name(),
         tokio_rustls::rustls::NamedGroup::X25519
     );
-    // Die strikten Listener (hier die Admin-TLS-Konfiguration) lehnen den Fallback weiter ab.
+    // The strict listeners (here the admin TLS configuration) continue to reject the fallback.
     let strict = swarmblock_master::api::admin_tls_config(&n.state.identity).unwrap();
     let mut conn = tokio_rustls::rustls::ServerConnection::new(strict).unwrap();
     let mut client = tokio_rustls::rustls::ClientConnection::new(
@@ -1930,7 +1930,7 @@ async fn tls_prefers_the_pq_hybrid_with_a_classical_fallback_and_reloads_the_cer
         "strict listeners keep refusing the fallback"
     );
 
-    // Zertifikatsdateien werden bei Aenderung neu geladen (neue CA, neues Leaf).
+    // Certificate files are reloaded on change (new CA, new leaf).
     let old_leaf = p.certs.leaf_der();
     let seen = |conn: &tokio_rustls::client::TlsStream<tokio::net::TcpStream>| {
         conn.get_ref().1.peer_certificates().unwrap()[0]
@@ -1944,11 +1944,11 @@ async fn tls_prefers_the_pq_hybrid_with_a_classical_fallback_and_reloads_the_cer
         p.certs.leaf_der() != old_leaf
     })
     .await;
-    // Neue Handshakes nutzen das neue Zertifikat; die alte CA vertraut ihm nicht mehr.
+    // New handshakes use the new certificate; the old CA no longer trusts it.
     assert!(connect(client_config(&p.ca, false)).await.is_err());
     let fresh = connect(client_config(&new_ca, false)).await.unwrap();
     assert_eq!(seen(&fresh), p.certs.leaf_der());
-    // Ein kaputter Austausch (Schluessel passt nicht) behaelt das gueltige Zertifikat.
+    // A broken exchange (key does not match) keeps the valid certificate.
     let good = p.certs.leaf_der();
     let other = p.dir.join("other");
     std::fs::create_dir_all(&other).unwrap();
@@ -2007,7 +2007,7 @@ async fn closed_within<R: tokio::io::AsyncRead + Unpin>(r: &mut R, wait: Duratio
 #[tokio::test]
 async fn connections_per_ip_are_limited_and_idle_ones_are_closed() {
     let n = solo(portal()).await;
-    // Das Limit je IP gilt auf dem Listener (hier ein eigener mit 2 Verbindungen).
+    // The limit per IP applies on the listener (here its own one with 2 connections).
     let p = n.p();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -2031,7 +2031,7 @@ async fn connections_per_ip_are_limited_and_idle_ones_are_closed() {
         "third connection refused"
     );
     drop((a, b));
-    // Eine Verbindung ohne Anfrage wird nach dem Leerlauf-Timeout geschlossen.
+    // A connection without a request is closed after the idle timeout.
     let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
     let mut conn = tokio_rustls::TlsConnector::from(Arc::new(client_config(&p.ca, false)))
         .connect(ServerName::try_from("localhost").unwrap(), tcp)
@@ -2042,8 +2042,8 @@ async fn connections_per_ip_are_limited_and_idle_ones_are_closed() {
 
 // ------------------------------------------------------------------ SMTP
 
-/// Der SMTP-Dialog des Test-Servers. Liefert den Strom zurueck, wenn der Client `STARTTLS`
-/// verlangt hat (der Aufrufer fuehrt dann den TLS-Handshake aus und setzt fort).
+/// The SMTP dialogue of the test server. Returns the stream when the client has
+/// requested `STARTTLS` (the caller then performs the TLS handshake and continues).
 async fn smtp_dialog<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     stream: S,
     captured: Arc<Mutex<Vec<String>>>,
@@ -2096,7 +2096,7 @@ async fn smtp_dialog<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     }
 }
 
-/// Minimaler SMTP-Server (implizites TLS oder `STARTTLS`); liefert alle empfangenen Zeilen.
+/// Minimal SMTP server (implicit TLS or `STARTTLS`); returns all received lines.
 async fn fake_smtp(cert: &[u8], key: &[u8], starttls: bool) -> (u16, Arc<Mutex<Vec<String>>>) {
     let chain = swarmblock_core::tls::ReloadableChainCert::new(&[cert.to_vec()], key).unwrap();
     let acceptor =
@@ -2175,7 +2175,7 @@ async fn the_smtp_mailer_delivers_over_verified_tls_with_credentials() {
         "AUTH PLAIN with the password from the file"
     );
 
-    // STARTTLS: der Server bietet es an, die Verbindung wird vor dem Passwort verschluesselt.
+    // STARTTLS: the server offers it, the connection is encrypted before the password.
     let starttls = SmtpConfig {
         port: st_port,
         tls: SmtpTls::Starttls,
@@ -2199,7 +2199,7 @@ async fn the_smtp_mailer_delivers_over_verified_tls_with_credentials() {
     assert!(got
         .iter()
         .any(|l| l.contains("RCPT TO:<owner@example.org>")));
-    // Ohne vertrauenswuerdiges Zertifikat wird auch bei STARTTLS nichts uebertragen.
+    // Without a trusted certificate nothing is transmitted, even with STARTTLS.
     let untrusted = SmtpConfig {
         ca_file: None,
         ..starttls
@@ -2217,7 +2217,7 @@ async fn the_smtp_mailer_delivers_over_verified_tls_with_credentials() {
         "no credentials over an unverified channel"
     );
 
-    // Die Zertifikatspruefung ist Pflicht: ohne passende CA scheitert der Versand.
+    // The certificate check is mandatory: without a matching CA the dispatch fails.
     let strict = SmtpConfig {
         ca_file: None,
         ..cfg.clone()
@@ -2230,7 +2230,7 @@ async fn the_smtp_mailer_delivers_over_verified_tls_with_credentials() {
         "nothing was sent over the untrusted channel"
     );
 
-    // Das Passwort liegt in einer Datei ohne Rechte fuer Gruppe/Andere.
+    // The password lies in a file without rights for group/others.
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&pw, std::fs::Permissions::from_mode(0o644)).unwrap();
@@ -2256,15 +2256,15 @@ async fn an_admin_removal_ends_the_portal_session() {
     let r = web.get("/account", Some(&cookie)).await;
     assert_eq!(r.status, StatusCode::SEE_OTHER);
     assert_eq!(r.location(), Some("/"));
-    // P-12: die Session wurde mit der Entfernung beendet (nicht erst bei der naechsten Nutzung).
+    // P-12: the session was ended with the removal (not only at the next use).
     assert_eq!(
         web.get("/account", Some(&cookie)).await.status,
         StatusCode::SEE_OTHER
     );
 }
 
-/// Die Migration 0014 macht alte (ungesalzene) Identitaets-Hashes unbrauchbar, kennzeichnet
-/// die betroffenen Konten und schreibt einen Audit-Eintrag; sonst bleibt alles unberuehrt.
+/// Migration 0014 makes old (unsalted) identity hashes unusable, marks
+/// the affected accounts and writes an audit entry; otherwise everything stays untouched.
 #[tokio::test]
 async fn migration_0014_clears_legacy_identity_hashes_marks_accounts_and_audits_it() {
     use sqlx::migrate::Migrator;
@@ -2280,7 +2280,7 @@ async fn migration_0014_clears_legacy_identity_hashes_marks_accounts_and_audits_
     )))
     .await
     .unwrap();
-    // Zuerst nur die Migrationen bis 0013 (der Stand vor dem Portal).
+    // First only the migrations up to 0013 (the state before the portal).
     let mut before = Migrator::new(std::path::Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/migrations/sqlite"
@@ -2348,7 +2348,7 @@ async fn migration_0014_clears_legacy_identity_hashes_marks_accounts_and_audits_
         (d["accounts_cleared"].as_i64(), d["bans_removed"].as_i64()),
         (Some(1), Some(1))
     );
-    // Eine leere Datenbank bekommt keinen Audit-Eintrag.
+    // An empty database gets no audit entry.
     let empty = sqlx::sqlite::SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
@@ -2365,8 +2365,8 @@ async fn migration_0014_clears_legacy_identity_hashes_marks_accounts_and_audits_
 
 // ------------------------------------------------------- Haertung (P-01 .. P-14)
 
-/// P-01: ein gesperrter Account kann sich nicht selbst loeschen; nach der Selbstloeschung
-/// gilt eine Wartezeit (kein Sperreintrag), danach ist die Registrierung normal.
+/// P-01: a blocked account cannot delete itself; after the self-deletion
+/// a waiting time applies (no block entry), after that registration is normal.
 #[tokio::test]
 async fn suspended_accounts_cannot_delete_themselves_and_deleted_identities_wait() {
     let clock = Arc::new(ManualClock::new(now_ms()));
@@ -2394,7 +2394,7 @@ async fn suspended_accounts_cannot_delete_themselves_and_deleted_identities_wait
     assert!(n.state.access_self_delete(&id).await.is_err());
     assert!(audit(&n, "access.account_self_deleted").await.is_empty());
 
-    // Nach der Freigabe kann der Inhaber loeschen.
+    // After the release the owner can delete.
     n.state.access_resume(&admin(), &id).await.unwrap();
     let page = web.get("/account", Some(&cookie)).await.body;
     let r = web
@@ -2423,13 +2423,13 @@ async fn suspended_accounts_cannot_delete_themselves_and_deleted_identities_wait
         .await
         .unwrap()
         .is_some());
-    // Im Audit nur ein Hash-Praefix.
+    // In the audit only a hash prefix.
     let ev = audit(&n, "access.account_self_deleted").await;
     assert_eq!(ev.len(), 1);
     assert!(!ev[0].details.to_string().contains('@'));
     assert!(ev[0].details["identity_ref"].as_str().is_some());
 
-    // Waehrend der Wartezeit: auch Varianten derselben Mailbox kommen nicht durch.
+    // During the waiting time: even variants of the same mailbox do not get through.
     for email in ["wait@example.org", "Wait+again@example.org"] {
         let token = request_link(&n, &web, email, None).await;
         let r = web.post("/confirm", &[("t", &token)], None).await;
@@ -2442,7 +2442,7 @@ async fn suspended_accounts_cannot_delete_themselves_and_deleted_identities_wait
         .iter()
         .all(|a| a.status == AccessStatus::Removed));
 
-    // Nach Ablauf: normale Registrierung; der Eintrag wird aufgeraeumt.
+    // After expiry: normal registration; the entry is cleaned up.
     clock.advance(3_601_000);
     let (_, page) = sign_in(&n, &web, "wait@example.org").await;
     assert!(page.contains("Account angelegt"));
@@ -2455,8 +2455,8 @@ async fn suspended_accounts_cannot_delete_themselves_and_deleted_identities_wait
     );
 }
 
-/// P-02: ein kaputter `X-Forwarded-For` von einem vertrauten Proxy wird mit 400 abgelehnt,
-/// bevor ein Limiter zaehlt (er verbrauchte sonst das Limit der Proxy-Adresse).
+/// P-02: a broken `X-Forwarded-For` from a trusted proxy is rejected with 400
+/// before a limiter counts (otherwise it would consume the limit of the proxy address).
 #[tokio::test]
 async fn an_invalid_forwarded_for_is_rejected_before_any_limiter_counts() {
     let n = solo(PortalOpts {
@@ -2480,9 +2480,9 @@ async fn an_invalid_forwarded_for_is_rejected_before_any_limiter_counts() {
             assert_eq!(r.status, StatusCode::BAD_REQUEST, "{bad}");
         }
     }
-    // Die Proxy-Adresse selbst (ohne Header) ist nicht verbraucht.
+    // The proxy address itself (without header) is not consumed.
     assert_eq!(web.get("/", None).await.status, StatusCode::OK);
-    // Ein gueltiger Header wird weiter ausgewertet.
+    // A valid header continues to be evaluated.
     let r = web
         .send(
             web.http
@@ -2493,7 +2493,7 @@ async fn an_invalid_forwarded_for_is_rejected_before_any_limiter_counts() {
     assert_eq!(r.status, StatusCode::OK);
 }
 
-/// P-09: `+tag` ist nur ein Alias, wenn `plus_insensitive` gilt (Standard).
+/// P-09: `+tag` is only an alias if `plus_insensitive` applies (default).
 #[tokio::test]
 async fn the_plus_suffix_alias_is_configurable() {
     let n = solo(PortalOpts {
@@ -2508,8 +2508,8 @@ async fn the_plus_suffix_alias_is_configurable() {
     assert!(PortalConfig::default().plus_insensitive);
 }
 
-/// P-10: Kontaktadressen sind mit einem eigenen abgeleiteten Schluessel und AAD-Praefix
-/// versiegelt, nicht mit dem Wurzelschluessel (TOTP-Kontext).
+/// P-10: contact addresses are sealed with their own derived key and AAD prefix,
+/// not with the root key (TOTP context).
 #[tokio::test]
 async fn portal_data_is_sealed_with_a_dedicated_key_not_the_root_key() {
     use swarmblock_master::users::UserKey;
@@ -2526,7 +2526,7 @@ async fn portal_data_is_sealed_with_a_dedicated_key_not_the_root_key() {
             .is_none(),
         "the root key does not open portal data"
     );
-    // Benachrichtigungen funktionieren weiterhin (der Inhaber wird per Mail informiert).
+    // Notifications continue to work (the owner is informed by mail).
     let before = n.p().mailer.sent().len();
     n.state
         .access_notify(&id, "key_registered", "admin", true)
@@ -2535,7 +2535,7 @@ async fn portal_data_is_sealed_with_a_dedicated_key_not_the_root_key() {
     assert_eq!(sent.last().unwrap().to, "sealed@example.org");
 }
 
-/// P-11: Admin-Entfernung mit Sperre fuer Accounts ohne Hash (Altaccounts) per Adresse;
+/// P-11: admin removal with block for accounts without hash (old accounts) by address;
 /// Identitaet nachtragen.
 #[tokio::test]
 async fn accounts_without_a_hash_can_be_banned_and_given_an_identity_by_an_admin() {
@@ -2549,7 +2549,7 @@ async fn accounts_without_a_hash_can_be_banned_and_given_an_identity_by_an_admin
         .account_id;
     let err = n.state.access_remove(&admin(), &a, true).await.unwrap_err();
     assert!(err.to_string().contains("pass the login identity"), "{err}");
-    // Die Adresse ist nur mit Sperre zulaessig.
+    // The address is only permitted with a block.
     assert!(n
         .state
         .access_remove_with_identity(&admin(), &a, false, Some("x@example.org"))
@@ -2573,7 +2573,7 @@ async fn accounts_without_a_hash_can_be_banned_and_given_an_identity_by_an_admin
     let ev = audit(&n, "access.account_removed").await;
     assert!(!ev[0].details.to_string().contains("legacy@"));
 
-    // Nachtragen: danach findet der Portal-Login den Account.
+    // Backfilling: afterwards the portal login finds the account.
     let b = n
         .state
         .access_create_account(&admin(), None, false)
@@ -2602,7 +2602,7 @@ async fn accounts_without_a_hash_can_be_banned_and_given_an_identity_by_an_admin
         1,
         "the login found the account"
     );
-    // Bei gesetztem Hash muss die Adresse passen.
+    // If a hash is set, the address must match.
     let err = n
         .state
         .access_remove_with_identity(&admin(), &b, true, Some("someone.else@example.org"))
@@ -2611,14 +2611,14 @@ async fn accounts_without_a_hash_can_be_banned_and_given_an_identity_by_an_admin
     assert!(err.to_string().contains("does not match"), "{err}");
 }
 
-/// P-12: Sessions enden bei Admin-Sperre; der Status wird bei jeder Nutzung geprueft.
+/// P-12: sessions end on admin block; the status is checked on every use.
 #[tokio::test]
 async fn sessions_end_on_admin_actions_and_the_account_status_is_checked_on_use() {
     let n = solo(portal()).await;
     let web = Web::new(n.p());
     let (cookie, page) = sign_in(&n, &web, "sess@example.org").await;
     let id = accounts(&n).await[0].account_id.clone();
-    // Verpasste Abmeldung: der Account wird am Master vorbei entfernt.
+    // Missed sign-out: the account is removed past the master.
     n.store
         .set_access_account_status(&id, AccessStatus::Removed, now_ms())
         .await
@@ -2642,7 +2642,7 @@ async fn sessions_end_on_admin_actions_and_the_account_status_is_checked_on_use(
     );
 }
 
-/// P-12: Schluesselwiderruf durch einen Admin beendet die Session, der durch den Inhaber nicht.
+/// P-12: key revocation by an admin ends the session, the one by the owner does not.
 #[tokio::test]
 async fn an_admin_key_revocation_ends_the_session_but_the_owners_own_does_not() {
     let w = base(portal()).await;
@@ -2672,7 +2672,7 @@ async fn an_admin_key_revocation_ends_the_session_but_the_owners_own_does_not() 
         keys.push(hex_of(&sm.key_id()));
         sms.push(sm);
     }
-    // Der Inhaber widerruft den ersten Schluessel: die Session bleibt.
+    // The owner revokes the first key: the session remains.
     let r = web
         .post(
             "/account/keys/revoke",
@@ -2685,7 +2685,7 @@ async fn an_admin_key_revocation_ends_the_session_but_the_owners_own_does_not() 
         web.get("/account", Some(&cookie)).await.status,
         StatusCode::OK
     );
-    // Ein Admin widerruft den zweiten: die Session endet.
+    // An admin revokes the second: the session ends.
     let key2: [u8; 32] = sms[1].key_id();
     w.a.state
         .access_revoke_key(&admin(), &id, &key2)
@@ -2702,9 +2702,9 @@ fn hex_of(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// P-13: Eine FIFO als Wegwerf-Datei blockiert weder die Annahmeschleife noch die Wartung: sie
-/// wird abgelehnt (die bisherige Liste bleibt), und nach dem Ersetzen durch eine regulaere
-/// Datei laedt ein spaeterer Lauf sie.
+/// P-13: a FIFO as throwaway file blocks neither the accept loop nor the maintenance: it
+/// is rejected (the previous list remains), and after replacement by a regular
+/// file a later run loads it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_hanging_reload_does_not_block_the_accept_loop() {
     let n = solo(PortalOpts {
@@ -2726,13 +2726,13 @@ async fn a_hanging_reload_does_not_block_the_accept_loop() {
         .unwrap()
         .success();
     assert!(ok, "mkfifo");
-    // Mehrere Wartungslaeufe (reload_interval = 200 ms) sehen die FIFO; nichts haengt.
+    // Several maintenance runs (reload_interval = 200 ms) see the FIFO; nothing hangs.
     tokio::time::timeout(Duration::from_secs(20), async {
         tokio::time::sleep(Duration::from_millis(900)).await;
         for _ in 0..3 {
             assert_eq!(web.get("/", None).await.status, StatusCode::OK);
         }
-        // Die bisherige Liste gilt weiter.
+        // The previous list continues to apply.
         assert!(rejected(
             &web.post("/login", &[("email", "a@mailinator.com")], None)
                 .await
@@ -2740,8 +2740,8 @@ async fn a_hanging_reload_does_not_block_the_accept_loop() {
     })
     .await
     .expect("the portal must keep answering while the list is a FIFO");
-    // FIFO weg, regulaere Datei zurueck: ein spaeterer Wartungslauf laedt sie (die Wartung
-    // laeuft also weiter).
+    // FIFO gone, regular file back: a later maintenance run loads it (the maintenance
+    // thus continues to run).
     std::fs::remove_file(&file).unwrap();
     std::fs::write(&file, "other.example\nsecond-entry-for-another-size.test\n").unwrap();
     tokio::time::timeout(Duration::from_secs(20), async {
@@ -2759,8 +2759,8 @@ async fn a_hanging_reload_does_not_block_the_accept_loop() {
     .expect("maintenance must reload the list once it is a regular file again");
 }
 
-/// P-14: Zeitueberschreitungen (408) tragen dieselben Sicherheits-Header; alle Antworten
-/// tragen `Cross-Origin-Resource-Policy`.
+/// P-14: timeouts (408) carry the same security headers; all responses
+/// carry `Cross-Origin-Resource-Policy`.
 #[tokio::test]
 async fn timeout_responses_carry_the_security_headers() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -2818,9 +2818,9 @@ async fn timeout_responses_carry_the_security_headers() {
     }
 }
 
-/// Die Migration 0015 verwirft unter dem alten Schluessel versiegelte Portal-Daten (P-10),
-/// legt die Tabelle der Wartezeiten an (P-01) und schreibt einen Audit-Eintrag nur, wenn
-/// etwas betroffen ist.
+/// Migration 0015 discards portal data sealed under the old key (P-10),
+/// creates the table of the waiting times (P-01) and writes an audit entry only if
+/// something is affected.
 #[tokio::test]
 async fn migration_0015_drops_old_sealed_data_audits_it_and_adds_the_cooldown_table() {
     use sqlx::migrate::Migrator;
@@ -2886,9 +2886,9 @@ async fn migration_0015_drops_old_sealed_data_audits_it_and_adds_the_cooldown_ta
         .unwrap();
 }
 
-/// Sperre und Selbstloeschung laufen gleichzeitig: hoechstens eine der beiden Aktionen
-/// gelingt, und der gespeicherte Status gehoert zu genau dieser Aktion (kein Umgehen einer
-/// Sperre durch Loeschen).
+/// Block and self-deletion run at the same time: at most one of the two actions
+/// succeeds, and the stored status belongs to exactly that action (no circumventing a
+/// block by deletion).
 #[tokio::test]
 async fn a_suspension_and_a_self_deletion_at_once_never_both_succeed() {
     let n = solo(portal()).await;
@@ -2916,21 +2916,21 @@ async fn a_suspension_and_a_self_deletion_at_once_never_both_succeed() {
 #[tokio::test]
 async fn new_registrations_share_only_half_of_the_sign_in_mail_budget_and_dropped_mails_leave_no_link(
 ) {
-    // Stundenlimit 4: Registrierungen duerfen 2, bestehende Accounts das volle Limit nutzen.
+    // Hourly limit 4: registrations may use 2, existing accounts the full limit.
     let n = solo(PortalOpts {
         tune: Box::new(|p| p.mail_per_hour = 4),
         ..portal()
     })
     .await;
     let web = Web::new(n.p());
-    // Der bestehende Account entsteht per Registrierung (zaehlt zum Anteil fuer neue Adressen).
+    // The existing account arises via registration (counts toward the share for new addresses).
     sign_in(&n, &web, "known@example.org").await;
     let fresh1 = web
         .post("/login", &[("email", "fresh1@example.org")], None)
         .await;
     mails(n.p(), 2).await;
-    // Der Anteil fuer Registrierungen ist aufgebraucht: die Mail entfaellt, die Antwort bleibt
-    // neutral und es entsteht kein Link.
+    // The share for registrations is used up: the mail is dropped, the response remains
+    // neutral and no link arises.
     let fresh2 = web
         .post("/login", &[("email", "fresh2@example.org")], None)
         .await;
@@ -2952,7 +2952,7 @@ async fn new_registrations_share_only_half_of_the_sign_in_mail_budget_and_droppe
         0,
         "a dropped mail leaves no link row behind"
     );
-    // Bestehende Accounts nutzen den restlichen Teil des Limits (insgesamt 4 Mails).
+    // Existing accounts use the rest of the limit (4 mails in total).
     let known = web
         .post("/login", &[("email", "known@example.org")], None)
         .await;
@@ -2960,7 +2960,7 @@ async fn new_registrations_share_only_half_of_the_sign_in_mail_budget_and_droppe
     web.post("/login", &[("email", "known@example.org")], None)
         .await;
     mails(n.p(), 4).await;
-    // Das Gesamtlimit ist danach erreicht: auch eine bekannte Adresse bekommt keine Mail mehr.
+    // The total limit is then reached: even a known address gets no mail any more.
     let over = web
         .post("/login", &[("email", "known@example.org")], None)
         .await;
@@ -2983,9 +2983,9 @@ async fn new_registrations_share_only_half_of_the_sign_in_mail_budget_and_droppe
     );
 }
 
-/// Die Migration 0017 uebernimmt die OIDC-Hashes bestehender Sperreintraege in die neue
-/// Zuordnungstabelle und entfernt die alte Spalte. Danach wirken beide Sperren wie vorher,
-/// und der OIDC-Hash bleibt gesperrt.
+/// Migration 0017 takes the OIDC hashes of existing block entries into the new
+/// assignment table and removes the old column. Afterwards both blocks act as before,
+/// and the OIDC hash remains blocked.
 #[tokio::test]
 async fn migration_0017_keeps_existing_bans_and_their_oidc_hashes_working() {
     use sqlx::migrate::Migrator;
@@ -3017,7 +3017,7 @@ async fn migration_0017_keeps_existing_bans_and_their_oidc_hashes_working() {
         .await
         .unwrap();
     before.run(&pool).await.unwrap();
-    // Zwei Bestandssperren: eine mit OIDC-Hash, eine ohne.
+    // Two existing blocks: one with OIDC hash, one without.
     for (identity, oidc) in [(vec![1u8; 32], Some(vec![2u8; 32])), (vec![3u8; 32], None)] {
         sqlx::query(
             "INSERT INTO access_bans (identity_hash, created_at, reason, oidc_identity_hash) \
@@ -3031,7 +3031,7 @@ async fn migration_0017_keeps_existing_bans_and_their_oidc_hashes_working() {
     }
     pool.close().await;
 
-    // Das Oeffnen des Stores fuehrt die restlichen Migrationen aus.
+    // Opening the store runs the remaining migrations.
     let store = SqliteStore::open(&path, SqliteOptions::default())
         .await
         .unwrap();
@@ -3077,22 +3077,24 @@ async fn migration_0017_keeps_existing_bans_and_their_oidc_hashes_working() {
     }
 }
 
-/// Stimmt der gespeicherte Stand der E-Mail-Kanonisierung nicht, startet das Portal nicht.
-/// Der Master laeuft weiter, und die Abweisung steht im Audit.
+/// If the stored state of the email canonicalization does not match, the portal does not start.
+/// The master continues to run, and the rejection is in the audit.
 #[tokio::test]
 async fn a_changed_canonical_email_state_keeps_the_portal_from_starting_and_is_audited() {
     use swarmblock_master::access::portal::portal_may_start;
+    use swarmblock_master::access::CanonRules;
     use swarmblock_master::store::StateStore;
+    let rules = CanonRules::new(&["gmail.com".to_owned()], true);
     let n = solo(portal()).await;
-    // Der erste Start speichert den aktuellen Stand und gibt das Portal frei.
-    assert!(portal_may_start(&n.state).await);
+    // The first start stores the current state and releases the portal.
+    assert!(portal_may_start(&n.state, &rules).await);
     assert!(audit(&n, "access.portal_refused").await.is_empty());
-    // Ein manipulierter gespeicherter Wert: das Portal startet nicht, die Abweisung wird auditiert.
+    // A manipulated stored value: the portal does not start, the rejection is audited.
     n.store
         .set_state("access.canonical_email", "v0:manipulated")
         .await
         .unwrap();
-    assert!(!portal_may_start(&n.state).await);
+    assert!(!portal_may_start(&n.state, &rules).await);
     let refused = audit(&n, "access.portal_refused").await;
     assert_eq!(refused.len(), 1);
     assert_eq!(refused[0].actor, "portal");
@@ -3100,7 +3102,7 @@ async fn a_changed_canonical_email_state_keeps_the_portal_from_starting_and_is_a
         refused[0].details["reason"],
         "canonical_email_changed_or_unverified"
     );
-    // Der Rest des Masters bleibt benutzbar.
+    // The rest of the master remains usable.
     n.state
         .access_create_account(&admin(), None, false)
         .await

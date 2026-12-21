@@ -20,6 +20,7 @@ Legend: **Implemented** · **Partial** · **Partly built** (code exists, a part 
 | Internal CA per master, client/bouncer/server certificates (Ed25519) | Implemented | `swarmblock-core/src/pki.rs`, `swarmblock-master/src/init.rs`, `identity.rs` |
 | TLS 1.3 with X25519MLKEM768 for Swarmblock's own paths, hybrid channel binding, hybrid signatures (Ed25519 + ML-DSA-65). External paths prefer X25519MLKEM768 and fall back (see [ARCHITECTURE.md](ARCHITECTURE.md), 6.1) | Implemented | `swarmblock-core/src/tls.rs`, `channel_binding.rs`, `crypto.rs` |
 | Enrollment with one-time token, CA pinning, proof of possession, approval (`pending` → `active`) | Implemented | `swarmblock-master/src/enroll.rs`, `token.rs`, `swarmblock-core/src/enroll_token.rs`, `swarmblock-client/src/enroll.rs`, `swarmblock-bouncer/src/enroll.rs` |
+| Starting trust per client at approval (admin only, optional, `(0, max_trust]`), via API, `client approve --trust` and the panel | Implemented | `swarmblock-master/src/admin.rs` (`approve_client_with`), `api/handlers.rs`, `swarmblock-cli/src/cli.rs`, `web/src/pages/Clients.tsx` |
 | Certificate renewal of clients, bouncers and the bouncer agent (renewal before expiry, proof of possession) and of the master server certificate | Implemented | `swarmblock-core/src/renewal.rs` (`request_renewal`), `swarmblock-master/src/service.rs` (`renew`), `identity.rs` (`renew_server_cert_if_due`) |
 | gRPC data path: `PushSignals`, `Subscribe`, `Heartbeat` with limits, replay protection, trust deductions | Implemented | `swarmblock-master/src/service.rs`, `signals.rs`, `sessions.rs` |
 | Scoring: dedup, decay, trust, quorum `k` with hysteresis, backoff TTL, IPv6 /64 aggregation, prefix aggregation | Implemented | `swarmblock-core/src/scoring.rs` |
@@ -34,6 +35,7 @@ Legend: **Implemented** · **Partial** · **Partly built** (code exists, a part 
 | Scenario package: signing (`scenario sign`) and verification by the client (signed, version, rollback check) | Implemented | `swarmblock-master/src/scenario_pkg.rs` (`sign_scenarios`, `sign_cli`), `swarmblock-client/src/scenario.rs` |
 | Client enforcer (privileged): self-check of signatures, own never-block set, limits, immediate blocks, dry run | Implemented | `swarmblock-client/src/enforce/` |
 | Backends nftables, iptables+ipset | Implemented | `swarmblock-client/src/enforcer/nft.rs`, `ipset.rs` |
+| Client `status` command: one read-only request to the enforcer, text or `--json` (backend, dry run, alarms, blocklist, counters, protected master addresses) | Implemented | `swarmblock-client/src/status.rs`, `src/main.rs`, `tests/status_cli.rs` |
 | Backend ufw | Partial (experimental; at most 1000 entries, `enforcer/ufw.rs` `MAX_ENTRIES`; not with the hardened unit) | `swarmblock-client/src/enforcer/ufw.rs` |
 | systemd units (master, daemon, enforcer, bouncer, bouncer agent) | Implemented | `packaging/systemd/`, `crates/*/packaging/systemd/` |
 | Client packages (`.deb` and `.rpm`, x86_64 and aarch64) with a Woodpecker pipeline. Not yet run on a real server | Implemented (not yet run in CI on a real server) | `packaging/client/`, `.woodpecker/client-packages.yml` |
@@ -80,7 +82,6 @@ Legend: **Implemented** · **Partial** · **Partly built** (code exists, a part 
 | Lists of known services (for example of well-known providers) | Planned | not present |
 | Self-protection of the master (the master does not block its own addresses) | Planned | not present |
 | Download of the community allowlist (for members) | Planned | The master allowlist is in the signed payload, but there is no separate download for community members. |
-| Starting trust at approval (peers) | Planned | Clients get the zone's `initial_trust` at approval (`admin.rs`, `approve_client`). A new peer starts at trust 0 and must be raised by hand (`peer/manage.rs`). |
 | Revocation of certificates and keys to peers | Planned | see section 2 |
 | OIDC login for the admin panel | Planned | The panel uses password + TOTP (`users.rs`). OIDC exists only for the access portal. |
 | Large mode: PostgreSQL (`sqlx` postgres) | Planned | only `store/sqlite.rs`; no Postgres dependency |

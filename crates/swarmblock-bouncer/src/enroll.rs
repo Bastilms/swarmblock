@@ -1,13 +1,13 @@
-//! Enrollment (Rolle `bouncer`) und Laden der Zugangsdaten.
+//! Enrollment (role `bouncer`) and loading of the credentials.
 //!
-//! Ablauf wie beim Client: Token parsen, hybriden Schlüssel und TLS-Schlüssel
-//! samt CSR lokal erzeugen, Enrollment-Verbindung mit CA-Pinning per
-//! Fingerprint aus dem Token und Prüfung des Master-Schlüssels gegen die
-//! `master_key_id`, Proof-of-Possession (`CTX_ENROLL`), `Enroll` aufrufen. Die
-//! CA aus der Antwort wird nur bei passendem Fingerprint übernommen. Erst danach
-//! wird gespeichert (Schlüsseldateien 0600 unter `state_dir/keys`,
-//! Verzeichnisse 0700, atomar; gepinnte Werte unter `state_dir/pinned`).
-//! Der Bouncer ist anschließend `pending`, bis ein Administrator ihn freigibt.
+//! Flow as for the client: parse the token, locally generate the hybrid key and the TLS
+//! key including CSR, enrollment connection with CA pinning by fingerprint from the
+//! token and checking of the master key against the `master_key_id`, proof of
+//! possession (`CTX_ENROLL`), call `Enroll`. The CA from the response is only adopted
+//! if the fingerprint matches. Only then is it stored (key files 0600 under
+//! `state_dir/keys`, directories 0700, atomically; pinned values under
+//! `state_dir/pinned`). The bouncer is then `pending` until an administrator
+//! releases it.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -30,38 +30,38 @@ use crate::fsutil::{ensure_private_dir, sync_dir, write_atomic};
 const HYBRID_SEED_FILE: &str = "hybrid.seed";
 const TLS_KEY_FILE: &str = "tls.key.der";
 const CERT_FILE: &str = "bouncer.crt.der";
-/// Zwischenstand einer Erneuerung (neuer Schlüssel und neues Zertifikat), bis beide
-/// vollständig geschrieben sind.
+/// Intermediate state of a renewal (new key and new certificate) until both are
+/// completely written.
 const NEXT_SUFFIX: &str = ".next";
 const MASTER_KEY_FILE: &str = "master.key";
 const CA_FILE: &str = "ca.der";
 const ZONE_FILE: &str = "zone";
 const ID_FILE: &str = "bouncer_id";
 
-/// Ergebnis eines erfolgreichen Enrollments.
+/// Result of a successful enrollment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Enrolled {
-    /// Vom Master vergebene Bouncer-ID.
+    /// Bouncer ID assigned by the master.
     pub bouncer_id: String,
     /// Zone.
     pub zone_id: String,
 }
 
-/// Zugangsdaten eines enrollten Bouncers.
+/// Credentials of an enrolled bouncer.
 pub struct Credentials {
-    /// Hybrides Schlüsselpaar.
+    /// Hybrid key pair.
     pub hybrid: Arc<HybridKeyPair>,
-    /// Zertifikat (DER).
+    /// Certificate (DER).
     pub cert_der: Vec<u8>,
-    /// TLS-Schlüssel (PKCS#8, DER).
+    /// TLS key (PKCS#8, DER).
     pub tls_key_pkcs8: Vec<u8>,
-    /// Gepinnte Master-CA (DER).
+    /// Pinned master CA (DER).
     pub ca_der: Vec<u8>,
-    /// Gepinnter Master-Schlüssel.
+    /// Pinned master key.
     pub master_key: HybridPublicKey,
     /// Zone.
     pub zone_id: String,
-    /// Bouncer-ID.
+    /// Bouncer ID.
     pub bouncer_id: String,
 }
 
@@ -82,12 +82,11 @@ fn next_path(keys_dir: &Path, name: &str) -> std::path::PathBuf {
     keys_dir.join(format!("{name}{NEXT_SUFFIX}"))
 }
 
-/// Legt Schlüssel und Zertifikat einer Erneuerung ab, sodass ein Abbruch an jeder
-/// Stelle ein zusammenpassendes Paar hinterlässt: Erst wird geprüft, dass Zertifikat und
-/// Schlüssel zusammengehören, dann werden beide als `*.next` vollständig geschrieben
-/// (je atomar, 0600), dann Schlüssel und Zertifikat umbenannt (jeweils mit `fsync` des
-/// Verzeichnisses). [`recover_pending_renewal`] schließt einen unterbrochenen Austausch
-/// beim nächsten Laden ab.
+/// Stores key and certificate of a renewal, so that an abort at any point leaves a
+/// matching pair behind: first it is checked that certificate and key belong
+/// together, then both are written completely as `*.next` (each atomically, 0600),
+/// then key and certificate are renamed (each with `fsync` of the directory).
+/// [`recover_pending_renewal`] completes an interrupted exchange on the next load.
 pub(crate) fn install_renewed(keys_dir: &Path, cert_der: &[u8], key_pkcs8: &[u8]) -> Result<()> {
     if !cert_matches_key(cert_der, key_pkcs8) {
         return Err(BouncerError::Config(
@@ -121,17 +120,17 @@ fn remove_synced(path: &Path, dir: &Path) -> Result<()> {
     sync_dir(dir)
 }
 
-/// Schließt einen unterbrochenen Austausch ab. Übernommen wird nur ein
-/// zusammenpassendes Paar (`cert_matches_key`):
+/// Completes an interrupted exchange. Only a matching pair is adopted
+/// (`cert_matches_key`):
 ///
-/// * beide `*.next` vorhanden und passend: Schlüssel, dann Zertifikat übernehmen;
-/// * nur `key.next` (Schreiben unvollständig): verwerfen, wenn das aktive Paar passt;
-/// * nur `cert.next` (Schlüssel schon übernommen): übernehmen, wenn es zum aktiven
-///   Schlüssel passt, sonst (fremdes Zertifikat) verwerfen, wenn das aktive Paar passt;
-/// * `*.next` unpassend: verwerfen, wenn das aktive Paar passt.
+/// * both `*.next` present and matching: adopt key, then certificate;
+/// * only `key.next` (write incomplete): discard if the active pair matches;
+/// * only `cert.next` (key already adopted): adopt if it matches the active
+///   key, otherwise (foreign certificate) discard if the active pair matches;
+/// * `*.next` not matching: discard if the active pair matches.
 ///
-/// Ist weder ein `*.next`-Paar noch das aktive Paar konsistent, ist ein Fehler mit
-/// Hinweis auf erneutes Enrollment die Folge; nichts wird gelöscht.
+/// If neither a `*.next` pair nor the active pair is consistent, the result is an error
+/// with a note about re-enrollment; nothing is deleted.
 pub(crate) fn recover_pending_renewal(keys_dir: &Path) -> Result<()> {
     let (key_p, cert_p) = (keys_dir.join(TLS_KEY_FILE), keys_dir.join(CERT_FILE));
     let (key_n, cert_n) = (
@@ -177,16 +176,16 @@ pub(crate) fn recover_pending_renewal(keys_dir: &Path) -> Result<()> {
 }
 
 impl Credentials {
-    /// Zeitpunkt des Ablaufs des Zertifikats (Unix-Millisekunden).
+    /// Expiry time of the certificate (Unix milliseconds).
     pub fn not_after_ms(&self) -> Result<i64> {
         Ok(cert_validity(&self.cert_der)
             .map_err(|e| BouncerError::Config(format!("unreadable bouncer certificate: {e}")))?
             .not_after_ms)
     }
 
-    /// Fehler mit klarem Hinweis, wenn das Zertifikat zum Zeitpunkt `now_ms` abgelaufen
-    /// ist: Eine Erneuerung ist dann nicht mehr möglich (sie braucht ein gültiges
-    /// Zertifikat), der Bouncer muss neu enrollt werden.
+    /// Error with a clear note if the certificate has expired at time `now_ms`:
+    /// renewal is then no longer possible (it requires a valid certificate), the
+    /// bouncer must re-enroll.
     pub fn ensure_not_expired(&self, now_ms: i64) -> Result<()> {
         let not_after = self.not_after_ms()?;
         if now_ms >= not_after {
@@ -199,7 +198,7 @@ impl Credentials {
         Ok(())
     }
 
-    /// Lädt die Zugangsdaten aus `state_dir`.
+    /// Loads the credentials from `state_dir`.
     pub fn load(cfg: &BouncerConfig) -> Result<Self> {
         let (keys, pinned) = (cfg.keys_dir(), cfg.pinned_dir());
         recover_pending_renewal(&keys)?;
@@ -219,7 +218,7 @@ impl Credentials {
     }
 }
 
-/// Zone des enrollten Bouncers (nur lesend; für die Verwaltungs-CLI).
+/// Zone of the enrolled bouncer (read only; for the management CLI).
 pub fn read_zone(cfg: &BouncerConfig) -> Result<String> {
     text(read(&cfg.pinned_dir(), ZONE_FILE)?)
 }
@@ -228,8 +227,8 @@ fn enroll_err(what: &str) -> BouncerError {
     BouncerError::Network(format!("enrollment failed: {what}"))
 }
 
-/// Führt das Enrollment durch. `endpoint_override` (`host:port`) ersetzt den
-/// Endpunkt aus dem Token (für Tests).
+/// Performs the enrollment. `endpoint_override` (`host:port`) replaces the endpoint
+/// from the token (for tests).
 pub async fn enroll(
     cfg: &BouncerConfig,
     token_text: &str,
@@ -353,7 +352,7 @@ pub async fn enroll(
     )?;
     write_atomic(&pinned_dir.join(CA_FILE), &ca_der, 0o600)?;
     write_atomic(&pinned_dir.join(ZONE_FILE), zone_id.as_bytes(), 0o600)?;
-    // Zuletzt: erst damit gilt der Bouncer als enrollt.
+    // Last: only then does the bouncer count as enrolled.
     write_atomic(&pinned_dir.join(ID_FILE), bouncer_id.as_bytes(), 0o600)?;
     Ok(Enrolled {
         bouncer_id,
@@ -366,7 +365,7 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
-    /// Passendes (Zertifikat, Schlüssel)-Paar.
+    /// Matching (certificate, key) pair.
     fn pair() -> (Vec<u8>, Vec<u8>) {
         let ca = swarmblock_core::pki::CertificateAuthority::generate("m1").unwrap();
         let id = Identity::Bouncer {
@@ -449,7 +448,7 @@ mod tests {
     fn crash_after_first_rename_completes_with_new_pair() {
         let (_t, keys, _c, _k) = setup();
         let (cert2, key2) = pair();
-        // Schlüssel schon übernommen, neues Zertifikat noch als .next.
+        // Key already adopted, new certificate still as .next.
         std::fs::write(keys.join(TLS_KEY_FILE), &key2).unwrap();
         put_next(&keys, Some(&cert2), None);
         recover_pending_renewal(&keys).unwrap();
@@ -490,8 +489,8 @@ mod tests {
     #[test]
     fn inconsistent_state_is_an_error_and_deletes_nothing() {
         let (_t, keys, _c, _k) = setup();
-        // Aktiver Schlüssel gehört nicht mehr zum aktiven Zertifikat (z. B. Schlüssel
-        // übernommen, aber .next-Zertifikat ist fremd).
+        // The active key no longer belongs to the active certificate (e.g. key
+        // adopted, but the .next certificate is foreign).
         let (_c2, key2) = pair();
         let (foreign, _) = pair();
         std::fs::write(keys.join(TLS_KEY_FILE), &key2).unwrap();
@@ -499,7 +498,7 @@ mod tests {
         let e = recover_pending_renewal(&keys).unwrap_err().to_string();
         assert!(e.contains("re-enrollment is required"), "{e}");
         assert!(next_path(&keys, CERT_FILE).exists());
-        // Nur .next-Schlüssel bei kaputtem aktiven Paar: ebenfalls Fehler.
+        // Only .next key with a defective active pair: likewise an error.
         std::fs::remove_file(next_path(&keys, CERT_FILE)).unwrap();
         put_next(&keys, None, Some(&key2));
         assert!(recover_pending_renewal(&keys).is_err());

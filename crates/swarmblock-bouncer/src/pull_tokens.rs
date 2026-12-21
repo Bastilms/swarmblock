@@ -1,14 +1,14 @@
-//! Pull-Tokens für Reverse-Proxys und Provider (TECH_STACK 2.10 "Sicherheit
-//! Pull-Endpunkt").
+//! Pull tokens for reverse proxies and providers (TECH_STACK 2.10 "Security of the
+//! pull endpoint").
 //!
-//! * Token: `swpt1.` + base64url (ohne Padding) von 32 Zufallsbytes (256 Bit).
-//! * Gespeichert wird nur der BLAKE3-Hash (`derive_key`), je Token Name, Zone,
-//!   erlaubte Abnehmer-Netze, Ablaufdatum und ein Widerrufszeitpunkt, in
-//!   `<state_dir>/pull-tokens.json` (Modus 0600, atomar ersetzt).
-//! * Die Datei wird bei jeder Authentifizierung per `stat` auf Änderungen
-//!   geprüft und dann neu gelesen: Anlage und Widerruf per CLI wirken sofort,
-//!   ohne Neustart des Daemons.
-//! * Der Vergleich läuft in konstanter Zeit gegen alle gespeicherten Hashes.
+//! * Token: `swpt1.` + base64url (without padding) of 32 random bytes (256 bits).
+//! * Only the BLAKE3 hash (`derive_key`) is stored, per token: name, zone,
+//!   permitted consumer networks, expiry date and a revocation time, in
+//!   `<state_dir>/pull-tokens.json` (mode 0600, atomically replaced).
+//! * The file is checked for changes via `stat` on every authentication and then
+//!   re-read: creation and revocation via the CLI take effect immediately,
+//!   without restarting the daemon.
+//! * The comparison runs in constant time against all stored hashes.
 
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -24,35 +24,35 @@ use crate::config::parse_nets;
 use crate::error::{BouncerError, Result};
 use crate::fsutil::{file_signature, with_lock, write_atomic};
 
-/// Präfix der Textform.
+/// Prefix of the text form.
 pub const TOKEN_PREFIX: &str = "swpt1.";
 const SECRET_LEN: usize = 32;
 const HASH_CONTEXT: &str = "swarmblock pull-token v1";
-/// Höchstzahl gespeicherter Tokens (inkl. widerrufener/abgelaufener).
+/// Maximum number of stored tokens (including revoked/expired ones).
 pub const MAX_TOKENS: usize = 1024;
-/// Längster erlaubter Name.
+/// Longest permitted name.
 const MAX_NAME_LEN: usize = 64;
 
 type Secret = [u8; SECRET_LEN];
 
-/// Gespeicherter Token-Eintrag (ohne Geheimnis).
+/// Stored token entry (without secret).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TokenRecord {
-    /// Kurze, öffentliche ID (für `list`/`revoke`).
+    /// Short public ID (for `list`/`revoke`).
     pub id: String,
-    /// Name des Abnehmers.
+    /// Name of the consumer.
     pub name: String,
-    /// Hash des Geheimnisses (Hex).
+    /// Hash of the secret (hex).
     pub hash: String,
-    /// Zone, für die das Token gilt.
+    /// Zone for which the token applies.
     pub zone_id: String,
-    /// Erlaubte Abnehmer-Netze (CIDR).
+    /// Permitted consumer networks (CIDR).
     pub networks: Vec<String>,
-    /// Anlage (Unix-Millisekunden).
+    /// Creation (Unix milliseconds).
     pub created_ms: i64,
-    /// Ablauf (Unix-Millisekunden).
+    /// Expiry (Unix milliseconds).
     pub expires_ms: i64,
-    /// Widerruf (Unix-Millisekunden).
+    /// Revocation (Unix milliseconds).
     #[serde(default)]
     pub revoked_ms: Option<i64>,
 }
@@ -80,17 +80,17 @@ struct Cache {
     tokens: Vec<Parsed>,
 }
 
-/// Grund der Ablehnung.
+/// Reason for rejection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Denied {
-    /// Kein gültiges Token (unbekannt, falsches Format, widerrufen, abgelaufen
-    /// oder andere Zone).
+    /// No valid token (unknown, wrong format, revoked, expired
+    /// or other zone).
     Unauthorized,
-    /// Das Token ist gültig, aber nicht für das Netz des Abnehmers.
+    /// The token is valid, but not for the network of the consumer.
     Network,
 }
 
-/// Token-Speicher.
+/// Token store.
 pub struct TokenStore {
     path: PathBuf,
     lock_path: PathBuf,
@@ -120,7 +120,7 @@ fn hash_secret(secret: &Secret) -> [u8; 32] {
     blake3::derive_key(HASH_CONTEXT, secret)
 }
 
-/// Zerlegt die Textform; `None` bei falschem Format.
+/// Splits the text form; `None` on wrong format.
 fn parse_token(text: &str) -> Option<Secret> {
     let body = text.trim().strip_prefix(TOKEN_PREFIX)?;
     if body.len() > 64 {
@@ -137,7 +137,7 @@ fn random_bytes<const N: usize>() -> Result<[u8; N]> {
     Ok(b)
 }
 
-/// Gültiger Name: 1..=64 Zeichen `[A-Za-z0-9_.-]`.
+/// Valid name: 1..=64 characters `[A-Za-z0-9_.-]`.
 #[must_use]
 pub fn valid_name(s: &str) -> bool {
     !s.is_empty()
@@ -147,7 +147,7 @@ pub fn valid_name(s: &str) -> bool {
 }
 
 impl TokenStore {
-    /// Speicher unter `<state_dir>/pull-tokens.json`.
+    /// Storage under `<state_dir>/pull-tokens.json`.
     #[must_use]
     pub fn open(state_dir: &Path) -> Self {
         Self {
@@ -173,8 +173,8 @@ impl TokenStore {
         write_atomic(&self.path, &data, 0o600)
     }
 
-    /// Legt ein Token an und liefert Textform und Eintrag. Die Textform wird
-    /// nirgends gespeichert.
+    /// Creates a token and returns the text form and entry. The text form is stored
+    /// nowhere.
     pub fn create(
         &self,
         name: &str,
@@ -238,13 +238,13 @@ impl TokenStore {
         ))
     }
 
-    /// Alle Einträge.
+    /// All entries.
     pub fn list(&self) -> Result<Vec<TokenRecord>> {
         Ok(self.read_file()?.tokens)
     }
 
-    /// Widerruft das Token mit dieser ID oder diesem Namen (nur aktive).
-    /// Liefert den Eintrag.
+    /// Revokes the token with this ID or name (only active ones).
+    /// Returns the entry.
     pub fn revoke(&self, id_or_name: &str, now_ms: i64) -> Result<TokenRecord> {
         with_lock(&self.lock_path, || {
             let mut f = self.read_file()?;
@@ -262,7 +262,7 @@ impl TokenStore {
         })
     }
 
-    /// Liest die Datei neu, wenn sie sich geändert hat.
+    /// Re-reads the file if it has changed.
     fn refresh(&self) {
         let sig = file_signature(&self.path);
         if let Ok(c) = self.cache.read() {
@@ -270,8 +270,8 @@ impl TokenStore {
                 return;
             }
         }
-        // Defekte Datei: bisherigen Stand behalten wäre unsicher (ein Widerruf
-        // könnte fehlen); stattdessen gilt dann kein Token.
+        // Defective file: keeping the previous state would be unsafe (a revocation
+        // could be missing); instead no token applies then.
         let tokens = self
             .read_file()
             .map(|f| {
@@ -299,8 +299,8 @@ impl TokenStore {
         }
     }
 
-    /// Vereinigung der Netze aller aktiven (nicht widerrufenen, nicht
-    /// abgelaufenen) Tokens der Zone; für das Netzfilter vor dem Handshake.
+    /// Union of the networks of all active (not revoked, not expired) tokens of the
+    /// zone; for the network filter before the handshake.
     pub fn allowed_union(&self, zone_id: &str, now_ms: i64) -> Vec<IpNet> {
         self.refresh();
         let Ok(c) = self.cache.read() else {
@@ -317,8 +317,8 @@ impl TokenStore {
         nets
     }
 
-    /// Prüft das präsentierte Token (Wert des `Authorization: Bearer`-Headers).
-    /// Liefert die Token-ID.
+    /// Checks the presented token (value of the `Authorization: Bearer` header).
+    /// Returns the token ID.
     pub fn authenticate(
         &self,
         presented: &str,
@@ -398,24 +398,24 @@ mod tests {
             |s: &TokenStore, t: &str, p: &str, z: &str, now: i64| s.authenticate(t, ip(p), z, now);
         assert_eq!(ok(&s, &tok, "10.1.2.3", "z1", NOW + 1).unwrap(), rec.id);
         assert_eq!(ok(&s, &tok, "2001:db8::5", "z1", NOW + 1).unwrap(), rec.id);
-        // v4-mapped wird normalisiert
+        // v4-mapped is normalized
         assert!(ok(&s, &tok, "::ffff:10.1.2.3", "z1", NOW + 1).is_ok());
-        // Netz
+        // network
         assert_eq!(
             ok(&s, &tok, "192.0.2.1", "z1", NOW + 1),
             Err(Denied::Network)
         );
-        // Zone
+        // zone
         assert_eq!(
             ok(&s, &tok, "10.1.2.3", "z2", NOW + 1),
             Err(Denied::Unauthorized)
         );
-        // Ablauf
+        // expiry
         assert_eq!(
             ok(&s, &tok, "10.1.2.3", "z1", NOW + 3_600_000),
             Err(Denied::Unauthorized)
         );
-        // unbekannt / Format
+        // unknown / format
         assert_eq!(
             ok(&s, "swpt1.AAAA", "10.1.2.3", "z1", NOW),
             Err(Denied::Unauthorized)
@@ -424,7 +424,7 @@ mod tests {
             ok(&s, "x", "10.1.2.3", "z1", NOW),
             Err(Denied::Unauthorized)
         );
-        // Widerruf wirkt sofort (gleicher Speicher, kein Neustart)
+        // revocation takes effect immediately (same storage, no restart)
         s.revoke(&rec.id, NOW + 5).unwrap();
         assert_eq!(
             ok(&s, &tok, "10.1.2.3", "z1", NOW + 6),

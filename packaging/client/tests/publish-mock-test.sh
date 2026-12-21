@@ -7,7 +7,9 @@
 # with a registry package that differs and with a release asset that differs (both stop before any
 # upload); HTTP 4xx/5xx failures; plain http:// to a non-local host refused; a release asset URL on
 # another host refused; redirects never followed (no token sent to a redirect target); token only in the
-# Authorization header, never printed; refusal of a missing or mismatching tag.
+# Authorization header, never printed; refusal of a missing or mismatching tag; strict tags (shell characters,
+# path traversal, quotes, whitespace, newlines, pre-releases) and tokens with control characters refused
+# before any request.
 set -eu
 
 HERE=/client
@@ -197,6 +199,43 @@ else
 fi
 run_publish ""
 if [ "$RC" -ne 0 ] && grep -q "must start with 'v'" "$OUT"; then pass "empty tag refused"; else failt "empty tag not refused (rc=$RC)"; fi
+
+# 11. Tags are strict: only v<MAJOR>.<MINOR>.<PATCH>. Bad tags (shell characters, path traversal, quotes,
+#     whitespace, newlines, pre-releases, malformed versions) are refused before any request.
+NLTAG=$(printf 'v1.2.3\nx')
+TABTAG=$(printf 'v1.2.3\tx')
+CRTAG=$(printf 'v1.2.3\r')
+# shellcheck disable=SC2016 # the single-quoted tags are literal test input, not expanded on purpose
+for bad in 'v1.2.3; rm' 'v1.2.3/../x' 'v1.2.3"' 'v1.2.3 ' 'v 1.2.3' "$NLTAG" "$TABTAG" "$CRTAG" \
+           'v1.2.3$(id)' 'v1.2.3`id`' 'v1.2.3-rc.1' 'v1.2' 'v01.2.3' 'v1.2.3.4' '1.2.3'; do
+    start_mock
+    run_publish "$bad"
+    if [ "$RC" -ne 0 ] && [ ! -s "$LOG" ]; then
+        pass "bad tag refused before any request (case $((RUN)))"
+    else
+        failt "bad tag accepted or a request was made (rc=$RC, case $((RUN)))"
+    fi
+done
+# A plain version passes the tag check (it then fails only because the packages for v1.2.3 are missing).
+start_mock
+run_publish v1.2.3
+if [ "$RC" -ne 0 ] && grep -q 'missing package' "$OUT" && [ ! -s "$LOG" ]; then
+    pass "plain version v1.2.3 accepted by the tag check"
+else
+    failt "plain version v1.2.3 not accepted (rc=$RC): $(cat "$OUT")"
+fi
+
+# 12. Tokens with control characters are refused before any request.
+for badtok in "$(printf 'swb\ntoken')" "$(printf 'swb\rtoken')" "$(printf 'swb\ttoken')" \
+              "$(printf 'swb-token\r')" "$(printf 'swb\033token')"; do
+    start_mock
+    run_publish v0.1.0 "$badtok"
+    if [ "$RC" -ne 0 ] && grep -q 'control character' "$OUT" && [ ! -s "$LOG" ]; then
+        pass "token with a control character refused before any request (case $((RUN)))"
+    else
+        failt "token with a control character not refused (rc=$RC, case $((RUN)))"
+    fi
+done
 
 stop_mock
 rm -rf "$WORK"

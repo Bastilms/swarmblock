@@ -1,6 +1,6 @@
-//! Hintergrundjobs des Masters: Ablauf und Kompaktierung des Decision-Logs,
-//! Aufraeumen von Replay-Zustand, Strikes, ScoreBoards und Audit-Log sowie das
-//! Zurueckschreiben der Trust-Werte. Intervalle: `ServiceConfig`.
+//! Background jobs of the master: expiry and compaction of the decision log,
+//! cleanup of replay state, strikes, score boards and the audit log, and the
+//! write-back of trust values. Intervals: `ServiceConfig`.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,10 +12,10 @@ use tokio::time::{interval, MissedTickBehavior};
 use crate::error::MasterError;
 use crate::state::{MasterState, MasterStore};
 
-/// Ab dieser Restlaufzeit der Master-CA warnt der Master (Log und Metrik).
+/// From this remaining lifetime of the master CA on, the master warns (log and metric).
 pub const CA_EXPIRY_WARN: Duration = Duration::from_secs(90 * 86_400);
-/// Intervall der Namensaufloesung der Peer-Endpunkte (Schutz vor Sperren, siehe
-/// [`MasterState::refresh_peer_addresses`]). Zusaetzlich bei jeder Aenderung der Peers.
+/// Interval of the name resolution of the peer endpoints (protection against blocks, see
+/// [`MasterState::refresh_peer_addresses`]). Additionally on every change of the peers.
 pub const PEER_ADDR_REFRESH: Duration = Duration::from_secs(10 * 60);
 
 fn ms(d: Duration) -> i64 {
@@ -23,8 +23,8 @@ fn ms(d: Duration) -> i64 {
 }
 
 impl<S: MasterStore> MasterState<S> {
-    /// Entfernt abgelaufene Decisions und veroeffentlicht die Remove-Ereignisse.
-    /// Liefert die Zahl entfernter Decisions.
+    /// Removes expired decisions and publishes the removal events.
+    /// Returns the number of removed decisions.
     pub async fn run_expire(&self) -> Result<usize, MasterError> {
         let expired = self.store.expire(self.now()).await?;
         for e in &expired {
@@ -38,12 +38,12 @@ impl<S: MasterStore> MasterState<S> {
         Ok(expired.len())
     }
 
-    /// Kompaktiert das Decision-Log.
+    /// Compacts the decision log.
     pub async fn run_compact(&self) -> Result<u64, MasterError> {
         Ok(self.store.compact_log().await?)
     }
 
-    /// Raeumt auf: Replay-Zustand, Strikes, ScoreBoards, Reporter-Merker, Audit, Limiter.
+    /// Cleans up: replay state, strikes, score boards, reporter markers, audit, limiters.
     pub async fn run_prune(&self) -> Result<(), MasterError> {
         let now = self.now();
         let seen = self
@@ -68,11 +68,11 @@ impl<S: MasterStore> MasterState<S> {
             .await?;
         self.store.prune_peer_revocations(now).await?;
         self.store.prune_access_bans(now).await?;
-        // Abgelaufene Wartezeiten nach Selbstloeschung (TECH_STACK 5.10: nichts ueber den Ablauf hinaus).
+        // Expired waiting times after self-deletion (TECH_STACK 5.10: nothing beyond the expiry).
         self.store.prune_access_cooldowns(now).await?;
         if self.access.cfg.enabled {
-            // Stimmen hinter nicht mehr aktiven Access-Decisions (Datenschutz) und
-            // abgelaufene Beitraege samt leeren Zielen.
+            // Votes behind access decisions that are no longer active (privacy) and
+            // expired contributions together with empty targets.
             self.store.prune_access_decision_votes(now).await?;
             let window_secs = self
                 .zones()
@@ -118,8 +118,8 @@ impl<S: MasterStore> MasterState<S> {
         Ok(())
     }
 
-    /// Restlaufzeiten der Master-CA und des Serverzertifikats als Metrik; `None`, wenn
-    /// ein Zertifikat nicht lesbar ist.
+    /// Remaining lifetimes of the master CA and the server certificate as a metric; `None` if
+    /// a certificate is not readable.
     pub(crate) fn cert_expiry_seconds(&self) -> Option<(i64, i64)> {
         let now = self.now();
         let ca = cert_validity(self.identity.ca.cert_der()).ok()?;
@@ -130,17 +130,17 @@ impl<S: MasterStore> MasterState<S> {
         ))
     }
 
-    /// Setzt die Gauges `ca_expires_in_seconds` und `server_cert_expires_in_seconds`.
+    /// Sets the gauges `ca_expires_in_seconds` and `server_cert_expires_in_seconds`.
     pub fn publish_cert_expiry(&self) {
         if let Some((ca, server)) = self.cert_expiry_seconds() {
             crate::metrics::cert_expiry(ca, server);
         }
     }
 
-    /// Prueft das Serverzertifikat (neu ausstellen, wenn die Restlaufzeit unter
-    /// `server_cert_renew_before` liegt; Hot-Reload der Listener) und die Laufzeit der
-    /// Master-CA (Warnung ab [`CA_EXPIRY_WARN`], CA-Rotation ist nicht automatisiert).
-    /// Liefert `true`, wenn das Serverzertifikat neu ausgestellt wurde.
+    /// Checks the server certificate (reissue if the remaining lifetime is below
+    /// `server_cert_renew_before`; hot reload of the listeners) and the lifetime of the
+    /// master CA (warning from [`CA_EXPIRY_WARN`]; CA rotation is not automated).
+    /// Returns `true` if the server certificate was reissued.
     pub async fn run_server_cert_check(&self) -> Result<bool, MasterError> {
         let renewed = crate::identity::renew_server_cert_if_due(
             &self.identity,
@@ -170,7 +170,7 @@ impl<S: MasterStore> MasterState<S> {
         Ok(renewed)
     }
 
-    /// Schreibt geaenderte Trust-Werte in die Datenbank zurueck.
+    /// Writes changed trust values back to the database.
     pub async fn run_trust_flush(&self) -> Result<usize, MasterError> {
         let mut pending: Vec<(String, String, f64)> = Vec::new();
         for (zone, z) in self.zones().iter_mut() {
@@ -182,7 +182,7 @@ impl<S: MasterStore> MasterState<S> {
         for (zone, client, trust) in pending {
             match self.store.set_client_trust(&zone, &client, trust).await {
                 Ok(()) => written += 1,
-                // Client wurde zwischenzeitlich entfernt.
+                // Client was removed in the meantime.
                 Err(crate::store::StoreError::NotFound) => {}
                 Err(e) => tracing::error!(error = %e, "trust write-back failed"),
             }
@@ -191,8 +191,8 @@ impl<S: MasterStore> MasterState<S> {
     }
 }
 
-/// Startet alle Hintergrundjobs in einem Task; er endet beim Herunterfahren
-/// ([`MasterState::begin_shutdown`]) nach einem letzten Trust-Rueckschreiben.
+/// Starts all background jobs in one task; it ends on shutdown
+/// ([`MasterState::begin_shutdown`]) after a final trust write-back.
 pub fn spawn_jobs<S: MasterStore>(state: Arc<MasterState<S>>) -> JoinHandle<()> {
     tokio::spawn(async move {
         let cfg = state.cfg.clone();
@@ -207,7 +207,7 @@ pub fn spawn_jobs<S: MasterStore>(state: Arc<MasterState<S>>) -> JoinHandle<()> 
         let mut flush = mk(cfg.trust_flush_interval);
         let mut forward = mk(state.peers.cfg.forward_interval);
         let mut server_cert = mk(cfg.server_cert_check_interval);
-        // Der erste Tick feuert sofort: so wird beim Start aufgeloest.
+        // The first tick fires immediately: resolution happens at startup.
         let mut peer_addr = mk(PEER_ADDR_REFRESH);
         let mut peers_changed = state.peers.registry.subscribe();
         let mut shutdown = state.shutdown_watch();
@@ -229,9 +229,9 @@ pub fn spawn_jobs<S: MasterStore>(state: Arc<MasterState<S>>) -> JoinHandle<()> 
     })
 }
 
-/// Startet die Namensaufloesung der Peer-Endpunkte in einer eigenen Task, damit
-/// haengende Resolver die Job-Schleife nicht blockieren. Laeuft noch ein Lauf, wird
-/// dieser Tick uebersprungen.
+/// Starts the name resolution of the peer endpoints in its own task, so that
+/// hanging resolvers do not block the job loop. If a run is still going, this
+/// tick is skipped.
 fn spawn_peer_addr_refresh<S: MasterStore>(state: &Arc<MasterState<S>>) {
     let Some(guard) = state.try_begin_peer_refresh() else {
         tracing::debug!("peer address refresh still running; skipping this tick");
@@ -244,7 +244,7 @@ fn spawn_peer_addr_refresh<S: MasterStore>(state: &Arc<MasterState<S>>) {
     });
 }
 
-/// Fuehrt einen Job aus, misst die Laufzeit (Metrik) und loggt Fehler.
+/// Runs a job, measures its runtime (metric) and logs errors.
 async fn timed<T>(
     job: &'static str,
     fut: impl std::future::Future<Output = Result<T, MasterError>>,

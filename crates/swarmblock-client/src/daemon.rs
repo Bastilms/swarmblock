@@ -1,37 +1,37 @@
-//! Unprivilegierter Client-Daemon: Quellen, Erkennung, Outbox, Verbindung
-//! zum Master und Weitergabe an den Enforcer.
+//! Unprivileged client daemon: sources, detection, outbox, connection
+//! to the master and forwarding to the enforcer.
 //!
 //! # Ablauf
 //!
-//! * Quellen (Dateien, journald, Syslog) -> `Detector` -> Signale in die
-//!   Outbox (`state::Store`, überlebt Neustarts). Sofortsperren gehen per IPC
-//!   an den Enforcer und werden mit `record_local_block` protokolliert.
-//! * Netzwerkschleife: Verbindung per `transport::connect` (mTLS, Kanalbindung
-//!   gegen den gepinnten Master-Schlüssel), Wiederverbindung mit
-//!   exponentiellem Backoff und Jitter. Pro Verbindung laufen Push (Outbox ->
-//!   signierter `SignalBatch`), Subscribe (Master-Nachrichten unverändert an
-//!   den Enforcer) und Heartbeat nebeneinander.
-//! * Zustellung: Jeder Outbox-Abschnitt erhält beim ersten Sendeversuch eine
-//!   `batch_id`, die in der Outbox gespeichert wird; Wiederholungen senden
-//!   genau diese Zeilen unter derselben ID. Antwortet der Master mit
-//!   `AlreadyExists` (Replay), gilt der Abschnitt als zugestellt. Bei
-//!   `InvalidArgument` (Poison-Pill-Schutz) werden nur die Zeilen dieses
-//!   Abschnitts verworfen, mit `warn`-Log und Zähler
+//! * Sources (files, journald, syslog) -> `Detector` -> signals into the
+//!   outbox (`state::Store`, survives restarts). Immediate blocks go via IPC
+//!   to the enforcer and are logged with `record_local_block`.
+//! * Network loop: connection via `transport::connect` (mTLS, channel binding
+//!   against the pinned master key), reconnection with
+//!   exponential backoff and jitter. Per connection, push (outbox ->
+//!   signed `SignalBatch`), subscribe (master messages passed unchanged to
+//!   the enforcer) and heartbeat run side by side.
+//! * Delivery: on its first send attempt, each outbox section gets a
+//!   `batch_id`, stored in the outbox; retries send
+//!   exactly these rows under the same ID. If the master replies with
+//!   `AlreadyExists` (replay), the section counts as delivered. On
+//!   `InvalidArgument` (poison-pill protection), only the rows of this
+//!   section are discarded, with a `warn` log and counter
 //!   (`DaemonStatus::dropped_invalid_signals`).
-//! * Zertifikatserneuerung: Sinkt die Restlaufzeit des Client-Zertifikats unter den
-//!   konfigurierten Bruchteil der Gesamtlaufzeit (Standard 1/3, mit Jitter), erzeugt
-//!   der Daemon einen neuen Ed25519-TLS-Schlüssel samt CSR und ruft `Renew` auf einer
-//!   eigenen kurzen Verbindung auf (Proof über den TLS-Exporter dieser Verbindung).
-//!   Schlüssel und Zertifikat werden atomar ersetzt (0600), danach verbindet sich der
-//!   Daemon mit dem neuen Zertifikat neu. Fehler werden mit Backoff wiederholt
-//!   (Warnung, [`DaemonStatus::cert_renewal_failures`]). Ist das Zertifikat abgelaufen,
-//!   bricht der Daemon mit dem Hinweis auf ein nötiges Re-Enrollment ab.
-//! * Szenario-Reload: bei `SIGHUP` und bei Änderung der Paketdatei wird das signierte
-//!   Paket neu geladen (siehe [`crate::scenario_reload`]); Fehler lassen das alte Set
-//!   aktiv.
-//! * Der Blocklisten-Cursor wird erst fortgeschrieben, wenn der Enforcer die
-//!   Nachricht als `Applied` meldet. Die Version aus dem Payload ist nur ein
-//!   Hinweis für den Cursor; geprüft wird ausschließlich im Enforcer.
+//! * Certificate renewal: once the remaining lifetime of the client certificate falls below the
+//!   configured fraction of the total lifetime (default 1/3, with jitter), the
+//!   daemon generates a new Ed25519 TLS key with CSR and calls `Renew` on a
+//!   separate short connection (proof via the TLS exporter of that connection).
+//!   The key and certificate are replaced atomically (0600), after which the
+//!   daemon reconnects with the new certificate. Errors are retried with backoff
+//!   (warning, [`DaemonStatus::cert_renewal_failures`]). If the certificate has expired,
+//!   the daemon aborts with a hint that re-enrollment is required.
+//! * Scenario reload: on `SIGHUP` and when the package file changes, the signed
+//!   package is reloaded (see [`crate::scenario_reload`]); errors keep the old set
+//!   active.
+//! * The blocklist cursor is only advanced once the enforcer reports the
+//!   message as `Applied`. The version in the payload is only a
+//!   hint for the cursor; validation happens exclusively in the enforcer.
 
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -73,22 +73,22 @@ use crate::source::{docker, kubernetes};
 use crate::state::{PinnedItem, Store};
 use swarmblock_scenario::ScenarioSet;
 
-/// Dekodierlimit für Nachrichten des Masters (Snapshots können groß sein).
+/// Decode limit for messages from the master (snapshots can be large).
 pub const MAX_DECODING_MESSAGE_SIZE: usize = 32 * 1024 * 1024;
-/// Höchstzahl Signale in der Outbox (älteste werden verdrängt).
+/// Maximum number of signals in the outbox (the oldest are evicted).
 const OUTBOX_MAX_ENTRIES: usize = 100_000;
-/// Warteschlange zwischen Quellen und Erkennung.
+/// Queue between sources and detection.
 const LINE_QUEUE: usize = 4096;
-/// Zeitlimit für Anfragen an den Enforcer.
+/// Timeout for requests to the enforcer.
 const IPC_TIMEOUT: Duration = Duration::from_secs(30);
-/// Zeitlimit für den TCP-/TLS-Aufbau zum Master.
+/// Timeout for establishing the TCP/TLS connection to the master.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
-/// Zeitlimit für den `Renew`-Aufruf.
+/// Timeout for the `Renew` call.
 const RENEW_CALL_TIMEOUT: Duration = Duration::from_secs(60);
-/// Längste Schlafzeit der Erneuerungsplanung am Stück.
+/// Longest sleep at one stretch while scheduling the renewal.
 const RENEW_RECHECK: Duration = Duration::from_secs(3_600);
 
-/// Laufzeitstatus des Daemons (von außen lesbar).
+/// Runtime status of the daemon (readable from outside).
 #[derive(Debug, Default)]
 pub struct DaemonStatus {
     master_reachable: AtomicBool,
@@ -100,38 +100,38 @@ pub struct DaemonStatus {
 }
 
 impl DaemonStatus {
-    /// Ob die Verbindung zum Master steht (letzter Heartbeat erfolgreich).
+    /// Whether the connection to the master is up (last heartbeat succeeded).
     #[must_use]
     pub fn master_reachable(&self) -> bool {
         self.master_reachable.load(Ordering::Relaxed)
     }
 
-    /// Zahl der Signale, die der Master als `InvalidArgument` abgelehnt hat und
-    /// die deshalb verworfen wurden.
+    /// Number of signals that the master rejected as `InvalidArgument` and
+    /// that were therefore discarded.
     #[must_use]
     pub fn dropped_invalid_signals(&self) -> u64 {
         self.dropped_invalid.load(Ordering::Relaxed)
     }
 
-    /// Zahl der erfolgreichen Zertifikatserneuerungen seit dem Start.
+    /// Number of successful certificate renewals since startup.
     #[must_use]
     pub fn cert_renewals(&self) -> u64 {
         self.cert_renewals.load(Ordering::Relaxed)
     }
 
-    /// Zahl der fehlgeschlagenen Erneuerungsversuche seit dem Start.
+    /// Number of failed renewal attempts since startup.
     #[must_use]
     pub fn cert_renewal_failures(&self) -> u64 {
         self.cert_renewal_failures.load(Ordering::Relaxed)
     }
 
-    /// Zahl der erfolgreichen Szenario-Reloads seit dem Start.
+    /// Number of successful scenario reloads since startup.
     #[must_use]
     pub fn scenario_reloads(&self) -> u64 {
         self.scenario_reloads.load(Ordering::Relaxed)
     }
 
-    /// Zahl der abgelehnten Szenario-Reloads (Datei, Signatur, Rollback, Inhalt).
+    /// Number of rejected scenario reloads (file, signature, rollback, content).
     #[must_use]
     pub fn scenario_reload_failures(&self) -> u64 {
         self.scenario_reload_failures.load(Ordering::Relaxed)
@@ -167,12 +167,12 @@ fn net_err(what: &str, e: impl std::fmt::Display) -> ClientError {
     ClientError::Network(format!("{what}: {e}"))
 }
 
-/// Läuft, bis `shutdown` fertig ist.
+/// Runs until `shutdown` has completed.
 pub async fn run(cfg: ClientConfig, shutdown: impl Future<Output = ()>) -> Result<()> {
     run_with_status(cfg, shutdown, Arc::new(DaemonStatus::default())).await
 }
 
-/// Wie [`run`], mit von außen lesbarem Status.
+/// Like [`run`], with a status readable from outside.
 pub async fn run_with_status(
     cfg: ClientConfig,
     shutdown: impl Future<Output = ()>,
@@ -193,7 +193,7 @@ async fn run_inner(
     let creds = Credentials::load(cfg, &store).await?;
     creds.ensure_not_expired(now_ms())?;
 
-    // Szenarien: nur signierte Pakete, mit persistiertem Rollback-Schutz.
+    // Scenarios: only signed packages, with persisted rollback protection.
     let pkg = read_package(&cfg.scenario_package).await?;
     let set = accept_package(&pkg, &creds.master_key, &store).await?;
     let loaded_hash = blake3::hash(&pkg);
@@ -278,7 +278,7 @@ async fn run_inner(
     }
     drop(line_tx);
 
-    // Szenario-Reload (SIGHUP, Dateiänderung).
+    // Scenario reload (SIGHUP, file change).
     {
         let reloader = ScenarioReloader {
             path: cfg.scenario_package.clone(),
@@ -295,7 +295,7 @@ async fn run_inner(
         });
     }
 
-    // Erkennung -> Outbox / Sofortsperre.
+    // Detection -> outbox / immediate block.
     {
         let p = Pipeline {
             store: store.clone(),
@@ -323,7 +323,7 @@ async fn run_inner(
         tasks.spawn(async move { ("network", net.run(rx).await) });
     }
 
-    // Selbstschutz: Master-Adressen dem Enforcer als zusätzlich geschützt melden.
+    // Self-protection: report the master addresses to the enforcer as additionally protected.
     {
         let rx = stop_rx.clone();
         let (socket, master) = (cfg.enforcer_socket.clone(), cfg.master.addr.clone());
@@ -351,7 +351,7 @@ async fn run_inner(
         },
     }
     stop_tx.send_replace(true);
-    // Die Erkennung leert ihre Warteschlange, sobald die Quellen beendet sind.
+    // The detection empties its queue as soon as the sources have ended.
     while let Some(done) = tasks.join_next().await {
         if let Ok((name, Err(e))) = done {
             warn!("{name} ended with error during shutdown: {e}");
@@ -362,53 +362,93 @@ async fn run_inner(
 }
 
 // ---------------------------------------------------------------------
-// Selbstschutz: Master-Adressen
+// Self-protection: master addresses
 // ---------------------------------------------------------------------
 
-/// Abstand, in dem der Daemon die Master-Adresse neu auflöst.
+/// Interval at which the daemon re-resolves the master address and re-sends the set, once the
+/// enforcer has accepted it.
 const MASTER_RESOLVE_INTERVAL: Duration = Duration::from_secs(600);
 
-/// Löst `master` (`host:port`) auf und meldet die Adressen dem Enforcer als
-/// zusätzlich geschützt. Die erste Auflösung erfolgt sofort. Schlägt eine
-/// Auflösung fehl, bleibt die zuletzt gemeldete Menge gültig.
+/// Retry interval until the enforcer has accepted the set, and after a failed attempt (enforcer
+/// not reachable, for example before its start or during a restart; master not resolvable).
+/// The enforcer keeps the set in memory only, so after its restart it is sent again.
+const MASTER_RETRY_INTERVAL: Duration = Duration::from_secs(10);
+
+/// Waiting time before the next attempt: after an accepted set [`MASTER_RESOLVE_INTERVAL`],
+/// otherwise [`MASTER_RETRY_INTERVAL`].
+fn master_protection_delay(applied: bool) -> Duration {
+    if applied {
+        MASTER_RESOLVE_INTERVAL
+    } else {
+        MASTER_RETRY_INTERVAL
+    }
+}
+
+/// One attempt: resolves `master` (`host:port`) and reports the addresses to the enforcer as
+/// additionally protected. Returns whether the enforcer accepted them. If the resolution fails,
+/// the enforcer keeps the set it has.
+async fn protect_once(socket: &std::path::Path, master: &str) -> bool {
+    let addrs = match resolve_addrs(master).await {
+        Ok(a) => a,
+        Err(e) => {
+            warn!(
+                "master protection: {e}; retrying in {} s",
+                MASTER_RETRY_INTERVAL.as_secs()
+            );
+            return false;
+        }
+    };
+    let body = ExtraProtected {
+        addrs: addrs.iter().map(|a| ProtectedAddr::host(a.ip())).collect(),
+    };
+    match ipc::request(
+        socket,
+        &Request::extra_protected(body),
+        DEFAULT_MAX_FRAME_BYTES,
+        IPC_TIMEOUT,
+    )
+    .await
+    {
+        Ok(resp) => match resp.outcome() {
+            Outcome::Applied => {
+                debug!("master protection: {}", resp.detail);
+                true
+            }
+            other => {
+                warn!(
+                    "enforcer rejected master protection ({other:?}): {}; retrying in {} s",
+                    resp.detail,
+                    MASTER_RETRY_INTERVAL.as_secs()
+                );
+                false
+            }
+        },
+        Err(e) => {
+            warn!(
+                "master protection: enforcer unreachable: {e}; retrying in {} s",
+                MASTER_RETRY_INTERVAL.as_secs()
+            );
+            false
+        }
+    }
+}
+
+/// Reports the master addresses to the enforcer as additionally protected: the first attempt
+/// runs at once, then every [`MASTER_RETRY_INTERVAL`] until the enforcer has accepted the set,
+/// then every [`MASTER_RESOLVE_INTERVAL`]; after a failure again after [`MASTER_RETRY_INTERVAL`].
 async fn protect_master(
     socket: std::path::PathBuf,
     master: String,
     mut stop: watch::Receiver<bool>,
 ) -> Result<()> {
-    let mut iv = tokio::time::interval(MASTER_RESOLVE_INTERVAL);
+    let mut wait = Duration::ZERO;
     loop {
         tokio::select! {
-            _ = iv.tick() => {}
+            () = tokio::time::sleep(wait) => {}
             _ = stop.changed() => return Ok(()),
         }
-        let addrs = match resolve_addrs(&master).await {
-            Ok(a) => a,
-            Err(e) => {
-                warn!("master protection: {e}; keeping the last reported set");
-                continue;
-            }
-        };
-        let body = ExtraProtected {
-            addrs: addrs.iter().map(|a| ProtectedAddr::host(a.ip())).collect(),
-        };
-        match ipc::request(
-            &socket,
-            &Request::extra_protected(body),
-            DEFAULT_MAX_FRAME_BYTES,
-            IPC_TIMEOUT,
-        )
-        .await
-        {
-            Ok(resp) => match resp.outcome() {
-                Outcome::Applied => debug!("master protection: {}", resp.detail),
-                other => warn!(
-                    "enforcer rejected master protection ({other:?}): {}",
-                    resp.detail
-                ),
-            },
-            Err(e) => warn!("master protection: enforcer unreachable: {e}"),
-        }
+        let applied = protect_once(&socket, &master).await;
+        wait = master_protection_delay(applied);
     }
 }
 
@@ -523,7 +563,7 @@ async fn wait_stop(rx: &mut watch::Receiver<bool>) {
     let _ = rx.wait_for(|s| *s).await;
 }
 
-/// Wartezeit mit Jitter: zwischen der Hälfte und dem vollen Backoff.
+/// Wait time with jitter: between half and the full backoff.
 fn jittered(d: Duration) -> Duration {
     let mut b = [0u8; 4];
     if aws_lc_rs::rand::fill(&mut b).is_err() {
@@ -552,7 +592,7 @@ impl NetLoop {
             if *stop.borrow() {
                 return Ok(());
             }
-            // Abgelaufen: Erneuerung unmöglich, Re-Enrollment nötig.
+            // Expired: renewal impossible, re-enrollment required.
             self.creds.ensure_not_expired(now_ms())?;
             let outcome = tokio::select! {
                 () = wait_stop(&mut stop) => return Ok(()),
@@ -560,7 +600,7 @@ impl NetLoop {
             };
             self.status.set_reachable(false);
             match outcome {
-                // Zertifikat erneuert: sofort mit den neuen Zugangsdaten verbinden.
+                // Certificate renewed: connect immediately with the new credentials.
                 Ok(()) => {
                     self.creds = Credentials::load(&self.cfg, &self.store).await?;
                     tls_cfg = self.tls_config()?;
@@ -607,9 +647,9 @@ impl NetLoop {
         )))
     }
 
-    /// Eine Verbindung: Aufbau, Heartbeat, dann Push/Subscribe/Heartbeat
-    /// nebeneinander, bis eines scheitert. `Ok(())`: Das Zertifikat wurde erneuert
-    /// (und abgelegt), die Verbindung wird mit den neuen Zugangsdaten neu aufgebaut.
+    /// One connection: setup, heartbeat, then push/subscribe/heartbeat
+    /// side by side, until one fails. `Ok(())`: the certificate was renewed
+    /// (and stored); the connection is re-established with the new credentials.
     async fn session(
         &self,
         tls_cfg: &Arc<rustls::ClientConfig>,
@@ -632,9 +672,9 @@ impl NetLoop {
 
     // ------------------------------------------------------- Erneuerung
 
-    /// Wartet bis zur Fälligkeit und erneuert das Zertifikat; kehrt erst nach einer
-    /// erfolgreichen Erneuerung zurück. Fehlgeschlagene Versuche werden mit
-    /// verdoppelter Wartezeit (und Jitter) wiederholt.
+    /// Waits until due and renews the certificate; returns only after a
+    /// successful renewal. Failed attempts are retried with a doubled wait time
+    /// (and jitter).
     async fn renew_loop(&self) {
         let jitter = random_unit();
         let mut failures = 0u32;
@@ -654,7 +694,7 @@ impl NetLoop {
                 jitter,
             );
             if !delay.is_zero() {
-                // In Stunden-Schritten schlafen: robust gegen Uhrsprünge.
+                // Sleep in one-hour steps: robust against clock jumps.
                 tokio::time::sleep(delay.min(RENEW_RECHECK)).await;
                 continue;
             }
@@ -680,7 +720,7 @@ impl NetLoop {
         }
     }
 
-    /// Ein Erneuerungsversuch auf einer eigenen Verbindung.
+    /// One renewal attempt on a separate connection.
     async fn renew_once(&self) -> Result<()> {
         let tls_cfg = self.tls_config()?;
         let mut last = None;
@@ -767,7 +807,7 @@ impl NetLoop {
         }
     }
 
-    /// Sendet ein Batch aus der Outbox; liefert die Zahl der gesendeten Signale.
+    /// Sends a batch from the outbox; returns the number of signals sent.
     async fn push_once(&self, api: &mut ClientServiceClient<Channel>) -> Result<usize> {
         let limit = u32::try_from(self.cfg.batch_max).unwrap_or(u32::MAX);
         let Some(batch) = self
@@ -869,7 +909,7 @@ enum StreamEnd {
     NeedSnapshot,
 }
 
-/// Art, unveränderter Umschlag und Versionshinweis für den Cursor.
+/// Kind, unchanged envelope and version hint for the cursor.
 fn classify(msg: SyncMessage) -> Option<(ForwardKind, Signed, Option<u64>)> {
     match msg.message? {
         sync_message::Message::Snapshot(s) => {
@@ -888,18 +928,18 @@ fn classify(msg: SyncMessage) -> Option<(ForwardKind, Signed, Option<u64>)> {
     }
 }
 
-/// Wertet die Antwort des Masters auf einen Push aus und quittiert die Zeilen.
+/// Evaluates the master's response to a push and acknowledges the rows.
 ///
-/// * Erfolg: Zeilen quittieren.
-/// * `AlreadyExists`: Der Master kennt die `batch_id` bereits (Antwort einer
-///   früheren Zustellung ging verloren, der Abschnitt wird unter derselben ID
-///   wiederholt) – der Batch gilt als zugestellt, Zeilen quittieren.
-/// * `InvalidArgument` (Poison-Pill-Schutz): Der Master verwirft den Batch
-///   dauerhaft; er würde die Outbox sonst ewig blockieren. Nur die Zeilen
-///   dieses Abschnitts werden verworfen, mit `warn`-Log und Zähler
+/// * Success: acknowledge the rows.
+/// * `AlreadyExists`: the master already knows the `batch_id` (the response to an
+///   earlier delivery was lost, the section is retried under the same ID) -
+///   the batch counts as delivered; acknowledge the rows.
+/// * `InvalidArgument` (poison-pill protection): the master discards the batch
+///   permanently; otherwise it would block the outbox forever. Only the rows of
+///   this section are discarded, with a `warn` log and counter.
 ///   ([`DaemonStatus::dropped_invalid_signals`]).
-/// * Alles andere: Versuchszähler erhöhen, Fehler melden (Wiederholung unter
-///   derselben `batch_id`).
+/// * Everything else: increase the attempt counter, report the error (retry under
+///   the same `batch_id`).
 async fn settle_push(
     store: &Store,
     status: &DaemonStatus,
@@ -945,7 +985,7 @@ async fn settle_push(
     }
 }
 
-/// Kodiert und signiert einen Batch (`CTX_SIGNAL_BATCH`).
+/// Encodes and signs a batch (`CTX_SIGNAL_BATCH`).
 fn sign_batch(key: &HybridKeyPair, batch: SignalBatch) -> Result<Signed> {
     let payload = batch.encode_to_vec();
     let sig = key
@@ -988,11 +1028,11 @@ mod tests {
         let (store, seqs) = store_with(3).await;
         let status = DaemonStatus::default();
         let first = store.outbox_next_batch(10, [1; 16]).await.unwrap().unwrap();
-        // Antwort verloren: Fehler, Zeilen bleiben, Versuchszähler steigt.
+        // Response lost: error, rows remain, attempt counter increases.
         let lost = Err(tonic::Status::unavailable("gone"));
         assert!(settle_push(&store, &status, &seqs, lost).await.is_err());
         assert_eq!(store.outbox_len().await.unwrap(), 3);
-        // Wiederholung: gleiche ID, Master meldet AlreadyExists -> quittiert.
+        // Retry: same ID, master reports AlreadyExists -> acknowledged.
         let retry = store.outbox_next_batch(10, [2; 16]).await.unwrap().unwrap();
         assert_eq!(retry.batch_id, first.batch_id);
         let dup = Err(tonic::Status::already_exists("batch already seen"));
@@ -1080,5 +1120,91 @@ mod tests {
         };
         assert_eq!(classify(msg).unwrap().2, None);
         assert!(classify(SyncMessage { message: None }).is_none());
+    }
+}
+
+#[cfg(test)]
+mod master_protection_tests {
+    use super::*;
+    use crate::ipc::{Handler, PeerPolicy, Response, Server, ServerConfig};
+    use crate::testutil::TempDir;
+    use std::os::unix::fs::MetadataExt;
+    use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+    use std::time::Instant;
+
+    /// Fake enforcer: accepts every request and counts them.
+    struct FakeEnforcer(Arc<AtomicUsize>);
+
+    impl Handler for FakeEnforcer {
+        async fn handle(&self, _req: Request) -> Response {
+            self.0.fetch_add(1, AtomicOrdering::SeqCst);
+            Response::simple(Outcome::Applied, "fake enforcer accepted")
+        }
+    }
+
+    fn server_cfg(dir: &TempDir) -> ServerConfig {
+        ServerConfig {
+            socket_path: dir.path().join("run").join("enforcer.sock"),
+            peer: PeerPolicy {
+                uid: std::fs::metadata(dir.path()).unwrap().uid(),
+                gid: None,
+            },
+            max_frame_bytes: DEFAULT_MAX_FRAME_BYTES,
+            io_timeout: Duration::from_secs(5),
+            idle_timeout: Duration::from_secs(5),
+            max_connections: 4,
+        }
+    }
+
+    #[test]
+    fn delays_are_10_s_until_accepted_and_600_s_after() {
+        assert_eq!(master_protection_delay(false), Duration::from_secs(10));
+        assert_eq!(master_protection_delay(true), Duration::from_secs(600));
+    }
+
+    #[tokio::test]
+    async fn an_attempt_is_accepted_by_a_running_enforcer() {
+        let dir = TempDir::new();
+        let count = Arc::new(AtomicUsize::new(0));
+        let sock = dir.path().join("run").join("enforcer.sock");
+        let server = Server::bind(server_cfg(&dir)).unwrap();
+        tokio::spawn(server.run(Arc::new(FakeEnforcer(count.clone()))));
+        assert!(protect_once(&sock, "127.0.0.1:9").await);
+        assert_eq!(count.load(AtomicOrdering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn an_attempt_without_enforcer_is_a_failure() {
+        let dir = TempDir::new();
+        let sock = dir.path().join("missing.sock");
+        assert!(!protect_once(&sock, "127.0.0.1:9").await);
+    }
+
+    #[tokio::test]
+    async fn the_set_is_sent_again_once_the_enforcer_comes_up() {
+        // The enforcer is not up at the first attempt; the retry after 10 s reaches it.
+        let dir = TempDir::new();
+        let count = Arc::new(AtomicUsize::new(0));
+        let sock = dir.path().join("run").join("enforcer.sock");
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let task = tokio::spawn(protect_master(sock, "127.0.0.1:9".into(), stop_rx));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(count.load(AtomicOrdering::SeqCst), 0);
+        let server = Server::bind(server_cfg(&dir)).unwrap();
+        tokio::spawn(server.run(Arc::new(FakeEnforcer(count.clone()))));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while count.load(AtomicOrdering::SeqCst) == 0 && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(
+            count.load(AtomicOrdering::SeqCst),
+            1,
+            "retry after about 10 s"
+        );
+        // Accepted: no further attempt within the 600 s interval.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(count.load(AtomicOrdering::SeqCst), 1);
+        stop_tx.send_replace(true);
+        task.await.unwrap().unwrap();
     }
 }

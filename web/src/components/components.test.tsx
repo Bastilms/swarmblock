@@ -51,7 +51,7 @@ describe('ErrorView / SecretOnce', () => {
 
 const ME: Me = { kind: 'token', name: 'root', role: 'admin', scope: 'master', expires_at: 1, idle_timeout_secs: null, csrf_token: null };
 
-/** Fetch-Mock: `/me` liefert `me`, alles andere `[]`; Aufrufe werden protokolliert. */
+/** Fetch mock: `/me` returns `me`, everything else `[]`; calls are logged. */
 function api(me: Me = ME, overrides: Record<string, unknown> = {}) {
   return vi.fn().mockImplementation(async (url: string) => {
     const path = url.split('?')[0]!;

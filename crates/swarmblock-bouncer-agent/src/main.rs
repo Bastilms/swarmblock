@@ -1,8 +1,8 @@
-//! swarmblock Bouncer-Agent (FreeBSD/OpenBSD pf, Windows-Firewall).
+//! swarmblock bouncer agent (FreeBSD/OpenBSD pf, Windows firewall).
 //!
-//! Rollen: `enroll` (einmalig, Enrollment-Token aus Datei oder stdin), `run`
-//! (unprivilegierter Prozess: Pull, Transport) und `apply-daemon`
-//! (privilegierter Prozess: Prüfung und Ziel).
+//! Roles: `enroll` (one-time, enrollment token from file or stdin), `run`
+//! (unprivileged process: pull, transport) and `apply-daemon`
+//! (privileged process: check and target).
 
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used)]
@@ -34,32 +34,32 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Unprivilegierter Prozess: holt die signierte Blockliste (mTLS plus
-    /// Kanalbindung) und reicht sie an den `apply-daemon` weiter.
+    /// Unprivileged process: fetches the signed blocklist (mTLS plus
+    /// channel binding) and forwards it to the `apply-daemon`.
     Run {
-        /// Pfad der Konfiguration (TOML).
+        /// Path of the configuration (TOML).
         #[arg(long)]
         config: PathBuf,
     },
-    /// Privilegierter Prozess: prüft die Listen und gleicht das Ziel ab; nimmt
-    /// nur typisierte Werte über die lokale IPC entgegen.
+    /// Privileged process: checks the lists and reconciles the target; accepts
+    /// only typed values via the local IPC.
     ApplyDaemon {
-        /// Pfad der Konfiguration (TOML).
+        /// Path of the configuration (TOML).
         #[arg(long)]
         config: PathBuf,
-        /// Setzt den Rollback-Schutz bewusst zurück (löscht die Versionsdatei
-        /// und ihren Marker), z. B. nach einem Reset des Masters oder wenn die
-        /// Versionsdatei fehlt/defekt ist und der Start verweigert wird.
+        /// Deliberately resets the rollback protection (deletes the version file
+        /// and its marker), e.g. after a reset of the master or if the version
+        /// file is missing or defective and the start is refused.
         #[arg(long)]
         reset_rollback_state: bool,
     },
-    /// Enrollment beim Pull-Endpunkt des Remote-Bouncers mit einem
-    /// Einmal-Token (`swarmblock-bouncer agent token create`).
+    /// Enrollment at the pull endpoint of the remote bouncer with a one-time
+    /// token (`swarmblock-bouncer agent token create`).
     Enroll {
-        /// Pfad der Konfiguration (TOML).
+        /// Path of the configuration (TOML).
         #[arg(long)]
         config: PathBuf,
-        /// Datei mit dem Enrollment-Token; `-` liest von stdin.
+        /// File with the enrollment token; `-` reads from stdin.
         #[arg(long)]
         token_file: PathBuf,
     },
@@ -120,7 +120,7 @@ async fn apply_daemon(
     config: PathBuf,
     reset_rollback_state: bool,
 ) -> swarmblock_bouncer_agent::Result<()> {
-    // Privilegierter Prozess: Konfiguration und `pfctl` müssen vertrauenswürdig sein.
+    // Privileged process: configuration and `pfctl` must be trustworthy.
     let mut cfg = AgentConfig::load_trusted(&config)?;
     cfg.reset_rollback_state = reset_rollback_state;
     let backend = build_backend(&cfg)?;
@@ -198,8 +198,8 @@ mod tests {
             "-"
         ])
         .is_ok());
-        // Das Token wird nie als Argument akzeptiert; der Rollback-Reset gehört
-        // dem privilegierten Prozess.
+        // The token is never accepted as an argument; the rollback reset belongs
+        // to the privileged process.
         assert!(Cli::try_parse_from([
             "swarmblock-bouncer-agent",
             "enroll",

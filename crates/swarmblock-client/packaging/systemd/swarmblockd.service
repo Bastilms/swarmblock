@@ -11,10 +11,10 @@ ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=5s
 
-# Unprivilegiert, ohne Capabilities.
+# Unprivileged, without capabilities.
 User=swarmblock
 Group=swarmblock
-# Logs lesen (journald, /var/log/*): systemd-journal und adm.
+# Read logs (journald, /var/log/*): systemd-journal and adm.
 SupplementaryGroups=systemd-journal adm
 CapabilityBoundingSet=
 AmbientCapabilities=
@@ -34,7 +34,7 @@ StateDirectory=swarmblock
 ConfigurationDirectory=swarmblock
 UMask=0077
 
-# Netz: Master (TLS), lokale Sockets (Enforcer-IPC, journald).
+# Network: master (TLS), local sockets (enforcer IPC, journald).
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 RestrictNamespaces=yes
 RestrictRealtime=yes

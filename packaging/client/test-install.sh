@@ -1,7 +1,8 @@
 #!/bin/sh
 # Install tests of the swarmblock-client packages in clean containers:
 #   .deb in debian:12-slim, .rpm in rockylinux:9.
-# Each format runs twice: with and without the group `docker` (the install script warns without it).
+# Each format runs twice: with and without the group `docker` (the install must succeed and add no
+# membership in either case).
 #
 # Needs only the docker CLI and a daemon, so it runs on the host (as `make client-packages-install-test`)
 # or in any CI step with Docker access. Packages are installed natively, so only packages of the

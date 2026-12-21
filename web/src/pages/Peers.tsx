@@ -86,7 +86,7 @@ function ImportForm() {
   );
 }
 
-/** Beitritt zu einem Access-Master (kleiner Master); das Token wird nie gespeichert. */
+/** Joining an access master (small master); the token is never stored. */
 function JoinForm() {
   const api = useApi();
   const qc = useQueryClient();
@@ -97,7 +97,7 @@ function JoinForm() {
   const [error, setError] = useState<unknown>(null);
   const [left, setLeft] = useState(false);
   const refresh = () => Promise.all([qc.invalidateQueries({ queryKey: ['peers'] }), qc.invalidateQueries({ queryKey: ['community'] })]);
-  // Das Token steckt nur in den Mutationsvariablen; sie werden sofort nach dem Absenden verworfen.
+  // The token is only in the mutation variables; they are discarded immediately after submission.
   const join = useMutation({ mutationFn: (b: JoinRequest) => api.communityJoin(b), gcTime: 0 });
   const leave = useMutation({ mutationFn: () => api.communityLeave(), onSuccess: () => { setResult(null); setLeft(true); }, onSettled: refresh });
   const submit = (e: React.FormEvent) => {

@@ -37,7 +37,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build-Abhaengigkeiten (protoc, cmake, clang)
+      - name: Build dependencies (protoc, cmake, clang)
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler cmake clang
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
@@ -53,14 +53,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Im Workspace ist keine rust-version (MSRV) definiert: nur stable.
-        # Wird eine MSRV festgelegt, hier ergaenzen.
+        # The workspace defines no rust-version (MSRV): stable only.
+        # If an MSRV is set, add it here.
         toolchain: [stable]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build-Abhaengigkeiten (protoc, cmake, clang)
+      - name: Build dependencies (protoc, cmake, clang)
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler cmake clang
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
@@ -77,7 +77,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Abhaengigkeiten (protoc, cmake, clang, nftables)
+      - name: Dependencies (protoc, cmake, clang, nftables)
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler cmake clang nftables
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
@@ -128,9 +128,10 @@ jobs:
         with:
           tool: cargo-deny,cargo-audit
       - run: cargo deny --locked check
-      # Ignorierte Advisories: 0459 siehe deny.toml; 2023-0071 (rsa) steht nur im Lockfile (sqlx-mysql),
-      # ist nicht im Build-Graphen; 2026-0543 (chrono unmaintained, via syslog_loose) ohne Fix.
-      - run: cargo audit --deny warnings --ignore RUSTSEC-2026-0459 --ignore RUSTSEC-2023-0071 --ignore RUSTSEC-2026-0543
+      # Ignored advisories: 2023-0071 (rsa) is in the build graph via openidconnect, which only
+      # verifies OIDC ID token signatures with public keys (see deny.toml); 2026-0543 (chrono
+      # unmaintained, via syslog_loose) has no fix available.
+      - run: cargo audit --deny warnings --ignore RUSTSEC-2023-0071 --ignore RUSTSEC-2026-0543
 
   no-ring:
     runs-on: ubuntu-24.04
@@ -142,12 +143,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: stable
-      - name: Kein ring im Abhaengigkeitsgraph
+      - name: No ring in the dependency graph
         run: |
-          # `cargo tree -i` bricht mit Fehler ab, wenn das Paket nicht im Graph ist: genau das wird erwartet.
+          # `cargo tree -i` fails if the package is not in the graph: exactly what is expected.
           if out=$(cargo tree --locked -i ring -e normal,dev --workspace 2>/dev/null); then
-            echo "ring ist im Abhaengigkeitsgraph:"
+            echo "ring is in the dependency graph:"
             echo "$out"
             exit 1
           fi
-          echo "ring nicht im Graph."
+          echo "ring is not in the graph."

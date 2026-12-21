@@ -1,29 +1,28 @@
-//! Empfang von Peer-Nachrichten (TECH_STACK 5.2 "Pruefreihenfolge", teure Pruefungen
-//! zuletzt). Je eingehendem `Signed`:
+//! Receiving peer messages (TECH_STACK 5.2 "Check order", expensive checks
+//! last). For each incoming `Signed`:
 //!
-//! 1. **(a) Status:** Peer unbekannt/deaktiviert -> verwerfen. `receive_mode = none`
-//!    -> sofort verwerfen, zaehlen (Metrik, gedrosselt Audit), keine weitere Pruefung.
-//! 2. **(b) Limits:** Nachrichten-Rate-Limit, Groessenlimit, `Signed.key_id` ==
-//!    gepinnter Peer-Schluessel, Struktur (`PeerEnvelope` dekodierbar, Body vorhanden)
-//!    und Hop-Limit.
-//! 3. **(c) Replay, nur lesend:** Sequenz > zuletzt gesehene, `valid_until` > jetzt,
-//!    `valid_from` <= jetzt + Toleranz. Der Replay-Zustand wird hier nicht veraendert.
-//! 4. **Pruefkosten-Budget:** Signaturpruefungen je Peer begrenzt; gebucht werden die
-//!    Huellensignatur und bei Decisions die Kettensignaturen (Ursprung + je Hop).
-//!    Revocation, Dispute und Schluesselverzeichnis kosten je eine weitere Pruefung (die
-//!    innere Signatur); ein `AggregateBatch` ist vor der Signaturpruefung auf
-//!    `peer.aggregate_max_batch` Eintraege begrenzt.
-//! 5. **(d) Signatur:** hybride Signatur (`CTX_PEER_ENVELOPE`) ueber die Payload gegen
-//!    den gepinnten Schluessel (Ed25519 zuerst, dann ML-DSA-65). Erst danach wird die
-//!    Sequenznummer atomar (Compare-and-set) persistiert.
-//! 6. **(e) Zustellung** an das [`PeerInbox`].
+//! 1. **(a) Status:** peer unknown/disabled -> discard. `receive_mode = none`
+//!    -> discard immediately, count (metric, throttled audit), no further check.
+//! 2. **(b) Limits:** message rate limit, size limit, `Signed.key_id` ==
+//!    pinned peer key, structure (`PeerEnvelope` decodable, body present)
+//!    and hop limit.
+//! 3. **(c) Replay, read-only:** sequence > last seen, `valid_until` > now,
+//!    `valid_from` <= now + tolerance. The replay state is not changed here.
+//! 4. **Check cost budget:** signature checks limited per peer; booked are the
+//!    envelope signature and, for decisions, the chain signatures (origin + each hop).
+//!    Revocation, dispute and key directory each cost one further check (the
+//!    inner signature); an `AggregateBatch` is limited to
+//!    `peer.aggregate_max_batch` entries before the signature check.
+//! 5. **(d) Signature:** hybrid signature (`CTX_PEER_ENVELOPE`) over the payload against
+//!    the pinned key (Ed25519 first, then ML-DSA-65). Only afterwards is the
+//!    sequence number persisted atomically (compare-and-set).
+//! 6. **(e) Delivery** to the [`PeerInbox`].
 //!
-//! Entscheidung zur Dekodierung: Die Sequenz/das Fenster stehen in der signierten
-//! Payload. Die Payload wird deshalb vor der Signaturpruefung nur *strukturell*
-//! dekodiert (Groesse vorher begrenzt, prost-Rekursionslimit); ihre Werte dienen
-//! ausschliesslich den billigen Vorpruefungen und werden erst nach gueltiger
-//! Signatur wirksam (Persistierung der Sequenz, Zustellung). Eine Nachricht, die die
-//! Signatur nicht besteht, aendert den Replay-Zustand nie.
+//! Decision on decoding: the sequence/window are in the signed payload. The payload is
+//! therefore decoded before the signature check only *structurally* (size limited
+//! beforehand, prost recursion limit); its values serve exclusively the cheap
+//! pre-checks and take effect only after a valid signature (persisting the sequence,
+//! delivery). A message that fails the signature never changes the replay state.
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -45,18 +44,18 @@ use crate::store::{
 
 type DirectLimiter = RateLimiter<NotKeyed, InMemoryState, DefaultClock>;
 
-/// Inhalt einer Peer-Nachricht.
+/// Content of a peer message.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PeerBody {
-    /// Decision mit Herkunftskette.
+    /// Decision with origin chain.
     Decision(Decision),
-    /// Aggregierte Signale.
+    /// Aggregated signals.
     Aggregates(AggregateBatch),
-    /// Origin-signierte Ruecknahme einer Decision (`DecisionRevocation`).
+    /// Origin-signed revocation of a decision (`DecisionRevocation`).
     Revocation(Signed),
-    /// Vom Community-Master signiertes Schluesselverzeichnis (`KeyDirectory`).
+    /// Key directory signed by the community master (`KeyDirectory`).
     KeyDirectory(Signed),
-    /// Origin-signierter Einspruch eines Sub-Masters gegen eine Community-Decision.
+    /// Origin-signed dispute of a sub-master against a community decision.
     Dispute(Signed),
 }
 
@@ -72,42 +71,42 @@ impl PeerBody {
     }
 }
 
-/// Eine geprueft (Kanal, Replay, Signatur) empfangene Nachricht.
+/// A message received after check (channel, replay, signature).
 #[derive(Debug, Clone)]
 pub struct InboundMessage {
-    /// Absender laut Peer-Tabelle.
+    /// Sender per the peer table.
     pub peer_id: String,
-    /// Rolle des Absenders laut Peer-Tabelle.
+    /// Role of the sender per the peer table.
     pub role: PeerRole,
-    /// Empfangsmodus des Absenders zum Zeitpunkt des Empfangs.
+    /// Receive mode of the sender at the time of receipt.
     pub receive_mode: ReceiveMode,
-    /// Sequenznummer der Huelle.
+    /// Sequence number of the envelope.
     pub sequence: u64,
-    /// Empfangszeitpunkt.
+    /// Time of receipt.
     pub received_at: Millis,
-    /// Inhalt. Die Origin-/Hop-Pruefung steht noch aus (7b).
+    /// Content. The origin/hop check is still outstanding (7b).
     pub body: PeerBody,
 }
 
-/// Uebernimmt geprueft empfangene Nachrichten (in 7a nur Ablage in `peer_inbox`;
-/// die fachliche Bewertung folgt in 7b).
+/// Takes over received messages that have been checked (in 7a only stored in `peer_inbox`;
+/// the functional evaluation follows in 7b).
 #[async_trait]
 pub trait PeerInbox: Send + Sync {
-    /// Nimmt die Nachricht entgegen.
+    /// Accepts the message.
     async fn deliver(&self, msg: InboundMessage) -> Result<(), MasterError>;
 }
 
-/// Standard-Inbox: legt die Nachricht als Metadaten (Absender, Art, Hops, Groesse,
-/// BLAKE3-Hash) in `peer_inbox` ab; die volle Payload nur auf ausdruecklichen Wunsch
-/// ([`StoreInbox::store`]). Je Peer werden hoechstens `max_rows` Zeilen gehalten,
-/// die aeltesten werden verdraengt.
+/// Standard inbox: stores the message as metadata (sender, kind, hops, size,
+/// BLAKE3 hash) in `peer_inbox`; the full payload only on explicit request
+/// ([`StoreInbox::store`]). At most `max_rows` rows are kept per peer;
+/// the oldest are displaced.
 pub struct StoreInbox<S> {
     store: Arc<S>,
     max_rows: u64,
 }
 
 impl<S> StoreInbox<S> {
-    /// Neue Inbox auf dem Store mit dem Standard-Zeilenlimit je Peer.
+    /// New inbox on the store with the standard row limit per peer.
     #[must_use]
     pub fn new(store: Arc<S>) -> Self {
         Self {
@@ -119,7 +118,7 @@ impl<S> StoreInbox<S> {
         }
     }
 
-    /// Setzt das Zeilenlimit je Peer.
+    /// Sets the row limit per peer.
     #[must_use]
     pub fn with_max_rows(mut self, max_rows: usize) -> Self {
         self.max_rows = u64::try_from(max_rows).unwrap_or(u64::MAX).max(1);
@@ -128,16 +127,16 @@ impl<S> StoreInbox<S> {
 }
 
 impl<S: PeerStore + 'static> StoreInbox<S> {
-    /// Legt die Nachricht ab; `keep_payload` nimmt die volle Payload mit auf.
+    /// Stores the message; `keep_payload` also stores the full payload.
     pub async fn store(&self, msg: InboundMessage, keep_payload: bool) -> Result<(), MasterError> {
-        // Revocations und Verzeichnisse werden nicht in der Eingangsablage gefuehrt
-        // (Zaehler und Audit der fachlichen Bewertung genuegen).
+        // Revocations and directories are not kept in the incoming queue
+        // (counters and audit of the functional evaluation suffice).
         let (kind, origin_claimed, hops, payload) = match &msg.body {
             PeerBody::Revocation(_) | PeerBody::KeyDirectory(_) | PeerBody::Dispute(_) => {
                 return Ok(())
             }
             PeerBody::Decision(d) => {
-                // Ungepruefte Behauptung; die Pruefung (verify_chain) macht 7b.
+                // Unchecked claim; the check (verify_chain) is done in 7b.
                 let claimed = d
                     .origin
                     .as_ref()
@@ -189,7 +188,7 @@ impl<S: PeerStore + 'static> PeerInbox for StoreInbox<S> {
     }
 }
 
-/// Zustand einer laufenden Empfangs-Session.
+/// State of a running receive session.
 pub struct ReceiveState {
     peer_id: String,
     pinned: HybridPublicKey,
@@ -210,8 +209,8 @@ fn limiter(per_minute: u32, burst: u32) -> Result<DirectLimiter, MasterError> {
 }
 
 impl ReceiveState {
-    /// Zustand fuer eine neue Session: gepinnter Schluessel, zuletzt gesehene
-    /// Sequenz (aus der Datenbank) und Limits des Peers.
+    /// State for a new session: pinned key, last seen
+    /// sequence (from the database) and limits of the peer.
     pub async fn new<S: PeerStore + ?Sized>(
         hub: &PeerHub,
         store: &S,
@@ -232,16 +231,16 @@ impl ReceiveState {
     }
 }
 
-/// Ergebnis der Verarbeitung einer Nachricht.
+/// Result of processing a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
-    /// Geprueft und zugestellt.
+    /// Checked and delivered.
     Accepted,
-    /// Verworfen (Grund wie in den Metriken).
+    /// Discarded (reason as in the metrics).
     Dropped(&'static str),
 }
 
-/// Verarbeitet eine eingehende Nachricht in der Reihenfolge von 5.2.
+/// Processes an incoming message in the order of 5.2.
 pub async fn handle_message<S: PeerStore + AuditLog>(
     hub: &PeerHub,
     store: &S,
@@ -271,7 +270,7 @@ async fn check_and_store<S: PeerStore>(
     st: &mut ReceiveState,
     signed: Signed,
 ) -> Result<(), &'static str> {
-    // (a) Status und Empfangsmodus.
+    // (a) Status and receive mode.
     let peer = hub.registry.get(&st.peer_id).ok_or("peer_removed")?;
     if !peer.enabled {
         return Err("peer_disabled");
@@ -279,7 +278,7 @@ async fn check_and_store<S: PeerStore>(
     if peer.receive_mode == ReceiveMode::Off {
         return Err("receive_mode_none");
     }
-    // (b) Rate-Limit, Groesse, Schluessel, Struktur, Hop-Limit.
+    // (b) Rate limit, size, key, structure, hop limit.
     if st.msg_limiter.check().is_err() {
         return Err("rate_limited");
     }
@@ -291,8 +290,8 @@ async fn check_and_store<S: PeerStore>(
     }
     let env = PeerEnvelope::decode(signed.payload.as_slice()).map_err(|_| "malformed")?;
     let body = env.body.clone().ok_or("malformed")?;
-    // Aufwand der Signaturpruefungen: Huelle (1) und bei Decisions Ursprung (1) plus
-    // je Hop eine Kettensignatur; bei Revocation/Verzeichnis die innere Signatur.
+    // Cost of the signature checks: envelope (1) and for decisions origin (1) plus
+    // one chain signature per hop; for revocation/directory the inner signature.
     let mut verify_cost: u32 = 1;
     match &body {
         peer_envelope::Body::Decision(d) => {
@@ -314,7 +313,7 @@ async fn check_and_store<S: PeerStore>(
             verify_cost = verify_cost.saturating_add(1);
         }
     }
-    // (c) Replay, nur lesend.
+    // (c) Replay, read-only.
     let now = hub.now();
     let tolerance = i64::try_from(hub.cfg.clock_skew_tolerance.as_millis()).unwrap_or(i64::MAX);
     if env.sequence <= st.last_seq {
@@ -330,7 +329,7 @@ async fn check_and_store<S: PeerStore>(
         hub.count_sequence_error(&st.peer_id);
         return Err("not_yet_valid");
     }
-    // Pruefkosten-Budget (Huellen- und Kettensignaturen), dann (d) Signatur.
+    // Check cost budget (envelope and chain signatures), then (d) signature.
     let cost = NonZeroU32::new(verify_cost).unwrap_or(NonZeroU32::MIN);
     if !matches!(st.verify_limiter.check_n(cost), Ok(Ok(()))) {
         return Err("verify_budget");
@@ -339,7 +338,7 @@ async fn check_and_store<S: PeerStore>(
     st.pinned
         .verify(CTX_PEER_ENVELOPE, &signed.payload, &sig)
         .map_err(|_| "bad_signature")?;
-    // Erst nach gueltiger Signatur: Sequenz atomar persistieren.
+    // Only after a valid signature: persist the sequence atomically.
     match store.advance_in_seq(&st.peer_id, env.sequence).await {
         Ok(true) => st.last_seq = env.sequence,
         Ok(false) => {
@@ -351,7 +350,7 @@ async fn check_and_store<S: PeerStore>(
             return Err("internal");
         }
     }
-    // (e) Zustellung.
+    // (e) Delivery.
     let body = match body {
         peer_envelope::Body::Decision(d) => PeerBody::Decision(d),
         peer_envelope::Body::Aggregates(a) => PeerBody::Aggregates(a),

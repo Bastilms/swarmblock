@@ -1,20 +1,20 @@
-//! Identität des Agents am Pull-Endpunkt des Remote-Bouncers: Enrollment,
-//! Speicherung und Erneuerung (TECH_STACK 2.10, 5.2, 5.11).
+//! Identity of the agent at the pull endpoint of the remote bouncer: enrollment,
+//! storage and renewal (TECH_STACK 2.10, 5.2, 5.11).
 //!
-//! Alles liegt in einer Datei `state_dir/identity.bin` (0600, atomar ersetzt):
-//! Agent-ID, Zone, Endpunkt, hybrider Seed, TLS-Schlüssel samt Zertifikat,
-//! gepinnte CA des Pull-Endpunkts und dessen hybrider Schlüssel.
+//! Everything lies in one file `state_dir/identity.bin` (0600, atomically replaced):
+//! agent ID, zone, endpoint, hybrid seed, TLS key including certificate,
+//! pinned CA of the pull endpoint and its hybrid key.
 //!
-//! * **Enrollment** (`swarmblock-bouncer-agent enroll --token-file`): Das
-//!   Einmal-Token nennt Zone, CA-Fingerprint, Key-ID des Pull-Endpunkts und
-//!   den Endpunkt. Der Agent erzeugt lokal hybriden Schlüssel, TLS-Schlüssel und
-//!   CSR, verbindet sich ohne Client-Zertifikat (CA per Fingerprint gepinnt,
-//!   Kanalbindung gegen die Key-ID), beweist per Proof (Kontext
-//!   `CTX_AGENT_ENROLL`: Token, CSR, Schlüssel, TLS-Exporter) den Besitz des
-//!   Schlüssels und erhält sein Zertifikat.
-//! * **Erneuerung** (`POST /v1/agent/renew`): auf einer strikten Verbindung mit
-//!   dem aktuellen Zertifikat; Proof (Kontext `CTX_AGENT_RENEW`) über CSR-Hash
-//!   und Exporter. Neuer TLS-Schlüssel, gleicher hybrider Schlüssel.
+//! * **Enrollment** (`swarmblock-bouncer-agent enroll --token-file`): the one-time
+//!   token names zone, CA fingerprint, key ID of the pull endpoint and
+//!   the endpoint. The agent locally generates hybrid key, TLS key and
+//!   CSR, connects without client certificate (CA pinned by fingerprint,
+//!   channel binding against the key ID), proves possession of the key via proof
+//!   (context `CTX_AGENT_ENROLL`: token, CSR, key, TLS exporter) and
+//!   receives its certificate.
+//! * **Renewal** (`POST /v1/agent/renew`): on a strict connection with the
+//!   current certificate; proof (context `CTX_AGENT_RENEW`) over CSR hash
+//!   and exporter. New TLS key, same hybrid key.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -65,23 +65,23 @@ struct Stored {
     server_public_key: Vec<u8>,
 }
 
-/// Identität des Agents (nach dem Enrollment).
+/// Identity of the agent (after enrollment).
 pub struct AgentIdentity {
-    /// Vom Remote-Bouncer vergebene Agent-ID.
+    /// Agent ID assigned by the remote bouncer.
     pub agent_id: String,
     /// Zone.
     pub zone_id: String,
-    /// `host:port` aus dem Enrollment-Token.
+    /// `host:port` from the enrollment token.
     pub endpoint: String,
-    /// Hybrider Schlüssel des Agents (registriert beim Remote-Bouncer).
+    /// Hybrid key of the agent (registered at the remote bouncer).
     pub hybrid: Arc<HybridKeyPair>,
-    /// TLS-Schlüssel (PKCS#8).
+    /// TLS key (PKCS#8).
     pub tls_key: Zeroizing<Vec<u8>>,
-    /// TLS-Zertifikat (DER).
+    /// TLS certificate (DER).
     pub tls_cert: Vec<u8>,
-    /// Gepinnte CA des Pull-Endpunkts (DER).
+    /// Pinned CA of the pull endpoint (DER).
     pub ca_der: Vec<u8>,
-    /// Hybrider Schlüssel des Pull-Endpunkts (Kanalbindung).
+    /// Hybrid key of the pull endpoint (channel binding).
     pub server_key: HybridPublicKey,
 }
 
@@ -107,13 +107,13 @@ impl AgentIdentity {
         state_dir.join(FILE)
     }
 
-    /// Ob bereits ein Enrollment stattgefunden hat.
+    /// Whether an enrollment has already taken place.
     #[must_use]
     pub fn exists(state_dir: &Path) -> bool {
         Self::path(state_dir).exists()
     }
 
-    /// Lädt die Identität (Rechteprüfung wie bei Secrets).
+    /// Loads the identity (permission check as for secrets).
     pub fn load(state_dir: &Path) -> Result<Self> {
         let path = Self::path(state_dir);
         let bytes = read_secret_bytes(&path).map_err(|e| {
@@ -142,7 +142,7 @@ impl AgentIdentity {
         })
     }
 
-    /// Speichert die Identität atomar (0600).
+    /// Stores the identity atomically (0600).
     pub fn store(&self, state_dir: &Path) -> Result<()> {
         ensure_private_dir(state_dir)?;
         let seed = self
@@ -165,13 +165,13 @@ impl AgentIdentity {
         Ok(())
     }
 
-    /// Gültigkeitsfenster des Zertifikats.
+    /// Validity window of the certificate.
     pub fn validity(&self) -> Result<CertValidity> {
         cert_validity(&self.tls_cert)
             .map_err(|e| AgentError::Config(format!("unreadable agent certificate: {e}")))
     }
 
-    /// TLS-Konfiguration mit Client-Zertifikat.
+    /// TLS configuration with client certificate.
     pub fn tls_config(&self) -> Result<Arc<rustls::ClientConfig>> {
         tls::pull_client_config(
             &self.ca_der,
@@ -182,7 +182,7 @@ impl AgentIdentity {
     }
 }
 
-/// Löst `host:port` auf.
+/// Resolves `host:port`.
 pub async fn resolve(endpoint: &str) -> Result<Vec<SocketAddr>> {
     let addrs: Vec<SocketAddr> = tokio::time::timeout(
         Duration::from_secs(10),
@@ -198,7 +198,7 @@ pub async fn resolve(endpoint: &str) -> Result<Vec<SocketAddr>> {
     Ok(addrs)
 }
 
-/// Zerlegt `host:port` (IPv6 in eckigen Klammern).
+/// Splits `host:port` (IPv6 in square brackets).
 pub fn split_endpoint(endpoint: &str) -> Result<(String, u16)> {
     let (h, p) = endpoint
         .rsplit_once(':')
@@ -215,8 +215,8 @@ fn now_ms() -> i64 {
     crate::agent::now_ms()
 }
 
-/// Führt das Enrollment durch und speichert die Identität. `endpoint_override`
-/// (`host:port`) ersetzt den Endpunkt aus dem Token (Tests).
+/// Performs the enrollment and stores the identity. `endpoint_override`
+/// (`host:port`) replaces the endpoint from the token (tests).
 pub async fn enroll(
     state_dir: &Path,
     zone_id: &str,
@@ -335,8 +335,8 @@ pub async fn enroll(
     Ok(identity)
 }
 
-/// Prüft ein ausgestelltes Zertifikat: richtige Identität, passt zum
-/// Schlüssel, führt zur gepinnten CA (Fingerprint), ist jetzt gültig.
+/// Checks an issued certificate: correct identity, matches the key, leads to the
+/// pinned CA (fingerprint), is now valid.
 fn check_issued(
     cert: &[u8],
     ca: &[u8],
@@ -369,8 +369,8 @@ fn check_issued(
         .map_err(|_| AgentError::Network("the certificate is not issued by the pinned CA".into()))
 }
 
-/// Erneuert das Zertifikat über eine strikte Verbindung mit dem aktuellen
-/// Zertifikat und speichert das Ergebnis. Gibt die neue Identität zurück.
+/// Renews the certificate via a strict connection with the current
+/// certificate and stores the result. Returns the new identity.
 pub async fn renew(
     state_dir: &Path,
     current: &AgentIdentity,
@@ -421,7 +421,7 @@ pub async fn renew(
     }
     let resp = AgentRenewResponse::decode(resp.as_slice())
         .map_err(|e| net("invalid renewal response", e))?;
-    // Die CA bleibt die gepinnte; eine abweichende CA wird abgelehnt.
+    // The CA remains the pinned one; a deviating CA is rejected.
     let pinned = cert_fingerprint(&current.ca_der);
     check_issued(
         &resp.cert_der,

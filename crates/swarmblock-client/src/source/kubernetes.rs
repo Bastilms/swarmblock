@@ -1,34 +1,34 @@
-//! Kubernetes-Pod-Logs vom Node-Dateisystem (keine API-Server-Abhängigkeit).
+//! Kubernetes pod logs from the node file system (no API server dependency).
 //!
-//! Die Container-Runtime legt die Logs unter
-//! `<base>/<namespace>_<pod>_<uid>/<container>/<n>.log` im CRI-Format ab
-//! (`<n>` ist der Neustartzähler des Containers). Gelesen werden nur Pods, auf
-//! die ein konfigurierter Selektor passt (exakter Namespace und Container,
-//! Podname exakt oder als Präfix mit `*`; kein „alle“). Das Verzeichnis wird
-//! regelmäßig neu durchsucht: neue Pods und Container-Neustarts (neue
-//! `<n>.log`) werden automatisch verfolgt, verschwundene Pods beendet.
+//! The container runtime stores the logs under
+//! `<base>/<namespace>_<pod>_<uid>/<container>/<n>.log` in CRI format
+//! (`<n>` is the restart counter of the container). Only pods are read that
+//! match a configured selector (exact namespace and container,
+//! pod name exact or as a prefix with `*`; no "all"). The directory is
+//! searched regularly: new pods and container restarts (new
+//! `<n>.log`) are followed automatically, vanished pods are ended.
 //!
-//! * Obergrenzen: je Selektor höchstens `max_files_per_selector` (Standard 64)
-//!   Dateien, zusätzlich global [`MAX_TAILERS`]. Bevorzugt werden die zuletzt
-//!   geänderten Dateien (mtime); überzählige werden ignoriert, gezählt und in
-//!   einer gedrosselten Warnung gemeldet. **Sicherheitshinweis:** Präfix-
-//!   Selektoren (`web-*`) passen auf jeden Pod, den jemand im Namespace
-//!   anlegen kann. Wer dort schreiben darf, kann passende Pods erzeugen, deren
-//!   Logs mitgelesen werden (Log-Injektion, Verdrängung legitimer Logs). Die
-//!   Grenzen mildern das nur; in Namespaces mit fremden Schreibrechten daher
-//!   exakte Podnamen verwenden (kein `*`).
-//! * Gelesen wird mit dem Datei-Tailer ([`FileTailer`]): Rotation und
-//!   Truncate-Erkennung, `O_NOFOLLOW` (keine Symlink-Logdateien), nur
-//!   reguläre Dateien, persistente Offsets. Pod-/Container-Verzeichnisse, die
-//!   Symlinks sind, werden übersprungen.
-//! * Die Vertrauensstufe ist immer [`SourceTrust::Container`]: der Inhalt
-//!   stammt vom Container, also keine lokale Sofortsperre.
-//! * Die Quellkennung ist `k8s:<source_name>` (eigene Szenario-Quellart,
-//!   siehe `config::PodSelector`). Pro Datei werden die zwei höchsten
-//!   `<n>.log` gelesen (aktueller und vorheriger Lauf eines Containers, damit
-//!   die letzten Zeilen vor einem Absturz nicht verloren gehen).
-//! * Dateien, die nach dem ersten Durchlauf entstehen, werden ab Anfang
-//!   gelesen; beim ersten Durchlauf ohne gespeicherten Offset ab Ende.
+//! * Upper limits: at most `max_files_per_selector` (default 64) files per selector,
+//!   plus globally [`MAX_TAILERS`]. The most recently modified files (mtime) are
+//!   preferred; surplus files are ignored, counted and reported in a throttled warning.
+//!   **Security note:** prefix selectors (`web-*`) match every pod that someone
+//!   can create in the namespace. Whoever may write there can create matching pods
+//!   whose logs are read along (log injection, displacement of legitimate logs). The
+//!   limits only mitigate this; in namespaces with foreign write permissions, therefore
+//!   use exact pod names
+//!   (no `*`).
+//! * Reading uses the file tailer ([`FileTailer`]): rotation and
+//!   truncate detection, `O_NOFOLLOW` (no symlink log files), only
+//!   regular files, persistent offsets. Pod/container directories that are
+//!   symlinks are skipped.
+//! * The trust level is always [`SourceTrust::Container`]: the content
+//!   comes from the container, therefore no local immediate block.
+//! * The source identifier is `k8s:<source_name>` (its own scenario source type,
+//!   see `config::PodSelector`). Per file, the two highest numbers are read
+//!   `<n>.log` (current and previous run of a container, so that the last lines before a crash
+//!   are not lost).
+//! * Files that appear after the first pass are read from the beginning;
+//!   on the first pass without a stored offset, from the end.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -46,18 +46,18 @@ use crate::error::Result;
 use crate::state::OffsetStore;
 
 const SCAN_INTERVAL: Duration = Duration::from_secs(5);
-/// Anzahl gleichzeitig gelesener `<n>.log` je Container.
+/// Number of simultaneously read `<n>.log` per container.
 const FILES_PER_CONTAINER: usize = 2;
-/// Höchstzahl gleichzeitiger Tailer (Schutz vor Dateiflut).
+/// Maximum number of simultaneous tailers (protection against a file flood).
 pub const MAX_TAILERS: usize = 256;
-/// Mindestabstand der Warnungen über ignorierte Dateien.
+/// Minimum interval between warnings about ignored files.
 const OVERFLOW_WARN_INTERVAL: Duration = Duration::from_secs(60);
-/// Abstand der Offset-Bereinigung.
+/// Interval of the offset cleanup.
 const PRUNE_INTERVAL: Duration = Duration::from_secs(3600);
-/// Offsets von Pod-Logdateien, die so lange fehlen, werden gelöscht.
+/// Offsets of pod log files that have been missing for this long are deleted.
 const OFFSET_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
 
-/// Kubernetes-Name (DNS-1123): `[a-z0-9]([a-z0-9.-]*[a-z0-9])?`, bis 253 Zeichen.
+/// Kubernetes name (DNS-1123): `[a-z0-9]([a-z0-9.-]*[a-z0-9])?`, up to 253 characters.
 #[must_use]
 pub fn valid_k8s_name(s: &str) -> bool {
     let b = s.as_bytes();
@@ -69,17 +69,17 @@ pub fn valid_k8s_name(s: &str) -> bool {
         && b.iter().all(|c| edge(*c) || matches!(c, b'.' | b'-'))
 }
 
-/// Podname-Muster: exakt oder Präfix mit abschließendem `*`.
+/// Pod name pattern: exact, or prefix with a trailing `*`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PodPattern {
     /// Exakter Name.
     Exact(String),
-    /// Präfix (mindestens ein Zeichen).
+    /// Prefix (at least one character).
     Prefix(String),
 }
 
 impl PodPattern {
-    /// Parst das Muster; `None` bei ungültigem Namen oder Wildcard-Missbrauch.
+    /// Parses the pattern; `None` for an invalid name or wildcard misuse.
     #[must_use]
     pub fn parse(s: &str) -> Option<Self> {
         match s.strip_suffix('*') {
@@ -97,7 +97,7 @@ impl PodPattern {
         }
     }
 
-    /// Ob `pod` zum Muster passt.
+    /// Whether `pod` matches the pattern.
     #[must_use]
     pub fn matches(&self, pod: &str) -> bool {
         match self {
@@ -107,7 +107,7 @@ impl PodPattern {
     }
 }
 
-/// Zerlegt `<namespace>_<pod>_<uid>` (Kubernetes-Namen enthalten kein `_`).
+/// Splits `<namespace>_<pod>_<uid>` (Kubernetes names contain no `_`).
 fn split_pod_dir(name: &str) -> Option<(&str, &str, &str)> {
     let mut it = name.split('_');
     let (ns, pod, uid) = (it.next()?, it.next()?, it.next()?);
@@ -120,7 +120,7 @@ fn split_pod_dir(name: &str) -> Option<(&str, &str, &str)> {
     uid_ok.then_some((ns, pod, uid))
 }
 
-/// `<n>.log` mit Dezimalzahl `<n>`.
+/// `<n>.log` with decimal number `<n>`.
 fn restart_number(file_name: &str) -> Option<u32> {
     let n = file_name.strip_suffix(".log")?;
     if n.is_empty() || n.len() > 9 || !n.bytes().all(|c| c.is_ascii_digit()) {
@@ -150,10 +150,10 @@ fn selectors(pods: &[PodSelector]) -> Vec<Selector> {
         .collect()
 }
 
-/// Eine zu lesende Logdatei.
+/// A log file to be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
-    /// Absoluter Pfad.
+    /// Absolute path.
     pub path: PathBuf,
     /// Logischer Quellname.
     pub source_name: String,
@@ -164,12 +164,12 @@ fn is_real_dir(entry: &std::fs::DirEntry) -> bool {
     entry.file_type().is_ok_and(|t| t.is_dir())
 }
 
-/// Ergebnis eines Durchlaufs über das Pod-Log-Verzeichnis.
+/// Result of a pass over the pod log directory.
 #[derive(Debug, Default)]
 struct Scan {
-    /// Zu lesende Dateien, die zuletzt geänderten zuerst.
+    /// Files to read, most recently modified first.
     targets: Vec<Target>,
-    /// Wegen `max_files_per_selector` ignorierte Dateien.
+    /// Files ignored because of `max_files_per_selector`.
     over_selector_limit: u64,
 }
 
@@ -179,8 +179,8 @@ fn mtime(path: &Path) -> SystemTime {
         .unwrap_or(SystemTime::UNIX_EPOCH)
 }
 
-/// Durchsucht `base` nach Logdateien, auf die ein Selektor passt; je Selektor
-/// höchstens `max_per_selector` (die zuletzt geänderten).
+/// Searches `base` for log files that match a selector; per selector
+/// at most `max_per_selector` (the most recently modified).
 fn scan(base: &Path, sels: &[Selector], max_per_selector: usize) -> Scan {
     let mut per_sel: Vec<Vec<(SystemTime, Target)>> = vec![Vec::new(); sels.len()];
     let Ok(pods) = std::fs::read_dir(base) else {
@@ -247,16 +247,16 @@ fn scan(base: &Path, sels: &[Selector], max_per_selector: usize) -> Scan {
     }
 }
 
-/// Zählt ignorierte Dateien und drosselt die Warnung darüber.
+/// Counts ignored files and throttles the warning about them.
 #[derive(Debug, Default)]
 struct OverflowReport {
-    /// Durchläufe, in denen Dateien wegen einer Obergrenze ignoriert wurden.
+    /// Passes in which files were ignored due to a cap.
     scans_with_overflow: u64,
     last_warn: Option<std::time::Instant>,
 }
 
 impl OverflowReport {
-    /// Verbucht einen Durchlauf; `true`, wenn jetzt gewarnt werden soll.
+    /// Records a pass; `true` if a warning should now be issued.
     fn record(&mut self, over_selector: u64, over_global: u64, now: std::time::Instant) -> bool {
         if over_selector == 0 && over_global == 0 {
             return false;
@@ -273,10 +273,10 @@ impl OverflowReport {
     }
 }
 
-/// Löscht Offsets von Pod-Logdateien unterhalb von `base`, die nicht mehr
-/// existieren und seit mindestens `max_age` nicht aktualisiert wurden. Nur
-/// Schlüssel der Form `file:<base>/<ns>_<pod>_<uid>/<container>/<n>.log`
-/// werden berücksichtigt; alle anderen Schlüssel bleiben unberührt.
+/// Deletes offsets of pod log files below `base` that no longer
+/// exist and have not been updated for at least `max_age`. Only keys
+/// of the form `file:<base>/<ns>_<pod>_<uid>/<container>/<n>.log` are
+/// considered; all other keys remain untouched.
 async fn prune_offsets<S: OffsetStore>(
     store: &S,
     base: &Path,
@@ -316,8 +316,8 @@ struct Running {
     handle: JoinHandle<()>,
 }
 
-/// Liest die konfigurierten Pod-Logs bis `shutdown` oder bis `tx` geschlossen
-/// ist.
+/// Reads the configured pod logs until `shutdown` or until `tx`
+/// is closed.
 pub async fn run<S: OffsetStore>(
     cfg: KubernetesSection,
     store: Arc<S>,
@@ -353,7 +353,7 @@ pub(crate) async fn run_with_interval<S: OffsetStore>(
         }
         let base = cfg.base_path.clone();
         let sels_task = sels.clone();
-        // Verzeichnisse lesen blockiert kurz; nicht im Executor-Thread.
+        // Reading directories blocks briefly; not in the executor thread.
         let scanned =
             tokio::task::spawn_blocking(move || scan(&base, &sels_task, max_per_selector))
                 .await
@@ -361,7 +361,7 @@ pub(crate) async fn run_with_interval<S: OffsetStore>(
         let over_selector = scanned.over_selector_limit;
         let found = scanned.targets;
         let wanted: BTreeMap<&PathBuf, &Target> = found.iter().map(|t| (&t.path, t)).collect();
-        // Beendete oder nicht mehr gewünschte Tailer entfernen.
+        // Removes ended or no longer desired tailers.
         let gone: Vec<PathBuf> = running
             .iter()
             .filter(|(p, r)| !wanted.contains_key(p) || r.handle.is_finished())
@@ -371,7 +371,7 @@ pub(crate) async fn run_with_interval<S: OffsetStore>(
             if let Some(r) = running.remove(&p) {
                 let _ = r.stop.send(true);
                 if r.handle.is_finished() && wanted.contains_key(&p) {
-                    // Empfänger weg: Daemon beendet sich.
+                    // Receiver gone: the daemon terminates.
                     return Ok(());
                 }
                 info!(path = %p.display(), "pod log no longer followed");
@@ -435,7 +435,7 @@ mod tests {
     use crate::testutil::TempDir;
     use std::io::Write;
 
-    /// Aktueller Zeitstempel im CRI-Format (Zeilen werden nach Alter gefiltert).
+    /// Current timestamp in CRI format (lines are filtered by age).
     fn ts_now() -> String {
         time::OffsetDateTime::now_utc()
             .format(&time::format_description::well_known::Rfc3339)
@@ -550,7 +550,7 @@ mod tests {
             .all(|f| !f.path.to_string_lossy().contains("0.log")
                 || f.path.to_string_lossy().ends_with("1.log")
                 || f.path.to_string_lossy().ends_with("2.log")));
-        // Kein Selektor, keine Treffer.
+        // No selector, no matches.
         assert!(scan(b, &[], 64).targets.is_empty());
     }
 
@@ -564,8 +564,8 @@ mod tests {
     fn scan_limits_files_per_selector_and_prefers_newest() {
         let t = TempDir::new();
         let b = t.path();
-        // 10 Pods mit Präfix `web-`, mtime aufsteigend neuer mit der Nummer;
-        // `api-1` gehört zu einem anderen Selektor.
+        // 10 pods with prefix `web-`, mtime ascending (newer ones with the higher number);
+        // `api-1` belongs to another selector.
         for i in 0..10u64 {
             let p = mk(b, &format!("prod_web-{i}_0a1b"), "nginx", "0.log", "");
             set_mtime(&p, 1000 - i * 10);
@@ -585,14 +585,14 @@ mod tests {
             .map(|t| t.path.to_string_lossy().into_owned())
             .collect();
         assert_eq!(web.len(), 3);
-        // Die drei zuletzt geänderten (web-9, web-8, web-7), neueste zuerst.
+        // The three most recently modified (web-9, web-8, web-7), newest first.
         for (path, i) in web.iter().zip([9, 8, 7]) {
             assert!(path.contains(&format!("prod_web-{i}_")), "{path}");
         }
-        // Der Selektor `api` wird von den vielen `web-*`-Pods nicht verdrängt.
+        // The `api` selector is not displaced by the many `web-*` pods.
         assert!(r.targets.iter().any(|t| t.path == api));
         assert_eq!(r.targets.len(), 4);
-        // Ohne Überschreitung nichts gezählt.
+        // Without exceeding anything, nothing counted.
         assert_eq!(scan(b, &sels, 64).over_selector_limit, 0);
     }
 
@@ -600,7 +600,7 @@ mod tests {
     fn overflow_warning_is_throttled_and_counted() {
         let mut r = OverflowReport::default();
         let t0 = std::time::Instant::now();
-        // Keine Überschreitung: weder Zähler noch Warnung.
+        // No exceeding: neither counter nor warning.
         assert!(!r.record(0, 0, t0));
         assert_eq!(r.scans_with_overflow, 0);
         assert!(r.record(3, 0, t0));
@@ -617,10 +617,10 @@ mod tests {
         let uid = "0a1b2c3d";
         let elsewhere = t.path().join("elsewhere");
         mk(&elsewhere, "x", "nginx", "0.log", "");
-        // Pod-Verzeichnis als Symlink.
+        // Pod directory as symlink.
         std::os::unix::fs::symlink(elsewhere.join("x"), b.join(format!("prod_web-1_{uid}")))
             .unwrap();
-        // Container-Verzeichnis als Symlink.
+        // Container directory as symlink.
         let pd = b.join(format!("prod_web-2_{uid}"));
         std::fs::create_dir_all(&pd).unwrap();
         std::os::unix::fs::symlink(elsewhere.join("x").join("nginx"), pd.join("nginx")).unwrap();
@@ -656,9 +656,9 @@ mod tests {
         }
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
         let week = Duration::from_secs(7 * 24 * 3600);
-        // Frisch aktualisiert: nichts wird gelöscht.
+        // Freshly updated: nothing is deleted.
         assert_eq!(prune_offsets(&store, &base, now, week).await.unwrap(), 0);
-        // Acht Tage später: nur der Schlüssel der fehlenden Pod-Datei.
+        // Eight days later: only the key of the missing pod file.
         let later = now + 8 * 24 * 3600;
         assert_eq!(prune_offsets(&store, &base, later, week).await.unwrap(), 1);
         assert!(store.load_offset(&gone).await.unwrap().is_none());
@@ -675,7 +675,7 @@ mod tests {
         let store = Arc::new(Store::open_in_memory().await.unwrap());
         let uid = "0a1b2c3d-1111";
         let dir = format!("prod_web-1_{uid}");
-        // Vorhandene Datei: alter Inhalt wird nicht wiedergegeben.
+        // Existing file: old content is not reproduced.
         let first = mk(
             &base,
             &dir,
@@ -702,7 +702,7 @@ mod tests {
         append(&first, &cri("stdout", "P", "Failed pass"));
         append(&first, &cri("stderr", "F", "other stream"));
         append(&first, &cri("stdout", "F", "word for root"));
-        // Neuer Pod nach dem Start: ab Anfang gelesen.
+        // New pod after start: read from the beginning.
         mk(
             &base,
             &format!("prod_web-2_{uid}"),
@@ -710,7 +710,7 @@ mod tests {
             "0.log",
             &cri("stdout", "F", "from new pod"),
         );
-        // Container-Neustart: neue Datei 1.log.
+        // Container restart: new file 1.log.
         mk(
             &base,
             &dir,
@@ -718,7 +718,7 @@ mod tests {
             "1.log",
             &cri("stdout", "F", "after restart"),
         );
-        // Nicht ausgewählter Pod.
+        // Pod not selected.
         mk(
             &base,
             &format!("prod_api-1_{uid}"),
@@ -789,7 +789,7 @@ mod tests {
             (l.source_id.as_str(), l.text.as_str()),
             ("k8s:nginx", "before")
         );
-        // Rotation wie bei der Runtime: umbenennen, neue Datei anlegen.
+        // Rotation as in the runtime: rename, create new file.
         std::fs::rename(&log, log.with_extension("log.20240501-102030")).unwrap();
         std::fs::write(&log, cri("stdout", "F", "after rotation")).unwrap();
         let l = tokio::time::timeout(Duration::from_secs(10), rx.recv())

@@ -125,8 +125,8 @@ impl TestMaster {
     }
 }
 
-/// Client-seitiger Enrollment-Handshake ueber den echten `connect_enrollment`
-/// (CA-Pinning per Fingerprint aus dem Token).
+/// Client-side enrollment handshake via the real `connect_enrollment`
+/// (CA pinning by fingerprint from the token).
 struct EnrollConn {
     channel: Channel,
     exporter: [u8; 32],
@@ -265,8 +265,8 @@ async fn init_failure_leaves_marker_and_force_cleanup_restarts() {
     use std::os::unix::fs::PermissionsExt;
     let tmp = TempDir::new();
     let cfg = test_config(&tmp, relaxed_limits());
-    // Sabotage: "signing.enc" ist ein Verzeichnis -> store_signing_key scheitert
-    // nachdem die CA schon gespeichert wurde.
+    // Sabotage: "signing.enc" is a directory -> store_signing_key fails
+    // after the CA was already stored.
     let keys = cfg.keystore_dir();
     std::fs::create_dir_all(keys.join("signing.enc")).unwrap();
     std::fs::set_permissions(&keys, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -275,13 +275,13 @@ async fn init_failure_leaves_marker_and_force_cleanup_restarts() {
     assert!(marker.is_file());
     assert!(open_keystore(&cfg).load_ca().await.unwrap().is_some());
 
-    // Ohne --force-cleanup: kein Neustart, nichts wird geloescht.
+    // Without --force-cleanup: no restart, nothing is deleted.
     assert!(init(&cfg).await.is_err());
     assert!(marker.is_file());
     assert!(open_keystore(&cfg).load_ca().await.unwrap().is_some());
 
-    // Mit --force-cleanup scheitert der Neustart an der Sabotage (Eintrag kann
-    // nicht entfernt werden); nach Beheben klappt er.
+    // With --force-cleanup the restart fails due to the sabotage (the entry cannot be
+    // removed); after fixing it, it works.
     assert!(init_with(&cfg, true).await.is_err());
     std::fs::remove_dir_all(keys.join("signing.enc")).unwrap();
     let report = init_with(&cfg, true).await.unwrap();
@@ -305,7 +305,7 @@ async fn init_force_cleanup_without_marker_stays_already_initialized() {
         init_with(&cfg, true).await,
         Err(swarmblock_master::error::MasterError::AlreadyInitialized)
     ));
-    // nichts wurde geloescht
+    // nothing was deleted
     let ca = open_keystore(&cfg).load_ca().await.unwrap().unwrap();
     assert_eq!(cert_fingerprint(ca.cert_der()), first.ca_fingerprint);
     assert!(open_initialized_store(&cfg).await.is_ok());
@@ -315,7 +315,7 @@ async fn init_force_cleanup_without_marker_stays_already_initialized() {
 async fn token_create_stores_hash_and_validates_input() {
     let tmp = TempDir::new();
     let cfg = test_config(&tmp, relaxed_limits());
-    // vor init
+    // before init
     assert!(
         create_enrollment_token(&cfg, "default", ClientKind::Client, Duration::from_secs(60))
             .await
@@ -343,7 +343,7 @@ async fn token_create_stores_hash_and_validates_input() {
     );
 
     let store = open_initialized_store(&cfg).await.unwrap();
-    // Nur der Hash ist gespeichert: Einloesung ueber token_hash liefert Zone/Art.
+    // Only the hash is stored: redemption via token_hash returns zone/kind.
     assert_eq!(
         store
             .redeem_token(&token.token_hash(), swarmblock_master::util::now_millis())
@@ -498,7 +498,7 @@ async fn enrollment_end_to_end_client() {
         .iter()
         .any(|e| e.details.to_string().contains(&hex(&*t.secret))));
 
-    // Token genau einmal: zweiter Versuch (anderer Schluessel) scheitert
+    // Token exactly once: the second attempt (other key) fails
     let c2 = client_side();
     assert_eq!(
         code_of(enroll_once(&m, &t, &c2, |_, _| {}).await),
@@ -544,7 +544,7 @@ async fn enrollment_rejections_do_not_consume_token() {
     let c = client_side();
     let other = HybridKeyPair::generate().unwrap();
 
-    // falscher Proof: anderer Exporter
+    // wrong proof: other exporter
     assert_eq!(
         code_of(
             enroll_once(&m, &t, &c, |r, _| {
@@ -554,7 +554,7 @@ async fn enrollment_rejections_do_not_consume_token() {
         ),
         Code::PermissionDenied
     );
-    // Proof ueber anderes Token
+    // proof over another token
     assert_eq!(
         code_of(
             enroll_once(&m, &t, &c, |r, ex| {
@@ -564,7 +564,7 @@ async fn enrollment_rejections_do_not_consume_token() {
         ),
         Code::PermissionDenied
     );
-    // Proof von fremdem Schluessel
+    // proof from a foreign key
     assert_eq!(
         code_of(
             enroll_once(&m, &t, &c, |r, ex| {
@@ -574,7 +574,7 @@ async fn enrollment_rejections_do_not_consume_token() {
         ),
         Code::PermissionDenied
     );
-    // Proof ueber andere CSR
+    // proof over another CSR
     assert_eq!(
         code_of(
             enroll_once(&m, &t, &c, |r, ex| {
@@ -584,7 +584,7 @@ async fn enrollment_rejections_do_not_consume_token() {
         ),
         Code::PermissionDenied
     );
-    // Public Key im Request != Schluessel der Kanalbindung
+    // public key in request != key of the channel binding
     assert_eq!(
         code_of(
             enroll_once(&m, &t, &c, |r, ex| {
@@ -596,7 +596,7 @@ async fn enrollment_rejections_do_not_consume_token() {
         ),
         Code::PermissionDenied
     );
-    // Groessen
+    // sizes
     for tweak in [
         (|r: &mut EnrollRequest| r.token.truncate(31)) as fn(&mut EnrollRequest),
         |r| r.csr_der = vec![1u8; 8 * 1024 + 1],
@@ -610,7 +610,7 @@ async fn enrollment_rejections_do_not_consume_token() {
             Code::InvalidArgument
         );
     }
-    // Falsches Token (unbekannt)
+    // wrong token (unknown)
     assert_eq!(
         code_of(
             enroll_once(&m, &t, &c, |r, ex| {
@@ -621,7 +621,7 @@ async fn enrollment_rejections_do_not_consume_token() {
         ),
         Code::PermissionDenied
     );
-    // Ungueltige CSR (Proof korrekt) -> InvalidArgument
+    // invalid CSR (proof correct) -> InvalidArgument
     assert_eq!(
         code_of(
             enroll_once(&m, &t, &c, |r, ex| {
@@ -637,7 +637,7 @@ async fn enrollment_rejections_do_not_consume_token() {
 
 #[tokio::test]
 async fn enrollment_with_untouched_token_still_works_after_rejections() {
-    // Fehlgeschlagene Pruefungen vor der Einloesung verbrauchen das Token nicht.
+    // Failed checks before redemption do not consume the token.
     let m = TestMaster::start().await;
     let t = m.token("default", ClientKind::Client).await;
     let c = client_side();
@@ -651,7 +651,7 @@ async fn enrollment_with_untouched_token_still_works_after_rejections() {
 async fn enrollment_expired_or_revoked_token_and_key_fail() {
     let m = TestMaster::start().await;
 
-    // abgelaufenes Token
+    // expired token
     let mut t = m.token("default", ClientKind::Client).await;
     t.secret = zeroize::Zeroizing::new([42u8; 32]);
     m.store
@@ -670,7 +670,7 @@ async fn enrollment_expired_or_revoked_token_and_key_fail() {
         Code::PermissionDenied
     );
 
-    // widerrufenes Token
+    // revoked token
     let t2 = m.token("default", ClientKind::Client).await;
     m.store
         .revoke(RevocationKind::TokenHash, &t2.token_hash(), "leaked", 1)
@@ -681,7 +681,7 @@ async fn enrollment_expired_or_revoked_token_and_key_fail() {
         Code::PermissionDenied
     );
 
-    // widerrufener Schluessel
+    // revoked key
     let t3 = m.token("default", ClientKind::Client).await;
     m.store
         .revoke(RevocationKind::KeyId, c.key.key_id().as_bytes(), "bad", 1)
@@ -693,7 +693,7 @@ async fn enrollment_expired_or_revoked_token_and_key_fail() {
     );
     assert!(m.store.list_clients("default").await.unwrap().is_empty());
 
-    // bereits registrierter Schluessel
+    // already registered key
     let c2 = client_side();
     let t4 = m.token("default", ClientKind::Client).await;
     enroll_once(&m, &t4, &c2, |_, _| {}).await.unwrap();
@@ -721,7 +721,7 @@ async fn enrollment_unknown_master_key_id_in_token_fails() {
     )
     .await;
     assert!(res.is_err());
-    // mit der richtigen Key-ID klappt der Verbindungsaufbau
+    // with the correct key ID the connection setup works
     let (_, master_key, _) = connect_enrollment(
         &format!("http://localhost:{}", m.enroll_addr.port()),
         m.enroll_addr,
@@ -759,7 +759,7 @@ async fn enrollment_invalid_csr_does_not_consume_token() {
     let m = TestMaster::start().await;
     let t = m.token("default", ClientKind::Client).await;
     let c = client_side();
-    // Echter Pfad: gueltiger Proof ueber eine kaputte CSR.
+    // Real path: valid proof over a broken CSR.
     assert_eq!(
         code_of(
             enroll_once(&m, &t, &c, |r, ex| {
@@ -771,14 +771,14 @@ async fn enrollment_invalid_csr_does_not_consume_token() {
         Code::InvalidArgument
     );
     assert!(m.store.list_clients("default").await.unwrap().is_empty());
-    // Das Token ist weiter einloesbar.
+    // The token is still redeemable.
     enroll_once(&m, &t, &c, |_, _| {}).await.unwrap();
     assert_eq!(m.store.list_clients("default").await.unwrap().len(), 1);
 }
 
 #[tokio::test]
 async fn enrollment_pre_handshake_limit_closes_connections() {
-    // Handler-Limit 1/min, Burst 1 -> Vor-Handshake-Burst 4.
+    // Handler limit 1/min, burst 1 -> pre-handshake burst 4.
     let m = TestMaster::start_with(LimitsConfig {
         enroll_per_minute: 1,
         enroll_burst: 1,
@@ -789,7 +789,7 @@ async fn enrollment_pre_handshake_limit_closes_connections() {
     for _ in 0..4 {
         let mut tcp = TcpStream::connect(m.enroll_addr).await.unwrap();
         let mut buf = [0u8; 1];
-        // Der Server wartet auf das ClientHello und schliesst nicht.
+        // The server waits for the ClientHello and does not close.
         assert!(
             tokio::time::timeout(Duration::from_millis(300), tcp.read(&mut buf))
                 .await
@@ -827,7 +827,7 @@ async fn enrollment_is_rate_limited_per_ip() {
     assert_eq!(codes[3], Code::ResourceExhausted);
 }
 
-// ---------------------------------------------- Strict-Listener (Resolver)
+// ---------------------------------------------- Strict listener (resolver)
 
 type SyncStream = Pin<Box<dyn tokio_stream::Stream<Item = Result<SyncMessage, Status>> + Send>>;
 
@@ -922,7 +922,7 @@ async fn strict_listener_follows_client_status_and_revocation() {
         }
     };
 
-    // pending -> abgelehnt
+    // pending -> rejected
     assert!(try_heartbeat().await.is_err());
     // active -> ok
     m.store
@@ -930,13 +930,13 @@ async fn strict_listener_follows_client_status_and_revocation() {
         .await
         .unwrap();
     try_heartbeat().await.unwrap();
-    // suspended -> abgelehnt
+    // suspended -> rejected
     m.store
         .set_client_status(&zone_id, &client_id, ClientStatus::Suspended)
         .await
         .unwrap();
     assert!(try_heartbeat().await.is_err());
-    // wieder active, dann Seriennummer widerrufen -> abgelehnt
+    // active again, then revoke serial number -> rejected
     m.store
         .set_client_status(&zone_id, &client_id, ClientStatus::Active)
         .await

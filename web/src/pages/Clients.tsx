@@ -5,7 +5,70 @@ import { ZoneSelect } from '../components/ZoneSelect';
 import { useMe, useZoneSelection } from '../lib/queries';
 import { canZone } from '../lib/permissions';
 import { fmtTime } from '../lib/format';
+import { maxTrustOf, parseStartTrust } from '../lib/trust';
 import { useState } from 'react';
+
+/**
+ * Approval for admins: same confirmation as `ConfirmButton`, plus an optional starting trust.
+ * Operators get the plain `ConfirmButton` (the field is not shown for them).
+ */
+function ApproveButton({ maxTrust, onConfirm }: { maxTrust: number | undefined; onConfirm: (trust: number | undefined) => void }) {
+  const [asking, setAsking] = useState(false);
+  const [text, setText] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  if (!asking)
+    return (
+      <button type="button" onClick={() => setAsking(true)}>
+        Freigeben
+      </button>
+    );
+  const reset = () => {
+    setAsking(false);
+    setText('');
+    setError(null);
+  };
+  const submit = () => {
+    const r = parseStartTrust(text, maxTrust);
+    if (!r.ok) {
+      setError(r.error);
+      return;
+    }
+    reset();
+    onConfirm(r.value);
+  };
+  return (
+    <span className="confirm" role="group" aria-label="Freigeben bestaetigen">
+      <label>
+        Start-Vertrauen (optional)
+        <input
+          type="number"
+          inputMode="decimal"
+          step="any"
+          min="0"
+          max={maxTrust}
+          value={text}
+          aria-invalid={error !== null}
+          onChange={(e) => {
+            setText(e.target.value);
+            setError(null);
+          }}
+        />
+      </label>
+      <small className="muted">
+        {maxTrust === undefined
+          ? 'Groesser als 0, hoechstens der max. Trust der Zone. Leer = Standard der Zone.'
+          : `Groesser als 0, hoechstens ${maxTrust}. Leer = Standard der Zone. Ein hoeherer Start-Wert gibt dem Client von Anfang an mehr Gewicht.`}
+      </small>
+      {error && <small role="alert">{error}</small>}
+      <button type="button" className="danger" onClick={submit}>
+        Ja, freigeben
+      </button>
+      <button type="button" onClick={reset}>
+        Abbrechen
+      </button>
+    </span>
+  );
+}
 
 export function Clients() {
   const api = useApi();
@@ -17,9 +80,12 @@ export function Clients() {
   const canAdmin = canZone(me, zone, 'admin');
   const [dryFor, setDryFor] = useState<string | null>(null);
   const list = useQuery({ queryKey: ['clients', zone], queryFn: () => api.clients(zone!), enabled: !!zone });
+  // Only needed for the starting-trust range; shares the cache with the policy editor.
+  const policy = useQuery({ queryKey: ['policy', zone], queryFn: () => api.policy(zone!), enabled: !!zone && canAdmin });
+  const maxTrust = maxTrustOf(policy.data);
   const act = useMutation({
-    mutationFn: async (a: { op: 'approve' | 'suspend' | 'remove'; id: string }) => {
-      if (a.op === 'approve') return api.approveClient(zone!, a.id);
+    mutationFn: async (a: { op: 'approve' | 'suspend' | 'remove'; id: string; trust?: number }) => {
+      if (a.op === 'approve') return api.approveClient(zone!, a.id, a.trust);
       if (a.op === 'suspend') return api.suspendClient(zone!, a.id);
       return api.removeClient(zone!, a.id);
     },
@@ -54,9 +120,11 @@ export function Clients() {
                 <td>{c.last_addr ?? '–'}</td>
                 {canOperate && (
                 <td className="actions">
-                  {c.status !== 'active' && (
+                  {c.status !== 'active' && (canAdmin ? (
+                    <ApproveButton maxTrust={maxTrust} onConfirm={(trust) => act.mutate({ op: 'approve', id: c.client_id, trust })} />
+                  ) : (
                     <ConfirmButton label="Freigeben" confirmLabel="Ja, freigeben" onConfirm={() => act.mutate({ op: 'approve', id: c.client_id })} />
-                  )}
+                  ))}
                   {c.status !== 'suspended' && (
                     <ConfirmButton label="Sperren" confirmLabel="Ja, sperren" danger onConfirm={() => act.mutate({ op: 'suspend', id: c.client_id })} />
                   )}

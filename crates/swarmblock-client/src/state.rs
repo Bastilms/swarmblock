@@ -1,5 +1,5 @@
-//! Lokaler Zustand in SQLite: Offsets/Cursor, Outbox, gepinnte Werte,
-//! lokale Sofortsperren. Die Datenbankdatei hat Rechte 0600.
+//! Local state in SQLite: offsets/cursors, outbox, pinned values,
+//! local immediate blocks. The database file has permissions 0600.
 
 use std::future::Future;
 use std::path::Path;
@@ -16,48 +16,48 @@ use swarmblock_proto::v1::Signal;
 
 use crate::error::{ClientError, Result};
 
-/// Größtmöglicher gepinnter Wert (CA-DER, Schlüssel).
+/// Largest possible pinned value (CA DER, key).
 const MAX_PINNED_LEN: usize = 64 * 1024;
 
-/// Lesestand einer Quelle: Datei (`inode` + `offset`) oder journald (`cursor`).
+/// Read position of a source: file (`inode` + `offset`) or journald (`cursor`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct OffsetRecord {
-    /// Inode der Datei (0 bei journald).
+    /// Inode of the file (0 for journald).
     pub inode: u64,
-    /// Offset nach der letzten vollständig verarbeiteten Zeile.
+    /// Offset after the last fully processed line.
     pub offset: u64,
     /// journald-Cursor.
     pub cursor: Option<String>,
 }
 
-/// Persistenz der Lesepositionen.
+/// Persistence of the read positions.
 pub trait OffsetStore: Send + Sync + 'static {
-    /// Lädt den Stand für `key`.
+    /// Loads the state for `key`.
     fn load_offset(&self, key: &str) -> impl Future<Output = Result<Option<OffsetRecord>>> + Send;
-    /// Speichert den Stand für `key`.
+    /// Stores the state for `key`.
     fn save_offset(&self, key: &str, rec: &OffsetRecord)
         -> impl Future<Output = Result<()>> + Send;
-    /// Alle Schlüssel mit dem Präfix `prefix` samt `updated_at` (Unix-Sekunden).
+    /// All keys with the prefix `prefix`, including `updated_at` (Unix seconds).
     fn list_offsets(&self, prefix: &str)
         -> impl Future<Output = Result<Vec<(String, i64)>>> + Send;
-    /// Löscht den Stand für `key`.
+    /// Deletes the state for `key`.
     fn delete_offset(&self, key: &str) -> impl Future<Output = Result<()>> + Send;
 }
 
-/// Gepinnte Werte der Tabelle `pinned`.
+/// Pinned values of the table `pinned`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PinnedItem {
-    /// Hybrider Master-Public-Key.
+    /// Hybrid master public key.
     MasterKey,
-    /// CA-Zertifikat (DER).
+    /// CA certificate (DER).
     CaDer,
     /// Zone.
     Zone,
     /// `client_id`.
     ClientId,
-    /// Cursor der Blockliste.
+    /// Cursor of the blocklist.
     BlocklistCursor,
-    /// Zuletzt akzeptierte Version des Szenario-Pakets (Rollback-Schutz).
+    /// Most recently accepted version of the scenario package (rollback protection).
     ScenarioVersion,
 }
 
@@ -74,25 +74,25 @@ impl PinnedItem {
     }
 }
 
-/// Eintrag der Outbox.
+/// Entry of the outbox.
 #[derive(Debug, Clone)]
 pub struct OutboxEntry {
-    /// Laufende Nummer (Reihenfolge, Quittierung).
+    /// Sequence number (order, acknowledgement).
     pub seq: i64,
-    /// Das zu sendende Signal.
+    /// The signal to be sent.
     pub signal: Signal,
-    /// Erzeugungszeit (Unix-ms).
+    /// Creation time (Unix ms).
     pub created_at_ms: i64,
     /// Bisherige Sendeversuche.
     pub attempts: u32,
 }
 
-/// Ein Outbox-Abschnitt mit stabiler Batch-ID.
+/// An outbox section with a stable batch ID.
 #[derive(Debug, Clone)]
 pub struct OutboxBatch {
-    /// Batch-ID (16 Byte), bei Wiederholung unverändert.
+    /// Batch ID (16 bytes), unchanged on retry.
     pub batch_id: Vec<u8>,
-    /// Einträge des Abschnitts (aufsteigend nach `seq`).
+    /// Entries of the section (ascending by `seq`).
     pub entries: Vec<OutboxEntry>,
 }
 
@@ -147,7 +147,7 @@ fn ensure_private_file(_path: &Path) -> Result<()> {
 }
 
 impl Store {
-    /// Öffnet (erzeugt mit 0600) die Datenbank und führt Migrationen aus.
+    /// Opens (creates with 0600) the database and runs migrations.
     pub async fn open(path: &Path) -> Result<Self> {
         ensure_private_file(path)?;
         let connect = SqliteConnectOptions::new()
@@ -163,7 +163,7 @@ impl Store {
         Self::finish(pool).await
     }
 
-    /// In-Memory-Datenbank (eine Verbindung); für Tests.
+    /// In-memory database (one connection); for tests.
     pub async fn open_in_memory() -> Result<Self> {
         let connect = SqliteConnectOptions::from_str("sqlite::memory:")?;
         let pool = SqlitePoolOptions::new()
@@ -181,15 +181,15 @@ impl Store {
         Ok(Self { pool })
     }
 
-    /// Schließt den Pool.
+    /// Closes the pool.
     pub async fn close(&self) {
         self.pool.close().await;
     }
 
     // ------------------------------------------------------------ Outbox
 
-    /// Legt ein Signal in die Outbox (Duplikate per `signal_id` werden
-    /// ignoriert). Über `max_entries` hinaus werden die ältesten verdrängt.
+    /// Puts a signal into the outbox (duplicates by `signal_id` are
+    /// ignored). Beyond `max_entries`, the oldest are evicted.
     pub async fn enqueue_signal(
         &self,
         signal: &Signal,
@@ -223,7 +223,7 @@ impl Store {
         Ok(())
     }
 
-    /// Anzahl der Einträge in der Outbox.
+    /// Number of entries in the outbox.
     pub async fn outbox_len(&self) -> Result<u64> {
         let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM outbox")
             .fetch_one(&self.pool)
@@ -231,7 +231,7 @@ impl Store {
         Ok(from_db(n))
     }
 
-    /// Die ältesten `limit` Einträge (aufsteigend nach `seq`).
+    /// The oldest `limit` entries (ascending by `seq`).
     pub async fn outbox_peek(&self, limit: u32) -> Result<Vec<OutboxEntry>> {
         let rows = sqlx::query(
             "SELECT seq, signal, created_at, attempts FROM outbox ORDER BY seq ASC LIMIT ?",
@@ -242,13 +242,13 @@ impl Store {
         rows.iter().map(decode_outbox_row).collect()
     }
 
-    /// Der nächste zu sendende Abschnitt der Outbox mit stabiler `batch_id`.
+    /// The next outbox section to be sent, with a stable `batch_id`.
     ///
-    /// Trägt der älteste Eintrag bereits eine `batch_id` (früherer, nicht
-    /// quittierter Versuch), werden genau die Zeilen mit dieser ID erneut
-    /// geliefert. Sonst werden die ältesten `limit` Einträge mit `new_id`
-    /// markiert. So sendet ein Wiederholungsversuch denselben Abschnitt unter
-    /// derselben ID, und der Master erkennt einen Replay.
+    /// If the oldest entry already carries a `batch_id` (an earlier attempt that was
+    /// not acknowledged), exactly the rows with this ID are delivered again.
+    /// Otherwise the oldest `limit` entries are marked with `new_id`.
+    /// This way a retry sends the same section under the
+    /// same ID, and the master detects a replay.
     pub async fn outbox_next_batch(
         &self,
         limit: u32,
@@ -296,7 +296,7 @@ impl Store {
         Ok(Some(OutboxBatch { batch_id, entries }))
     }
 
-    /// Entfernt quittierte Einträge.
+    /// Removes acknowledged entries.
     pub async fn outbox_ack(&self, seqs: &[i64]) -> Result<()> {
         let mut tx = self.pool.begin().await?;
         for seq in seqs {
@@ -309,7 +309,7 @@ impl Store {
         Ok(())
     }
 
-    /// Erhöht den Versuchszähler der Einträge.
+    /// Increases the attempt counter of the entries.
     pub async fn outbox_mark_attempt(&self, seqs: &[i64]) -> Result<()> {
         let mut tx = self.pool.begin().await?;
         for seq in seqs {
@@ -324,7 +324,7 @@ impl Store {
 
     // ------------------------------------------------------------ pinned
 
-    /// Setzt einen gepinnten Wert (max. 64 KiB).
+    /// Sets a pinned value (max. 64 KiB).
     pub async fn set_pinned(&self, item: PinnedItem, value: &[u8]) -> Result<()> {
         if value.len() > MAX_PINNED_LEN {
             return Err(ClientError::Invalid("pinned value too large"));
@@ -340,7 +340,7 @@ impl Store {
         Ok(())
     }
 
-    /// Liest einen gepinnten Wert.
+    /// Reads a pinned value.
     pub async fn get_pinned(&self, item: PinnedItem) -> Result<Option<Vec<u8>>> {
         let row = sqlx::query("SELECT value FROM pinned WHERE name = ?")
             .bind(item.name())
@@ -353,7 +353,7 @@ impl Store {
 
     // ------------------------------------------------------ local_blocks
 
-    /// Protokolliert eine lokale Sofortsperre (für die Mengenbegrenzung).
+    /// Logs a local immediate block (for the rate limit).
     pub async fn record_local_block(
         &self,
         aggregate: &IpNet,
@@ -371,7 +371,7 @@ impl Store {
         Ok(())
     }
 
-    /// Alle lokalen Sofortsperren seit `since_ms` als `(aggregate, zeit_ms)`.
+    /// All local immediate blocks since `since_ms` as `(aggregate, time_ms)`.
     pub async fn local_blocks_since(&self, since_ms: i64) -> Result<Vec<(IpNet, i64)>> {
         let rows = sqlx::query(
             "SELECT aggregate, created_at_ms FROM local_blocks WHERE created_at_ms >= ? \
@@ -391,7 +391,7 @@ impl Store {
         Ok(out)
     }
 
-    /// Anzahl lokaler Sofortsperren für `aggregate` seit `since_ms`.
+    /// Number of local immediate blocks for `aggregate` since `since_ms`.
     pub async fn count_local_blocks(&self, aggregate: &IpNet, since_ms: i64) -> Result<u64> {
         let n: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM local_blocks WHERE aggregate = ? AND created_at_ms >= ?",
@@ -403,7 +403,7 @@ impl Store {
         Ok(from_db(n))
     }
 
-    /// Löscht Protokolleinträge vor `before_ms`.
+    /// Deletes log entries before `before_ms`.
     pub async fn prune_local_blocks(&self, before_ms: i64) -> Result<()> {
         sqlx::query("DELETE FROM local_blocks WHERE created_at_ms < ?")
             .bind(before_ms)
@@ -501,7 +501,7 @@ mod tests {
         let entries = store.outbox_peek(10).await.unwrap();
         let ts: Vec<i64> = entries.iter().map(|e| e.signal.observed_at_ms).collect();
         assert_eq!(ts, vec![3, 4, 5]);
-        // Duplikat wird ignoriert.
+        // Duplicate is ignored.
         store.enqueue_signal(&signal(5), 9, 3).await.unwrap();
         assert_eq!(store.outbox_len().await.unwrap(), 3);
         store.outbox_mark_attempt(&[entries[0].seq]).await.unwrap();
@@ -529,13 +529,13 @@ mod tests {
         let first = store.outbox_next_batch(2, [1; 16]).await.unwrap().unwrap();
         assert_eq!(first.batch_id, vec![1; 16]);
         assert_eq!(first.entries.len(), 2);
-        // Neue Signale und anderes Limit ändern den Abschnitt nicht.
+        // New signals and a different limit do not change the section.
         store.enqueue_signal(&signal(4), 4, 100).await.unwrap();
         let again = store.outbox_next_batch(10, [2; 16]).await.unwrap().unwrap();
         assert_eq!(again.batch_id, vec![1; 16]);
         let seqs = |b: &OutboxBatch| b.entries.iter().map(|e| e.seq).collect::<Vec<_>>();
         assert_eq!(seqs(&again), seqs(&first));
-        // Nach Quittierung beginnt ein neuer Abschnitt mit neuer ID.
+        // After acknowledgement a new section begins with a new ID.
         store.outbox_ack(&seqs(&first)).await.unwrap();
         let next = store.outbox_next_batch(10, [2; 16]).await.unwrap().unwrap();
         assert_eq!(next.batch_id, vec![2; 16]);

@@ -95,7 +95,7 @@ cargo deb --no-build --no-strip --target "$TRIPLE" -p swarmblock-client --output
 # --auto-req disabled: the requirements are declared in Cargo.toml (glibc, systemd). The automatic scanners
 # depend on the build host: the builtin one runs the host's ldd, which cannot read binaries of another
 # architecture, and find-requires adds a hard group(docker) requirement from sysusers.d/swarmblock.conf.
-# The package must install without Docker (the install script only warns).
+# The package must install without Docker (the install script does not need the group docker).
 echo "build-client-packages: creating $RPM_OUT"
 cargo generate-rpm -p crates/swarmblock-client --target "$TRIPLE" --target-dir "$TARGET_DIR" \
     --auto-req disabled -o "$RPM_OUT"

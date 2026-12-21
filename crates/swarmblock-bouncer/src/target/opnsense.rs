@@ -1,18 +1,18 @@
-//! OPNsense: Alias-Verwaltung über `alias_util` der API.
+//! OPNsense: alias management via the `alias_util` API.
 //!
-//! * `GET  /api/firewall/alias_util/list/{alias}` (Seiten über `current` und
-//!   `rowCount`; Zeilen `{"ip": "..."}`)
-//! * `POST /api/firewall/alias_util/add/{alias}` (Körper `{"address": "..."}`)
-//! * `POST /api/firewall/alias_util/delete/{alias}` (Körper `{"address": "..."}`)
+//! * `GET  /api/firewall/alias_util/list/{alias}` (pages via `current` and
+//!   `rowCount`; rows `{"ip": "..."}`)
+//! * `POST /api/firewall/alias_util/add/{alias}` (body `{"address": "..."}`)
+//! * `POST /api/firewall/alias_util/delete/{alias}` (body `{"address": "..."}`)
 //!
-//! Der Alias muss vorher angelegt sein (Typ Host/Netzwerk). Die `alias_util`-
-//! Aufrufe ändern den Laufzeitinhalt der pf-Tabelle (kein `reconfigure`
-//! nötig); der Bouncer gleicht beim Start und danach periodisch ab. Je Abgleich
-//! werden höchstens [`MAX_CHANGES_PER_SYNC`] Änderungen geschrieben (erst
-//! Hinzufügen, dann Entfernen), der Rest wird zurückgestellt und folgt im
-//! nächsten Lauf. Ein fehlschlagender Einzelaufruf bricht den Abgleich nicht
-//! ab; er wird gezählt und im Bericht als fehlgeschlagen gemeldet. API-Key und -Secret (HTTP Basic) werden vor jedem
-//! Abgleich aus der Datei gelesen.
+//! The alias must be created beforehand (type host/network). The `alias_util`
+//! calls change the runtime content of the pf table (no `reconfigure` necessary);
+//! the bouncer reconciles at startup and periodically thereafter. Per reconciliation
+//! at most [`MAX_CHANGES_PER_SYNC`] changes are written (first adding, then
+//! removing); the rest is deferred and follows in the next run. A failing single
+//! call does not abort the reconciliation; it is counted and reported as failed in
+//! the report. The API key and secret
+//! (HTTP Basic) are re-read from the file before every reconciliation.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -26,16 +26,16 @@ use super::{entry_text, parse_entry, Applied, Target};
 use crate::error::TargetError;
 use crate::fsutil::read_secret_file;
 
-/// Zeilen je Seite beim Lesen.
+/// Rows per page when reading.
 const PAGE_SIZE: u64 = 1000;
-/// Höchstzahl Schreibaufrufe je Abgleich.
+/// Maximum number of write calls per reconciliation.
 pub const MAX_CHANGES_PER_SYNC: usize = 500;
-/// Höchstzahl gelesener Seiten (Schutz vor Endlosschleifen).
+/// Maximum number of pages read (protection against endless loops).
 const MAX_PAGES: u64 = 1000;
-/// Abbruch nach so vielen Fehlern in Folge (Rest wird zurückgestellt).
+/// Abort after this many consecutive errors (the rest is deferred).
 const MAX_CONSECUTIVE_FAILURES: usize = 10;
 
-/// OPNsense-Ziel.
+/// OPNsense target.
 #[derive(Debug)]
 pub struct Opnsense {
     name: String,
@@ -47,7 +47,7 @@ pub struct Opnsense {
 }
 
 impl Opnsense {
-    /// Neues Ziel.
+    /// New target.
     #[must_use]
     pub fn new(
         name: &str,
@@ -150,8 +150,8 @@ impl Target for Opnsense {
                     .filter_map(|r| r.get("ip").and_then(Value::as_str))
                     .filter_map(parse_entry),
             );
-            // Server können `rowCount` begrenzen; eine Seite mit weniger
-            // Zeilen als `rowCount` ist die letzte.
+            // Servers may limit `rowCount`; a page with fewer
+            // rows than `rowCount` is the last one.
             let row_count = v
                 .get("rowCount")
                 .and_then(Value::as_u64)
@@ -173,7 +173,7 @@ impl Target for Opnsense {
         let mut consecutive = 0usize;
         let mut last_error = String::new();
         let mut stopped = false;
-        // Erst hinzufügen (Schutz hat Vorrang), dann entfernen.
+        // First add (protection takes precedence), then remove.
         for (op, nets) in [("add", add), ("delete", remove)] {
             for n in nets {
                 if stopped || budget == 0 {
@@ -277,7 +277,7 @@ mod tests {
             let rows = if r.query.contains("current=2") {
                 json!([{"ip": "5.5.5.5"}])
             } else {
-                // volle Seite (rowCount Zeilen) ohne `total`
+                // full page (rowCount rows) without `total`
                 let mut v = vec![json!({"ip": "1.1.1.1"}), json!({"ip": "9.9.9.0/24"})];
                 for i in 0..998u32 {
                     v.push(json!({"ip": format!("10.{}.{}.1", i / 250, i % 250)}));
@@ -303,7 +303,7 @@ mod tests {
         let r = o.sync(&desired).await.unwrap();
         assert_eq!((r.added, r.removed, r.unchanged), (2, 2, 999));
         let reqs = srv.requests();
-        // HTTP Basic mit key:secret ("APIKEY:APISECRET")
+        // HTTP Basic with key:secret ("APIKEY:APISECRET")
         assert!(reqs
             .iter()
             .all(|r| r.header("authorization") == Some("Basic QVBJS0VZOkFQSVNFQ1JFVA==")));

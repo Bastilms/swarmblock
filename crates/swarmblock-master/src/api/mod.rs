@@ -1,5 +1,5 @@
-//! REST-Admin-API (TECH_STACK 2.3, 5.9): eigener TLS-Listener, API-Tokens,
-//! Rollen und Geltungsbereiche, Rate-Limits, Audit, OpenAPI.
+//! REST admin API (TECH_STACK 2.3 "Master", 5.9 "Admin access, roles and sessions"): own TLS
+//! listener, API tokens, roles and scopes, rate limits, audit, OpenAPI.
 
 pub mod access;
 mod auth;

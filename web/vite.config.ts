@@ -2,7 +2,7 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
-// Dev-Server: /api/v1 wird an den Master-Admin-Listener weitergereicht
+// Dev server: /api/v1 is forwarded to the master admin listener
 // (Ziel per Umgebungsvariable SWARMBLOCK_API, Standard http://127.0.0.1:8443).
 const target = process.env.SWARMBLOCK_API ?? 'http://127.0.0.1:8443';
 

@@ -1,20 +1,20 @@
-//! Fehlertyp des Client-Crates.
+//! Error type of the client crate.
 
 use thiserror::Error;
 
-/// Fehler der Erkennungspipeline.
+/// Error of the detection pipeline.
 #[derive(Debug, Error)]
 pub enum ClientError {
-    /// Szenario-Format, Signatur oder Rollback-Schutz verletzt.
+    /// Scenario format, signature or rollback protection violated.
     #[error("{0}")]
     Scenario(#[from] swarmblock_scenario::ScenarioError),
-    /// Nicht dekodierbare Daten.
+    /// Undecodable data.
     #[error("malformed data: {0}")]
     Malformed(String),
-    /// Ungültige Konfiguration.
+    /// Invalid configuration.
     #[error("invalid configuration: {0}")]
     Config(String),
-    /// E/A-Fehler.
+    /// I/O error.
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
     /// Datenbankfehler.
@@ -23,25 +23,25 @@ pub enum ClientError {
     /// Migrationsfehler.
     #[error("migration error: {0}")]
     Migrate(#[from] sqlx::migrate::MigrateError),
-    /// TLS-Konfiguration ungültig.
+    /// Invalid TLS configuration.
     #[error("tls error: {0}")]
     Tls(String),
-    /// Fehler eines Durchsetzungs-Backends (nftables, ipset, ufw).
+    /// Error of an enforcement backend (nftables, ipset, ufw).
     #[error("enforcer backend error: {0}")]
     Backend(String),
-    /// IPC-Fehler (Rahmen, Peer, Timeout).
+    /// IPC error (frame, peer, timeout).
     #[error("ipc error: {0}")]
     Ipc(String),
-    /// Netzwerk-/RPC-Fehler bei der Kommunikation mit dem Master.
+    /// Network/RPC error when communicating with the master.
     #[error("network error: {0}")]
     Network(String),
-    /// Fehlende Rechte des Prozesses.
+    /// Missing permissions of the process.
     #[error("insufficient privileges: {0}")]
     Privilege(String),
-    /// Wert außerhalb des zulässigen Bereichs.
+    /// Value outside the permitted range.
     #[error("invalid value: {0}")]
     Invalid(&'static str),
 }
 
-/// Ergebnis-Alias.
+/// Result alias.
 pub type Result<T> = std::result::Result<T, ClientError>;

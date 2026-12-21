@@ -1,22 +1,22 @@
-//! Server-Seite von Join und Erneuerung (TECH_STACK 2.12 "Join und
+//! Server side of Join and renewal (TECH_STACK 2.12 "Join and
 //! Schluesselregistrierung", 5.2).
 //!
-//! Pruefreihenfolge je `Join` (frueh abbrechen, Teures zuletzt), nach aussen nur
-//! generische Fehler:
-//! 1. Rate-Limit pro Quell-IP
-//! 2. Groessen (Token, CSR, Schluessel, Proof)
-//! 3. Schluessel == in der Kanalbindung geprueftem Schluessel
-//! 4. Token existiert und ist einloesbar (billig, vor jeder Signaturpruefung)
-//! 5. Proof-of-Possession (`CTX_ACCESS_JOIN`, bindet Token-Hash, CSR, Schluessel,
-//!    TLS-Exporter; auf einem Blocking-Thread)
-//! 6. Schluessel nicht widerrufen; ein schon registrierter Schluessel nur desselben
-//!    Accounts (Neubeitritt nach `community leave` oder einem Fehler)
-//! 7. CSR pruefen (eine kaputte CSR verbraucht das Token nicht)
-//! 8. Zertifikat (`small_setup` + `account_id`) ausstellen, Absicht auditieren (fail-closed)
-//! 9. Token atomar einloesen, Schluessel-Grenze erzwingen, Schluessel registrieren bzw.
-//!    beim Neubeitritt die Zeile auf das neue Zertifikat umstellen
-//! 10. Peer-Zeile (`small_setup`) anlegen (bei einem Fehler wird der neue Schluessel
-//!     wieder entfernt), Audit, Antwort
+//! Check order per `Join` (abort early, expensive checks last), outwardly only
+//! generic errors:
+//! 1. Rate limit per source IP
+//! 2. Sizes (token, CSR, key, proof)
+//! 3. Key == key checked in the channel binding
+//! 4. Token exists and is redeemable (cheap, before any signature check)
+//! 5. Proof of possession (`CTX_ACCESS_JOIN`, binds token hash, CSR, key,
+//!    TLS exporter; on a blocking thread)
+//! 6. Key not revoked; an already registered key only for the same
+//!    account (re-join after `community leave` or an error)
+//! 7. Check the CSR (a broken CSR does not consume the token)
+//! 8. Issue the certificate (`small_setup` + `account_id`), audit the intent (fail-closed)
+//! 9. Redeem the token atomically, enforce the key limit, register the key, or
+//!    on re-join switch the row to the new certificate
+//! 10. Create the peer row (`small_setup`) (on an error the new key is
+//!     removed again), audit, response
 
 use swarmblock_core::access_token::{token_hash, SECRET_LEN};
 use swarmblock_core::crypto::{
@@ -41,7 +41,7 @@ use crate::store::{
 };
 use crate::util::hex;
 
-/// Join-Proof-Text: `token_hash || BLAKE3(csr) || hybrid_public_key || tls_exporter`.
+/// Join proof text: `token_hash || BLAKE3(csr) || hybrid_public_key || tls_exporter`.
 #[must_use]
 pub fn join_proof_message(
     token_hash: &[u8; 32],
@@ -90,9 +90,9 @@ impl<S: MasterStore> AccessServiceImpl<S> {
         }
         let hash = token_hash(&secret);
         let now = st.now();
-        // Billig zuerst: das Token muss existieren, gueltig und einloesbar sein. Erst danach
-        // die teure Proof-Pruefung (unbekannte Tokens verursachen keine Signaturpruefung).
-        // Nach aussen kein Unterschied zwischen unbekannt, abgelaufen und verbraucht.
+        // Cheap first: the token must exist, be valid and redeemable. Only then
+        // the expensive proof check (unknown tokens cause no signature check).
+        // Outwardly there is no difference between unknown, expired and used.
         let account_id = st
             .store
             .peek_access_token(&hash, now)
@@ -121,9 +121,9 @@ impl<S: MasterStore> AccessServiceImpl<S> {
         {
             return Err(Reject::Denied("key revoked"));
         }
-        // Ein registrierter Schluessel darf mit einem neuen Token desselben Accounts erneut
-        // beitreten (nach `community leave` oder einem Fehler nach dem Einloesen); der eines
-        // anderen Accounts oder ein widerrufener nie.
+        // A registered key may re-join with a new token of the same account
+        // (after `community leave` or an error after redemption); that of a
+        // different account, or a revoked one, never.
         match st.store.get_access_key(&key_id).await.map_err(internal)? {
             Some(k) if k.revoked_at.is_some() => return Err(Reject::Denied("key revoked")),
             Some(k) if k.account_id != account_id => {
@@ -163,7 +163,7 @@ impl<S: MasterStore> AccessServiceImpl<S> {
             grace_until,
             revoked_at: None,
         };
-        // Absicht zuerst und fail-closed: ohne Audit-Eintrag wird das Token nicht eingeloest.
+        // Intent first and fail-closed: without an audit entry the token is not redeemed.
         st.audit_checked(
             "access-join",
             "access.join_intended",
@@ -189,8 +189,8 @@ impl<S: MasterStore> AccessServiceImpl<S> {
         };
         let grace_until = redeemed.key.grace_until;
         if redeemed.rejoined {
-            // Der alte Zugang (Zertifikat, laufende Verbindung) gilt nicht mehr; die
-            // Peer-Zeile bleibt (Sequenzen, Zaehler). Fehlt sie, wird sie neu angelegt.
+            // The old access (certificate, running connection) no longer applies; the
+            // peer row remains (sequences, counters). If it is missing, it is recreated.
             if st.peers.registry.get(&peer_id).is_none() {
                 self.add_small_peer(&req, key_id, &peer_id, &account_id, now)
                     .await
@@ -198,9 +198,9 @@ impl<S: MasterStore> AccessServiceImpl<S> {
             }
             st.peers.terminate(&peer_id);
         } else {
-            // Ab hier ist das Token verbraucht: bei einem Fehler wird der neue Schluessel
-            // wieder entfernt (kein blockierender Eintrag; mit einem neuen Token ist ein
-            // erneuter Beitritt moeglich). Eine fremde Zeile gleicher ID bleibt unberuehrt.
+            // From here on the token is used up: on an error the new key is
+            // removed again (no blocking entry; with a new token a
+            // re-join is possible). A foreign row with the same ID remains untouched.
             if let Err((added, e)) = self
                 .add_small_peer(&req, key_id, &peer_id, &account_id, now)
                 .await
@@ -214,7 +214,7 @@ impl<S: MasterStore> AccessServiceImpl<S> {
                 return Err(e);
             }
         }
-        // Stimmen des Accounts zaehlen wieder (ein widerrufener letzter Schluessel hatte sie
+        // The account's votes count again (a revoked last key had excluded them
         // gesperrt).
         st.access.unbar_account(&account_id);
         st.audit(
@@ -240,7 +240,7 @@ impl<S: MasterStore> AccessServiceImpl<S> {
             }),
         )
         .await;
-        // Benachrichtigung des Inhabers (Portal-Ereignis und E-Mail, falls konfiguriert).
+        // Notification of the owner (portal event and email, if configured).
         st.access_notify(&account_id, "token_redeemed", "owner", true)
             .await;
         if !redeemed.rejoined {
@@ -259,8 +259,8 @@ impl<S: MasterStore> AccessServiceImpl<S> {
         })
     }
 
-    /// Legt die Peer-Zeile (`small_setup`) des Schluessels an und laedt die Peer-Tabelle.
-    /// Im Fehlerfall sagt das erste Feld, ob die Zeile schon angelegt wurde.
+    /// Creates the peer row (`small_setup`) of the key and reloads the peer table.
+    /// On error the first field says whether the row was already created.
     async fn add_small_peer(
         &self,
         req: &JoinRequest,
@@ -286,7 +286,7 @@ impl<S: MasterStore> AccessServiceImpl<S> {
             send_enabled: true,
             receive_mode: ReceiveMode::Apply,
             accept_policy_json: "{}".into(),
-            // Durchgereicht werden nur Community-Vorschlaege (siehe `peer/forward.rs`).
+            // Only community proposals are passed through (see `peer/forward.rs`).
             forward_policy_json: r#"{"only_local":false}"#.into(),
             rate_limits_json: "{}".into(),
             enabled: true,
@@ -301,8 +301,8 @@ impl<S: MasterStore> AccessServiceImpl<S> {
         Ok(())
     }
 
-    /// Erneuerung des `small_setup`-Zertifikats (Strict-mTLS-Listener). Identitaet und
-    /// Schluessel stammen aus Zertifikat und Store, nie aus dem CSR.
+    /// Renewal of the `small_setup` certificate (strict-mTLS listener). Identity and
+    /// key come from the certificate and store, never from the CSR.
     pub(super) async fn renew_inner(
         &self,
         peer: &PeerInfo,
@@ -449,8 +449,8 @@ mod tests {
     use crate::init::{init, open_initialized_store, open_keystore};
     use crate::state::MasterState;
 
-    /// Ein unbekanntes Token wird vor der teuren Proof-Pruefung abgewiesen: mit einem
-    /// kaputten Proof lautet der Grund `token invalid`, nicht `proof invalid`/`proof format`.
+    /// An unknown token is rejected before the expensive proof check: with a
+    /// broken proof the reason is `token invalid`, not `proof invalid`/`proof format`.
     #[tokio::test]
     async fn an_unknown_token_is_rejected_before_the_proof_is_verified() {
         let mut r = [0u8; 8];

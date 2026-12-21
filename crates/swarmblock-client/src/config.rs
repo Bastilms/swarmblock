@@ -1,7 +1,7 @@
-//! Konfiguration des Client-Daemons und des Enrollments (TOML).
+//! Configuration of the client daemon and enrollment (TOML).
 //!
-//! Der lokale Dry-Run-Schalter gehört nicht hierher, sondern in die
-//! Konfiguration des Enforcers.
+//! The local dry-run switch does not belong here but in the
+//! configuration of the enforcer.
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -11,117 +11,117 @@ use serde::Deserialize;
 
 use crate::error::{ClientError, Result};
 
-/// Master-Verbindung.
+/// Master connection.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MasterSection {
-    /// URI des Client-Listeners, z. B. `http://master.example.org:7443`.
-    /// Das Schema ist immer `http://` (TLS macht der eigene Connector); der
-    /// Host ist der TLS-Servername.
+    /// URI of the client listener, e.g. `http://master.example.org:7443`.
+    /// The scheme is always `http://` (TLS is handled by the connector itself); the
+    /// host is the TLS server name.
     pub url: String,
-    /// TCP-Adresse als `host:port` (Hostname oder IP-Literal).
+    /// TCP address as `host:port` (hostname or IP literal).
     pub addr: String,
-    /// Kleinste Wartezeit vor einem Verbindungsversuch (Sekunden).
+    /// Shortest wait before a connection attempt (seconds).
     #[serde(default = "d_reconnect_min")]
     pub reconnect_min_secs: u64,
-    /// Größte Wartezeit (Sekunden).
+    /// Longest wait (seconds).
     #[serde(default = "d_reconnect_max")]
     pub reconnect_max_secs: u64,
-    /// Intervall des Heartbeats (Sekunden).
+    /// Interval of the heartbeat (seconds).
     #[serde(default = "d_heartbeat")]
     pub heartbeat_interval_secs: u64,
-    /// Das Client-Zertifikat wird erneuert, sobald weniger als dieser Bruchteil
-    /// seiner Gesamtlaufzeit übrig ist (mit Jitter, bis zu 20 % früher).
+    /// The client certificate is renewed as soon as less than this fraction
+    /// of its total lifetime remains (with jitter, up to 20 % earlier).
     #[serde(default = "d_renew_fraction")]
     pub renew_remaining_fraction: f64,
 }
 
-/// Syslog-Empfänger (TCP, Klartext oder TLS).
+/// Syslog receiver (TCP, plaintext or TLS).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SyslogSection {
     /// Lauschadresse.
     pub listen: SocketAddr,
-    /// Erlaubte Absender-IPs (nicht leer).
+    /// Allowed sender IPs (must not be empty).
     pub allowed_senders: Vec<IpAddr>,
-    /// Serverzertifikat (PEM, ggf. mit Kette); aktiviert TLS. Nur zusammen mit
+    /// Server certificate (PEM, optionally with chain); enables TLS. Only together with
     /// `tls_key_file`.
     #[serde(default)]
     pub tls_cert_file: Option<PathBuf>,
-    /// Privater Schlüssel (PEM). Rechteprüfung: kein Symlink, Eigentümer root
-    /// oder der Dienstbenutzer, nicht group-/world-lesbar.
+    /// Private key (PEM). Permission check: no symlink, owner root
+    /// or the service user, not group- or world-readable.
     #[serde(default)]
     pub tls_key_file: Option<PathBuf>,
-    /// CA (PEM) für Client-Zertifikate der Absender (mTLS). Gesetzt: Absender
-    /// müssen ein Zertifikat vorzeigen und erhalten Vertrauensstufe
-    /// `SyslogTls` (Sofortsperre erlaubt). Nicht gesetzt: TLS ohne
-    /// Client-Authentisierung, keine Sofortsperre.
+    /// CA (PEM) for the client certificates of the senders (mTLS). When set, senders
+    /// must present a certificate and receive trust level
+    /// `SyslogTls` (immediate block allowed). When not set: TLS without
+    /// client authentication, no immediate block.
     #[serde(default)]
     pub tls_client_ca_file: Option<PathBuf>,
-    /// Erzwingt als Schlüsselaustausch nur X25519MLKEM768 (5.11). Standard
-    /// (`false`): TLS 1.3 mit X25519MLKEM768 und X25519.
+    /// Forces X25519MLKEM768 as the only key exchange (5.11). Default
+    /// (`false`): TLS 1.3 with X25519MLKEM768 and X25519.
     #[serde(default)]
     pub tls_pq_only: bool,
 }
 
-/// Eine zu lesende Docker-Container-Quelle: genau eines von `name` und `label`.
+/// A Docker container source to read: exactly one of `name` and `label`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DockerContainer {
-    /// Exakter Containername (ohne führenden `/`).
+    /// Exact container name (without leading `/`).
     #[serde(default)]
     pub name: Option<String>,
-    /// Label-Selektor `schlüssel=wert` (exakte Übereinstimmung, kein Muster).
+    /// Label selector `key=value` (exact match, not a pattern).
     #[serde(default)]
     pub label: Option<String>,
-    /// Logischer Quellname (`docker:<source_name>` in Szenarien). Standard bei
-    /// `name`: der Containername; bei `label` Pflicht.
+    /// Logical source name (`docker:<source_name>` in scenarios). Default for
+    /// `name`: the container name; required for `label`.
     #[serde(default)]
     pub source_name: Option<String>,
 }
 
 impl DockerContainer {
-    /// Der wirksame logische Quellname.
+    /// The effective logical source name.
     #[must_use]
     pub fn effective_source_name(&self) -> Option<&str> {
         self.source_name.as_deref().or(self.name.as_deref())
     }
 }
 
-/// Docker-Quelle: der Daemon liest über den Unix-Socket des
-/// `docker-reader`-Prozesses (nie selbst vom Docker-Socket).
+/// Docker source: the daemon reads via the Unix socket of the
+/// `docker-reader` process (never directly from the Docker socket).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DockerSection {
-    /// Socket des Docker-Daemons (nur vom Reader-Prozess verwendet).
+    /// Socket of the Docker daemon (used only by the reader process).
     #[serde(default = "d_docker_socket")]
     pub docker_socket: PathBuf,
-    /// Socket des Reader-Prozesses (Reader lauscht, Daemon verbindet sich).
+    /// Socket of the reader process (the reader listens, the daemon connects).
     #[serde(default = "d_reader_socket")]
     pub reader_socket: PathBuf,
-    /// Benutzer des Reader-Prozesses: der Daemon akzeptiert nur diesen Peer.
+    /// User of the reader process: the daemon accepts only this peer.
     #[serde(default = "d_reader_user")]
     pub reader_user: String,
-    /// Zu lesende Container (nicht leer; kein „alle“).
+    /// Containers to read (must not be empty; no "all").
     #[serde(default)]
     pub containers: Vec<DockerContainer>,
-    /// Höchstalter einer Logzeile nach ihrem Docker-Zeitstempel in Sekunden;
-    /// ältere Zeilen (z. B. nach einem Stau) werden verworfen und gezählt.
+    /// Maximum age of a log line by its Docker timestamp, in seconds;
+    /// older lines (e.g. after a backlog) are discarded and counted.
     #[serde(default = "d_max_line_age_secs")]
     pub max_line_age_secs: u64,
-    /// Höchstzahl Zeilen pro Sekunde und Container (Token-Bucket im Reader);
-    /// der Überschuss wird verworfen und gezählt.
+    /// Maximum number of lines per second and container (token bucket in the reader);
+    /// the excess is discarded and counted.
     #[serde(default = "d_max_lines_per_sec")]
     pub max_lines_per_sec_per_container: u32,
 }
 
-/// Auswahl von Pod-Logs unter `base_path`.
+/// Selection of pod logs under `base_path`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PodSelector {
     /// Exakter Namespace.
     pub namespace: String,
-    /// Podname: exakt oder mit abschließendem `*` als Präfix (`web-*`).
+    /// Pod name: exact, or with a trailing `*` as prefix (`web-*`).
     pub pod: String,
     /// Exakter Containername.
     pub container: String,
@@ -131,29 +131,29 @@ pub struct PodSelector {
 }
 
 impl PodSelector {
-    /// Der wirksame logische Quellname.
+    /// The effective logical source name.
     #[must_use]
     pub fn effective_source_name(&self) -> &str {
         self.source_name.as_deref().unwrap_or(&self.container)
     }
 }
 
-/// Kubernetes-Quelle: Pod-Logs vom Node-Dateisystem (CRI-Format).
+/// Kubernetes source: pod logs from the node file system (CRI format).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KubernetesSection {
-    /// Basisverzeichnis der Pod-Logs.
+    /// Base directory of the pod logs.
     #[serde(default = "d_pods_dir")]
     pub base_path: PathBuf,
-    /// Auswahl (nicht leer).
+    /// Selection (must not be empty).
     #[serde(default)]
     pub pods: Vec<PodSelector>,
-    /// Höchstzahl gleichzeitig gelesener Logdateien je Selektor (zusätzlich
-    /// zur globalen Obergrenze); es zählen die zuletzt geänderten Dateien.
+    /// Maximum number of log files read concurrently per selector (in addition
+    /// to the global cap); the most recently modified files count.
     #[serde(default = "d_max_files_per_selector")]
     pub max_files_per_selector: usize,
-    /// Höchstalter einer Logzeile nach ihrem CRI-Zeitstempel in Sekunden;
-    /// ältere Zeilen werden verworfen und gezählt.
+    /// Maximum age of a log line by its CRI timestamp, in seconds;
+    /// older lines are discarded and counted.
     #[serde(default = "d_max_line_age_secs")]
     pub max_line_age_secs: u64,
 }
@@ -162,22 +162,22 @@ pub struct KubernetesSection {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SourcesSection {
-    /// Zu lesende Logdateien (absolute Pfade).
+    /// Log files to read (absolute paths).
     #[serde(default)]
     pub files: Vec<PathBuf>,
     /// journald-Units.
     #[serde(default)]
     pub journald_units: Vec<String>,
-    /// Optionaler Syslog-Empfänger.
+    /// Optional syslog receiver.
     #[serde(default)]
     pub syslog: Option<SyslogSection>,
-    /// Absoluter Pfad zu `journalctl` (kein `PATH`-Lookup).
+    /// Absolute path to `journalctl` (no `PATH` lookup).
     #[serde(default = "d_journalctl")]
     pub journalctl_path: PathBuf,
-    /// Docker-Container (über den `docker-reader`-Prozess).
+    /// Docker containers (via the `docker-reader` process).
     #[serde(default)]
     pub docker: Option<DockerSection>,
-    /// Kubernetes-Pod-Logs vom Node-Dateisystem.
+    /// Kubernetes pod logs from the node file system.
     #[serde(default)]
     pub kubernetes: Option<KubernetesSection>,
 }
@@ -216,11 +216,11 @@ fn d_journalctl() -> PathBuf {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct ImmediateSection {
-    /// Dauer einer Sofortsperre (Sekunden); der Enforcer deckelt sie.
+    /// Duration of an immediate block (seconds); the enforcer caps it.
     pub ttl_secs: u32,
-    /// Höchstzahl Sofortsperren je IP/Aggregat und Zeitraum.
+    /// Maximum number of immediate blocks per IP/aggregate and period.
     pub limit: u32,
-    /// Länge des Zeitraums (Sekunden).
+    /// Length of the period (seconds).
     pub period_secs: u64,
 }
 
@@ -234,38 +234,38 @@ impl Default for ImmediateSection {
     }
 }
 
-/// Konfiguration des Client-Daemons.
+/// Configuration of the client daemon.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClientConfig {
-    /// Zustandsverzeichnis (SQLite-Datenbank, Schlüssel unter `keys/`).
+    /// State directory (SQLite database, keys under `keys/`).
     pub state_dir: PathBuf,
-    /// Dienstbenutzer des Daemons; `enroll` (als root) übergibt `state_dir`
-    /// an diesen Benutzer.
+    /// Service user of the daemon; `enroll` (as root) passes `state_dir`
+    /// to this user.
     #[serde(default = "d_service_user")]
     pub service_user: String,
     /// Master.
     pub master: MasterSection,
-    /// Ablageort des gepinnten Master-Schlüssels für den Enforcer (Rohbytes,
-    /// `master_public_key_file` der Enforcer-Konfiguration); wird vom
-    /// Enrollment geschrieben (Modus 0644, der Schlüssel ist öffentlich).
+    /// Storage location of the pinned master key for the enforcer (raw bytes,
+    /// `master_public_key_file` of the enforcer configuration); written by the
+    /// enrollment (mode 0644, the key is public).
     #[serde(default = "d_master_key_file")]
     pub master_key_file: PathBuf,
-    /// Signiertes Szenario-Paket.
+    /// Signed scenario package.
     pub scenario_package: PathBuf,
-    /// Socket des Enforcers.
+    /// Socket of the enforcer.
     #[serde(default = "d_socket")]
     pub enforcer_socket: PathBuf,
-    /// Lokale Allowlist (CIDR).
+    /// Local allowlist (CIDR).
     #[serde(default)]
     pub allowlist: Vec<String>,
-    /// Vertraute Reverse-Proxys (CIDR) für `X-Forwarded-For`.
+    /// Trusted reverse proxies (CIDR) for `X-Forwarded-For`.
     #[serde(default)]
     pub trusted_proxies: Vec<String>,
-    /// Sendeintervall der Signal-Batches (Sekunden, 1 bis 5).
+    /// Send interval of the signal batches (seconds, 1 to 5).
     #[serde(default = "d_interval")]
     pub batch_interval_secs: u64,
-    /// Höchstzahl Signale je Batch; ein volles Batch wird sofort gesendet.
+    /// Maximum number of signals per batch; a full batch is sent immediately.
     #[serde(default = "d_batch_max")]
     pub batch_max: usize,
     /// Log-Quellen.
@@ -304,7 +304,7 @@ fn d_batch_max() -> usize {
     100
 }
 
-/// Obergrenze für `batch_max` (Standardlimit des Masters: 500 je Batch).
+/// Upper limit for `batch_max` (the master's default limit: 500 per batch).
 pub const MAX_BATCH: usize = 500;
 
 fn parse_nets(what: &str, items: &[String]) -> Result<Vec<IpNet>> {
@@ -332,14 +332,14 @@ fn check_host_port(what: &str, s: &str) -> Result<()> {
 }
 
 impl ClientConfig {
-    /// Lädt und validiert die Datei.
+    /// Loads and validates the file.
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)
             .map_err(|e| ClientError::Config(format!("cannot read {}: {e}", path.display())))?;
         Self::parse(&text)
     }
 
-    /// Parst und validiert TOML-Text.
+    /// Parses and validates TOML text.
     pub fn parse(text: &str) -> Result<Self> {
         let cfg: Self = toml::from_str(text).map_err(|e| ClientError::Config(e.to_string()))?;
         cfg.validate()?;
@@ -424,35 +424,35 @@ impl ClientConfig {
         Ok(())
     }
 
-    /// Lokale Allowlist als Netze.
+    /// Local allowlist as networks.
     pub fn allowlist_nets(&self) -> Result<Vec<IpNet>> {
         parse_nets("allowlist", &self.allowlist)
     }
 
-    /// Vertraute Proxys als Netze.
+    /// Trusted proxies as networks.
     pub fn trusted_proxy_nets(&self) -> Result<Vec<IpNet>> {
         parse_nets("trusted_proxies", &self.trusted_proxies)
     }
 
-    /// Pfad der SQLite-Datenbank.
+    /// Path of the SQLite database.
     #[must_use]
     pub fn db_path(&self) -> PathBuf {
         self.state_dir.join(DB_FILE)
     }
 
-    /// Verzeichnis der Schlüsseldateien.
+    /// Directory of the key files.
     #[must_use]
     pub fn keys_dir(&self) -> PathBuf {
         self.state_dir.join("keys")
     }
 }
 
-/// Logischer Quellname: Syslog-Programmname, beginnt mit Buchstabe/Ziffer.
+/// Logical source name: syslog program name, starts with a letter or digit.
 fn valid_source_name(s: &str) -> bool {
     swarmblock_scenario::valid_app_name(s) && s.starts_with(|c: char| c.is_ascii_alphanumeric())
 }
 
-/// Docker-Containername (`[a-zA-Z0-9][a-zA-Z0-9_.-]*`, hier bis 48 Zeichen).
+/// Docker container name (`[a-zA-Z0-9][a-zA-Z0-9_.-]*`, here up to 48 characters).
 fn valid_container_name(s: &str) -> bool {
     valid_source_name(s)
 }
@@ -563,7 +563,7 @@ fn validate_kubernetes(k: &KubernetesSection) -> Result<()> {
     Ok(())
 }
 
-/// Prüft einen Benutzernamen (`[a-z_][a-z0-9_-]{0,31}`).
+/// Checks a user name (`[a-z_][a-z0-9_-]{0,31}`).
 #[must_use]
 pub fn valid_user_name(s: &str) -> bool {
     let mut it = s.bytes();
@@ -574,10 +574,10 @@ pub fn valid_user_name(s: &str) -> bool {
         && it.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
 }
 
-/// Name der Datenbankdatei im Zustandsverzeichnis.
+/// Name of the database file in the state directory.
 pub const DB_FILE: &str = "state.db";
 
-/// Löst `host:port` zu Socket-Adressen auf.
+/// Resolves `host:port` to socket addresses.
 pub async fn resolve_addrs(host_port: &str) -> Result<Vec<SocketAddr>> {
     let addrs: Vec<SocketAddr> = tokio::net::lookup_host(host_port)
         .await
@@ -679,7 +679,7 @@ allowed_senders = ["198.51.100.10"]
         let s = c.sources.syslog.unwrap();
         assert!(s.tls_client_ca_file.is_none() && !s.tls_pq_only);
         assert!(ok(&format!("{cert}{key}{ca}tls_pq_only = true\n")).is_ok());
-        // Einzeln, ohne Zertifikat, relative Pfade.
+        // Individually, without certificate, relative paths.
         assert!(ok(cert).is_err());
         assert!(ok(key).is_err());
         assert!(ok(ca).is_err());
@@ -704,29 +704,29 @@ allowed_senders = ["198.51.100.10"]
         )
         .is_ok());
         for bad in [
-            // keine Container
+            // no containers
             "",
-            // weder Name noch Label / beides
+            // neither name nor label / both
             "[[sources.docker.containers]]\nsource_name = \"x\"\n",
             "[[sources.docker.containers]]\nname = \"a\"\nlabel = \"k=v\"\n",
-            // Wildcards und Sonderzeichen
+            // wildcards and special characters
             "[[sources.docker.containers]]\nname = \"*\"\n",
             "[[sources.docker.containers]]\nname = \"web*\"\n",
             "[[sources.docker.containers]]\nname = \"/web\"\n",
             "[[sources.docker.containers]]\nname = \"\"\n",
-            // Label ohne Wert / ohne Quellnamen
+            // label without value / without source name
             "[[sources.docker.containers]]\nlabel = \"app\"\nsource_name = \"a\"\n",
             "[[sources.docker.containers]]\nlabel = \"app=\"\nsource_name = \"a\"\n",
             "[[sources.docker.containers]]\nlabel = \"app=api\"\n",
-            // ungültiger Quellname
+            // invalid source name
             "[[sources.docker.containers]]\nname = \"web\"\nsource_name = \"a b\"\n",
-            // Pfade / Benutzer
+            // paths / users
             "reader_socket = \"r.sock\"\n[[sources.docker.containers]]\nname = \"w\"\n",
             "docker_socket = \"d.sock\"\n[[sources.docker.containers]]\nname = \"w\"\n",
             "reader_user = \"Root\"\n[[sources.docker.containers]]\nname = \"w\"\n",
             // unbekanntes Feld
             "tcp = \"1.2.3.4:2375\"\n[[sources.docker.containers]]\nname = \"w\"\n",
-            // Alter und Ratenlimit außerhalb des Bereichs
+            // age and rate limit outside the allowed range
             "max_line_age_secs = 0\n[[sources.docker.containers]]\nname = \"w\"\n",
             "max_lines_per_sec_per_container = 0\n[[sources.docker.containers]]\nname = \"w\"\n",
         ] {

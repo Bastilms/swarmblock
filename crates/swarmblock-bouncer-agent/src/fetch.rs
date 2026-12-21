@@ -1,21 +1,21 @@
-//! Abruf vom Pull-Endpunkt des Remote-Bouncers (TECH_STACK 2.10, 3, 5.11).
+//! Retrieval from the pull endpoint of the remote bouncer (TECH_STACK 2.10, 3, 5.11).
 //!
-//! * TLS 1.3, ausschließlich `X25519MLKEM768`
-//!   (`swarmblock_core::tls::crypto_provider`), kein Fallback, keine
-//!   Sitzungswiederaufnahme.
-//! * Authentifizierung: mTLS mit dem Agent-Zertifikat der eigenen CA des
-//!   Remote-Bouncers **und** hybride Kanalbindung gegen den beim Enrollment
-//!   gepinnten hybriden Schlüssel des Endpunkts (vor HTTP, siehe
-//!   `swarmblock_core::pull_transport`). Vertrauensanker ist nur die gepinnte
-//!   CA; keine System-Wurzeln, keine Proxys, keine Weiterleitungen.
-//! * Je Anfrage eine frische, gebundene Verbindung; Antworten werden gestreamt
-//!   mit hartem Größenlimit gelesen; Zeitlimits für Aufbau und Anfrage.
-//! * Das Zertifikat ist kurzlebig und wird vor Ablauf erneuert
+//! * TLS 1.3, exclusively `X25519MLKEM768`
+//!   (`swarmblock_core::tls::crypto_provider`), no fallback, no session
+//!   resumption.
+//! * Authentication: mTLS with the agent certificate of the own CA of the
+//!   remote bouncer **and** hybrid channel binding against the hybrid key of the
+//!   endpoint pinned at enrollment (before HTTP, see
+//!   `swarmblock_core::pull_transport`). The only trust anchor is the pinned
+//!   CA; no system roots, no proxies, no redirects.
+//! * A fresh, bound connection per request; responses are read as a stream
+//!   with a hard size limit; time limits for setup and request.
+//! * The certificate is short-lived and is renewed before expiry
 //!   ([`Source::maintain`], `identity::renew`).
 //!
-//! Die Antworten sind unverändert vom Master signiert; dieses Modul prüft
-//! nichts davon (das macht der privilegierte Prozess), es liefert nur die
-//! dekodierten `Signed`-Nachrichten.
+//! The responses are unchanged and signed by the master; this module checks
+//! nothing of this (the privileged process does that), it only delivers the
+//! decoded `Signed` messages.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -36,18 +36,18 @@ use crate::error::{AgentError, Result};
 use crate::http::exchange;
 use crate::identity::{renew, resolve, split_endpoint, AgentIdentity};
 
-/// Höchstzahl Deltas je Antwort.
+/// Maximum number of deltas per response.
 const MAX_DELTAS_PER_RESPONSE: usize = 4096;
 
-/// Quelle der signierten Listen-Nachrichten.
+/// Source of the signed list messages.
 #[async_trait]
 pub trait Source: Send + Sync {
-    /// Holt den letzten signierten Snapshot.
+    /// Fetches the latest signed snapshot.
     async fn snapshot(&self) -> Result<Signed>;
-    /// Holt die signierten Deltas mit `from_version >= from`.
+    /// Fetches the signed deltas with `from_version >= from`.
     async fn deltas(&self, from: u64) -> Result<Vec<Signed>>;
-    /// Wartung vor einem Abruf (Zertifikatserneuerung). Fehler werden
-    /// protokolliert, nie propagiert.
+    /// Maintenance before a retrieval (certificate renewal). Errors are
+    /// logged, never propagated.
     async fn maintain(&self) {}
 }
 
@@ -61,7 +61,7 @@ struct RenewState {
     next_try: Option<Instant>,
 }
 
-/// Client für den Pull-Endpunkt (mTLS plus Kanalbindung).
+/// Client for the pull endpoint (mTLS plus channel binding).
 pub struct Fetcher {
     state_dir: PathBuf,
     identity: RwLock<Arc<AgentIdentity>>,
@@ -75,13 +75,13 @@ pub struct Fetcher {
 }
 
 impl Fetcher {
-    /// Baut den Client aus der Konfiguration und der gespeicherten Identität.
+    /// Builds the client from the configuration and the stored identity.
     pub fn new(cfg: &AgentConfig) -> Result<Self> {
         let identity = AgentIdentity::load(&cfg.state_dir)?;
         Self::with_identity(cfg, identity)
     }
 
-    /// Wie [`Fetcher::new`], mit vorhandener Identität.
+    /// Like [`Fetcher::new`], with an existing identity.
     pub fn with_identity(cfg: &AgentConfig, identity: AgentIdentity) -> Result<Self> {
         if identity.zone_id != cfg.zone_id {
             return Err(AgentError::Config(format!(
@@ -113,7 +113,7 @@ impl Fetcher {
             .map_or_else(|e| e.into_inner().clone(), |g| g.clone())
     }
 
-    /// Aktuelle Identität (für Tests und Status).
+    /// Current identity (for tests and status).
     #[must_use]
     pub fn current_identity(&self) -> Arc<AgentIdentity> {
         self.identity()
@@ -187,7 +187,7 @@ impl Fetcher {
         Err(last.unwrap_or_else(|| AgentError::Network("no address".into())))
     }
 
-    /// Erneuert das Zertifikat sofort (Tests).
+    /// Renews the certificate immediately (tests).
     pub async fn renew_for_test(&self) -> Result<()> {
         self.renew_now().await
     }
@@ -248,8 +248,8 @@ impl Source for Fetcher {
     }
 }
 
-/// Adresse des Pull-Endpunkts (für Never-Block-Hinweise des unprivilegierten
-/// Prozesses).
+/// Address of the pull endpoint (for never-block notes of the unprivileged
+/// process).
 pub async fn endpoint_addrs(cfg: &AgentConfig) -> Result<Vec<SocketAddr>> {
     let (host, port) = cfg.pull_endpoint()?;
     let target = if host.contains(':') {
@@ -260,7 +260,7 @@ pub async fn endpoint_addrs(cfg: &AgentConfig) -> Result<Vec<SocketAddr>> {
     resolve(&target).await
 }
 
-/// Dekodiert aneinandergereihte, längenpräfixierte `Signed`-Nachrichten.
+/// Decodes concatenated, length-prefixed `Signed` messages.
 pub fn decode_deltas(body: &[u8]) -> Result<Vec<Signed>> {
     let mut buf = body;
     let mut out = Vec::new();

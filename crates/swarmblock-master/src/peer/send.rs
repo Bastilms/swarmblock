@@ -1,6 +1,6 @@
-//! Senden von Peer-Nachrichten: `PeerEnvelope` mit persistierter, monotoner
-//! Sequenznummer je Peer und Gueltigkeitsfenster, hybrid signiert
-//! (`CTX_PEER_ENVELOPE`) mit dem Master-Signaturschluessel.
+//! Sending peer messages: `PeerEnvelope` with a persisted, monotonic
+//! sequence number per peer and validity window, hybrid signed
+//! (`CTX_PEER_ENVELOPE`) with the master signature key.
 
 use std::time::Duration;
 
@@ -12,40 +12,40 @@ use super::hub::PeerHub;
 use super::receive::PeerBody;
 use crate::store::{PeerStore, StoreError};
 
-/// Wartezeit auf Platz im Ausgangspuffer einer Session.
+/// Wait time for room in the outgoing buffer of a session.
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Fehler beim Senden.
+/// Error when sending.
 #[derive(Debug, thiserror::Error)]
 pub enum SendError {
-    /// Peer unbekannt oder deaktiviert.
+    /// Peer unknown or disabled.
     #[error("peer unknown or disabled")]
     UnknownPeer,
-    /// `send_enabled` ist fuer den Peer aus.
+    /// `send_enabled` is off for the peer.
     #[error("sending to this peer is disabled")]
     SendDisabled,
-    /// Keine aktive Session.
+    /// No active session.
     #[error("peer is not connected")]
     NotConnected,
-    /// Nachricht groesser als erlaubt.
+    /// Message larger than permitted.
     #[error("message too large")]
     TooLarge,
-    /// Session beendet oder Puffer voll.
+    /// Session ended or buffer full.
     #[error("session closed")]
     Closed,
-    /// Persistenz (Sequenznummer).
+    /// Persistence (sequence number).
     #[error(transparent)]
     Store(#[from] StoreError),
-    /// Signieren fehlgeschlagen.
+    /// Signing failed.
     #[error("signing failed")]
     Signing,
 }
 
 impl PeerHub {
-    /// Sendet `body` an `peer_id` ueber die aktive Session. Die Sequenznummer wird
-    /// vor dem Senden persistiert (Luecken sind erlaubt, Wiederholungen nie). Je Peer
-    /// serialisiert, damit Sequenznummern in Sendereihenfolge ankommen.
-    /// Liefert die vergebene Sequenznummer.
+    /// Sends `body` to `peer_id` via the active session. The sequence number is
+    /// persisted before sending (gaps are allowed, repetitions never). Serialized per peer,
+    /// so that sequence numbers arrive in sending order.
+    /// Returns the assigned sequence number.
     pub async fn send<S: PeerStore + ?Sized>(
         &self,
         store: &S,

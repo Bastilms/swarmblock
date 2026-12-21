@@ -18,7 +18,7 @@ export function ApiTokens() {
   const [days, setDays] = useState('30');
   const secs = ttlSecs(days, 'd');
   const valid = NAME_RE.test(name) && secs !== null && secs <= 365 * 86400;
-  // Das Token liegt nur im Komponentenzustand, nie im Mutation-Cache.
+  // The token only lives in component state, never in the mutation cache.
   const [secret, setSecret] = useState<string | null>(null);
   const create = useMutation({
     mutationFn: () => api.createApiToken({ name, role, scope, ttl_secs: secs! }),
