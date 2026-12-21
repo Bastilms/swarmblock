@@ -84,8 +84,8 @@ export function Clients() {
   const policy = useQuery({ queryKey: ['policy', zone], queryFn: () => api.policy(zone!), enabled: !!zone && canAdmin });
   const maxTrust = maxTrustOf(policy.data);
   const act = useMutation({
-    mutationFn: async (a: { op: 'approve' | 'suspend' | 'remove' | 'protect'; id: string; trust?: number; address?: string }) => {
-      if (a.op === 'approve') return api.approveClient(zone!, a.id, a.trust);
+    mutationFn: async (a: { op: 'approve' | 'suspend' | 'remove' | 'protect'; id: string; trust?: number; address?: string; expected?: string }) => {
+      if (a.op === 'approve') return api.approveClient(zone!, a.id, a.trust, a.expected);
       if (a.op === 'protect') return api.confirmClientAddress(zone!, a.id, a.address ?? '');
       if (a.op === 'suspend') return api.suspendClient(zone!, a.id);
       return api.removeClient(zone!, a.id);
@@ -120,6 +120,7 @@ export function Clients() {
                 <td>{fmtTime(c.last_seen)}</td>
                 <td>
                   {c.last_addr ?? '–'}
+                  {c.status !== 'active' && c.last_addr && <div className="muted">Freigabe gilt nur fuer diese Adresse.</div>}
                   {c.address_alarm_open && (
                     <div className="muted">Adresse geändert: bestehende Blöcke bleiben, bis die Adresse bestätigt wird.</div>
                   )}
@@ -127,9 +128,9 @@ export function Clients() {
                 {canOperate && (
                 <td className="actions">
                   {c.status !== 'active' && (canAdmin ? (
-                    <ApproveButton maxTrust={maxTrust} onConfirm={(trust) => act.mutate({ op: 'approve', id: c.client_id, trust })} />
+                    <ApproveButton maxTrust={maxTrust} onConfirm={(trust) => act.mutate({ op: 'approve', id: c.client_id, trust, expected: c.last_addr ?? undefined })} />
                   ) : (
-                    <ConfirmButton label="Freigeben" confirmLabel="Ja, freigeben" onConfirm={() => act.mutate({ op: 'approve', id: c.client_id })} />
+                    <ConfirmButton label="Freigeben" confirmLabel="Ja, freigeben" onConfirm={() => act.mutate({ op: 'approve', id: c.client_id, expected: c.last_addr ?? undefined })} />
                   ))}
                   {c.address_alarm_open && c.last_addr && (
                     <>

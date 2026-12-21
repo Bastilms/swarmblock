@@ -325,11 +325,20 @@ pub async fn execute(api: &ApiClient, command: &Command, json_out: bool) -> anyh
                 api.call(Method::GET, &format!("/zones/{zone}/clients"), None)
                     .await?
             }
-            ClientCmd::Approve { zone, trust, id } => {
-                let body = match trust {
-                    Some(value) => json!({ "trust": value }),
-                    None => json!({}),
-                };
+            ClientCmd::Approve {
+                zone,
+                trust,
+                expect_address,
+                id,
+            } => {
+                let mut body = serde_json::Map::new();
+                if let Some(value) = trust {
+                    body.insert("trust".into(), json!(value));
+                }
+                if let Some(address) = expect_address {
+                    body.insert("expected_address".into(), json!(address));
+                }
+                let body = serde_json::Value::Object(body);
                 api.call(
                     Method::POST,
                     &format!("/zones/{zone}/clients/{id}/approve"),

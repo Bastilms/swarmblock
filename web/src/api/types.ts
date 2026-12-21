@@ -28,8 +28,11 @@ export interface ClientView {
   covering_blocks: number | null;
 }
 
-/** Optional body of POST .../clients/{client}/approve. `trust` requires the admin role. */
-export interface ApproveClientRequest { trust?: number }
+/**
+ * Optional body of POST .../clients/{client}/approve. `trust` requires the admin role.
+ * `expected_address`: the address the approver saw; a different current address gives 409.
+ */
+export interface ApproveClientRequest { trust?: number; expected_address?: string }
 
 /** Body of POST .../clients/{client}/protect-address: the address the reviewer saw. */
 export interface ConfirmClientAddressRequest { address: string }

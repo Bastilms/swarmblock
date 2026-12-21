@@ -122,6 +122,11 @@ pub struct ApproveClientRequest {
     #[serde(default)]
     #[schema(value_type = Option<f64>, example = 0.5)]
     pub trust: Option<serde_json::Value>,
+    /// Address the approver reviewed. If the client's current address differs, the client stays
+    /// pending and the request is refused with 409. Without it, the current address is confirmed.
+    #[serde(default)]
+    #[schema(example = "203.0.113.7")]
+    pub expected_address: Option<String>,
 }
 
 /// Request of the dry-run endpoints.

@@ -642,7 +642,7 @@ erhält mit `--trust` den Fehler 403). Ohne ihn gilt das `trust.initial_trust` d
 einen Host verwenden, den Sie kontrollieren und voll vertrauen (zum Beispiel ein eigener Server in einer Zone mit
 einem Host): Der Client trägt ab dem ersten Signal mehr Gewicht, ein kompromittierter Client richtet deshalb mehr
 Schaden an, bis er erkannt und gesperrt wird. Die API-Entsprechung ist das optionale Feld `trust` im Body von
-`POST /api/v1/zones/{zone}/clients/{client}/approve`.
+`POST /api/v1/zones/{zone}/clients/{client}/approve`. Mit `--expect-address 203.0.113.7` (API: Feld `expected_address` im selben Body) wird die Freigabe mit 409 abgelehnt, und der Client bleibt `pending`, wenn seine aktuelle Adresse nicht die geprüfte ist. Ohne diese Angabe bestätigt die Freigabe die Adresse, die der Client in dem Moment hat.
 
 Weitere Befehle: `client suspend`, `client remove`, `client dry-run` (je `--zone <zone> <client-id>`).
 
@@ -667,7 +667,7 @@ zurückgezogen, und die Rücknahmen gehen an die Peers.
 Vor dem Bestätigen zeigt das Panel die bisher bestätigte Adresse (falls vorhanden) und die Anzahl der Sperren, die die
 Adresse abdecken. Die Bestätigung schützt nur, solange der Client an dieser Adresse ist: zieht er weiter, sind seine
 Sperren dort nicht mehr geschützt, und sie sind es wieder, sobald er zurückkehrt. Prüfungen geänderter Adressen laufen
-je Client höchstens alle 10 Minuten, der Audit-Eintrag wird je Client höchstens einmal pro Stunde geschrieben.
+je Client höchstens alle 10 Minuten, der Audit-Eintrag wird je Client höchstens einmal pro Stunde geschrieben. Eine Rückkehr zur bestätigten Adresse schneidet die dort stehenden Sperren erneut automatisch, unter demselben Rate-Limit. Adressen, die das Rate-Limit übersprungen hat, werden bei der nächsten Prüfung nach dem Intervall geprüft; dieses Gedächtnis wird bei einem Neustart nicht übernommen.
 
 ### 8.4 Enforcer-Konfiguration `/etc/swarmblock/enforcer.toml`
 

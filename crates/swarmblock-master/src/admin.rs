@@ -217,6 +217,28 @@ impl<S: MasterStore> Admin<S> {
         actor: &Actor,
         trust: Option<f64>,
     ) -> Result<(), AdminError> {
+        self.approve_client_expecting(zone_id, client_id, actor, trust, None)
+            .await
+    }
+
+    /// As [`Self::approve_client_with`]. `expected`: the address the approver reviewed. If the
+    /// client's address differs (checked under the allowlist lock, before anything is written),
+    /// the client stays pending and the call fails with `InvalidState` (409). `None` approves
+    /// with whatever address the client has.
+    ///
+    /// # Errors
+    /// `InvalidState` (409) if the client is not pending or its address is not `expected`;
+    /// `InvalidValue` for an invalid trust; `NotFound`.
+    pub async fn approve_client_expecting(
+        &self,
+        zone_id: &str,
+        client_id: &str,
+        actor: &Actor,
+        trust: Option<f64>,
+        expected: Option<IpAddr>,
+    ) -> Result<(), AdminError> {
+        const ADDRESS_CHANGED: &str =
+            "the client address changed; review the current address and approve again";
         let st = &self.state;
         let rec = st
             .store
@@ -257,6 +279,11 @@ impl<S: MasterStore> Admin<S> {
         // confirmed address; its first address needs `protect-address`.
         let _allow_guard = st.allowlist_lock.write().await;
         let current = st.client_ip(zone_id, client_id);
+        if let Some(expected) = expected {
+            if current.map(normalize_ip) != Some(normalize_ip(expected)) {
+                return Err(AdminError::InvalidState(ADDRESS_CHANGED));
+            }
+        }
         self.audit_intent(
             actor,
             "client.approve",
@@ -427,8 +454,11 @@ impl<S: MasterStore> Admin<S> {
         st.sessions.terminate(zone_id, client_id);
         st.set_client_active(zone_id, client_id, false);
         st.forget_client_ip(zone_id, client_id);
-        st.forget_client_address_state(zone_id, client_id).await?;
+        // Invalidated first: an error below must not leave a stale active-client cache.
         st.invalidate_active_clients(zone_id);
+        if let Err(e) = st.forget_client_address_state(zone_id, client_id).await {
+            tracing::error!(zone = zone_id, client = client_id, error = %e, "cannot delete the persisted address state of a removed client");
+        }
         Ok(())
     }
 

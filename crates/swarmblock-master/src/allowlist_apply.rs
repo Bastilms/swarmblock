@@ -52,9 +52,7 @@ use swarmblock_proto::v1::{Action, DecisionBody, DecisionSource, OverrideClass};
 
 use crate::allowlist::{overlapping_nets, Allowlists};
 use crate::error::MasterError;
-use crate::state::{
-    retry_backoff_ms, MasterState, MasterStore, MAX_KEPT_ALARMS, RETRY_BACKOFF_MAX_MS,
-};
+use crate::state::{MasterState, MasterStore, TakenRetries, MAX_KEPT_ALARMS};
 use crate::store::Millis;
 use crate::util::{hex, uuid_v7};
 
@@ -358,9 +356,10 @@ impl<S: MasterStore> MasterState<S> {
 
     /// Runs the adjustments whose retry is due, for each failed scope with a full pass (called
     /// by the 10-minute job, in its own task). A scope that fails again waits for a doubled
-    /// backoff ([`retry_backoff_ms`], at most [`RETRY_BACKOFF_MAX_MS`]). The alarm is written only
-    /// when the backoff reaches its maximum: the failure that made the scope pending was already
-    /// reported by the triggering run. Scopes that are not due yet stay pending.
+    /// backoff (`retry_backoff_ms`, at most `RETRY_BACKOFF_MAX_MS`). A failed retry alarms at
+    /// the first failure of the scope, then once per day while it keeps failing, for never-block
+    /// and allowlist scopes alike. Scopes that are not due yet stay pending. A taken target whose
+    /// pass does not finish (panic, aborted task) is put back (`TakenRetries`).
     ///
     /// # Errors
     /// Never; failures are logged and kept pending (the signature keeps it a job).
@@ -381,12 +380,22 @@ impl<S: MasterStore> MasterState<S> {
         }
         tracing::warn!("re-running due never-block/allowlist adjustments after a failure");
         let _allow_guard = self.allowlist_lock.write().await;
+        let mut taken =
+            TakenRetries::new(&self.pending_adjust, now, &allowlist_due, &never_block_due);
         for (zone, failures) in allowlist_due {
             let result = self.apply_allowlist_change(zone.as_deref(), "system").await;
-            if let Some(reason) = failed_run_reason(&result) {
-                tracing::error!(zone = ?zone, failures = failures + 1, reason, "retry of the allowlist adjustment failed");
-                self.record_retry_failure(false, zone.as_deref(), failures + 1);
+            match failed_run_reason(&result) {
+                Some(reason) => {
+                    let failures = failures + 1;
+                    tracing::error!(zone = ?zone, failures, reason, "retry of the allowlist adjustment failed");
+                    if self.record_retry_failure(false, zone.as_deref(), failures) {
+                        self.report_allowlist_retry_alarm(zone.as_deref(), failures, &reason)
+                            .await;
+                    }
+                }
+                None => self.forget_retry_alarm(false, zone.as_deref()),
             }
+            taken.finish(false, zone.as_deref());
         }
         for (zone, failures) in never_block_due {
             let result = self
@@ -397,36 +406,70 @@ impl<S: MasterStore> MasterState<S> {
                     "system",
                 )
                 .await;
-            if let Some(reason) = failed_run_reason(&result) {
-                let failures = failures + 1;
-                let alarm = self.record_retry_failure(true, zone.as_deref(), failures);
-                if alarm {
-                    self.report_never_block_failure("system", "retry", &reason)
-                        .await;
+            match failed_run_reason(&result) {
+                Some(reason) => {
+                    let failures = failures + 1;
+                    if self.record_retry_failure(true, zone.as_deref(), failures) {
+                        self.report_never_block_failure("system", "retry", &reason)
+                            .await;
+                    }
                 }
+                None => self.forget_retry_alarm(true, zone.as_deref()),
             }
+            taken.finish(true, zone.as_deref());
         }
         Ok(())
     }
 
     /// Stores the next backoff of a failed retry (`never_block`: never-block scope, otherwise
-    /// allowlist scope). Returns whether the alarm is due: the backoff has just reached its
-    /// maximum.
+    /// allowlist scope). Returns whether an alarm is due (see `DirtyScope::record_failure`).
     fn record_retry_failure(&self, never_block: bool, zone: Option<&str>, failures: u32) -> bool {
         let now = self.now();
-        {
-            let mut pending = self
-                .pending_adjust
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if never_block {
-                pending.never_block.record_failure(zone, failures, now);
-            } else {
-                pending.allowlist.record_failure(zone, failures, now);
-            }
+        let mut pending = self
+            .pending_adjust
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if never_block {
+            pending.never_block.record_failure(zone, failures, now)
+        } else {
+            pending.allowlist.record_failure(zone, failures, now)
         }
-        retry_backoff_ms(failures) == RETRY_BACKOFF_MAX_MS
-            && retry_backoff_ms(failures.saturating_sub(1)) < RETRY_BACKOFF_MAX_MS
+    }
+
+    /// Clears the alarm state of a scope whose retry succeeded.
+    fn forget_retry_alarm(&self, never_block: bool, zone: Option<&str>) {
+        let mut pending = self
+            .pending_adjust
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if never_block {
+            pending.never_block.forget_alarm(zone);
+        } else {
+            pending.allowlist.forget_alarm(zone);
+        }
+    }
+
+    /// Alarm for a failing allowlist retry (the never-block one is
+    /// [`Self::report_never_block_failure`]).
+    async fn report_allowlist_retry_alarm(&self, zone: Option<&str>, failures: u32, error: &str) {
+        tracing::error!(
+            zone = ?zone,
+            failures,
+            error,
+            "ALARM: allowlist adjustment keeps failing; existing block decisions may remain unchanged"
+        );
+        self.audit(
+            "system",
+            "alarm.allowlist_adjust_failed",
+            zone.map(str::to_owned),
+            serde_json::json!({
+                "trigger": "retry",
+                "zone": zone,
+                "failures": failures,
+                "error": error,
+            }),
+        )
+        .await;
     }
 
     /// Marks the scope of a failed run pending (`zone = None`: global).

@@ -881,9 +881,11 @@ async fn client_address_checks_are_rate_limited_and_audited_once_per_hour() {
         last.details["checks_skipped_since_last_entry"].as_u64(),
         Some(2)
     );
+    // The two addresses skipped inside the interval were checked at the next free slot (.12 is
+    // the current one): their alarms were counted in the hour, not audited.
     assert_eq!(
         last.details["addresses_not_audited_since_last_entry"].as_u64(),
-        Some(1)
+        Some(3)
     );
     assert_eq!(
         a.state.open_address_alarm("z", "c8"),
@@ -1036,7 +1038,7 @@ async fn removing_a_client_drops_its_address_state() {
 }
 
 #[tokio::test]
-async fn failed_retry_backs_off_and_alarms_only_at_the_maximum() {
+async fn failed_retry_alarms_at_the_first_failure_and_then_once_a_day() {
     let clock = Arc::new(ManualClock::new(hour_start()));
     let a = Node::start_with_clock("nb-a", "45.67.90.1:7445", clock.clone()).await;
     let db = sqlx_pool(&a).await;
@@ -1057,35 +1059,268 @@ async fn failed_retry_backs_off_and_alarms_only_at_the_maximum() {
     let alarms = |entries: &[AuditEvent]| count_action(entries, "alarm.never_block_adjust_failed");
     assert_eq!(alarms(&a.audit().await), 0);
 
-    // Failure at time 0: retries are due at 10, 30, 70, 150, 310 and 630 minutes (the delay
-    // doubles per failure). A retry runs only when due.
+    // Failure at time 0: retries are due at 10, 30, 70, 150, 310, 630, then every 6 hours
+    // (990, 1350, 1710 minutes). A retry runs only when due.
+    let schedule: [i64; 9] = [10, 30, 70, 150, 310, 630, 990, 1350, 1710];
     let mut prev = 0;
-    let mut due = 10;
-    for k in 1..=6u32 {
+    for (index, due) in schedule.iter().enumerate() {
         clock.advance((due - prev - 1) * MIN);
         let before = failed_runs(&a.audit().await);
         a.state.retry_pending_adjustments().await.unwrap();
         assert_eq!(
             failed_runs(&a.audit().await),
             before,
-            "retry {k} does not run before it is due"
+            "retry {} does not run before it is due",
+            index + 1
         );
         clock.advance(MIN);
         a.state.retry_pending_adjustments().await.unwrap();
         assert_eq!(
             failed_runs(&a.audit().await),
             before + 1,
-            "retry {k} runs when due"
+            "retry {} runs when due",
+            index + 1
         );
-        // The alarm is written only when the backoff reaches its maximum (6 hours, retry 6).
-        let expected = if k == 6 { 1 } else { 0 };
-        assert_eq!(alarms(&a.audit().await), expected, "alarms after retry {k}");
-        prev = due;
-        due += 10 << k;
+        // Alarm at the first failed retry (10 minutes), then again only once a day has passed
+        // (at 1710 minutes, more than 24 hours after the first alarm).
+        let expected = if index < 8 { 1 } else { 2 };
+        assert_eq!(
+            alarms(&a.audit().await),
+            expected,
+            "alarms after retry {}",
+            index + 1
+        );
+        prev = *due;
     }
     assert_eq!(
         a.active_blocks().await.len(),
         1,
         "the block stays unchanged"
     );
+}
+
+/// Waits (bounded) until the spawned adjustments have cut the blocks around `address`.
+async fn wait_until_not_covering(a: &Node, address: IpAddr) {
+    for _ in 0..500 {
+        if !a.active_blocks().await.iter().any(|n| n.contains(&address)) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+/// Block on `45.67.89.0/24`, client `client_id` approved at `45.67.89.9` and then at
+/// `45.67.200.5` (checked, not covered) at the time of the call.
+async fn client_returning_setup(clock: Arc<ManualClock>, client_id: &str) -> Node {
+    let a = Node::start_with_clock("nb-a", "45.67.90.1:7445", clock).await;
+    add_pending_client(&a, client_id).await;
+    a.state.note_client_ip("z", client_id, ip("45.67.89.9"));
+    approve(&a, client_id).await;
+    assert!(
+        a.state
+            .client_ip_seen("z", client_id, ip("45.67.200.5"))
+            .await
+    );
+    // The block on the confirmed address is created while the client is away from it.
+    put(&a, local_block(30, [45, 67, 89, 0], 24)).await;
+    assert_eq!(a.active_blocks().await.len(), 1);
+    a
+}
+
+#[tokio::test]
+async fn returning_to_the_confirmed_address_cuts_blocks_created_meanwhile() {
+    let clock = Arc::new(ManualClock::new(hour_start()));
+    let a = client_returning_setup(clock.clone(), "c30").await;
+
+    // Back at the confirmed address once the interval has passed: the blocks covering it are
+    // cut by a spawned adjustment, audited with the trigger client_address_returned.
+    clock.advance(10 * MIN);
+    assert!(a.state.client_ip_seen("z", "c30", ip("45.67.89.9")).await);
+    wait_until_not_covering(&a, ip("45.67.89.9")).await;
+    let blocks = a.active_blocks().await;
+    assert!(!blocks.iter().any(|n| n.contains(&ip("45.67.89.9"))));
+    assert_eq!(blocks.len(), 8, "the /24 is cut around the client's /32");
+    let entries = a.audit().await;
+    assert_eq!(
+        audit_with(
+            &entries,
+            "never_block.adjust_decisions",
+            "client_address_returned"
+        ),
+        1
+    );
+    assert_eq!(
+        count_action(&entries, "alarm.client_address_changed"),
+        0,
+        "the confirmed address is not alarmed"
+    );
+}
+
+#[tokio::test]
+async fn return_inside_the_interval_is_cut_at_the_next_free_slot() {
+    let clock = Arc::new(ManualClock::new(hour_start()));
+    let a = client_returning_setup(clock.clone(), "c32").await;
+
+    // Back at the confirmed address inside the interval: nothing is cut yet.
+    clock.advance(MIN);
+    assert!(a.state.client_ip_seen("z", "c32", ip("45.67.89.9")).await);
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(a.active_blocks().await.len(), 1, "rate limited");
+
+    // The next session after the interval (still at that address, no change) cuts it.
+    clock.advance(9 * MIN);
+    assert!(!a.state.client_ip_seen("z", "c32", ip("45.67.89.9")).await);
+    wait_until_not_covering(&a, ip("45.67.89.9")).await;
+    assert!(!a
+        .active_blocks()
+        .await
+        .iter()
+        .any(|n| n.contains(&ip("45.67.89.9"))));
+}
+
+#[tokio::test]
+async fn address_skipped_inside_the_interval_is_alarmed_when_the_client_is_back() {
+    let clock = Arc::new(ManualClock::new(hour_start()));
+    let a = Node::start_with_clock("nb-a", "45.67.90.1:7445", clock.clone()).await;
+    put(&a, local_block(40, [45, 67, 89, 0], 24)).await;
+    let alarms = |entries: &[AuditEvent]| count_action(entries, "alarm.client_address_changed");
+
+    // Checked address B (not covered) at time 0.
+    assert!(a.state.client_ip_seen("z", "c40", ip("45.67.200.5")).await);
+    // Moves to the covered C inside the interval: the check is skipped, C is remembered.
+    clock.advance(MIN);
+    assert!(a.state.client_ip_seen("z", "c40", ip("45.67.89.9")).await);
+    // Back at B before the interval ends: B is still the checked address, no alarm yet.
+    clock.advance(MIN);
+    assert!(a.state.client_ip_seen("z", "c40", ip("45.67.200.5")).await);
+    assert_eq!(alarms(&a.audit().await), 0);
+
+    // Stays at B: at the next free slot the remembered C is checked and named in the alarm.
+    clock.advance(8 * MIN);
+    assert!(!a.state.client_ip_seen("z", "c40", ip("45.67.200.5")).await);
+    let entries = a.audit().await;
+    let entry = entries
+        .iter()
+        .find(|e| e.action == "alarm.client_address_changed")
+        .expect("an alarm for the skipped address");
+    assert_eq!(entry.details["new_address"], "45.67.89.9");
+    assert_eq!(entry.details["skipped_check"], true);
+    assert_eq!(
+        a.state.open_address_alarm("z", "c40"),
+        None,
+        "the client is not at C, so no open alarm"
+    );
+}
+
+#[tokio::test]
+async fn repeated_skipped_checks_write_one_aggregated_entry_without_an_alarm() {
+    let clock = Arc::new(ManualClock::new(hour_start()));
+    let a = Node::start_with_clock("nb-a", "45.67.90.1:7445", clock.clone()).await;
+    assert!(a.state.client_ip_seen("z", "c41", ip("45.67.200.5")).await);
+    // Twelve changes inside the interval, none of them checked.
+    for n in 1..=12u8 {
+        a.state
+            .client_ip_seen("z", "c41", ip(&format!("45.67.89.{}", 100 + n)))
+            .await;
+    }
+    let entries = a.audit().await;
+    let aggregated: Vec<&AuditEvent> = entries
+        .iter()
+        .filter(|e| e.action == "alarm.client_address_checks_skipped")
+        .collect();
+    assert_eq!(aggregated.len(), 1, "one entry per client and hour");
+    assert_eq!(aggregated[0].details["skipped_checks_in_hour"], 11);
+    assert_eq!(count_action(&entries, "alarm.client_address_changed"), 0);
+}
+
+#[tokio::test]
+async fn approval_with_an_expected_address_refuses_a_changed_address() {
+    let a = Node::start("nb-a", "45.67.90.1:7445").await;
+    add_pending_client(&a, "c50").await;
+    a.state.note_client_ip("z", "c50", ip("45.67.89.50"));
+    let admin = a.admin();
+
+    let err = admin
+        .approve_client_expecting(
+            "z",
+            "c50",
+            &Actor::admin("root"),
+            None,
+            Some(ip("45.67.89.51")),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AdminError::InvalidState(_)), "{err}");
+    let rec = a.store.get_client("z", "c50").await.unwrap().unwrap();
+    assert!(
+        rec.status == ClientStatus::Pending,
+        "the client stays pending"
+    );
+    assert!(a
+        .store
+        .get_state("confirmed_client_addr:z:c50")
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(count_action(&a.audit().await, "client.approve"), 0);
+
+    admin
+        .approve_client_expecting(
+            "z",
+            "c50",
+            &Actor::admin("root"),
+            None,
+            Some(ip("45.67.89.50")),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        a.store
+            .get_state("confirmed_client_addr:z:c50")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("45.67.89.50")
+    );
+}
+
+#[tokio::test]
+async fn removing_a_client_succeeds_when_its_address_state_cannot_be_deleted() {
+    let a = Node::start("nb-a", "45.67.90.1:7445").await;
+    add_pending_client(&a, "c51").await;
+    a.state.note_client_ip("z", "c51", ip("45.67.89.51"));
+    approve(&a, "c51").await;
+    put(&a, local_block(51, [45, 67, 89, 0], 24)).await;
+    a.state.client_ip_seen("z", "c51", ip("45.67.89.52")).await;
+    assert_eq!(
+        a.state.open_address_alarm("z", "c51"),
+        Some(ip("45.67.89.52"))
+    );
+    let db = sqlx_pool(&a).await;
+    sqlx::query(
+        "CREATE TRIGGER fail_state_delete BEFORE DELETE ON master_state \
+         BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+
+    // The removal succeeds; the failed delete is logged, not returned. The in-memory state is
+    // gone, and the persisted value that could not be deleted remains.
+    a.admin()
+        .remove_client("z", "c51", &Actor::admin("root"))
+        .await
+        .unwrap();
+    assert_eq!(a.state.open_address_alarm("z", "c51"), None);
+    assert!(a.store.get_client("z", "c51").await.unwrap().is_none());
+    assert!(a
+        .store
+        .get_state("confirmed_client_addr:z:c51")
+        .await
+        .unwrap()
+        .is_some());
+    sqlx::query("DROP TRIGGER fail_state_delete")
+        .execute(&db)
+        .await
+        .unwrap();
 }

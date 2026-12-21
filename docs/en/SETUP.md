@@ -644,7 +644,7 @@ The value must be greater than 0 and at most the zone's `max_trust`, and it need
 403 with `--trust`). Without it the zone's `trust.initial_trust` applies. Use a higher value only for a host you
 control and fully trust (for example your own server in a zone with one host): the client carries more weight from
 the first signal on, so a compromised client does more harm until it is detected and suspended. The API equivalent is
-the optional `trust` field in the body of `POST /api/v1/zones/{zone}/clients/{client}/approve`.
+the optional `trust` field in the body of `POST /api/v1/zones/{zone}/clients/{client}/approve`. With `--expect-address 203.0.113.7` (API: `expected_address` in the same body) the approval is refused with 409 and the client stays pending if its current address is not the one reviewed. Without it, the approval confirms whatever address the client has at that moment.
 
 Further commands: `client suspend`, `client remove`, `client dry-run` (each with `--zone <zone> <client-id>`).
 
@@ -667,7 +667,7 @@ Covered blocks are then cut around the address or withdrawn, and the revocations
 Before confirming, the panel shows the address confirmed so far (if any) and the number of blocks that cover the address.
 The confirmation protects only while the client is at that address: if the client moves away, its blocks there are no
 longer protected, and they are protected again when the client returns. Checks of changed addresses run at most every
-10 minutes per client, and the audit entry is written at most once per hour per client.
+10 minutes per client, and the audit entry is written at most once per hour per client. A return to the confirmed address cuts the blocks that cover it again automatically, under the same rate limit. Addresses skipped by the rate limit are checked at the next check after the interval; this memory is not carried over a restart.
 
 ### 8.4 Enforcer configuration `/etc/swarmblock/enforcer.toml`
 

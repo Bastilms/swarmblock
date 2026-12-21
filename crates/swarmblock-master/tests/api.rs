@@ -3209,6 +3209,101 @@ async fn protect_address_needs_operator_refuses_a_stale_address_and_confirms_the
     assert_eq!(view["address_alarm_open"], false);
 }
 
+#[tokio::test]
+async fn approve_with_expected_address_is_refused_when_the_address_changed() {
+    let env = Env::start().await;
+    let op = env.token("op", ApiRole::Operator, "zone:zone-a").await;
+    add_pending_participant(&env, "c-exp", ClientKind::Client).await;
+    env.state
+        .note_client_ip("zone-a", "c-exp", "203.0.113.7".parse().unwrap());
+    let path = format!("{APPROVE_PATH}c-exp/approve");
+
+    let (s, v) = env
+        .post(&path, &op, json!({"expected_address": "203.0.113.8"}))
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert!(matches!(
+        status_and_trust(&env, "c-exp").await.0,
+        ClientStatus::Pending
+    ));
+    let (s, v) = env
+        .post(&path, &op, json!({"expected_address": "not-an-ip"}))
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    let (s, v) = env
+        .post(&path, &op, json!({"expected_address": "203.0.113.7"}))
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+}
+
+#[tokio::test]
+async fn client_list_survives_a_failed_block_count() {
+    let env = Env::start().await;
+    let op = env.token("op", ApiRole::Operator, "zone:zone-a").await;
+    add_pending_participant(&env, "c-list", ClientKind::Client).await;
+    env.state
+        .note_client_ip("zone-a", "c-list", "203.0.113.7".parse().unwrap());
+    let (s, v) = env
+        .post(&format!("{APPROVE_PATH}c-list/approve"), &op, json!({}))
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+    // A block over the client's network, stored directly (the API would refuse it).
+    let now = swarmblock_master::util::now_millis();
+    env.store
+        .put_decision(
+            "zone-a",
+            swarmblock_proto::v1::DecisionBody {
+                decision_id: vec![9u8; 16],
+                zone_id: "zone-a".into(),
+                shareable: true,
+                target: Some(swarmblock_proto::v1::IpPrefix {
+                    addr: vec![203, 0, 113, 0],
+                    prefix_len: 24,
+                }),
+                action: swarmblock_proto::v1::Action::Block.into(),
+                source: swarmblock_proto::v1::DecisionSource::Local.into(),
+                score: 3.0,
+                confidence: 1.0,
+                scenarios: vec!["ssh-bruteforce".into()],
+                created_at_ms: now,
+                expires_at_ms: now + 3_600_000,
+                origin_master_id: "api".into(),
+                ..swarmblock_proto::v1::DecisionBody::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        env.state
+            .client_ip_seen("zone-a", "c-list", "203.0.113.9".parse().unwrap())
+            .await
+    );
+
+    // The block count fails (the decisions table is hidden): the list still answers, the count
+    // is left empty.
+    inject_sql(&env, "ALTER TABLE decisions RENAME TO decisions_hidden").await;
+    let (s, clients) = env.get("/api/v1/zones/zone-a/clients", &op).await;
+    assert_eq!(s, StatusCode::OK, "{clients}");
+    let view = clients
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["client_id"] == "c-list")
+        .unwrap();
+    assert_eq!(view["address_alarm_open"], true);
+    assert!(view["covering_blocks"].is_null(), "{view}");
+
+    inject_sql(&env, "ALTER TABLE decisions_hidden RENAME TO decisions").await;
+    let (_, clients) = env.get("/api/v1/zones/zone-a/clients", &op).await;
+    let view = clients
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["client_id"] == "c-list")
+        .unwrap();
+    assert_eq!(view["covering_blocks"], 1, "{view}");
+}
+
 async fn add_pending_participant(env: &Env, client_id: &str, kind: ClientKind) {
     let kp = HybridKeyPair::generate().unwrap();
     env.store

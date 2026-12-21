@@ -22,9 +22,9 @@ export function endpoints(c: ApiClient) {
     stats: (zone: string) => c.request<T.StatsView>('GET', `${z(zone)}/stats`),
 
     clients: (zone: string) => c.request<T.ClientView[]>('GET', `${z(zone)}/clients`),
-    approveClient: (zone: string, id: string, trust?: number) =>
+    approveClient: (zone: string, id: string, trust?: number, expectedAddress?: string) =>
       c.request('POST', `${z(zone)}/clients/${e(id)}/approve`, {
-        body: { trust } satisfies T.ApproveClientRequest,
+        body: { trust, expected_address: expectedAddress } satisfies T.ApproveClientRequest,
       }),
     confirmClientAddress: (zone: string, id: string, address: string) =>
       c.request<T.ConfirmClientAddressResponse>('POST', `${z(zone)}/clients/${e(id)}/protect-address`, {

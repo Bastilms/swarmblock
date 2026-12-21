@@ -310,10 +310,15 @@ pub async fn list_clients(
                 .master
                 .confirmed_address(&zone, &view.client_id)
                 .map(|ip| swarmblock_core::net::normalize_ip(ip).to_string());
-            // Counted only for an open alarm: the operator sees what confirming it cuts.
+            // Counted only for an open alarm: the operator sees what confirming it cuts. A failed
+            // count leaves the field empty and does not fail the whole list.
             if let (true, Some(ip)) = (open, alarm) {
-                let n = st.master.covering_block_count(&zone, ip).await?;
-                view.covering_blocks = Some(u32::try_from(n).unwrap_or(u32::MAX));
+                match st.master.covering_block_count(&zone, ip).await {
+                    Ok(n) => view.covering_blocks = Some(u32::try_from(n).unwrap_or(u32::MAX)),
+                    Err(e) => {
+                        tracing::error!(zone = %zone, client = %view.client_id, error = %e, "cannot count the blocks covering an open client address alarm")
+                    }
+                }
             }
         }
         views.push(view);
@@ -325,7 +330,7 @@ pub async fn list_clients(
 #[utoipa::path(post, path = "/api/v1/zones/{zone}/clients/{client}/approve", tag = "clients",
     params(("zone" = String, Path, description = "Zone-ID"), ("client" = String, Path, description = "Client-ID")),
     request_body(content = ApproveClientRequest, description = "optional; an empty body approves with the zone's default starting trust"),
-    responses((status = 204, description = "approved"), (status = 400, body = ErrorBody, description = "invalid json body"), (status = 409, body = ErrorBody), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 422, body = ErrorBody, description = "trust is not a number, not finite, not greater than 0 or above the zone's max_trust"), (status = 429, body = ErrorBody, description = "rate limited")),
+    responses((status = 204, description = "approved"), (status = 400, body = ErrorBody, description = "invalid json body"), (status = 409, body = ErrorBody, description = "client not pending, or its current address is not expected_address"), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 422, body = ErrorBody, description = "trust is not a number, not finite, not greater than 0 or above the zone's max_trust"), (status = 429, body = ErrorBody, description = "rate limited")),
     security(("bearer" = [])))]
 pub async fn approve_client(
     State(st): St,
@@ -349,8 +354,15 @@ pub async fn approve_client(
         Some(serde_json::Value::Number(n)) => Some(n.as_f64().unwrap_or(f64::NAN)),
         Some(_) => return Err(ApiError::unprocessable("trust must be a number")),
     };
+    let expected = match req.expected_address {
+        None => None,
+        Some(text) => Some(
+            text.parse::<IpAddr>()
+                .map_err(|_| ApiError::bad_request("expected_address is not an IP address"))?,
+        ),
+    };
     st.admin
-        .approve_client_with(&zone, &client, &p.actor(), trust)
+        .approve_client_expecting(&zone, &client, &p.actor(), trust, expected)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }

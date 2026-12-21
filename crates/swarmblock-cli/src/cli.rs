@@ -586,6 +586,10 @@ pub enum ClientCmd {
         /// current trust. Requires the admin role; without it the zone default applies.
         #[arg(long, value_parser = parse_start_trust)]
         trust: Option<f64>,
+        /// The current address of the client, as reviewed (IPv4 or IPv6). If the client's address
+        /// differs, the client stays pending and the approval is refused (409).
+        #[arg(long = "expect-address", value_parser = parse_client_address)]
+        expect_address: Option<String>,
         /// Client ID.
         id: String,
     },
@@ -844,6 +848,42 @@ mod tests {
                 "accepted {bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn approve_takes_an_expected_address() {
+        let parsed = parse(&[
+            "client",
+            "approve",
+            "--zone",
+            "z1",
+            "--expect-address",
+            "203.0.113.7",
+            "c1",
+        ])
+        .unwrap();
+        match parsed.command {
+            Command::Client {
+                command:
+                    ClientCmd::Approve {
+                        expect_address, id, ..
+                    },
+            } => {
+                assert_eq!(id, "c1");
+                assert_eq!(expect_address.as_deref(), Some("203.0.113.7"));
+            }
+            _ => panic!("expected client approve"),
+        }
+        assert!(parse(&[
+            "client",
+            "approve",
+            "--zone",
+            "z1",
+            "--expect-address",
+            "nope",
+            "c1"
+        ])
+        .is_err());
     }
 
     #[test]
