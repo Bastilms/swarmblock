@@ -1,6 +1,7 @@
 //! Endpoints of the admin API. Each handler checks role and scope itself
 //! (`Principal::require*`) before it reads or changes anything.
 
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,9 +19,10 @@ use super::tokens::{create_api_token, validate_name};
 use super::types::{
     AllowResponse, AllowlistBody, AllowlistChangeBody, ApiJson, ApiQuery, ApiTokenView,
     ApproveClientRequest, AuditPage, AuditQuery, AuditView, BlockResponse, ClientCounts,
-    ClientView, CommunityStatusView, CommunityWithdrawRequest, CreateApiToken, CreateZone,
-    CreatedApiToken, DecisionCounts, DecisionPage, DecisionQuery, DecisionView, DisputeRequest,
-    DryRunRequest, EnrollmentTokenRequest, EnrollmentTokenResponse, Health, ImportPeerRequest,
+    ClientView, CommunityStatusView, CommunityWithdrawRequest, ConfirmClientAddressRequest,
+    ConfirmClientAddressResponse, CreateApiToken, CreateZone, CreatedApiToken, DecisionCounts,
+    DecisionPage, DecisionQuery, DecisionView, DisputeRequest, DryRunRequest,
+    EnrollmentTokenRequest, EnrollmentTokenResponse, Health, ImportPeerRequest,
     ManualDecisionRequest, MasterDryRun, PeerEnabledRequest, PeerView, RemovePeerQuery,
     SignalCount, StatsQuery, StatsView, TopTarget, UpdatePeerRequest, WithdrawResponse, ZoneView,
 };
@@ -218,7 +220,7 @@ pub async fn put_policy(
         &p,
         "zone.policy_set",
         Some(zone.clone()),
-        serde_json::json!({ "policy_blake3": hex(blake3::hash(&json).as_bytes()), "allow_single_client": policy.allow_single_client, "allow_single_client_previous": previous.allow_single_client, "result": "intended" }),
+        serde_json::json!({ "policy_blake3": hex(blake3::hash(&json).as_bytes()), "allow_single_client": policy.allow_single_client, "allow_single_client_previous": previous.allow_single_client, "peer.community_counts_as_quorum": policy.peer.community_counts_as_quorum, "peer.community_counts_as_quorum_previous": previous.peer.community_counts_as_quorum, "result": "intended" }),
     )
     .await?;
     st.master.set_zone_policy(&zone, policy.clone()).await?;
@@ -302,7 +304,17 @@ pub async fn list_clients(
             .list_clients(&zone)
             .await?
             .into_iter()
-            .map(|c| ClientView::new(c, with_addr))
+            .map(|c| {
+                let alarm = if with_addr {
+                    st.master.open_address_alarm(&zone, &c.client_id)
+                } else {
+                    None
+                };
+                let open = alarm.is_some() && alarm == st.master.client_ip(&zone, &c.client_id);
+                let mut view = ClientView::new(c, with_addr);
+                view.address_alarm_open = open;
+                view
+            })
             .collect(),
     ))
 }
@@ -339,6 +351,38 @@ pub async fn approve_client(
         .approve_client_with(&zone, &client, &p.actor(), trust)
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Confirms the current address of an active client (`operator`, the same role that approves
+/// clients and changes zone allowlists). If the address changed and active blocks cover it, the
+/// blocks stay until this call: then they are cut around the address or withdrawn (revocations
+/// to the peers), as at approval. `address` must be the client's current address, else 409.
+#[utoipa::path(post, path = "/api/v1/zones/{zone}/clients/{client}/protect-address", tag = "clients",
+    params(("zone" = String, Path, description = "Zone-ID"), ("client" = String, Path, description = "Client-ID")),
+    request_body = ConfirmClientAddressRequest,
+    responses((status = 200, body = ConfirmClientAddressResponse), (status = 400, body = ErrorBody, description = "invalid json body or address"), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 409, body = ErrorBody, description = "client not active, or its current address is not the given one"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn confirm_client_address(
+    State(st): St,
+    Auth(p): Auth,
+    Path((zone, client)): Path<(String, String)>,
+    ApiJson(req): ApiJson<ConfirmClientAddressRequest>,
+) -> Res<ConfirmClientAddressResponse> {
+    p.require_zone(&zone, ApiRole::Operator)?;
+    let address: IpAddr = req
+        .address
+        .parse()
+        .map_err(|_| ApiError::bad_request("address is not an IP address"))?;
+    let adjustment = st
+        .admin
+        .confirm_client_address(&zone, &client, address, &p.actor())
+        .await?;
+    Ok(Json(ConfirmClientAddressResponse {
+        revoked: adjustment.revoked,
+        cut: adjustment.cut,
+        decisions_failed: adjustment.decisions_failed,
+        kept_admin_wide: adjustment.kept_admin_wide,
+    }))
 }
 
 /// Blocks a client (`operator`).

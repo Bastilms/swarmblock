@@ -84,8 +84,9 @@ export function Clients() {
   const policy = useQuery({ queryKey: ['policy', zone], queryFn: () => api.policy(zone!), enabled: !!zone && canAdmin });
   const maxTrust = maxTrustOf(policy.data);
   const act = useMutation({
-    mutationFn: async (a: { op: 'approve' | 'suspend' | 'remove'; id: string; trust?: number }) => {
+    mutationFn: async (a: { op: 'approve' | 'suspend' | 'remove' | 'protect'; id: string; trust?: number; address?: string }) => {
       if (a.op === 'approve') return api.approveClient(zone!, a.id, a.trust);
+      if (a.op === 'protect') return api.confirmClientAddress(zone!, a.id, a.address ?? '');
       if (a.op === 'suspend') return api.suspendClient(zone!, a.id);
       return api.removeClient(zone!, a.id);
     },
@@ -117,7 +118,12 @@ export function Clients() {
                 <td>{c.trust.toFixed(2)}</td>
                 <td>{c.dry_run ? `an${c.dry_run_until ? ` bis ${fmtTime(c.dry_run_until)}` : ''}` : 'aus'}</td>
                 <td>{fmtTime(c.last_seen)}</td>
-                <td>{c.last_addr ?? '–'}</td>
+                <td>
+                  {c.last_addr ?? '–'}
+                  {c.address_alarm_open && (
+                    <div className="muted">Adresse geändert: bestehende Blöcke bleiben, bis die Adresse bestätigt wird.</div>
+                  )}
+                </td>
                 {canOperate && (
                 <td className="actions">
                   {c.status !== 'active' && (canAdmin ? (
@@ -125,6 +131,13 @@ export function Clients() {
                   ) : (
                     <ConfirmButton label="Freigeben" confirmLabel="Ja, freigeben" onConfirm={() => act.mutate({ op: 'approve', id: c.client_id })} />
                   ))}
+                  {c.address_alarm_open && c.last_addr && (
+                    <ConfirmButton
+                      label="Adresse bestätigen"
+                      confirmLabel="Ja, Adresse bestätigen"
+                      onConfirm={() => act.mutate({ op: 'protect', id: c.client_id, address: c.last_addr ?? undefined })}
+                    />
+                  )}
                   {c.status !== 'suspended' && (
                     <ConfirmButton label="Sperren" confirmLabel="Ja, sperren" danger onConfirm={() => act.mutate({ op: 'suspend', id: c.client_id })} />
                   )}

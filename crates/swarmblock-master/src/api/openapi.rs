@@ -13,11 +13,12 @@ use super::types::{
     AllowResponse, AllowlistBody, AllowlistChangeBody, ApiTokenView, ApproveClientRequest,
     AuditPage, AuditView, BlockResponse, ClientCounts, ClientView, CommunityCandidateView,
     CommunityDecisionView, CommunityDisputeView, CommunityStatusView, CommunityWithdrawRequest,
-    CreateApiToken, CreateUser, CreateZone, CreatedApiToken, CreatedUser, DecisionCounts,
-    DecisionPage, DecisionView, DisabledRequest, DisputeRequest, DryRunRequest,
-    EnrollmentTokenRequest, EnrollmentTokenResponse, Health, ImportPeerRequest, LoginRequest,
-    ManualDecisionRequest, MasterDryRun, Me, PeerEnabledRequest, PeerView, SignalCount, StatsView,
-    TopTarget, UpdatePeerRequest, UserView, WithdrawResponse, ZoneView,
+    ConfirmClientAddressRequest, ConfirmClientAddressResponse, CreateApiToken, CreateUser,
+    CreateZone, CreatedApiToken, CreatedUser, DecisionCounts, DecisionPage, DecisionView,
+    DisabledRequest, DisputeRequest, DryRunRequest, EnrollmentTokenRequest,
+    EnrollmentTokenResponse, Health, ImportPeerRequest, LoginRequest, ManualDecisionRequest,
+    MasterDryRun, Me, PeerEnabledRequest, PeerView, SignalCount, StatsView, TopTarget,
+    UpdatePeerRequest, UserView, WithdrawResponse, ZoneView,
 };
 use super::{access, handlers, session, user_admin};
 
@@ -61,6 +62,7 @@ impl Modify for BearerAuth {
         handlers::put_master_dry_run,
         handlers::list_clients,
         handlers::approve_client,
+        handlers::confirm_client_address,
         handlers::suspend_client,
         handlers::remove_client,
         handlers::put_client_dry_run,
@@ -111,7 +113,7 @@ impl Modify for BearerAuth {
         access::community_leave,
     ),
     components(schemas(
-        ErrorBody, Health, ZoneView, CreateZone, DryRunRequest, ApproveClientRequest, ClientView,
+        ErrorBody, Health, ZoneView, CreateZone, DryRunRequest, ApproveClientRequest, ConfirmClientAddressRequest, ConfirmClientAddressResponse, ClientView,
         EnrollmentTokenRequest, EnrollmentTokenResponse, DecisionView, DecisionPage,
         ManualDecisionRequest, BlockResponse, AllowResponse, AllowlistBody, AllowlistChangeBody, ClientCounts,
         DecisionCounts, TopTarget, SignalCount, StatsView, AuditView, AuditPage,

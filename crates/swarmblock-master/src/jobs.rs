@@ -214,7 +214,11 @@ pub fn spawn_jobs<S: MasterStore>(state: Arc<MasterState<S>>) -> JoinHandle<()> 
         loop {
             tokio::select! {
                 _ = expire.tick() => timed("expire", state.run_expire()).await,
-                _ = peer_addr.tick() => spawn_peer_addr_refresh(&state),
+                _ = peer_addr.tick() => {
+                    // Same 10-minute tick: re-runs adjustments whose last run failed.
+                    timed("never_block_retry", state.retry_pending_adjustments()).await;
+                    spawn_peer_addr_refresh(&state);
+                }
                 Ok(()) = peers_changed.changed() => spawn_peer_addr_refresh(&state),
                 _ = compact.tick() => timed("compact", state.run_compact()).await,
                 _ = prune.tick() => timed("prune", state.run_prune()).await,

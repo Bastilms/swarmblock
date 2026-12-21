@@ -648,6 +648,23 @@ the optional `trust` field in the body of `POST /api/v1/zones/{zone}/clients/{cl
 
 Further commands: `client suspend`, `client remove`, `client dry-run` (each with `--zone <zone> <client-id>`).
 
+#### Confirming a changed client address
+
+A client that connects from a new address (a proxy, a changed IPv6 address) does not lift existing blocks. The new
+address only protects blocks created from then on. If active blocks of the zone cover the new address, the master
+writes the audit alarm `alarm.client_address_changed` and the client list shows that the address changed and that the
+existing blocks remain. Confirm the address only after checking that it really belongs to this client:
+
+```sh
+swarmblockctl client protect-address --zone default --address 203.0.113.9 <client-id>
+```
+
+The panel offers the same as the button "Adresse bestätigen" in the client list (shown only while the alarm is open).
+The API equivalent is `POST /api/v1/zones/{zone}/clients/{client}/protect-address` with the body `{"address": "203.0.113.9"}`.
+The role is `operator`, the same as for approving clients and changing zone allowlists. The address must be the client's
+current address; if the client has moved again, the call fails with 409, so read the current address and confirm again.
+Covered blocks are then cut around the address or withdrawn, and the revocations go to the peers.
+
 ### 8.4 Enforcer configuration `/etc/swarmblock/enforcer.toml`
 
 The enforcer rejects the file if it is a symlink, writable by group or others, not owned by root or by the
@@ -908,6 +925,20 @@ Notes:
 - **Trust:** levels `untrusted`, `observer`, `trusted`, `core`; the `min_trust_level` of the accept policy then
   filters on them. Roles: `peer`, `upstream_community`, `downstream_submaster` (the community logic is active only
   with `[community] enabled`, see STATUS.md).
+- **Community membership (`upstream_community`):** a sub-master pins the community master with this role.
+  The community master sends block decisions only after its own independence quorum `k_c` has confirmed them
+  (and after the canary stage). In the zone policy, `peer.k_peer` (default 2) is normally still required, so a
+  single community upstream leaves such a decision pending; `k_peer = 1` would make it work, but it then applies
+  to all ordinary peers as well. To let the community quorum count alone in one zone, set
+  `"community_counts_as_quorum": true` in the zone's `peer` section (default `false`). Switch it on only if this
+  zone should trust the community operators' quorum: a decision confirmed by the community master is then adopted
+  alone, with the accept policy, `min_score`, allowlists and all other checks still in force. Canary decisions
+  (`observe`), decisions the community master relays from other masters, and decisions from other peers never
+  count alone. The adoption reason appears in the audit entry `peer.decision_applied` (field `adoption`:
+  `peer_quorum` or `community_counts_as_quorum`). The community decision counts alone only if the sender's weight
+  reaches the zone's `peer.t_peer` (default `1.0`; the weight is the trust score of the sender, lowered by penalties,
+  and at most that of the origin). Below it, the normal quorum path applies, so a penalized community peer never counts
+  alone.
 - **Manual blocks:** narrow manual blocks (up to /24 or /64) go to peers with `send_enabled` and are counted there
   as `single_source`, so they are never sufficient on their own for adoption. Wide admin blocks (`admin_wide`),
   by contrast, never leave the master. If a shared block is removed, the withdrawal is sent to the peers.

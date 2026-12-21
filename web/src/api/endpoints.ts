@@ -26,6 +26,10 @@ export function endpoints(c: ApiClient) {
       c.request('POST', `${z(zone)}/clients/${e(id)}/approve`, {
         body: { trust } satisfies T.ApproveClientRequest,
       }),
+    confirmClientAddress: (zone: string, id: string, address: string) =>
+      c.request<T.ConfirmClientAddressResponse>('POST', `${z(zone)}/clients/${e(id)}/protect-address`, {
+        body: { address } satisfies T.ConfirmClientAddressRequest,
+      }),
     suspendClient: (zone: string, id: string) => c.request('POST', `${z(zone)}/clients/${e(id)}/suspend`),
     removeClient: (zone: string, id: string) => c.request('DELETE', `${z(zone)}/clients/${e(id)}`),
     clientDryRun: (zone: string, id: string, enabled: boolean, until_ms?: number) =>

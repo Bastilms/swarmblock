@@ -81,6 +81,10 @@ pub fn router(state: Arc<ApiState>) -> Router {
             post(h::approve_client),
         )
         .route(
+            "/api/v1/zones/{zone}/clients/{client}/protect-address",
+            post(h::confirm_client_address),
+        )
+        .route(
             "/api/v1/zones/{zone}/clients/{client}/suspend",
             post(h::suspend_client),
         )

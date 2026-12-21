@@ -317,7 +317,8 @@ impl<S: MasterStore> ClientServiceImpl<S> {
             return Err(unauthenticated("client not active or key mismatch"));
         }
         let addr = peer.remote_addr.ip();
-        let changed = self.state.note_client_ip(&zone_id, &client_id, addr);
+        // A changed address changes the never-block set: existing blocks are adjusted.
+        let changed = self.state.client_ip_seen(&zone_id, &client_id, addr).await;
         self.state.report_client_ip_overflow().await;
         if changed {
             let text = swarmblock_core::net::normalize_ip(addr).to_string();

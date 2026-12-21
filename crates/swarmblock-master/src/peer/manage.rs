@@ -326,6 +326,7 @@ impl<S: MasterStore> MasterState<S> {
             Err(e) => return Err(e.into()),
         }
         self.reload_peers().await?;
+        self.on_peer_change(&record.peer_id, &record.endpoint).await;
         Ok(record)
     }
 
@@ -406,6 +407,9 @@ impl<S: MasterStore> MasterState<S> {
         // First reload the image (set flag): running evaluations check it again
         // under `decide_lock`. Only then withdraw under the lock.
         self.reload_peers().await?;
+        if p.endpoint != before.endpoint {
+            self.on_peer_change(&p.peer_id, &p.endpoint).await;
+        }
         if (before.enabled && !p.enabled)
             || (before.receive_mode == ReceiveMode::Apply && p.receive_mode != ReceiveMode::Apply)
         {

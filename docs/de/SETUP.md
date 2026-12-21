@@ -646,6 +646,25 @@ Schaden an, bis er erkannt und gesperrt wird. Die API-Entsprechung ist das optio
 
 Weitere Befehle: `client suspend`, `client remove`, `client dry-run` (je `--zone <zone> <client-id>`).
 
+#### Bestätigung einer geänderten Client-Adresse
+
+Ein Client, der von einer neuen Adresse aus verbindet (ein Proxy, eine geänderte IPv6-Adresse), hebt bestehende
+Sperren nicht auf. Die neue Adresse schützt nur Sperren, die ab dann entstehen. Decken aktive Sperren der Zone die
+neue Adresse ab, schreibt der Master den Audit-Alarm `alarm.client_address_changed`, und die Client-Liste zeigt, dass
+sich die Adresse geändert hat und die bestehenden Sperren bleiben. Bestätigen Sie die Adresse erst, wenn Sie geprüft
+haben, dass sie wirklich zu diesem Client gehört:
+
+```sh
+swarmblockctl client protect-address --zone default --address 203.0.113.9 <client-id>
+```
+
+Das Panel bietet dasselbe als Button „Adresse bestätigen“ in der Client-Liste (nur solange der Alarm offen ist).
+Die API-Entsprechung ist `POST /api/v1/zones/{zone}/clients/{client}/protect-address` mit dem Body `{"address": "203.0.113.9"}`.
+Die Rolle ist `operator`, wie für die Freigabe von Clients und die Änderung von Zonen-Allowlists. Die Adresse muss die
+aktuelle Adresse des Clients sein; ist der Client inzwischen weitergezogen, schlägt der Aufruf mit 409 fehl. Lesen Sie
+dann die aktuelle Adresse und bestätigen Sie erneut. Abgedeckte Sperren werden danach um die Adresse geschnitten oder
+zurückgezogen, und die Rücknahmen gehen an die Peers.
+
 ### 8.4 Enforcer-Konfiguration `/etc/swarmblock/enforcer.toml`
 
 Der Enforcer lehnt die Datei ab, wenn sie Symlink, gruppen-/weltbeschreibbar, nicht root/Enforcer-eigen
@@ -913,6 +932,20 @@ Hinweise:
 - **Trust:** Stufen `untrusted`, `observer`, `trusted`, `core`; `min_trust_level` der Annahme-Policy
   filtert danach. Rollen: `peer`, `upstream_community`, `downstream_submaster` (die Community-/Sub-
   Master-Logik ist nur mit `[community] enabled` aktiv, siehe STATUS.md).
+- **Community-Mitgliedschaft (`upstream_community`):** Ein Sub-Master pinnt den Community-Master mit dieser
+  Rolle. Der Community-Master sendet Block-Decisions erst, nachdem sein eigenes Unabhängigkeits-Quorum `k_c`
+  sie bestätigt hat (und nach der Canary-Phase). In der Zonen-Policy wird `peer.k_peer` (Standard 2) normalerweise
+  weiterhin verlangt; bei nur einem Community-Upstream bleibt eine solche Decision daher pending. `k_peer = 1`
+  würde das ermöglichen, gilt dann aber auch für alle gewöhnlichen Peers. Damit das Community-Quorum in einer Zone
+  allein zählt, setzen Sie `"community_counts_as_quorum": true` im Abschnitt `peer` der Zonen-Policy (Standard
+  `false`). Schalten Sie es nur ein, wenn diese Zone dem Quorum der Community-Betreiber vertrauen soll: Eine vom
+  Community-Master bestätigte Decision wird dann allein übernommen; Annahme-Policy, `min_score`, Allowlists und alle
+  übrigen Prüfungen bleiben in Kraft. Canary-Decisions (`observe`), Decisions, die der Community-Master von anderen
+  Mastern weiterreicht, und Decisions anderer Peers zählen nie allein. Der Grund der Übernahme steht im Audit-Eintrag
+  `peer.decision_applied` (Feld `adoption`: `peer_quorum` oder `community_counts_as_quorum`). Die Decision zählt nur dann
+  allein, wenn das Gewicht des Senders `peer.t_peer` der Zone erreicht (Standard `1.0`; das Gewicht ist der Trust-Score
+  des Senders, durch Strafen gesenkt, höchstens der des Origin). Darunter gilt der normale Quorum-Pfad; ein bestrafter
+  Community-Peer zählt so nie allein.
 - **Manuelle Blocks:** Schmale manuelle Blocks (bis /24 bzw. /64) gehen an Peers mit `send_enabled` und
   werden dort als `single_source` gewertet, also nie allein für eine Übernahme. Breite Admin-Blocks
   (`admin_wide`) verlassen den Master dagegen nie. Wird ein geteilter Block entfernt, wird die Rücknahme an die Peers gesendet.

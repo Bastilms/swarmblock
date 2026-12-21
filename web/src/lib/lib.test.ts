@@ -35,6 +35,12 @@ describe('validatePolicy', () => {
     expect(validatePolicy({ allow_single_client: true, t_local: 3 })).toHaveLength(1));
   it('allow_single_client muss boolesch sein', () =>
     expect(validatePolicy({ ...good, allow_single_client: 'ja' }).join('|')).toMatch(/true oder false/));
+  it('peer.community_counts_as_quorum: Schalter aus oder an sind gueltig, sonst nicht', () => {
+    expect(validatePolicy({ ...good, peer: { k_peer: 2, community_counts_as_quorum: false } })).toEqual([]);
+    expect(validatePolicy({ ...good, peer: { k_peer: 2, community_counts_as_quorum: true } })).toEqual([]);
+    expect(validatePolicy({ ...good, peer: { k_peer: 2, community_counts_as_quorum: 'ja' } }).join('|'))
+      .toMatch(/peer.community_counts_as_quorum: true oder false/);
+  });
 });
 
 describe('parseOffer', () => {

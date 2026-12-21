@@ -91,6 +91,28 @@ pub struct CreateZone {
     pub policy: Option<serde_json::Value>,
 }
 
+/// Body of `POST .../clients/{client}/protect-address`: the address the administrator reviewed.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct ConfirmClientAddressRequest {
+    /// Current address of the client (IPv4 or IPv6). Must equal the address the server holds,
+    /// otherwise the request is refused with 409.
+    #[schema(example = "203.0.113.7")]
+    pub address: String,
+}
+
+/// Result of `POST .../clients/{client}/protect-address`: the counts of the adjustment.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct ConfirmClientAddressResponse {
+    /// Decisions withdrawn completely.
+    pub revoked: u64,
+    /// Decisions cut around the address.
+    pub cut: u64,
+    /// Decisions left unchanged because their revocation or replacement failed; retried later.
+    pub decisions_failed: u64,
+    /// `admin_wide` blocks left unchanged (see the audit `alarm.admin_wide_block_kept`).
+    pub kept_admin_wide: u64,
+}
+
 /// Optional body of `POST .../clients/{client}/approve`. An empty body approves with the
 /// zone's default starting trust.
 #[derive(Debug, Default, Serialize, Deserialize, ToSchema)]
@@ -133,6 +155,9 @@ pub struct ClientView {
     pub last_seen: Option<i64>,
     /// Last seen address (only from role `operator`).
     pub last_addr: Option<String>,
+    /// An address alarm is open for the current address: it changed and active blocks cover it
+    /// (only from role `operator`). Confirm with `protect-address`.
+    pub address_alarm_open: bool,
 }
 
 impl ClientView {
@@ -156,6 +181,7 @@ impl ClientView {
             enrolled_at: c.enrolled_at,
             last_seen: c.last_seen,
             last_addr: if with_addr { c.last_addr } else { None },
+            address_alarm_open: false,
         }
     }
 }

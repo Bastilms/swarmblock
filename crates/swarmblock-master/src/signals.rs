@@ -405,6 +405,9 @@ impl<S: MasterStore> MasterState<S> {
         now_ms: Millis,
     ) -> Result<(), MasterError> {
         let _guard = self.decide_lock.lock().await;
+        // Protection check, store and publication run under the read side of `allowlist_lock`:
+        // a never-block adjustment (write side) cannot plan in between and miss a new block.
+        let _allow_guard = self.allowlist_lock.read().await;
         let policy = self.zone_policy(zone).await?;
         let active = self.store.active_decisions(zone, now_ms).await?;
         let own_ips: Vec<(String, IpAddr)> = {

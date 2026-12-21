@@ -11,6 +11,7 @@ use prost::Message;
 use swarmblock_core::blocklist::{ip_prefix_to_net, validate_decision};
 use swarmblock_core::net::normalize_net;
 use swarmblock_core::provenance::{verify_chain, ProvenanceError, VerifiedDecision};
+use swarmblock_core::scoring::PeerPolicy;
 use swarmblock_proto::v1::{Action, Decision, DecisionBody, DecisionSource, OverrideClass};
 
 use super::directory::KeyDirectory;
@@ -20,7 +21,8 @@ use super::{AcceptPolicy, RateLimitOverrides};
 use crate::error::MasterError;
 use crate::state::{InfraKind, MasterState, MasterStore};
 use crate::store::{
-    Millis, NewPeerDecision, PeerDecisionRecord, PeerRecord, PeerRole, ReceiveMode, TrustLevel,
+    CommunityVote, Millis, NewPeerDecision, PeerDecisionRecord, PeerRecord, PeerRole, ReceiveMode,
+    TrustLevel,
 };
 use crate::util::{hex, uuid_v7};
 
@@ -151,6 +153,61 @@ fn last_relay(verified: &VerifiedDecision) -> &str {
 
 fn ms(secs: u64) -> Millis {
     i64::try_from(secs).unwrap_or(i64::MAX).saturating_mul(1000)
+}
+
+/// Option `community_counts_as_quorum`: is this decision a community block that counts as a
+/// full peer quorum on its own? Only if the pinned `upstream_community` master sent it
+/// directly and is its origin (empty provenance, so origin == sender, verified by
+/// `verify_chain`), with `source = community` (set by the community master only for
+/// decisions it created after the `k_c` quorum) and `action = block` (the canary version
+/// is `observe` and never qualifies). Relayed decisions with another origin, decisions of
+/// other roles and decisions of the access path are never direct. The sender's weight must
+/// reach the zone's `t_peer`, as for the weighted sum of a normal quorum: a community peer whose
+/// trust was reduced by penalties does not count alone (it takes the normal quorum path).
+/// Accept policy, never-block, receive mode and source limits are checked before and after
+/// this (see `adopt_verdict`).
+fn counts_as_community_quorum(inc: &Incoming, policy: &PeerPolicy) -> bool {
+    policy.community_counts_as_quorum
+        && inc.sender.role == PeerRole::UpstreamCommunity
+        && inc.origin == inc.sender.peer_id
+        && inc.decision.provenance.is_empty()
+        && !inc.body.single_source
+        && inc.base_weight >= policy.t_peer
+        && DecisionSource::try_from(inc.body.source) == Ok(DecisionSource::Community)
+        && Action::try_from(inc.body.action) == Ok(Action::Block)
+}
+
+/// Verdict of a decision that counts alone: the sender is the origin, one vote, full
+/// weight of the sender, score and scenarios of the decision itself (the community master
+/// already determined them conservatively), expiry as for a contribution.
+fn community_verdict(inc: &Incoming, expires: Millis) -> Verdict {
+    Verdict {
+        contributors: vec![inc.origin.clone()],
+        lead: Contribution {
+            voter: inc.voter.clone(),
+            keys: inc.keys.clone(),
+            sender: inc.sender.peer_id.clone(),
+            origin: inc.origin.clone(),
+            at: inc.now,
+            weight: inc.base_weight,
+            single_source: false,
+            expires_at: expires,
+            decision: inc.decision.clone(),
+            body: inc.body.clone(),
+        },
+        expires_at: expires,
+        voters: vec![inc.voter.clone()],
+        weight_sum: inc.base_weight,
+        min_score: inc.body.score,
+        common_scenarios: inc.body.scenarios.clone(),
+        votes: vec![CommunityVote {
+            operator: inc.voter.clone(),
+            weight: inc.base_weight,
+            strong: true,
+            sender: inc.sender.peer_id.clone(),
+            origin: inc.origin.clone(),
+        }],
+    }
 }
 
 pub(super) struct Incoming {
@@ -675,6 +732,14 @@ impl<S: MasterStore> MasterState<S> {
         // apply: quorum at peer level. The source limit already applies on entry
         // into the collection (not only on adoption).
         self.check_source_limits(inc, now).await?;
+        // Option `community_counts_as_quorum`: the confirmed community block counts as a
+        // full peer quorum on its own, it is not collected.
+        if counts_as_community_quorum(inc, &policy.peer) {
+            let v = community_verdict(inc, expires);
+            return self
+                .adopt_verdict(zone, inc, v, now, "community_counts_as_quorum")
+                .await;
+        }
         let mut weight = inc.base_weight;
         if inc.body.single_source {
             weight = weight.min(policy.peer.single_source_weight);
@@ -747,6 +812,27 @@ impl<S: MasterStore> MasterState<S> {
         let Some(v) = verdict else {
             return Ok("pending");
         };
+        self.adopt_verdict(zone, inc, v, now, "peer_quorum").await
+    }
+
+    /// Adopts a verdict of the quorum (or the community option) as a local decision:
+    /// never-block check, receive mode and source limits of the lead contribution, audit
+    /// with the adoption reason (`reason`), then distribution.
+    async fn adopt_verdict(
+        &self,
+        zone: &str,
+        inc: &Incoming,
+        v: Verdict,
+        now: Millis,
+        reason: &'static str,
+    ) -> Result<&'static str, &'static str> {
+        let internal = |e: &dyn std::fmt::Display| {
+            tracing::error!(error = %e, zone, "peer decision processing failed");
+            "internal"
+        };
+        // The check, the store and the publication run under the read side of `allowlist_lock`:
+        // a never-block adjustment (write side) cannot plan in between and miss this block.
+        let allow_guard = self.allowlist_lock.read().await;
         // The protection may have arisen since the contribution entered (allowlist, own
         // client, admin/peer network). No trust deduction: the peer could not know that.
         if let Some(reason) = self.never_block_reason(zone, &inc.net) {
@@ -817,6 +903,7 @@ impl<S: MasterStore> MasterState<S> {
             .await
             .map_err(|e| internal(&e))?;
         self.publish_upsert(zone, saved.clone()).await;
+        drop(allow_guard);
         crate::metrics::peer_decision_applied(zone);
         self.audit(
             "system",
@@ -827,6 +914,11 @@ impl<S: MasterStore> MasterState<S> {
                 "origin": v.lead.origin,
                 "contributors": v.contributors,
                 "expires_at": v.expires_at,
+                // Why it was adopted: `peer_quorum` (k_peer/T_peer met) or
+                // `community_counts_as_quorum` (single confirmed community block, see
+                // `counts_as_community_quorum`).
+                "adoption": reason,
+                "votes": v.voters.len(),
             }),
         )
         .await;
@@ -1023,7 +1115,7 @@ impl<S: MasterStore> MasterState<S> {
             .unwrap_or(false)
             // An allowlist change affects peers without foreknowledge of the new list: no
             // deduction.
-            && reason != crate::allowlist_apply::ADJUST_REASON
+            && !crate::allowlist_apply::is_adjustment_reason(reason)
         {
             self.peer_trust_penalty(&r.contributors, reason).await;
         }

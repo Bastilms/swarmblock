@@ -1,4 +1,5 @@
-//! Adjustment of existing active block decisions after an allowlist change.
+//! Adjustment of existing active block decisions after an allowlist change or a change of the
+//! never-block set.
 //!
 //! After `PUT /allowlist` (global or zonal), the active block decisions of the
 //! changed scope are checked; those that cut a range entered there:
@@ -15,7 +16,7 @@
 //! Order per affected decision (fail-closed):
 //!
 //! 1. The revocation for the peers is persisted first (`revoke_own_decision`). If that
-//!    fails, the decision stays unchanged, it is audited (`allowlist.adjust_decision_failed`)
+//!    fails, the decision stays unchanged, it is audited (`*.adjust_decision_failed`)
 //!    and counted in `decisions_failed`.
 //! 2. The original is removed and its parts are stored in ONE store transaction
 //!    ([`crate::store::DecisionStore::replace_decision`]). It does nothing if the original is no
@@ -23,28 +24,116 @@
 //!
 //! A failing decision never stops the others. After a crash between 1 and 2 the decision is
 //! still active, and the startup pass (`restore_runtime`) plans it again: the second revocation
-//! is a no-op (idempotent), and the transaction completes the job.
+//! is a no-op (idempotent), and the transaction completes the job. A failed run marks its scope
+//! pending; the retry job ([`MasterState::retry_pending_adjustments`], every 10 minutes) runs it
+//! again with a full pass.
 //!
 //! Distribution via the existing paths: bus delta to the clients and revocation to
 //! the peers (`revoke_own_decision`). Decisions from peer or community sources are
 //! withdrawn completely instead of cut, because no replacement entry can be created for
 //! their peer entries (uniqueness `zone, origin, remote_decision_id`).
+//!
+//! Never-block changes use the protected set [`MasterState::adjust_nets_for`]: allowlists,
+//! admin networks, literal peer endpoints, DNS-resolved peer addresses admitted by the DNS rule,
+//! and the CONFIRMED addresses of active clients. Unconfirmed client addresses (an IP change
+//! without administrator confirmation) never lift a block. Triggers that add specific networks
+//! (client approval, confirmed client address, peer endpoint, resolved peer address) plan only
+//! against the added networks, using the indexed query `active_decisions_overlapping`, and cut
+//! against the full protected set. Startup and retry run the full scan of the zone. Revocations
+//! carry [`NEVER_BLOCK_REASON`]; no peer trust is deducted for them.
+
+use std::net::IpAddr;
+use std::time::Instant;
 
 use ipnet::IpNet;
 use swarmblock_core::blocklist::{ip_prefix_to_net, net_to_ip_prefix, validate_decision};
-use swarmblock_core::net::{NetError, ProtectedSet};
+use swarmblock_core::net::{normalize_ip, NetError, ProtectedSet};
 use swarmblock_proto::v1::{Action, DecisionBody, DecisionSource, OverrideClass};
 
 use crate::allowlist::{overlapping_nets, Allowlists};
 use crate::error::MasterError;
-use crate::state::{MasterState, MasterStore};
+use crate::state::{MasterState, MasterStore, MAX_KEPT_ALARMS};
 use crate::store::Millis;
 use crate::util::{hex, uuid_v7};
 
 /// Reason for revocation and peer bookkeeping in allowlist adjustments.
 pub(crate) const ADJUST_REASON: &str = "allowlist_change";
+/// Reason for revocation and peer bookkeeping in never-block adjustments.
+pub(crate) const NEVER_BLOCK_REASON: &str = "never_block_change";
 /// Maximum number of affected decisions in the audit detail (rest: `truncated`).
 const MAX_AUDIT_ITEMS: usize = 50;
+
+/// Whether a revocation reason belongs to a master-side adjustment. Such a withdrawal
+/// costs no trust, because the peers could not know the new protection.
+pub(crate) fn is_adjustment_reason(reason: &str) -> bool {
+    reason == ADJUST_REASON || reason == NEVER_BLOCK_REASON
+}
+
+/// What triggered an adjustment run; selects the decisions it considers and the audit entries.
+#[derive(Debug, Clone, Copy)]
+enum Run<'a> {
+    /// Allowlist change: decisions that overlap the changed scope.
+    Allowlist,
+    /// Never-block set changed: `trigger` (e.g. `client_approved`) and `cause` (client id and
+    /// address, or peer id and the added networks) for the audit.
+    NeverBlock {
+        trigger: &'a str,
+        cause: &'a serde_json::Value,
+    },
+}
+
+impl<'a> Run<'a> {
+    fn audit_action(self) -> &'static str {
+        match self {
+            Self::Allowlist => "allowlist.adjust_decisions",
+            Self::NeverBlock { .. } => "never_block.adjust_decisions",
+        }
+    }
+
+    fn result_action(self) -> &'static str {
+        match self {
+            Self::Allowlist => "allowlist.adjust_result",
+            Self::NeverBlock { .. } => "never_block.adjust_result",
+        }
+    }
+
+    fn failed_action(self) -> &'static str {
+        match self {
+            Self::Allowlist => "allowlist.adjust_decision_failed",
+            Self::NeverBlock { .. } => "never_block.adjust_decision_failed",
+        }
+    }
+
+    fn trigger(self) -> &'a str {
+        match self {
+            Self::Allowlist => "allowlist_change",
+            Self::NeverBlock { trigger, .. } => trigger,
+        }
+    }
+
+    fn cause(self) -> Option<&'a serde_json::Value> {
+        match self {
+            Self::Allowlist => None,
+            Self::NeverBlock { cause, .. } => Some(cause),
+        }
+    }
+
+    fn revoke_reason(self) -> &'static str {
+        match self {
+            Self::Allowlist => ADJUST_REASON,
+            Self::NeverBlock { .. } => NEVER_BLOCK_REASON,
+        }
+    }
+}
+
+/// Set of the given networks as a [`ProtectedSet`].
+fn protected_of(nets: &[IpNet]) -> ProtectedSet {
+    let mut set = ProtectedSet::default();
+    for n in nets {
+        set.insert(*n);
+    }
+    set
+}
 
 /// Count of an allowlist adjustment. Only decisions that were actually withdrawn or cut
 /// are counted in `revoked` and `cut`; failed ones are in `decisions_failed`.
@@ -147,17 +236,236 @@ impl<S: MasterStore> MasterState<S> {
         actor: &str,
     ) -> Result<AllowlistAdjustment, MasterError> {
         let allow: Allowlists = (*self.allow()).clone();
-        let work = self.plan_adjustments(zone, &allow).await?;
+        self.adjust_block_decisions(zone, &allow, Run::Allowlist, None, actor)
+            .await
+    }
+
+    /// Full pass over the active block decisions of `zone` (`None`: all zones) against the
+    /// protected set. Used at startup and by the retry job. `trigger` and `cause` go to the
+    /// audit. The caller holds `allowlist_lock` (write side).
+    ///
+    /// # Errors
+    /// Database or audit failure; the decisions processed before stay adjusted.
+    pub(crate) async fn apply_never_block_locked(
+        &self,
+        zone: Option<&str>,
+        trigger: &str,
+        cause: &serde_json::Value,
+        actor: &str,
+    ) -> Result<AllowlistAdjustment, MasterError> {
+        let allow: Allowlists = (*self.allow()).clone();
+        self.adjust_block_decisions(
+            zone,
+            &allow,
+            Run::NeverBlock { trigger, cause },
+            None,
+            actor,
+        )
+        .await
+    }
+
+    /// Adjusts the active block decisions that overlap `nets` (added to the protected set of
+    /// `zone`, `None`: all zones). Takes `allowlist_lock` (write side).
+    ///
+    /// # Errors
+    /// Database or audit failure; the decisions processed before stay adjusted.
+    pub(crate) async fn apply_never_block_added(
+        &self,
+        zone: Option<&str>,
+        nets: &[IpNet],
+        trigger: &str,
+        cause: &serde_json::Value,
+        actor: &str,
+    ) -> Result<AllowlistAdjustment, MasterError> {
+        let _allow_guard = self.allowlist_lock.write().await;
+        self.apply_never_block_added_locked(zone, nets, trigger, cause, actor)
+            .await
+    }
+
+    /// As [`Self::apply_never_block_added`]. The caller holds `allowlist_lock` (write side) and
+    /// has already changed the protected set (store and memory), so the change and the
+    /// adjustment run without a concurrent store of a block in between.
+    pub(crate) async fn apply_never_block_added_locked(
+        &self,
+        zone: Option<&str>,
+        nets: &[IpNet],
+        trigger: &str,
+        cause: &serde_json::Value,
+        actor: &str,
+    ) -> Result<AllowlistAdjustment, MasterError> {
+        let allow: Allowlists = (*self.allow()).clone();
+        self.adjust_block_decisions(
+            zone,
+            &allow,
+            Run::NeverBlock { trigger, cause },
+            Some(nets),
+            actor,
+        )
+        .await
+    }
+
+    /// A peer was added or its endpoint changed. A literal IP endpoint is protected at once
+    /// (its network is added to the protected set of all zones). A host name is handled by the
+    /// name resolution (see `apply_resolved_peer_addrs`). Failures are reported; the peer
+    /// change itself stays in effect.
+    pub(crate) async fn on_peer_change(&self, peer_id: &str, endpoint: &str) {
+        let Some(net) = literal_endpoint_net(endpoint) else {
+            return;
+        };
+        let cause = serde_json::json!({
+            "peer_id": peer_id,
+            "added_networks": [net.to_string()],
+        });
+        if let Err(e) = self
+            .apply_never_block_added(None, &[net], "peer_changed", &cause, "system")
+            .await
+        {
+            self.report_never_block_failure("system", "peer_changed", &e.to_string())
+                .await;
+        }
+    }
+
+    /// Reports a never-block adjustment that failed: error log and alarm audit entry. The
+    /// triggering change stays in effect; the scope is marked pending and the retry job runs
+    /// it again.
+    pub(crate) async fn report_never_block_failure(&self, actor: &str, trigger: &str, error: &str) {
+        tracing::error!(
+            trigger,
+            error,
+            "ALARM: never-block adjustment failed; existing block decisions may remain unchanged"
+        );
+        self.audit(
+            actor,
+            "alarm.never_block_adjust_failed",
+            None,
+            serde_json::json!({ "trigger": trigger, "error": error }),
+        )
+        .await;
+    }
+
+    /// Runs the adjustments whose last run failed, for each pending scope with a full pass
+    /// (called by the 10-minute job). The scopes are taken before running; a run that fails
+    /// again marks its scope pending again.
+    ///
+    /// # Errors
+    /// Never; failures are logged and kept pending (the signature keeps it a job).
+    pub async fn retry_pending_adjustments(&self) -> Result<(), MasterError> {
+        let pending = std::mem::take(
+            &mut *self
+                .pending_adjust
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        if pending.allowlist.is_empty() && pending.never_block.is_empty() {
+            return Ok(());
+        }
+        tracing::warn!("re-running pending never-block/allowlist adjustments after a failure");
+        let _allow_guard = self.allowlist_lock.write().await;
+        for zone in pending.allowlist.into_targets() {
+            if let Err(e) = self.apply_allowlist_change(zone.as_deref(), "system").await {
+                tracing::error!(error = %e, "retry of the allowlist adjustment failed");
+            }
+        }
+        for zone in pending.never_block.into_targets() {
+            if let Err(e) = self
+                .apply_never_block_locked(
+                    zone.as_deref(),
+                    "retry",
+                    &serde_json::json!({}),
+                    "system",
+                )
+                .await
+            {
+                self.report_never_block_failure("system", "retry", &e.to_string())
+                    .await;
+            }
+        }
+        Ok(())
+    }
+
+    /// Marks the scope of a failed run pending (`zone = None`: all zones).
+    fn mark_pending(&self, run: Run<'_>, zone: Option<&str>) {
+        let mut pending = self
+            .pending_adjust
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match run {
+            Run::Allowlist => pending.allowlist.mark(zone),
+            Run::NeverBlock { .. } => pending.never_block.mark(zone),
+        }
+    }
+
+    /// Plans and executes the adjustment of the active block decisions for `run` (see the
+    /// module documentation). Callers hold `allowlist_lock` (write side). A failed run, or one
+    /// with a failed decision, marks its scope pending for the retry job. Logs and metrics
+    /// per run: trigger, zone, duration and number of decisions.
+    async fn adjust_block_decisions(
+        &self,
+        zone: Option<&str>,
+        allow: &Allowlists,
+        run: Run<'_>,
+        added: Option<&[IpNet]>,
+        actor: &str,
+    ) -> Result<AllowlistAdjustment, MasterError> {
+        let started = Instant::now();
+        let result = self
+            .adjust_block_decisions_inner(zone, allow, run, added, actor)
+            .await;
+        let elapsed = started.elapsed();
+        let zone_label = zone.unwrap_or("master");
+        let elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+        match &result {
+            Ok((adjustment, planned)) => {
+                crate::metrics::adjustment_run(run.trigger(), elapsed, *planned);
+                tracing::info!(
+                    trigger = run.trigger(),
+                    zone = zone_label,
+                    duration_ms = elapsed_ms,
+                    decisions = *planned,
+                    cut = adjustment.cut,
+                    revoked = adjustment.revoked,
+                    decisions_failed = adjustment.decisions_failed,
+                    "adjustment run finished"
+                );
+                if adjustment.decisions_failed > 0 {
+                    self.mark_pending(run, zone);
+                }
+            }
+            Err(e) => {
+                tracing::error!(
+                    trigger = run.trigger(),
+                    zone = zone_label,
+                    duration_ms = elapsed_ms,
+                    error = %e,
+                    "adjustment run failed; the scope is pending for the retry job"
+                );
+                self.mark_pending(run, zone);
+            }
+        }
+        result.map(|(adjustment, _)| adjustment)
+    }
+
+    /// Plans and executes; returns the counts and the number of planned decisions.
+    async fn adjust_block_decisions_inner(
+        &self,
+        zone: Option<&str>,
+        allow: &Allowlists,
+        run: Run<'_>,
+        added: Option<&[IpNet]>,
+        actor: &str,
+    ) -> Result<(AllowlistAdjustment, usize), MasterError> {
+        let work = self.plan_adjustments(zone, allow, run, added).await?;
         let planned = count(&work);
         let mut adjustment = AllowlistAdjustment {
             kept_admin_wide: planned.kept_admin_wide,
             ..AllowlistAdjustment::default()
         };
+        let total = work.len();
         if work.is_empty() {
-            return Ok(adjustment);
+            return Ok((adjustment, 0));
         }
 
-        let total = work.len();
+        let zone_label = zone.map_or_else(|| "master".to_owned(), ToOwned::to_owned);
         let affected: Vec<serde_json::Value> = work
             .iter()
             .take(MAX_AUDIT_ITEMS)
@@ -174,28 +482,58 @@ impl<S: MasterStore> MasterState<S> {
                 })
             })
             .collect();
-        self.audit_checked(
-            actor,
-            "allowlist.adjust_decisions",
-            Some(zone.map_or_else(|| "master".to_owned(), ToOwned::to_owned)),
-            serde_json::json!({
-                "revoked": planned.revoked,
-                "cut": planned.cut,
-                "revoked_too_many_parts": planned.revoked_too_many_parts,
-                "kept_admin_wide": planned.kept_admin_wide,
-                "affected": affected,
-                "truncated": total > MAX_AUDIT_ITEMS,
-                "result": "intended",
-            }),
-        )
-        .await?;
+        let mut details = serde_json::json!({
+            "trigger": run.trigger(),
+            "revoked": planned.revoked,
+            "cut": planned.cut,
+            "revoked_too_many_parts": planned.revoked_too_many_parts,
+            "kept_admin_wide": planned.kept_admin_wide,
+            "affected": affected,
+            "truncated": total > MAX_AUDIT_ITEMS,
+            "result": "intended",
+        });
+        if let (Some(cause), Some(o)) = (run.cause(), details.as_object_mut()) {
+            o.insert("cause".into(), cause.clone());
+        }
+        self.audit_checked(actor, run.audit_action(), Some(zone_label.clone()), details)
+            .await?;
 
         let now = self.now();
         for w in work {
             let decision_id = w.body.decision_id.clone();
             let too_many_parts = match w.plan {
                 Planned::Keep => {
-                    tracing::error!(zone = %w.zone, "admin_wide block would be split into too many parts or removed entirely; left unchanged");
+                    // At most one alarm per block and trigger cause (in memory, bounded).
+                    let cause_key = format!(
+                        "{}|{}",
+                        run.trigger(),
+                        run.cause().map(ToString::to_string).unwrap_or_default()
+                    );
+                    let first = {
+                        let mut kept = self
+                            .kept_alarms
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if kept.len() >= MAX_KEPT_ALARMS {
+                            kept.clear();
+                        }
+                        kept.insert((decision_id.clone(), cause_key))
+                    };
+                    if first {
+                        tracing::error!(zone = %w.zone, "admin_wide block would be split into too many parts or removed entirely; left unchanged");
+                        self.audit(
+                            actor,
+                            "alarm.admin_wide_block_kept",
+                            Some(hex(&decision_id)),
+                            serde_json::json!({
+                                "zone": w.zone,
+                                "target": w.body.target.as_ref().and_then(|t| ip_prefix_to_net(t).ok()).map(|n| n.to_string()),
+                                "trigger": run.trigger(),
+                                "cause": run.cause(),
+                            }),
+                        )
+                        .await;
+                    }
                     continue;
                 }
                 Planned::Revoke { too_many_parts } => too_many_parts,
@@ -206,19 +544,33 @@ impl<S: MasterStore> MasterState<S> {
                 Planned::Cut(nets) => match self.prepare_parts(&w.body, nets, now) {
                     Ok(parts) => parts,
                     Err(e) => {
-                        self.decision_failed(actor, &w, "prepare", &e.to_string(), &mut adjustment)
-                            .await;
+                        self.decision_failed(
+                            actor,
+                            run,
+                            &w,
+                            "prepare",
+                            &e.to_string(),
+                            &mut adjustment,
+                        )
+                        .await;
                         continue;
                     }
                 },
                 _ => Vec::new(),
             };
             // 1. Revocation first (fail-closed).
-            let revoked = match self.revoke_own_decision(&w.body, ADJUST_REASON).await {
+            let revoked = match self.revoke_own_decision(&w.body, run.revoke_reason()).await {
                 Ok(created) => created,
                 Err(e) => {
-                    self.decision_failed(actor, &w, "revocation", &e.to_string(), &mut adjustment)
-                        .await;
+                    self.decision_failed(
+                        actor,
+                        run,
+                        &w,
+                        "revocation",
+                        &e.to_string(),
+                        &mut adjustment,
+                    )
+                    .await;
                     continue;
                 }
             };
@@ -234,16 +586,30 @@ impl<S: MasterStore> MasterState<S> {
                 {
                     Ok(r) => r.map(|r| (r.removed_version, r.stored)),
                     Err(e) => {
-                        self.decision_failed(actor, &w, "store", &e.to_string(), &mut adjustment)
-                            .await;
+                        self.decision_failed(
+                            actor,
+                            run,
+                            &w,
+                            "store",
+                            &e.to_string(),
+                            &mut adjustment,
+                        )
+                        .await;
                         continue;
                     }
                 },
                 _ => match self.store.remove_decision(&w.zone, &decision_id, now).await {
                     Ok(version) => version.map(|v| (v, Vec::new())),
                     Err(e) => {
-                        self.decision_failed(actor, &w, "store", &e.to_string(), &mut adjustment)
-                            .await;
+                        self.decision_failed(
+                            actor,
+                            run,
+                            &w,
+                            "store",
+                            &e.to_string(),
+                            &mut adjustment,
+                        )
+                        .await;
                         continue;
                     }
                 },
@@ -254,7 +620,7 @@ impl<S: MasterStore> MasterState<S> {
             };
             self.publish_remove(&w.zone, decision_id.clone(), version)
                 .await;
-            self.peer_decision_removed_locally(&w.zone, &decision_id, ADJUST_REASON)
+            self.peer_decision_removed_locally(&w.zone, &decision_id, run.revoke_reason())
                 .await;
             for saved in stored {
                 self.publish_upsert(&w.zone, saved).await;
@@ -268,23 +634,41 @@ impl<S: MasterStore> MasterState<S> {
                 }
             }
         }
-        Ok(adjustment)
+
+        // Outcome of the run, after the decisions (the intent was written before).
+        let mut result = serde_json::json!({
+            "trigger": run.trigger(),
+            "planned": total,
+            "revoked": adjustment.revoked,
+            "cut": adjustment.cut,
+            "revoked_too_many_parts": adjustment.revoked_too_many_parts,
+            "kept_admin_wide": adjustment.kept_admin_wide,
+            "decisions_failed": adjustment.decisions_failed,
+            "result": if adjustment.decisions_failed > 0 { "partial" } else { "completed" },
+        });
+        if let (Some(cause), Some(o)) = (run.cause(), result.as_object_mut()) {
+            o.insert("cause".into(), cause.clone());
+        }
+        self.audit(actor, run.result_action(), Some(zone_label), result)
+            .await;
+        Ok((adjustment, total))
     }
 
     /// Records a decision that the adjustment left unchanged (audit and count).
     async fn decision_failed(
         &self,
         actor: &str,
+        run: Run<'_>,
         w: &Work,
         stage: &str,
         error: &str,
         adjustment: &mut AllowlistAdjustment,
     ) {
         adjustment.decisions_failed += 1;
-        tracing::error!(zone = %w.zone, stage, error, "allowlist adjustment of a decision failed; the decision is left unchanged");
+        tracing::error!(zone = %w.zone, stage, error, "adjustment of a decision failed; the decision is left unchanged");
         self.audit(
             actor,
-            "allowlist.adjust_decision_failed",
+            run.failed_action(),
             Some(hex(&w.body.decision_id)),
             serde_json::json!({
                 "zone": w.zone,
@@ -363,25 +747,39 @@ impl<S: MasterStore> MasterState<S> {
     }
 
     /// Plans the adjustment for `zone` (or global) against the given allowlist, without
-    /// changing anything. `allow` need not be the installed list.
+    /// changing anything. `allow` need not be the installed list. With `added` (never-block
+    /// runs of specific networks) only the active block decisions that overlap these networks
+    /// are considered, found with the indexed query; the cut is against the full protected set.
     async fn plan_adjustments(
         &self,
         zone: Option<&str>,
         allow: &Allowlists,
+        run: Run<'_>,
+        added: Option<&[IpNet]>,
     ) -> Result<Vec<Work>, MasterError> {
         let zones = self.scope_zones(zone).await?;
         let now = self.now();
         let mut work = Vec::new();
         for zone_id in &zones {
-            let scope_nets = match zone {
-                Some(_) => allow.zone_nets(zone_id),
-                None => allow.global_nets(),
+            // Protected set: allowlists, admin networks, literal peer endpoints, DNS addresses
+            // admitted by the DNS rule, confirmed client addresses.
+            let all_nets = self.adjust_nets_for(allow, zone_id);
+            let scope_nets = match run {
+                Run::Allowlist => match zone {
+                    Some(_) => allow.zone_nets(zone_id),
+                    None => allow.global_nets(),
+                },
+                Run::NeverBlock { .. } => added.map_or_else(|| all_nets.clone(), <[IpNet]>::to_vec),
             };
             if scope_nets.is_empty() {
                 continue;
             }
-            let protected = allow.protected_set(zone_id);
-            for body in self.store.active_decisions(zone_id, now).await? {
+            let protected = protected_of(&all_nets);
+            let candidates = match added {
+                Some(nets) => self.overlapping_candidates(zone_id, now, nets).await?,
+                None => self.store.active_decisions(zone_id, now).await?,
+            };
+            for body in candidates {
                 if body.action != i32::from(Action::Block) {
                     continue;
                 }
@@ -402,6 +800,29 @@ impl<S: MasterStore> MasterState<S> {
         Ok(work)
     }
 
+    /// Active decisions of `zone_id` that overlap one of `nets` (each decision once).
+    async fn overlapping_candidates(
+        &self,
+        zone_id: &str,
+        now: Millis,
+        nets: &[IpNet],
+    ) -> Result<Vec<DecisionBody>, MasterError> {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for net in nets {
+            for body in self
+                .store
+                .active_decisions_overlapping(zone_id, now, net)
+                .await?
+            {
+                if seen.insert(body.decision_id.clone()) {
+                    out.push(body);
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// Returns the decision ID of an `admin_wide` block that the allowlist `allow` (for
     /// `zone`, otherwise global) would split too heavily or remove entirely. Changes nothing.
     pub(crate) async fn admin_block_fragmented_by(
@@ -409,7 +830,9 @@ impl<S: MasterStore> MasterState<S> {
         zone: Option<&str>,
         allow: &Allowlists,
     ) -> Result<Option<Vec<u8>>, MasterError> {
-        let work = self.plan_adjustments(zone, allow).await?;
+        let work = self
+            .plan_adjustments(zone, allow, Run::Allowlist, None)
+            .await?;
         Ok(work
             .into_iter()
             .find(|w| matches!(w.plan, Planned::Keep))
@@ -434,6 +857,13 @@ impl<S: MasterStore> MasterState<S> {
             })
             .collect()
     }
+}
+
+/// Network of a literal IP endpoint (`ip:port`, `[ip]:port`); `None` for host names.
+fn literal_endpoint_net(endpoint: &str) -> Option<IpNet> {
+    let (host, _) = crate::state::split_host_port(endpoint)?;
+    let ip: IpAddr = host.parse().ok()?;
+    Some(IpNet::from(normalize_ip(ip)))
 }
 
 fn plan_for(

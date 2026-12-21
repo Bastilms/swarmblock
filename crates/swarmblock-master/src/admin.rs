@@ -3,14 +3,16 @@
 //! Every action writes an audit entry. Roles: `Operator` and `Admin`;
 //! the calling layer checks the zone assignment of the roles.
 
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use ipnet::IpNet;
 use swarmblock_core::blocklist::{ip_prefix_to_net, net_to_ip_prefix, validate_decision};
-use swarmblock_core::net::{check_prefix, normalize_net, NetError, PrefixClass};
+use swarmblock_core::net::{check_prefix, normalize_ip, normalize_net, NetError, PrefixClass};
 use swarmblock_proto::v1::{Action, DecisionBody, DecisionSource, OverrideClass};
 
+use crate::allowlist_apply::AllowlistAdjustment;
 use crate::error::MasterError;
 use crate::state::{DryRunState, MasterState, MasterStore, STATE_DRY_RUN_MASTER};
 use crate::store::{ClientKind, ClientStatus, Millis, RevocationKind, StoreError};
@@ -258,6 +260,11 @@ impl<S: MasterStore> Admin<S> {
             }),
         )
         .await?;
+        // The approval confirms the address the client is known with, and adds it to the
+        // never-block set. The change and the adjustment of the zone's blocks run under the write
+        // side of `allowlist_lock`. A client whose address is not known yet has no confirmed
+        // address; its first address needs `protect-address`.
+        let _allow_guard = st.allowlist_lock.write().await;
         if let Some(t) = start_trust {
             st.store.set_client_trust(zone_id, client_id, t).await?;
         }
@@ -266,7 +273,93 @@ impl<S: MasterStore> Admin<S> {
             .await?;
         st.set_client_active(zone_id, client_id, true);
         st.invalidate_active_clients(zone_id);
+        let current = st.client_ip(zone_id, client_id);
+        if let Err(e) = st.set_confirmed_address(zone_id, client_id, current).await {
+            st.report_never_block_failure(&actor.name, "client_approved", &e.to_string())
+                .await;
+        }
+        // Blocks that cover the confirmed address are cut or withdrawn. A failure is reported;
+        // it does not fail the approval.
+        if let Some(ip) = current {
+            let net = IpNet::from(normalize_ip(ip));
+            let cause = serde_json::json!({
+                "client_id": client_id,
+                "address": normalize_ip(ip).to_string(),
+            });
+            if let Err(e) = st
+                .apply_never_block_added_locked(
+                    Some(zone_id),
+                    &[net],
+                    "client_approved",
+                    &cause,
+                    &actor.name,
+                )
+                .await
+            {
+                st.report_never_block_failure(&actor.name, "client_approved", &e.to_string())
+                    .await;
+            }
+        }
         Ok(())
+    }
+
+    /// Confirms the current address of an active client (`protect-address`). Blocks that cover
+    /// the address are cut or withdrawn (revocations to the peers), exactly as at approval.
+    /// `expected` names the address the administrator reviewed: if the client's current address
+    /// differs (checked before and under the lock), the request is refused with a conflict, so
+    /// a stale address is never confirmed. The intent is audited before the change.
+    ///
+    /// # Errors
+    /// `InvalidState` (409) if the client is not active or its address changed; `NotFound`.
+    pub async fn confirm_client_address(
+        &self,
+        zone_id: &str,
+        client_id: &str,
+        expected: IpAddr,
+        actor: &Actor,
+    ) -> Result<AllowlistAdjustment, AdminError> {
+        const CHANGED: &str =
+            "the client address changed; review the current address and confirm again";
+        let st = &self.state;
+        let rec = st
+            .store
+            .get_client(zone_id, client_id)
+            .await?
+            .ok_or(AdminError::NotFound)?;
+        if rec.status != ClientStatus::Active {
+            return Err(AdminError::InvalidState("client is not active"));
+        }
+        let expected = normalize_ip(expected);
+        if st.client_ip(zone_id, client_id).map(normalize_ip) != Some(expected) {
+            return Err(AdminError::InvalidState(CHANGED));
+        }
+        self.audit_intent(
+            actor,
+            "client.confirm_address",
+            format!("{zone_id}/{client_id}"),
+            serde_json::json!({ "address": expected.to_string() }),
+        )
+        .await?;
+        let _allow_guard = st.allowlist_lock.write().await;
+        // Checked again under the lock: the address may have changed since the check above.
+        if st.client_ip(zone_id, client_id).map(normalize_ip) != Some(expected) {
+            return Err(AdminError::InvalidState(CHANGED));
+        }
+        st.set_confirmed_address(zone_id, client_id, Some(expected))
+            .await?;
+        let cause = serde_json::json!({
+            "client_id": client_id,
+            "address": expected.to_string(),
+        });
+        Ok(st
+            .apply_never_block_added_locked(
+                Some(zone_id),
+                &[IpNet::from(expected)],
+                "client_address_confirmed",
+                &cause,
+                &actor.name,
+            )
+            .await?)
     }
 
     /// Blocks a participant and ends its running streams.
@@ -531,6 +624,9 @@ impl<S: MasterStore> Admin<S> {
         Self::check_reason(reason, wide)?;
         self.check_ttl(ttl, wide)?;
 
+        // Carving out, store and publication run under the read side of `allowlist_lock`: a
+        // never-block adjustment (write side) cannot plan in between and miss the new blocks.
+        let _allow_guard = st.allowlist_lock.read().await;
         let cut_out = st.never_block_overlapping(zone_id, &target);
         let protected = st.never_block_set(zone_id);
         let parts = protected.cut_gaps_limited(&target, st.cfg.max_block_parts)?;

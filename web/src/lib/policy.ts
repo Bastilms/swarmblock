@@ -63,6 +63,8 @@ export function validatePolicy(p: unknown): string[] {
   for (const f of TOP_FIELDS) if (f.key in p) checkNum(p[f.key], f, f.key, errs);
   if (isObj(p.trust)) for (const f of TRUST_FIELDS) if (f.key in p.trust) checkNum(p.trust[f.key], f, `trust.${f.key}`, errs);
   if (isObj(p.peer)) for (const f of PEER_FIELDS) if (f.key in p.peer) checkNum(p.peer[f.key], f, `peer.${f.key}`, errs);
+  if (isObj(p.peer) && p.peer.community_counts_as_quorum !== undefined && typeof p.peer.community_counts_as_quorum !== 'boolean')
+    errs.push('peer.community_counts_as_quorum: true oder false erforderlich');
   const tiers = p.k_tiers;
   if (tiers !== undefined) {
     if (!Array.isArray(tiers) || tiers.length === 0) errs.push('k_tiers: mindestens eine Stufe erforderlich');

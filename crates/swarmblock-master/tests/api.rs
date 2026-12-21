@@ -22,8 +22,8 @@ use swarmblock_master::serve::serve_enrollment;
 use swarmblock_master::state::MasterState;
 use swarmblock_master::store::{
     AllowlistStore, ApiRole, ApiScope, ApiTokenStore, AuditLog, ClientStatus, ClientStore,
-    CommunityStore, CommunityVote, NewCommunityDecision, PeerStore, SqliteStore, StateStore,
-    ZoneStore,
+    CommunityStore, CommunityVote, DecisionStore, NewCommunityDecision, PeerStore, SqliteStore,
+    StateStore, ZoneStore,
 };
 use swarmblock_proto::v1::enrollment_service_client::EnrollmentServiceClient;
 use swarmblock_proto::v1::EnrollRequest;
@@ -3072,6 +3072,142 @@ async fn community_decision_withdraw_is_not_found_outside_community_mode() {
 // ------------------------------------------- Approval with a starting trust
 
 use swarmblock_master::store::{ClientKind, NewClient};
+
+#[tokio::test]
+async fn policy_set_audits_the_community_counts_as_quorum_switch() {
+    let env = Env::start().await;
+    let am = env.token("am", ApiRole::Admin, "master").await;
+    let adm = env.token("adm", ApiRole::Admin, "zone:zone-a").await;
+    let (s, mut policy) = env.get("/api/v1/zones/zone-a/policy", &adm).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(policy["peer"]["community_counts_as_quorum"], false);
+    policy["peer"]["community_counts_as_quorum"] = json!(true);
+    let (s, _) = env.put("/api/v1/zones/zone-a/policy", &adm, policy).await;
+    assert_eq!(s, StatusCode::OK);
+    let set = audit_events(&env, &am, "zone.policy_set").await;
+    let entry = set
+        .iter()
+        .find(|e| e["target"] == "zone-a")
+        .expect("zone.policy_set entry");
+    assert_eq!(entry["details"]["peer.community_counts_as_quorum"], true);
+    assert_eq!(
+        entry["details"]["peer.community_counts_as_quorum_previous"],
+        false
+    );
+}
+
+#[tokio::test]
+async fn protect_address_needs_operator_refuses_a_stale_address_and_confirms_the_current_one() {
+    let env = Env::start().await;
+    let op = env.token("op", ApiRole::Operator, "zone:zone-a").await;
+    let viewer = env.token("vw", ApiRole::Viewer, "zone:zone-a").await;
+    let am = env.token("am", ApiRole::Admin, "master").await;
+    let ip = |s: &str| -> std::net::IpAddr { s.parse().unwrap() };
+    add_pending_participant(&env, "c-addr", ClientKind::Client).await;
+    env.state
+        .note_client_ip("zone-a", "c-addr", ip("203.0.113.7"));
+    let (s, v) = env
+        .post(&format!("{APPROVE_PATH}c-addr/approve"), &op, json!({}))
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+    // A block over the client's network, stored directly (the API would refuse it).
+    let now = swarmblock_master::util::now_millis();
+    let mut id = vec![7u8; 16];
+    id[15] = 1;
+    env.store
+        .put_decision(
+            "zone-a",
+            swarmblock_proto::v1::DecisionBody {
+                decision_id: id,
+                zone_id: "zone-a".into(),
+                shareable: true,
+                target: Some(swarmblock_proto::v1::IpPrefix {
+                    addr: vec![203, 0, 113, 0],
+                    prefix_len: 24,
+                }),
+                action: swarmblock_proto::v1::Action::Block.into(),
+                source: swarmblock_proto::v1::DecisionSource::Local.into(),
+                score: 3.0,
+                confidence: 1.0,
+                scenarios: vec!["ssh-bruteforce".into()],
+                created_at_ms: now,
+                expires_at_ms: now + 3_600_000,
+                origin_master_id: "api".into(),
+                ..swarmblock_proto::v1::DecisionBody::default()
+            },
+        )
+        .await
+        .unwrap();
+    // The address changes: the block stays, the alarm is open.
+    assert!(
+        env.state
+            .client_ip_seen("zone-a", "c-addr", ip("203.0.113.9"))
+            .await
+    );
+    // The session path persists the address as well (see `service.rs`).
+    env.store
+        .set_client_last_addr("zone-a", "c-addr", "203.0.113.9")
+        .await
+        .unwrap();
+    let (_, clients) = env.get("/api/v1/zones/zone-a/clients", &op).await;
+    let view = clients
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["client_id"] == "c-addr")
+        .unwrap();
+    assert_eq!(view["address_alarm_open"], true);
+    assert_eq!(view["last_addr"], "203.0.113.9");
+
+    let path = format!("{APPROVE_PATH}c-addr/protect-address");
+    let (s, v) = env
+        .post(&path, &viewer, json!({"address": "203.0.113.9"}))
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    let (s, v) = env.post(&path, &op, json!({"address": "not-an-ip"})).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    let (s, v) = env
+        .post(&path, &op, json!({"address": "203.0.113.7"}))
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert!(
+        audit_events(&env, &am, "client.confirm_address")
+            .await
+            .is_empty(),
+        "a refused request is not audited as intended"
+    );
+
+    let (s, v) = env
+        .post(&path, &op, json!({"address": "203.0.113.9"}))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    // The /24 cannot be cut within the zone's max_block_parts here: it is withdrawn instead.
+    assert_eq!(
+        v["cut"].as_u64().unwrap() + v["revoked"].as_u64().unwrap(),
+        1,
+        "{v}"
+    );
+    let active = env
+        .store
+        .active_decisions("zone-a", swarmblock_master::util::now_millis())
+        .await
+        .unwrap();
+    assert!(!active.iter().any(|d| d.target.as_ref().is_some_and(|t| {
+        swarmblock_core::blocklist::ip_prefix_to_net(t)
+            .is_ok_and(|n| n.contains(&ip("203.0.113.9")))
+    })));
+    let confirmed = audit_events(&env, &am, "client.confirm_address").await;
+    assert_eq!(confirmed.len(), 1);
+    assert_eq!(confirmed[0]["details"]["address"], "203.0.113.9");
+    let (_, clients) = env.get("/api/v1/zones/zone-a/clients", &op).await;
+    let view = clients
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["client_id"] == "c-addr")
+        .unwrap();
+    assert_eq!(view["address_alarm_open"], false);
+}
 
 async fn add_pending_participant(env: &Env, client_id: &str, kind: ClientKind) {
     let kp = HybridKeyPair::generate().unwrap();

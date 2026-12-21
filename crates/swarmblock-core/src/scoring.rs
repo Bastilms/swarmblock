@@ -235,6 +235,11 @@ pub struct PeerPolicy {
     pub aggregate_weight: f64,
     /// Upper limit on the entire foreign aggregate contribution per target in the local score.
     pub aggregate_max_score: f64,
+    /// Community quorum option (default `false`): a block decision that the pinned
+    /// `upstream_community` master originates itself (verified chain, `source = community`,
+    /// `action = block`, i.e. confirmed by its `k_c` quorum and promoted) counts as a full
+    /// peer quorum on its own in this zone. Accept policy and all other checks still apply.
+    pub community_counts_as_quorum: bool,
 }
 
 impl Default for PeerPolicy {
@@ -249,6 +254,7 @@ impl Default for PeerPolicy {
             include_local_score: false,
             aggregate_weight: 0.5,
             aggregate_max_score: 1.0,
+            community_counts_as_quorum: false,
         }
     }
 }
@@ -2420,5 +2426,22 @@ mod tests {
         l.penalize("a", PenaltyReason::FalsePositive, 10);
         l.set_trust("a", 0.4, 11);
         assert!(l.last_penalty("a").is_some());
+    }
+
+    // ---- Community quorum option (peer policy) ----
+
+    #[test]
+    fn community_counts_as_quorum_defaults_to_false() {
+        assert!(!PeerPolicy::default().community_counts_as_quorum);
+        assert!(!ZonePolicy::default().peer.community_counts_as_quorum);
+    }
+
+    #[test]
+    fn community_counts_as_quorum_validates_with_the_zone_policy() {
+        let mut p = ZonePolicy::default();
+        p.peer.community_counts_as_quorum = true;
+        assert!(p.validate().is_ok());
+        p.peer.community_counts_as_quorum = false;
+        assert!(p.validate().is_ok());
     }
 }

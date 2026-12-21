@@ -20,10 +20,23 @@ export interface ClientView {
   enrolled_at: number;
   last_seen: number | null;
   last_addr: string | null;
+  /** Address alarm open for the current address (role operator only): confirm it. */
+  address_alarm_open: boolean;
 }
 
 /** Optional body of POST .../clients/{client}/approve. `trust` requires the admin role. */
 export interface ApproveClientRequest { trust?: number }
+
+/** Body of POST .../clients/{client}/protect-address: the address the reviewer saw. */
+export interface ConfirmClientAddressRequest { address: string }
+
+/** Result of POST .../clients/{client}/protect-address (adjustment counts). */
+export interface ConfirmClientAddressResponse {
+  revoked: number;
+  cut: number;
+  decisions_failed: number;
+  kept_admin_wide: number;
+}
 
 export interface EnrollmentTokenResponse { token: string; expires_at_ms: number }
 

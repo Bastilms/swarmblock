@@ -128,6 +128,8 @@ function Editor({ zone, initial }: { zone: string; initial: Obj }) {
           <h4>Peer-Quorum</h4>
           <NumInputs fields={PEER_FIELDS} value={peer} prefix="peer." onChange={(k, v) => set(['peer', k], v)} />
           <label className="check"><input type="checkbox" checked={peer.include_local_score === true} onChange={(e) => set(['peer', 'include_local_score'], e.target.checked)} /> Lokalen Score zur Summe addieren</label>
+          <label className="check"><input type="checkbox" checked={peer.community_counts_as_quorum === true} onChange={(e) => set(['peer', 'community_counts_as_quorum'], e.target.checked)} /> Community-Quorum als Peer-Quorum gelten lassen</label>
+          <p className="muted">Vertraut dem Quorum des Community-Masters statt dem eigenen Peer-Quorum: Eine vom Community-Master bestaetigte Decision wird dann allein uebernommen. Annahme-Policy und alle uebrigen Pruefungen gelten weiter.</p>
         </div>
       )}
       {errs.length > 0 && (

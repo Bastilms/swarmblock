@@ -248,6 +248,15 @@ pub fn peer_source_limit_exceeded(peer: &str) {
 }
 
 /// Run of a background job.
+/// One run of the adjustment of existing block decisions (never-block or allowlist): duration
+/// and number of planned decisions per trigger.
+pub fn adjustment_run(trigger: &str, elapsed: Duration, decisions: usize) {
+    histogram!("swarmblock_adjustment_duration_seconds", "trigger" => trigger.to_owned())
+        .record(elapsed.as_secs_f64());
+    counter!("swarmblock_adjustment_decisions_total", "trigger" => trigger.to_owned())
+        .increment(u64::try_from(decisions).unwrap_or(u64::MAX));
+}
+
 pub fn job_run(job: &'static str, elapsed: Duration, ok: bool) {
     histogram!("swarmblock_job_duration_seconds", "job" => job).record(elapsed.as_secs_f64());
     counter!("swarmblock_job_runs_total", "job" => job, "result" => if ok { "ok" } else { "error" })

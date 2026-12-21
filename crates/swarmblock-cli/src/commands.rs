@@ -339,6 +339,20 @@ pub async fn execute(api: &ApiClient, command: &Command, json_out: bool) -> anyh
                 eprintln!("client '{id}' approved");
                 return Ok(());
             }
+            ClientCmd::ProtectAddress { zone, address, id } => {
+                let out = api
+                    .call(
+                        Method::POST,
+                        &format!("/zones/{zone}/clients/{id}/protect-address"),
+                        Some(json!({ "address": address })),
+                    )
+                    .await?;
+                eprintln!(
+                    "client '{id}': address {address} confirmed (cut {}, revoked {}, failed {}, kept admin-wide {})",
+                    out["cut"], out["revoked"], out["decisions_failed"], out["kept_admin_wide"]
+                );
+                return Ok(());
+            }
             ClientCmd::Suspend { zone, id } => {
                 api.call(
                     Method::POST,

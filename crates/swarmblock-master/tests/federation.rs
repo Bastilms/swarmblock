@@ -30,7 +30,8 @@ use swarmblock_master::signals::ClientCtx;
 use swarmblock_master::state::MasterState;
 use swarmblock_master::store::{
     AllowlistStore, AuditLog, Change, ClientKind, ClientStatus, ClientStore, DecisionStore,
-    NewClient, PeerDecisionStore, PeerStore, ReceiveMode, SqliteStore, TrustLevel, ZoneStore,
+    NewClient, PeerDecisionStore, PeerRole, PeerStore, ReceiveMode, SqliteStore, TrustLevel,
+    ZoneStore,
 };
 use swarmblock_proto::v1::{
     Action, Aggregate, AggregateBatch, Decision, DecisionBody, DecisionRevocation, DecisionSource,
@@ -2819,4 +2820,216 @@ async fn conflicting_directory_entries_across_issuers_are_rejected_with_alarm() 
         .await
         .unwrap();
     assert_eq!(alarms.len(), 1);
+}
+
+// ------------------------------------------------- Community quorum option
+
+/// Zone policy of `b` with the option `community_counts_as_quorum` set as given
+/// (k_peer 2 and T_peer 1.0 by default: a single contribution of weight 0.5 stays pending).
+async fn set_community_option(b: &Node, on: bool) {
+    let mut p = ZonePolicy::default();
+    p.peer.community_counts_as_quorum = on;
+    b.state.set_zone_policy("z", p).await.unwrap();
+}
+
+/// Parameters of the trio: `fed-b` pins `fed-a` as its `upstream_community` master, all other
+/// pairs are ordinary peers. Every pair uses `accept_json` as acceptance policy.
+fn community_params(accept_json: String) -> impl Fn(&str, &str) -> ImportParams {
+    move |me, other| {
+        let mut p = import_params(ReceiveMode::Apply, true, &accept_json);
+        if me == "fed-b" && other == "fed-a" {
+            p.role = PeerRole::UpstreamCommunity;
+        }
+        p
+    }
+}
+
+/// Decision signed by the community master `community` with `source = community` and the
+/// given action (its own `k_c`-confirmed block or canary observation), sent without hops.
+fn community_decision(community: &Node, n: u8, ip: [u8; 4], action: Action) -> Decision {
+    let mut b = body(community.id(), n, ip, 32);
+    b.source = DecisionSource::Community.into();
+    b.action = action.into();
+    Decision {
+        origin: Some(sign_origin(&community.key, &b).unwrap()),
+        provenance: Vec::new(),
+    }
+}
+
+fn applied_adoption(audit: &[swarmblock_master::store::AuditEvent]) -> Vec<String> {
+    audit
+        .iter()
+        .filter(|e| e.action == "peer.decision_applied")
+        .filter_map(|e| e.details["adoption"].as_str().map(str::to_owned))
+        .collect()
+}
+
+#[tokio::test]
+async fn community_block_stays_pending_without_the_option() {
+    let (a, b, _c) = trio(2, community_params(accept(""))).await;
+    set_community_option(&b, false).await;
+    let dir = dir_of(&b);
+    let d = community_decision(&a, 1, [45, 67, 89, 40], Action::Block);
+    assert_eq!(
+        b.state.handle_peer_decision(&dir, "fed-a", d).await,
+        "pending"
+    );
+    assert!(b.active().await.is_empty());
+}
+
+#[tokio::test]
+async fn community_block_is_adopted_alone_with_the_option_and_the_reason_is_audited() {
+    // Weight 1.0 reaches the zone's t_peer; a lower weight takes the normal quorum path.
+    let (a, b, _c) = trio(2, community_params_scored(accept(""), 1.0)).await;
+    set_community_option(&b, true).await;
+    let dir = dir_of(&b);
+    let d = community_decision(&a, 2, [45, 67, 89, 41], Action::Block);
+    assert_eq!(
+        b.state.handle_peer_decision(&dir, "fed-a", d).await,
+        "applied"
+    );
+    let active = b.active().await;
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].origin_master_id, "fed-a");
+    assert_eq!(b.results("fed-a", "applied"), 1);
+    let audit = b.store.list(200, None).await.unwrap();
+    assert_eq!(
+        applied_adoption(&audit),
+        vec!["community_counts_as_quorum".to_owned()]
+    );
+}
+
+#[tokio::test]
+async fn only_confirmed_community_blocks_count_alone() {
+    let (a, b, c) = trio(2, community_params(accept(""))).await;
+    set_community_option(&b, true).await;
+    let dir = dir_of(&b);
+    // Canary version of the community master: never enforced, never a quorum.
+    let canary = community_decision(&a, 3, [45, 67, 89, 42], Action::Observe);
+    assert_eq!(
+        b.state.handle_peer_decision(&dir, "fed-a", canary).await,
+        "observed"
+    );
+    // Decision of another master that the community master merely relays.
+    let relayed = add_hop(&a.key, "fed-a", &signed_by(&c, 4, [45, 67, 89, 43])).unwrap();
+    assert_eq!(
+        b.state.handle_peer_decision(&dir, "fed-a", relayed).await,
+        "pending"
+    );
+    // Ordinary peer with its own decision.
+    let ordinary = signed_by(&c, 5, [45, 67, 89, 44]);
+    assert_eq!(
+        b.state.handle_peer_decision(&dir, "fed-c", ordinary).await,
+        "pending"
+    );
+    // Ordinary peer claiming the community master as origin without a chain from it.
+    let claimed = community_decision(&a, 6, [45, 67, 89, 45], Action::Block);
+    assert_eq!(
+        b.state.handle_peer_decision(&dir, "fed-c", claimed).await,
+        "wrong_sender"
+    );
+    assert!(b.active().await.is_empty());
+}
+
+/// As [`community_params`], with the trust score of `fed-a` (the base weight of its votes;
+/// penalties lower the trust, and so the weight).
+fn community_params_scored(
+    accept_json: String,
+    community_score: f64,
+) -> impl Fn(&str, &str) -> ImportParams {
+    move |me, other| {
+        let mut p = import_params(ReceiveMode::Apply, true, &accept_json);
+        if me == "fed-b" && other == "fed-a" {
+            p.role = PeerRole::UpstreamCommunity;
+            p.trust_score = community_score;
+        }
+        p
+    }
+}
+
+#[tokio::test]
+async fn penalized_community_peer_does_not_count_alone() {
+    // Weight 0.5 is below the zone's t_peer (1.0): the normal quorum path applies.
+    let (a, b, _c) = trio(2, community_params_scored(accept(""), 0.5)).await;
+    set_community_option(&b, true).await;
+    let dir = dir_of(&b);
+    let d = community_decision(&a, 7, [45, 67, 89, 46], Action::Block);
+    assert_eq!(
+        b.state.handle_peer_decision(&dir, "fed-a", d).await,
+        "pending"
+    );
+    assert!(b.active().await.is_empty());
+}
+
+#[tokio::test]
+async fn community_peer_at_t_peer_counts_alone() {
+    let (a, b, _c) = trio(2, community_params_scored(accept(""), 1.0)).await;
+    set_community_option(&b, true).await;
+    let dir = dir_of(&b);
+    let d = community_decision(&a, 8, [45, 67, 89, 47], Action::Block);
+    assert_eq!(
+        b.state.handle_peer_decision(&dir, "fed-a", d).await,
+        "applied"
+    );
+    assert_eq!(b.active().await.len(), 1);
+}
+
+#[tokio::test]
+async fn community_block_is_still_filtered_by_the_accept_policy() {
+    // Scenario not permitted by the accept policy.
+    let (a, b, _c) = trio(
+        2,
+        community_params(r#"{"scenarios":["http-scan"],"target_zones":["z"]}"#.to_owned()),
+    )
+    .await;
+    set_community_option(&b, true).await;
+    let dir = dir_of(&b);
+    let d = community_decision(&a, 7, [45, 67, 89, 46], Action::Block);
+    assert_eq!(
+        b.state.handle_peer_decision(&dir, "fed-a", d).await,
+        "scenario"
+    );
+    assert!(b.active().await.is_empty());
+}
+
+#[tokio::test]
+async fn community_block_is_still_filtered_by_min_score() {
+    let (a, b, _c) = trio(2, community_params(accept(r#","min_score":5.0"#))).await;
+    set_community_option(&b, true).await;
+    let dir = dir_of(&b);
+    let d = community_decision(&a, 8, [45, 67, 89, 47], Action::Block);
+    assert_eq!(
+        b.state.handle_peer_decision(&dir, "fed-a", d).await,
+        "min_score"
+    );
+    assert!(b.active().await.is_empty());
+}
+
+#[tokio::test]
+async fn community_block_is_still_never_blocked_on_allowlisted_targets() {
+    let (a, b, _c) = trio(2, community_params(accept(""))).await;
+    set_community_option(&b, true).await;
+    b.state
+        .replace_allowlist(None, vec!["45.67.89.48/32".parse().unwrap()]);
+    let dir = dir_of(&b);
+    let d = community_decision(&a, 9, [45, 67, 89, 48], Action::Block);
+    assert_eq!(
+        b.state.handle_peer_decision(&dir, "fed-a", d).await,
+        "allowlisted"
+    );
+    assert!(b.active().await.is_empty());
+}
+
+#[test]
+fn community_quorum_option_defaults_to_off_in_stored_zone_policy() {
+    // A stored policy without the key is read with `false`.
+    let p: ZonePolicy = serde_json::from_str(r#"{"peer":{"k_peer":2}}"#).unwrap();
+    assert!(!p.peer.community_counts_as_quorum);
+    let p: ZonePolicy =
+        serde_json::from_str(r#"{"peer":{"community_counts_as_quorum":true}}"#).unwrap();
+    assert!(p.peer.community_counts_as_quorum);
+    assert!(
+        serde_json::from_str::<ZonePolicy>(r#"{"peer":{"community_counts_as_quorum":"yes"}}"#)
+            .is_err()
+    );
 }

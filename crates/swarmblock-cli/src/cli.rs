@@ -31,6 +31,15 @@ pub fn parse_duration(text: &str) -> Result<Duration, String> {
         .ok_or_else(|| format!("duration '{text}' too large"))
 }
 
+/// Parses the address of `client protect-address --address`: an IPv4 or IPv6 address, returned
+/// in canonical form.
+pub fn parse_client_address(text: &str) -> Result<String, String> {
+    text.trim()
+        .parse::<std::net::IpAddr>()
+        .map(|ip| ip.to_string())
+        .map_err(|_| format!("invalid address '{text}', expected an IPv4 or IPv6 address"))
+}
+
 /// Parses a starting trust for `client approve --trust`: a finite number greater than 0.
 /// The upper bound (the zone's `max_trust`) is checked by the master.
 pub fn parse_start_trust(text: &str) -> Result<f64, String> {
@@ -580,6 +589,18 @@ pub enum ClientCmd {
         /// Client ID.
         id: String,
     },
+    /// Confirms the current address of an active client: blocks that cover it are cut or
+    /// withdrawn, as at approval. Refused (409) if the client's address is not `--address`.
+    ProtectAddress {
+        /// Zone.
+        #[arg(long)]
+        zone: String,
+        /// The current address of the client, as reviewed (IPv4 or IPv6).
+        #[arg(long, value_parser = parse_client_address)]
+        address: String,
+        /// Client ID.
+        id: String,
+    },
     /// Suspends a client.
     Suspend {
         /// Zone.
@@ -823,6 +844,44 @@ mod tests {
                 "accepted {bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn protect_address_requires_a_valid_address() {
+        let parse_addr = |args: &[&str]| -> Result<String, clap::Error> {
+            let mut full = vec!["client", "protect-address", "--zone", "z1"];
+            full.extend_from_slice(args);
+            match parse(&full)?.command {
+                Command::Client {
+                    command: ClientCmd::ProtectAddress { address, id, .. },
+                } => {
+                    assert_eq!(id, "c1");
+                    Ok(address)
+                }
+                _ => panic!("expected client protect-address"),
+            }
+        };
+        assert_eq!(
+            parse_addr(&["--address", " 2001:DB8::0:1 ", "c1"]).unwrap(),
+            "2001:db8::1"
+        );
+        assert_eq!(
+            parse_addr(&["--address", "203.0.113.7", "c1"]).unwrap(),
+            "203.0.113.7"
+        );
+        for bad in [
+            "",
+            "203.0.113",
+            "203.0.113.7/32",
+            "example.test",
+            "1.2.3.4:80",
+        ] {
+            assert!(
+                parse_addr(&["--address", bad, "c1"]).is_err(),
+                "accepted {bad:?}"
+            );
+        }
+        assert!(parse(&["client", "protect-address", "--zone", "z1", "c1"]).is_err());
     }
 
     #[test]

@@ -4,7 +4,7 @@
 //! The functional parts are in `signals` (signal processing/decisions),
 //! `service` (gRPC), `admin` (administration functions) and `jobs`.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,7 +19,8 @@ use swarmblock_core::blocklist::{DecisionLimits, DEFAULT_MAX_PAYLOAD_BYTES};
 use swarmblock_core::net::{normalize_ip, normalize_net, PrefixLimits, ProtectedSet};
 use swarmblock_core::scoring::{ClientInfo, ScoreBoard, TrustLedger, ZonePolicy};
 use swarmblock_proto::v1::{
-    target_dry_run, BlocklistSnapshot, ControlInfo, DecisionBody, DryRunSetting, TargetDryRun,
+    target_dry_run, Action, BlocklistSnapshot, ControlInfo, DecisionBody, DryRunSetting,
+    TargetDryRun,
 };
 use tokio::sync::{watch, Mutex as AsyncMutex, RwLock as AsyncRwLock};
 
@@ -181,6 +182,74 @@ impl SeenSignals {
     pub(crate) fn is_empty(&self) -> bool {
         self.order.is_empty()
     }
+}
+
+/// Alarms of address changes are written at most once per (zone, client, address); the
+/// remembered set is bounded.
+pub(crate) const MAX_ALARMED_ADDRESSES: usize = 100_000;
+/// Retroactive adjustments of DNS-resolved peer addresses per endpoint and hour.
+pub(crate) const DNS_ADJUST_PER_HOUR: usize = 16;
+/// Remembered `admin_wide` keep alarms (see `kept_alarms`).
+pub(crate) const MAX_KEPT_ALARMS: usize = 100_000;
+/// One hour in milliseconds (window of the DNS adjustment cap).
+const HOUR_MS: Millis = 3_600_000;
+
+/// Retroactively adjusted DNS addresses of one peer endpoint and the times of the adjustments.
+#[derive(Debug, Default)]
+pub(crate) struct DnsAdjustBudget {
+    /// Addresses in the adjustment set (they stay while the name resolves to them).
+    pub adjusted: Vec<IpAddr>,
+    /// Times (Unix ms) of the adjustments of the last hour, one per address.
+    pub stamps: VecDeque<Millis>,
+}
+
+/// Zones (or all of them) whose adjustment must run again.
+#[derive(Debug, Default)]
+pub(crate) struct DirtyScope {
+    all: bool,
+    zones: BTreeSet<String>,
+}
+
+impl DirtyScope {
+    /// Marks `zone` (`None`: all zones).
+    pub(crate) fn mark(&mut self, zone: Option<&str>) {
+        match zone {
+            None => self.all = true,
+            Some(z) => {
+                self.zones.insert(z.to_owned());
+            }
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        !self.all && self.zones.is_empty()
+    }
+
+    /// Targets of the re-run: `None` for all zones, otherwise one entry per zone.
+    pub(crate) fn into_targets(self) -> Vec<Option<String>> {
+        if self.all {
+            vec![None]
+        } else {
+            self.zones.into_iter().map(Some).collect()
+        }
+    }
+}
+
+/// Pending re-runs of the adjustments after a failure (retry job).
+#[derive(Debug, Default)]
+pub(crate) struct PendingAdjust {
+    pub never_block: DirtyScope,
+    pub allowlist: DirtyScope,
+}
+
+/// Key of the confirmed address of a client in `master_state`.
+fn confirmed_addr_key(zone_id: &str, client_id: &str) -> String {
+    format!("confirmed_client_addr:{zone_id}:{client_id}")
+}
+
+/// Key of the open address alarm of a client in `master_state`.
+fn open_alarm_key(zone_id: &str, client_id: &str) -> String {
+    format!("client_address_alarm:{zone_id}:{client_id}")
 }
 
 /// Evaluation state of a zone.
@@ -428,6 +497,26 @@ pub struct MasterState<S> {
     peer_addrs: Mutex<HashMap<String, Vec<IpAddr>>>,
     /// Is a name resolution of the peer endpoints currently running (no overlap)?
     peer_addr_busy: Arc<AtomicBool>,
+    /// Addresses of active clients that an administrator confirmed (approval or
+    /// `protect-address`). Only these protect existing blocks; see [`Self::adjust_nets_for`].
+    confirmed_client_ips: Mutex<HashMap<(String, String), IpAddr>>,
+    /// Open address alarms: the current address of a client changed and active blocks
+    /// cover it. Cleared by a confirmation or by a change without covering blocks.
+    open_address_alarms: Mutex<HashMap<(String, String), IpAddr>>,
+    /// Address alarms already written (zone, client, address). Bounded by
+    /// [`MAX_ALARMED_ADDRESSES`]; the set is reset when full (in memory only).
+    alarmed_addresses: Mutex<HashSet<(String, String, IpAddr)>>,
+    /// Resolved addresses per peer endpoint at the previous refresh (DNS rule: adjustment
+    /// only for addresses seen in two consecutive refreshes).
+    peer_addr_prev: Mutex<HashMap<String, Vec<IpAddr>>>,
+    /// DNS-resolved peer addresses that were adjusted retroactively, per endpoint, with the
+    /// times of the adjustments (hourly cap, see [`DNS_ADJUST_PER_HOUR`]).
+    peer_addr_adjusted: Mutex<HashMap<String, DnsAdjustBudget>>,
+    /// `admin_wide` keep alarms written: (decision, trigger and cause). At most one each;
+    /// bounded by [`MAX_KEPT_ALARMS`] (reset when full, in memory only).
+    pub(crate) kept_alarms: Mutex<HashSet<(Vec<u8>, String)>>,
+    /// Scopes whose adjustment failed and wait for the retry job.
+    pub(crate) pending_adjust: Mutex<PendingAdjust>,
     /// Clients in status `active` (zone, client).
     active_client_keys: Mutex<HashSet<(String, String)>>,
     /// Discarded client addresses (for the throttled report).
@@ -525,6 +614,13 @@ impl<S: MasterStore> MasterState<S> {
             admin_nets,
             peer_addrs: Mutex::new(HashMap::new()),
             peer_addr_busy: Arc::new(AtomicBool::new(false)),
+            confirmed_client_ips: Mutex::new(HashMap::new()),
+            open_address_alarms: Mutex::new(HashMap::new()),
+            alarmed_addresses: Mutex::new(HashSet::new()),
+            peer_addr_prev: Mutex::new(HashMap::new()),
+            peer_addr_adjusted: Mutex::new(HashMap::new()),
+            kept_alarms: Mutex::new(HashSet::new()),
+            pending_adjust: Mutex::new(PendingAdjust::default()),
             active_client_keys: Mutex::new(HashSet::new()),
             client_ip_overflow: Mutex::new(ClientIpOverflow::default()),
             signal_stats: Mutex::new(HashMap::new()),
@@ -669,6 +765,192 @@ impl<S: MasterStore> MasterState<S> {
         }
     }
 
+    /// Records the address of an authenticated client (see [`Self::note_client_ip`]).
+    /// Returns whether the address changed.
+    ///
+    /// A changed address protects only NEW blocks. Existing blocks covering it are not changed:
+    /// if active blocks of the zone cover the new address, an alarm is written (audit and
+    /// warning, at most once per client and address) and the address stays open until an
+    /// administrator confirms it ([`Self::set_confirmed_address`], `protect-address`). The
+    /// session path takes no allowlist lock; the database is only read on a change.
+    pub async fn client_ip_seen(&self, zone_id: &str, client_id: &str, ip: IpAddr) -> bool {
+        let previous = self.client_ip(zone_id, client_id);
+        let changed = self.note_client_ip(zone_id, client_id, ip);
+        if changed {
+            self.check_address_change(zone_id, client_id, previous, ip)
+                .await;
+        }
+        changed
+    }
+
+    /// Current address of an active or pending client, as seen at its last session.
+    pub(crate) fn client_ip(&self, zone_id: &str, client_id: &str) -> Option<IpAddr> {
+        self.client_ips()
+            .get(&(zone_id.to_owned(), client_id.to_owned()))
+            .copied()
+    }
+
+    /// Confirmed address of a client (see [`Self::adjust_nets_for`]).
+    pub(crate) fn confirmed_address(&self, zone_id: &str, client_id: &str) -> Option<IpAddr> {
+        self.confirmed_client_ips
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&(zone_id.to_owned(), client_id.to_owned()))
+            .copied()
+    }
+
+    /// Open address alarm of a client: the address for which active blocks cover a changed
+    /// client address and no administrator has confirmed it yet.
+    #[must_use]
+    pub fn open_address_alarm(&self, zone_id: &str, client_id: &str) -> Option<IpAddr> {
+        self.open_address_alarms
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&(zone_id.to_owned(), client_id.to_owned()))
+            .copied()
+    }
+
+    /// Alarm and bookkeeping for a changed client address. Only the alarm is written; the
+    /// existing blocks are untouched.
+    async fn check_address_change(
+        &self,
+        zone_id: &str,
+        client_id: &str,
+        previous: Option<IpAddr>,
+        ip: IpAddr,
+    ) {
+        if self.confirmed_address(zone_id, client_id) == Some(ip) {
+            // Back at the confirmed address: its blocks were cut at confirmation.
+            self.set_open_alarm(zone_id, client_id, None).await;
+            return;
+        }
+        let net = IpNet::from(normalize_ip(ip));
+        let now = self.now();
+        let covering = match self
+            .store
+            .active_decisions_overlapping(zone_id, now, &net)
+            .await
+        {
+            Ok(rows) => rows
+                .iter()
+                .filter(|d| d.action == i32::from(Action::Block))
+                .count(),
+            Err(e) => {
+                tracing::error!(zone = zone_id, client = client_id, error = %e, "cannot check the blocks covering a changed client address");
+                return;
+            }
+        };
+        if covering == 0 {
+            self.set_open_alarm(zone_id, client_id, None).await;
+            return;
+        }
+        self.set_open_alarm(zone_id, client_id, Some(ip)).await;
+        let first_time = {
+            let mut seen = self
+                .alarmed_addresses
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if seen.len() >= MAX_ALARMED_ADDRESSES {
+                seen.clear();
+            }
+            seen.insert((zone_id.to_owned(), client_id.to_owned(), ip))
+        };
+        if !first_time {
+            return;
+        }
+        let old = previous.map(|p| normalize_ip(p).to_string());
+        tracing::warn!(
+            zone = zone_id,
+            client = client_id,
+            new_address = %normalize_ip(ip),
+            affected = covering,
+            "ALARM: client address changed and active blocks cover the new address; existing blocks are kept until an administrator confirms the address"
+        );
+        self.audit(
+            "system",
+            "alarm.client_address_changed",
+            Some(format!("{zone_id}/{client_id}")),
+            serde_json::json!({
+                "zone": zone_id,
+                "client_id": client_id,
+                "old_address": old,
+                "new_address": normalize_ip(ip).to_string(),
+                "affected_decisions": covering,
+            }),
+        )
+        .await;
+    }
+
+    /// Sets (or clears) the open address alarm of a client and persists it. A failed write is
+    /// logged; the alarm stays in memory.
+    async fn set_open_alarm(&self, zone_id: &str, client_id: &str, ip: Option<IpAddr>) {
+        let key = (zone_id.to_owned(), client_id.to_owned());
+        {
+            let mut alarms = self
+                .open_address_alarms
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let current = alarms.get(&key).copied();
+            if current == ip {
+                return;
+            }
+            match ip {
+                Some(ip) => alarms.insert(key, ip),
+                None => alarms.remove(&key),
+            };
+        }
+        let value = ip.map(|i| normalize_ip(i).to_string()).unwrap_or_default();
+        if let Err(e) = self
+            .store
+            .set_state(&open_alarm_key(zone_id, client_id), &value)
+            .await
+        {
+            tracing::error!(zone = zone_id, client = client_id, error = %e, "cannot persist the client address alarm");
+        }
+    }
+
+    /// Sets the confirmed address of a client (`None`: none) and persists it. A confirmed
+    /// address protects existing blocks; clearing the confirmation also closes the alarm.
+    ///
+    /// # Errors
+    /// Writing the state failed (the value is in memory anyway; after a restart it is missing,
+    /// which protects fewer addresses).
+    pub(crate) async fn set_confirmed_address(
+        &self,
+        zone_id: &str,
+        client_id: &str,
+        ip: Option<IpAddr>,
+    ) -> Result<(), MasterError> {
+        let key = (zone_id.to_owned(), client_id.to_owned());
+        let ip = ip.map(normalize_ip);
+        {
+            let mut confirmed = self
+                .confirmed_client_ips
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match ip {
+                Some(ip) => confirmed.insert(key.clone(), ip),
+                None => confirmed.remove(&key),
+            };
+        }
+        let value = ip.map(|i| i.to_string()).unwrap_or_default();
+        self.store
+            .set_state(&confirmed_addr_key(zone_id, client_id), &value)
+            .await?;
+        let had_alarm = self
+            .open_address_alarms
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&key)
+            .is_some();
+        if had_alarm {
+            self.store
+                .set_state(&open_alarm_key(zone_id, client_id), "")
+                .await?;
+        }
+        Ok(())
+    }
+
     /// Reports discarded client addresses: alarm, audit and metric, at most once per
     /// minute. Without a new discard nothing happens.
     pub async fn report_client_ip_overflow(&self) {
@@ -800,6 +1082,46 @@ impl<S: MasterStore> MasterState<S> {
             .any(|n| n.contains(net) || net.contains(n))
     }
 
+    /// Networks that protect EXISTING blocks in `zone` (adjustments and allowlist planning):
+    /// allowlists, admin networks and literal peer endpoints, the resolved peer addresses that
+    /// passed the DNS rule, and the confirmed addresses of active clients of the zone. Not part
+    /// of it: unconfirmed client addresses and resolved peer addresses that are still new. The
+    /// set for NEW blocks is [`Self::never_block_nets_for`].
+    pub(crate) fn adjust_nets_for(&self, allow: &Allowlists, zone_id: &str) -> Vec<IpNet> {
+        let mut out = allow.protected_nets(zone_id);
+        out.extend(self.infra_parts().0);
+        out.extend(self.dns_adjusted_nets());
+        out.extend(self.confirmed_client_nets(zone_id));
+        out
+    }
+
+    /// Resolved peer addresses that the DNS rule admitted to adjustments.
+    fn dns_adjusted_nets(&self) -> Vec<IpNet> {
+        self.peer_addr_adjusted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .flat_map(|b| b.adjusted.iter().map(|ip| IpNet::from(*ip)))
+            .collect()
+    }
+
+    /// Confirmed addresses of the active clients of `zone_id`.
+    fn confirmed_client_nets(&self, zone_id: &str) -> Vec<IpNet> {
+        let keys = self
+            .active_client_keys
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let confirmed = self
+            .confirmed_client_ips
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        keys.iter()
+            .filter(|(z, _)| z == zone_id)
+            .filter_map(|k| confirmed.get(k))
+            .map(|ip| IpNet::from(*ip))
+            .collect()
+    }
+
     /// Everything the master additionally never blocks besides the allowlists, for a zone:
     /// admin/management networks, peer endpoints and addresses of active clients of the zone.
     pub(crate) fn never_block_extra(&self, zone_id: &str) -> Vec<IpNet> {
@@ -812,11 +1134,24 @@ impl<S: MasterStore> MasterState<S> {
     /// Basis for carving out manual blocks.
     #[must_use]
     pub fn never_block_set(&self, zone_id: &str) -> ProtectedSet {
-        let mut set = self.allow().protected_set(zone_id);
-        for n in self.never_block_extra(zone_id) {
+        self.never_block_set_for(&self.allow(), zone_id)
+    }
+
+    /// As [`Self::never_block_set`], with the allowlists `allow` instead of the installed ones
+    /// (for planning a change before it is installed).
+    pub(crate) fn never_block_set_for(&self, allow: &Allowlists, zone_id: &str) -> ProtectedSet {
+        let mut set = ProtectedSet::default();
+        for n in self.never_block_nets_for(allow, zone_id) {
             set.insert(n);
         }
         set
+    }
+
+    /// The networks of [`Self::never_block_set_for`] as a list.
+    pub(crate) fn never_block_nets_for(&self, allow: &Allowlists, zone_id: &str) -> Vec<IpNet> {
+        let mut out = allow.protected_nets(zone_id);
+        out.extend(self.never_block_extra(zone_id));
+        out
     }
 
     /// The entered networks from [`Self::never_block_set`] that cut `net`
@@ -883,15 +1218,144 @@ impl<S: MasterStore> MasterState<S> {
             }
         }
         let count = resolved.len();
-        let mut cache = self
-            .peer_addrs
+        self.apply_resolved_peer_addrs(&endpoints, resolved).await?;
+        Ok(count)
+    }
+
+    /// Replaces the cache of resolved peer addresses by `resolved` (endpoints not in
+    /// `endpoints` are dropped; endpoints missing from `resolved` keep nothing).
+    ///
+    /// The cache protects NEW blocks at once. Existing blocks are adjusted only for addresses
+    /// that the DNS rule admits: an address must be seen in two consecutive refreshes, and at
+    /// most [`DNS_ADJUST_PER_HOUR`] addresses per endpoint and hour are adjusted. Addresses
+    /// beyond that cap are not adjusted and raise an alarm. Literal IP endpoints are not
+    /// affected by this rule (see `on_peer_change`).
+    /// Returns whether the set of cached addresses changed (the order of the DNS answer does
+    /// not count).
+    ///
+    /// # Errors
+    /// An adjustment failed (the cache is updated anyway; the retry job runs it again).
+    pub async fn apply_resolved_peer_addrs(
+        &self,
+        endpoints: &[String],
+        resolved: Vec<(String, Vec<IpAddr>)>,
+    ) -> Result<bool, MasterError> {
+        let now = self.now();
+        let plan = self.plan_dns_adjustments(endpoints, &resolved, now);
+        let changed = {
+            let mut cache = self
+                .peer_addrs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let before = cache.clone();
+            cache.retain(|ep, _| endpoints.contains(ep));
+            for (ep, mut ips) in resolved {
+                ips.sort();
+                ips.dedup();
+                cache.insert(ep, ips);
+            }
+            *cache != before
+        };
+        let mut first_err = None;
+        for (ep, chosen, capped) in plan {
+            if capped > 0 {
+                tracing::warn!(endpoint = %ep, capped, max = DNS_ADJUST_PER_HOUR, "ALARM: resolved peer addresses beyond the hourly adjustment cap; new blocks are protected, existing blocks are not adjusted");
+                self.audit(
+                    "system",
+                    "alarm.peer_address_adjust_capped",
+                    None,
+                    serde_json::json!({
+                        "endpoint": ep,
+                        "peer_id": self.peer_id_of_endpoint(&ep),
+                        "held_back": capped,
+                        "max_per_hour": DNS_ADJUST_PER_HOUR,
+                    }),
+                )
+                .await;
+            }
+            if chosen.is_empty() {
+                continue;
+            }
+            let nets: Vec<IpNet> = chosen.iter().map(|ip| IpNet::from(*ip)).collect();
+            let cause = serde_json::json!({
+                "peer_id": self.peer_id_of_endpoint(&ep),
+                "added_networks": nets.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            });
+            if let Err(e) = self
+                .apply_never_block_added(None, &nets, "peer_address_resolved", &cause, "system")
+                .await
+            {
+                self.report_never_block_failure("system", "peer_address_resolved", &e.to_string())
+                    .await;
+                first_err.get_or_insert(e);
+            }
+        }
+        match first_err {
+            Some(e) => Err(e),
+            None => Ok(changed),
+        }
+    }
+
+    /// Peer ID of the configured peer with this endpoint (for audit causes).
+    fn peer_id_of_endpoint(&self, endpoint: &str) -> Option<String> {
+        self.peers
+            .registry
+            .all()
+            .iter()
+            .find(|p| p.endpoint == endpoint)
+            .map(|p| p.peer_id.clone())
+    }
+
+    /// DNS rule (see [`Self::apply_resolved_peer_addrs`]). Returns, per endpoint with a
+    /// successful resolution, the addresses admitted to retroactive adjustment now and the
+    /// number held back by the hourly cap. Records the addresses for the next refresh.
+    fn plan_dns_adjustments(
+        &self,
+        endpoints: &[String],
+        resolved: &[(String, Vec<IpAddr>)],
+        now: Millis,
+    ) -> Vec<(String, Vec<IpAddr>, usize)> {
+        let mut prev = self
+            .peer_addr_prev
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        cache.retain(|ep, _| endpoints.contains(ep));
+        let mut budgets = self
+            .peer_addr_adjusted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before = std::mem::take(&mut *prev);
+        budgets.retain(|ep, _| endpoints.contains(ep));
+        let mut out = Vec::new();
         for (ep, ips) in resolved {
-            cache.insert(ep, ips);
+            let mut ips = ips.clone();
+            ips.sort();
+            ips.dedup();
+            // Consecutive: the address was in the previous successful answer of this endpoint.
+            // A failed resolution in between leaves no record, so it does not count.
+            let seen_before = before.get(ep).cloned().unwrap_or_default();
+            prev.insert(ep.clone(), ips.clone());
+            let budget = budgets.entry(ep.clone()).or_default();
+            budget.adjusted.retain(|ip| ips.contains(ip));
+            budget.stamps.retain(|t| now.saturating_sub(*t) < HOUR_MS);
+            let mut chosen = Vec::new();
+            let mut capped = 0;
+            for ip in &ips {
+                if !seen_before.contains(ip) || budget.adjusted.contains(ip) {
+                    continue;
+                }
+                if budget.stamps.len() >= DNS_ADJUST_PER_HOUR {
+                    capped += 1;
+                    continue;
+                }
+                budget.stamps.push_back(now);
+                budget.adjusted.push(*ip);
+                chosen.push(*ip);
+            }
+            if !chosen.is_empty() || capped > 0 {
+                out.push((ep.clone(), chosen, capped));
+            }
         }
-        Ok(count)
+        out
     }
 
     /// Read access to the allowlists (do not hold across an `await`).
@@ -946,6 +1410,7 @@ impl<S: MasterStore> MasterState<S> {
             for c in self.store.list_clients(&zone.zone_id).await? {
                 if c.status == ClientStatus::Active {
                     self.set_client_active(&c.zone_id, &c.client_id, true);
+                    self.restore_address_state(&c.zone_id, &c.client_id).await?;
                 }
                 if let Some(ip) = c
                     .last_addr
@@ -960,6 +1425,9 @@ impl<S: MasterStore> MasterState<S> {
             self.note_client_ip(&z, &c, ip);
         }
         self.report_client_ip_overflow().await;
+        // The peer table is needed for the never-block set (endpoints of the peers); the
+        // startup pass below runs before the caller loads it.
+        self.reload_peers().await?;
         // A crash between saving and applying an allowlist change is repaired here:
         // check the existing decisions once, globally and per zone, against the loaded lists.
         let _allow_guard = self.allowlist_lock.write().await;
@@ -968,8 +1436,44 @@ impl<S: MasterStore> MasterState<S> {
             self.apply_allowlist_change(Some(&zone.zone_id), "system")
                 .await?;
         }
+        // Then the full never-block set (admin networks, peer endpoints, active clients) of all
+        // zones, under the same lock.
+        self.apply_never_block_locked(None, "startup", &serde_json::json!({}), "system")
+            .await?;
         // Allowlist changed since the last start: bump each zone's version (under the same lock).
         self.bump_allowlists_changed_since_start().await?;
+        Ok(())
+    }
+
+    /// Loads the confirmed address and the open address alarm of an active client.
+    async fn restore_address_state(
+        &self,
+        zone_id: &str,
+        client_id: &str,
+    ) -> Result<(), MasterError> {
+        let key = (zone_id.to_owned(), client_id.to_owned());
+        if let Some(ip) = self
+            .store
+            .get_state(&confirmed_addr_key(zone_id, client_id))
+            .await?
+            .and_then(|v| v.parse::<IpAddr>().ok())
+        {
+            self.confirmed_client_ips
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(key.clone(), ip);
+        }
+        if let Some(ip) = self
+            .store
+            .get_state(&open_alarm_key(zone_id, client_id))
+            .await?
+            .and_then(|v| v.parse::<IpAddr>().ok())
+        {
+            self.open_address_alarms
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(key, ip);
+        }
         Ok(())
     }
 

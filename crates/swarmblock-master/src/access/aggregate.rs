@@ -717,6 +717,12 @@ impl<S: MasterStore> MasterState<S> {
         if v.votes.iter().any(|x| self.access.is_barred(&x.account)) {
             return Ok("account_inactive");
         }
+        // Re-check of the never-block set, check and store under the read side of
+        // `allowlist_lock`: a never-block adjustment (write side) cannot plan in between.
+        let allow_guard = self.allowlist_lock.read().await;
+        if let Some(reason) = self.never_block_reason(zone, &net) {
+            return Ok(reason);
+        }
         let active = self.store.active_decisions(zone, now).await?;
         for d in &active {
             let covers = d
@@ -805,6 +811,7 @@ impl<S: MasterStore> MasterState<S> {
         )
         .await;
         self.publish_upsert(zone, saved).await;
+        drop(allow_guard);
         self.peers.request_forward();
         Ok("applied")
     }
