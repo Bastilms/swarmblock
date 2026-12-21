@@ -55,6 +55,10 @@ message Dispute {
   int64 observed_at_ms = 4;
   // Muss mit der aus dem Schluessel aufgeloesten Identitaet uebereinstimmen.
   string origin_master_id = 5;
+  // true nur bei automatischem Dispute (lokaler Allowlist-/Allow-/Eigen-Client-Treffer).
+  // Automatische Disputes sind reine Hinweise: sie pausieren nicht, zaehlen nicht im
+  // Quorum und kosten keinen Trust. Fehlt das Feld, gilt false. Teil der Signatur.
+  bool automatic = 6;
 }
 
 // Ruecknahme einer an Peers gesendeten Decision durch den Ursprungs-Master

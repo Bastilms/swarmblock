@@ -10,7 +10,7 @@ use tokio::sync::watch;
 
 use crate::access::portal::listener::{bind_portal, serve_portal, PortalCertFiles};
 use crate::access::portal::mail::{MailQueue, SmtpMailer};
-use crate::access::portal::PortalState;
+use crate::access::portal::{portal_may_start, PortalState};
 use crate::api::{admin_tls_config, bind_admin, serve_admin, ApiState};
 use crate::clock::SystemClock;
 use crate::config::MasterConfig;
@@ -65,8 +65,10 @@ pub async fn run(cfg: MasterConfig, shutdown: impl Future<Output = ()>) -> Resul
         state.access_keys().await?;
     }
     // Oeffentliches Portal (nur bei `[access.portal] enabled`): Zertifikat, Mail und
-    // Wegwerf-Liste muessen beim Start stimmen, sonst Startfehler.
-    let portal = if cfg.access.enabled && cfg.access.portal.enabled {
+    // Wegwerf-Liste muessen beim Start stimmen, sonst Startfehler. Ist die E-Mail-
+    // Kanonisierung seit dem letzten Start geaendert, startet nur das Portal nicht.
+    let portal_wanted = cfg.access.enabled && cfg.access.portal.enabled;
+    let portal = if portal_wanted && portal_may_start(&state).await {
         let pcfg = &cfg.access.portal;
         let smtp = pcfg
             .smtp

@@ -2140,3 +2140,84 @@ async fn expired_contributions_and_empty_targets_are_swept_by_the_maintenance_ru
         "the expired contribution and its empty target are gone without a repeated report"
     );
 }
+
+#[tokio::test]
+async fn an_unban_frees_the_address_and_every_oidc_account_and_is_audited_without_the_address() {
+    let w = base(|_| {}).await;
+    let acc =
+        w.a.state
+            .access_create_account(&admin(), Some("mallory@example.com"), false)
+            .await
+            .unwrap()
+            .account_id;
+    let first = [7u8; 32];
+    let second = [8u8; 32];
+    w.a.store
+        .set_access_oidc_identity(&acc, &first)
+        .await
+        .unwrap();
+    w.a.state.access_remove(&admin(), &acc, true).await.unwrap();
+    // Ein zweites OIDC-Konto derselben Adresse haengt am selben Sperreintrag.
+    let identity =
+        w.a.state
+            .access_identity_hash("mallory@example.com")
+            .await
+            .unwrap();
+    w.a.store
+        .add_access_ban(&identity, Some(&second), now_ms(), None, "second")
+        .await
+        .unwrap();
+    assert!(w
+        .a
+        .store
+        .is_access_oidc_banned(&first, now_ms())
+        .await
+        .unwrap());
+    assert!(w
+        .a
+        .store
+        .is_access_oidc_banned(&second, now_ms())
+        .await
+        .unwrap());
+
+    // Aufheben darf nur admin@master.
+    assert!(matches!(
+        w.a.state
+            .access_unban(&Actor::operator("op"), "mallory@example.com")
+            .await,
+        Err(swarmblock_master::admin::AdminError::Forbidden(_))
+    ));
+    // Die Schreibweise zaehlt nicht: die Adresse wird kanonisiert.
+    w.a.state
+        .access_unban(&admin(), "Mallory+spam@Example.com")
+        .await
+        .unwrap();
+    let now = now_ms();
+    assert!(!w.a.store.is_access_banned(&identity, now).await.unwrap());
+    assert!(!w.a.store.is_access_oidc_banned(&first, now).await.unwrap());
+    assert!(!w.a.store.is_access_oidc_banned(&second, now).await.unwrap());
+    w.a.state
+        .access_create_account(&admin(), Some("mallory@example.com"), false)
+        .await
+        .unwrap();
+    // Kein Sperreintrag mehr: NotFound.
+    assert!(matches!(
+        w.a.state
+            .access_unban(&admin(), "mallory@example.com")
+            .await,
+        Err(swarmblock_master::admin::AdminError::NotFound)
+    ));
+    // Genau eine Aufhebung im Audit, ohne die Adresse.
+    let events = w.a.store.list(500, None).await.unwrap();
+    let removed: Vec<_> = events
+        .iter()
+        .filter(|e| e.action == "access.ban_removed")
+        .collect();
+    assert_eq!(removed.len(), 1);
+    assert_eq!(removed[0].actor, "tester");
+    let text = format!("{:?}", removed[0]);
+    assert!(
+        !text.to_lowercase().contains("mallory") && !text.contains("example.com"),
+        "{text}"
+    );
+}

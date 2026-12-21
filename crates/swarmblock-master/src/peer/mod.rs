@@ -25,6 +25,7 @@
 //!   (Kontext `CTX_PEER_ENVELOPE`) mit persistierter, monotoner Sequenznummer je
 //!   Peer und Gueltigkeitsfenster; Pruefreihenfolge siehe [`receive`].
 
+mod abuse;
 pub(crate) mod aggregate;
 mod community;
 mod consensus;

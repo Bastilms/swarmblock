@@ -1,54 +1,66 @@
+**Documentation:** [English](docs/en/SETUP.md) · [Deutsch](docs/de/SETUP.md) – [all documents in both languages](#documentation)
+
 # swarmblock
 
-swarmblock ist ein in Rust geschriebenes, CrowdSec-ähnliches **verteiltes IP-Blocklisten-System**.
-Clients lesen Logs, melden Angriffsindizien (Signale) an einen Master, der sie über mehrere
-unabhängige Clients hinweg bewertet (Quorum), daraus signierte Sperrentscheidungen (Decisions)
-erzeugt und an alle Clients der Zone sowie an Remote-Bouncer (Cloudflare, AWS WAF, OPNsense)
-verteilt. Master können sich gegenseitig als Peers anbinden (Föderation). Die gesamte
-Kommunikation ist post-quantum-hybrid abgesichert (TLS 1.3 nur mit X25519MLKEM768, Signaturen
-Ed25519 + ML-DSA-65).
+swarmblock is a distributed **IP blocklist system** written in Rust, similar to CrowdSec.
+Clients read logs and report signs of attack (signals) to a master. The master evaluates them
+across several independent clients (quorum), creates signed block decisions from them, and
+distributes them to all clients of the zone and to remote bouncers (Cloudflare, AWS WAF,
+OPNsense). Masters can connect to each other as peers (federation). All communication is
+protected with post-quantum hybrid cryptography: swarmblock's own connections use TLS 1.3 with
+X25519MLKEM768 only, and their signatures are hybrid (Ed25519 + ML-DSA-65). External connections
+(syslog senders by default, the access portal for browsers, SMTP, OIDC providers) prefer
+X25519MLKEM768 and fall back to classical key exchange when the other side does not offer it.
 
-> Status: Die Software ist im Aufbau. Was implementiert ist und was nur im Konzept steht, listet
-> [docs/STATUS.md](docs/STATUS.md). Das Konzept (Zielbild) steht in
-> [docs/TECH_STACK.md](docs/TECH_STACK.md).
+> Status: The software is under construction. [docs/en/STATUS.md](docs/en/STATUS.md) lists what is
+> implemented and what exists only as a concept. The concept (target picture) is in
+> [docs/en/TECH_STACK.md](docs/en/TECH_STACK.md).
 
-## Komponenten
+## Components
 
-| Komponente | Crate / Verzeichnis | Binary | Aufgabe |
+| Component | Crate / directory | Binary | Task |
 |---|---|---|---|
-| Master | `crates/swarmblock-master` | `swarmblock-master` | Nimmt Signale an, bewertet sie, erzeugt und verteilt signierte Blocklisten; Enrollment, Admin-REST-API, Panel-Auslieferung, Peer-Föderation, Metriken |
-| Client | `crates/swarmblock-client` | `swarmblock-client` (`daemon`, `enforcer`, `enroll`) | Linux-Host: liest Logs, erkennt Angriffe, setzt Blocklisten per nftables/iptables+ipset/ufw durch |
-| Remote-Bouncer | `crates/swarmblock-bouncer` | `swarmblock-bouncer` (`run`, `enroll`) | Überträgt die Blockliste in Cloudflare, AWS WAF, OPNsense; optionaler Pull-Endpunkt |
-| Admin-CLI | `crates/swarmblock-cli` | `swarmblockctl` | Bedienung der Admin-API (Zonen, Policies, Clients, Decisions, Peers, Tokens, Benutzer) |
-| Kern | `crates/swarmblock-core`, `crates/swarmblock-proto` | (Bibliotheken) | Krypto, TLS, PKI, Scoring, signierte Blocklisten, Protokolldefinitionen |
-| Webpanel | `web/` | statische SPA | React/TypeScript-Oberfläche für die Admin-API |
+| Master | `crates/swarmblock-master` | `swarmblock-master` | Receives signals, evaluates them, creates and distributes signed blocklists; enrollment, admin REST API, panel delivery, peer federation, metrics |
+| Client | `crates/swarmblock-client` | `swarmblock-client` (`daemon`, `enforcer`, `enroll`) | Linux host: reads logs, detects attacks, enforces blocklists via nftables/iptables+ipset/ufw |
+| Remote bouncer | `crates/swarmblock-bouncer` | `swarmblock-bouncer` (`run`, `enroll`) | Transfers the blocklist to Cloudflare, AWS WAF, OPNsense; optional pull endpoint |
+| Admin CLI | `crates/swarmblock-cli` | `swarmblockctl` | Operation of the admin API (zones, policies, clients, decisions, peers, tokens, users) |
+| Core | `crates/swarmblock-core`, `crates/swarmblock-proto` | (libraries) | Cryptography, TLS, PKI, scoring, signed blocklists, protocol definitions |
+| Web panel | `web/` | static SPA | React/TypeScript interface for the admin API |
 
-## Dokumentation
+## Documentation
 
-- [docs/ARCHITEKTUR.md](docs/ARCHITEKTUR.md): wie es funktioniert (Diagramme, Abläufe, Sicherheitsmodell)
-- [docs/SETUP.md](docs/SETUP.md): Schritt-für-Schritt-Anleitung zum Aufsetzen
-- [docs/STATUS.md](docs/STATUS.md): Implementierungsstand gegenüber dem Konzept
-- [docs/TECH_STACK.md](docs/TECH_STACK.md): Konzept und Architekturentscheidungen
-- [packaging/README.md](packaging/README.md): Docker-Compose und systemd für den Master
-- [web/README.md](web/README.md): Webpanel (Entwicklung, Reverse-Proxy-Beispiele)
+Language: English or Deutsch. Both languages are kept in step: a change is made in both.
 
-## Bauen und Testen
+| Document | English | Deutsch |
+|---|---|---|
+| How it works (diagrams, flows, security model) | [docs/en/ARCHITECTURE.md](docs/en/ARCHITECTURE.md) | [docs/de/ARCHITECTURE.md](docs/de/ARCHITECTURE.md) |
+| Setup, step by step | [docs/en/SETUP.md](docs/en/SETUP.md) | [docs/de/SETUP.md](docs/de/SETUP.md) |
+| Implementation status compared with the concept | [docs/en/STATUS.md](docs/en/STATUS.md) | [docs/de/STATUS.md](docs/de/STATUS.md) |
+| Concept and architecture decisions | [docs/en/TECH_STACK.md](docs/en/TECH_STACK.md) | [docs/de/TECH_STACK.md](docs/de/TECH_STACK.md) |
+| Docker Compose and systemd for the master | [packaging/README.md](packaging/README.md) | [packaging/README.de.md](packaging/README.de.md) |
+| Scenarios and signed scenario packages | [scenarios/README.md](scenarios/README.md) | [scenarios/README.de.md](scenarios/README.de.md) |
+| Web panel (development, reverse proxy examples) | [web/README.md](web/README.md) | [web/README.de.md](web/README.de.md) |
+| Bouncer agent (FreeBSD pf, Windows Firewall) | [crates/swarmblock-bouncer-agent/README.md](crates/swarmblock-bouncer-agent/README.md) | [crates/swarmblock-bouncer-agent/README.de.md](crates/swarmblock-bouncer-agent/README.de.md) |
+| Architecture decision records (MADR) | [docs/adr/](docs/adr/) (English only) | – |
 
-Es wird nichts auf dem Host installiert; alles läuft in Containern (Docker, z. B. über Colima).
+## Building and testing
+
+Nothing is installed on the host; everything runs in containers (Docker, e.g. via Colima).
 
 ```sh
-make dev-image    # einmalig: Dev-Image (Rust, protoc, cmake, clang, nftables) bauen
-make check        # cargo fmt --check und clippy (-D warnings)
+make dev-image    # once: build the dev image (Rust, protoc, cmake, clang, nftables)
+make check        # cargo fmt --check and clippy (-D warnings)
 make test         # cargo test --workspace
-make nft-test     # nftables-Tests (benötigt CAP_NET_ADMIN im Container)
-make web          # Webpanel: typecheck, lint, test, build, npm audit
-make images       # Docker-Images: swarmblock-master, swarmblock-panel, swarmblock-master:panel, swarmblock-bouncer
-make deny         # cargo-deny und cargo-audit
+make nft-test     # nftables tests (requires CAP_NET_ADMIN in the container)
+make web          # web panel: typecheck, lint, test, build, npm audit
+make images       # Docker images: swarmblock-master, swarmblock-panel, swarmblock-master:panel, swarmblock-bouncer
+make deny         # cargo-deny and cargo-audit
 ```
 
-Release-Binaries und Images baut die CI (`.github/workflows/release.yml`). Details zum lokalen
-Bauen von Release-Binaries stehen in [docs/SETUP.md](docs/SETUP.md).
+The CI (`.github/workflows/release.yml`) builds the release binaries and images. Details on
+building release binaries locally are in [docs/en/SETUP.md](docs/en/SETUP.md). The client packages
+(`.deb` and `.rpm`) are built by the Woodpecker pipeline in `.woodpecker/client-packages.yml`.
 
-## Lizenz
+## License
 
-Dual-lizenziert unter [Apache-2.0](LICENSE-APACHE) oder [MIT](LICENSE-MIT), nach Wahl.
+Dual-licensed under [Apache-2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your option.

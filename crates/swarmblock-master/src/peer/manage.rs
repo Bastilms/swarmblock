@@ -433,6 +433,16 @@ impl<S: MasterStore> MasterState<S> {
     /// Ein erneuter Import desselben Schluessels wird danach verweigert; der Peer muss
     /// seinen Schluessel rotieren.
     pub async fn remove_peer(&self, peer_id: &str) -> Result<PeerRecord, AdminError> {
+        self.remove_peer_with(peer_id, false).await
+    }
+
+    /// Wie [`Self::remove_peer`]. Mit `keep_key` wird der Schluessel nicht gesperrt (fuer
+    /// vorlaeufige Trennungen): ein erneuter Import desselben Peers ist danach moeglich.
+    pub async fn remove_peer_with(
+        &self,
+        peer_id: &str,
+        keep_key: bool,
+    ) -> Result<PeerRecord, AdminError> {
         let p = self
             .store
             .get_peer(peer_id)
@@ -448,9 +458,11 @@ impl<S: MasterStore> MasterState<S> {
             self.peers.terminate(peer_id);
         }
         self.withdraw_peer_decisions(peer_id, "system").await?;
-        self.store
-            .revoke(RevocationKind::KeyId, &p.key_id, "peer removed", self.now())
-            .await?;
+        if !keep_key {
+            self.store
+                .revoke(RevocationKind::KeyId, &p.key_id, "peer removed", self.now())
+                .await?;
+        }
         self.store.remove_peer(peer_id).await?;
         if p.role == PeerRole::Access {
             self.store.remove_access_link(peer_id).await?;

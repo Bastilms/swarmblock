@@ -255,6 +255,9 @@ pub async fn handle_message<S: PeerStore + AuditLog>(
             Outcome::Accepted
         }
         Err(reason) => {
+            if super::abuse::is_invalid_reason(reason) {
+                hub.count_invalid(&st.peer_id);
+            }
             hub.dropped(store, &st.peer_id, reason).await;
             Outcome::Dropped(reason)
         }

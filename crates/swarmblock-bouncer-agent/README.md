@@ -1,157 +1,116 @@
+English | [Deutsch](README.de.md)
+
 # swarmblock-bouncer-agent
 
-Kleiner, nur lesender Hilfsdienst fuer Zielhosts ohne Remote-API:
-**BSD pf (FreeBSD/OpenBSD)** und **Windows-Firewall**. Der Agent holt die
-signierte Blockliste einer Zone per Pull vom Agent-Listener des Remote-Bouncers
-(`swarmblock-bouncer`, TECH_STACK 2.10), prueft sie selbst und gleicht ein
-lokales Backend damit ab. Er nimmt keine Daten entgegen und spricht nie mit dem
-Master.
+Small, read-only helper service for target hosts without a remote API:
+**BSD pf (FreeBSD/OpenBSD)** and the **Windows firewall**. The agent pulls the signed blocklist of a zone
+from the agent listener of the remote bouncer (`swarmblock-bouncer`, TECH_STACK 2.10), checks it itself, and
+reconciles a local backend with it. It accepts no data and never talks to the master.
 
-## Zwei Prozesse (Privilegientrennung, TECH_STACK 2.10 / 2.2)
+## Two processes (privilege separation, TECH_STACK 2.10 / 2.2)
 
 ```
- Remote-Bouncer  --mTLS + hybride Kanalbindung-->  run (unprivilegiert)
-                                                      |  Unix-Socket, Peer-UID-Pruefung,
-                                                      |  nur typisierte Werte
+ Remote bouncer  --mTLS + hybrid channel binding-->  run (unprivileged)
+                                                      |  Unix socket, peer UID check,
+                                                      |  typed values only
                                                       v
-                                              apply-daemon (privilegiert) --> pf-Tabelle
+                                              apply-daemon (privileged) --> pf table
 ```
 
-* **`run`** (eigener Benutzer, keine Rechte am Ziel): Netz, TLS, Transport,
-  Zertifikatserneuerung, Metriken. Er prueft **nichts** selbst und reicht die
-  ORIGINAL signierten Snapshot-/Delta-Bytes weiter. Ein Fehler im Netzwerk- oder
-  Parsercode fuehrt daher nicht zu Rechten am Zielhost.
-* **`apply-daemon`** (klein, privilegiert): nimmt ueber die lokale IPC
-  ausschliesslich typisierte Werte entgegen: `Forward` (Art Snapshot/Delta plus
-  die unveraenderte `Signed`-Nachricht), `Endpoints` (Host-Adressen 4/16 Byte,
-  hoechstens 16, nur schuetzend) und `Status`. Alles andere (unbekannte Art,
-  falsche Adressgroesse, zu grosse Rahmen, Nicht-Protobuf) wird als ungueltig
-  beantwortet und beruehrt das Ziel nie. Er prueft selbst: hybride
-  Master-Signatur (Ed25519 + ML-DSA-65, beide gueltig) gegen den gepinnten
-  Master-Schluessel, Zone, monotone Version (Rollback-Schutz ueber Neustarts),
-  `valid_until`, Praefixgrenzen inkl. Admin-Ausnahme (nur mit signiertem
-  `admin_wide`), Never-Block/Allowlist mit Luecken-Ausschneiden, Obergrenze
-  (`limits.max_entries`, Verdraengung nach niedrigstem Score, Alarm im Log) und
-  Dry-Run. An `pfctl` gelangen nur formatierte `IpNet`-Werte.
-* **Vertrauensannahme `Endpoints`**: Die Adressen des Remote-Bouncers meldet der
-  unprivilegierte Prozess ungeprueft. Ein kompromittierter `run`-Prozess kann
-  damit nur zusaetzliche Ausnahmen erzeugen (hoechstens 16 Host-Adressen, die
-  nie gesperrt werden), nie Eintraege hinzufuegen oder die Never-Block-Menge
-  verkleinern. Jede Aenderung der gemeldeten Menge steht mit den Adressen im
-  Log (Stufe info).
-* **Never-Block bei Quellfehlern**: Interface-Adressen, Gateways und Resolver
-  werden je Quelle abgeleitet; bei einem Fehler (netstat-Timeout, fehlende
-  Route bei Netzflap, nicht lesbare `resolv.conf`) bleibt der letzte
-  erfolgreiche Stand erhalten. Die Menge schrumpft nur durch eine erfolgreiche,
-  nicht leere Ableitung oder nach 3 aufeinanderfolgenden erfolgreichen leeren
-  Ergebnissen. Fehler stehen gedrosselt als Warnung im Log und als Zaehler
-  `swarmblock_agent_protect_derive_failures_total` in der Metrik.
-* **IPC**: Unix-Socket (Verzeichnis 0750, Socket 0660), jede Verbindung wird per
-  `SO_PEERCRED`/`LOCAL_PEERCRED` gegen `ipc.peer_uid` (optional `peer_gid`)
-  geprueft; fremde Peers werden ohne Antwort getrennt. Rahmen: `u32` Laenge plus
-  Protobuf, Limit `ipc.max_frame_bytes` (vor der Allokation), Zeitlimits, hoechstens
-  4 gleichzeitige Verbindungen (Unix-Socket und Windows-Named-Pipe gleich). Das
-  Socket-Verzeichnis muss dem effektiven Benutzer gehoeren, darf kein Symlink sein
-  und nicht fuer Gruppe/Andere schreibbar bzw. fuer Andere zugaenglich sein. Der
-  Socket entsteht in einem privaten Unterverzeichnis (0700), erhaelt dort Modus
-  0660 und wird atomar an `socket_path` umbenannt (kein `umask`, kein `chmod`
-  auf den endgueltigen Pfad).
-* **Getrennter Zustand**: `state_dir` (Identitaet) gehoert dem unprivilegierten
-  Benutzer; `apply_state_dir` (Rollback-Zaehler, angewendete Eintraege) dem
-  privilegierten Prozess und ist fuer den unprivilegierten Benutzer nicht
-  schreibbar, sonst koennte ein kompromittierter `run`-Prozess den Rollback-
-  Schutz zuruecksetzen. `--reset-rollback-state` gehoert nur zu `apply-daemon`.
-  Beim Start muss `apply_state_dir` dem effektiven Benutzer gehoeren, Modus 0700
-  haben und darf kein Symlink sein (sonst Startfehler, kein stilles `chmod`);
-  es darf nicht gleich `state_dir` sein und nicht darin oder darueber liegen.
-  `entries.json`, `version` und `rollback-armed` werden ohne Symlink-Folgen
-  (`O_NOFOLLOW`) mit Eigentuemerpruefung gelesen; die persistierten Eintraege
-  unterliegen beim Start erneut Praefixgrenzen, Never-Block, `max_wide_blocks`
-  und der Obergrenze. Der `apply-daemon` laedt seine Konfiguration wie eine
-  vertrauenswuerdige Datei (kein Symlink, Eigentuemer root/eigener Benutzer, nicht
-  fuer Gruppe/Andere schreibbar); `backend.pfctl` muss root-eigen und nicht
-  gruppen-/weltschreibbar sein, seine Elternverzeichnisse nicht weltschreibbar
-  (Sticky-Bit zaehlt als sicher).
+* **`run`** (own user, no rights on the target): network, TLS, transport, certificate renewal, metrics. It checks
+  **nothing** itself and passes on the ORIGINAL signed snapshot/delta bytes. A bug in the network or parser code
+  therefore does not lead to rights on the target host.
+* **`apply-daemon`** (small, privileged): accepts only typed values via the local IPC: `Forward` (kind snapshot/delta plus
+  the unchanged `Signed` message), `Endpoints` (host addresses of 4/16 bytes, at most 16, protective only) and `Status`.
+  Everything else (unknown kind, wrong address size, frames that are too large, non-protobuf) is answered as invalid and
+  never touches the target. It checks itself: hybrid master signature (Ed25519 + ML-DSA-65, both valid) against the
+  pinned master key, zone, monotonic version (rollback protection across restarts), `valid_until`, prefix limits including
+  the admin exception (only with a signed `admin_wide`), never-block/allowlist with cutting out gaps, cap
+  (`limits.max_entries`, eviction by lowest score, alarm in the log), and dry run. Only formatted `IpNet` values reach `pfctl`.
+* **Trust assumption `Endpoints`**: the addresses of the remote bouncer are reported by the unprivileged process without
+  verification. A compromised `run` process can therefore only create additional exceptions (at most 16 host addresses that
+  are never blocked), never add entries or shrink the never-block set. Every change to the reported set is logged together
+  with the addresses (level info).
+* **Never-block on source errors**: interface addresses, gateways and resolvers are derived per source; on an error
+  (netstat timeout, missing route during a network flap, unreadable `resolv.conf`) the last successful state is kept. The
+  set shrinks only through a successful, non-empty derivation, or after 3 consecutive successful empty results. Errors are
+  logged as throttled warnings and counted in the metric `swarmblock_agent_protect_derive_failures_total`.
+* **IPC**: Unix socket (directory 0750, socket 0660); every connection is checked via `SO_PEERCRED`/`LOCAL_PEERCRED`
+  against `ipc.peer_uid` (optionally `peer_gid`); foreign peers are disconnected without a response. Frames: `u32` length
+  plus protobuf, limit `ipc.max_frame_bytes` (checked before allocation), timeouts, at most 4 concurrent connections
+  (the same for the Unix socket and the Windows named pipe). The socket directory must belong to the effective user, must
+  not be a symlink, and must not be writable by group/others or accessible to others. The socket is created in a private
+  subdirectory (0700), gets mode 0660 there, and is atomically renamed to `socket_path` (no `umask`, no `chmod` on the
+  final path).
+* **Separate state**: `state_dir` (identity) belongs to the unprivileged user; `apply_state_dir` (rollback counter,
+  applied entries) belongs to the privileged process and is not writable by the unprivileged user, otherwise a compromised
+  `run` process could reset the rollback protection. `--reset-rollback-state` belongs only to `apply-daemon`. At start,
+  `apply_state_dir` must belong to the effective user, have mode 0700, and must not be a symlink (otherwise a startup error,
+  no silent `chmod`); it must not be the same as `state_dir` and must not lie inside or above it. `entries.json`,
+  `version` and `rollback-armed` are read without following symlinks (`O_NOFOLLOW`) and with an owner check; at start the
+  persisted entries are checked again against prefix limits, never-block, `max_wide_blocks` and the cap. The
+  `apply-daemon` loads its configuration like a trusted file (no symlink, owner root/own user, not writable by group/others);
+  `backend.pfctl` must be root-owned and not writable by group/world, and its parent directories must not be
+  world-writable (the sticky bit counts as safe).
 
-## Authentifizierung am Pull-Endpunkt (mTLS + hybride Kanalbindung)
+## Authentication at the pull endpoint (mTLS + hybrid channel binding)
 
-Bouncer-Agents nutzen **kein Bearer-Token** mehr. Der Remote-Bouncer betreibt dafuer
-einen eigenen Listener (`[agent_pull]`) mit einer kleinen eigenen CA. Pro
-Verbindung gilt: TLS 1.3, ausschliesslich `X25519MLKEM768`, Client-Zertifikat
-dieser CA **und** hybride Kanalbindung (eigenes Kontext-/Exporter-Label
-`swarmblock-pull-channel-binding-v1`, getrennt von den Master-Kanaelen) gegen den
-beim Enrollment registrierten hybriden Schluessel des Agents bzw. den gepinnten
-Schluessel des Endpunkts. Die Bindung laeuft vor dem HTTP-Start. Bei jeder
-Anfrage prueft der Remote-Bouncer erneut, dass der Agent registriert und nicht
-widerrufen ist.
+Bouncer agents **no longer use a bearer token**. For this, the remote bouncer runs its own listener (`[agent_pull]`)
+with its own small CA. Each connection requires: TLS 1.3, exclusively `X25519MLKEM768`, a client certificate from this
+CA **and** hybrid channel binding (its own context/exporter label `swarmblock-pull-channel-binding-v1`, separate from the
+master channels) against the hybrid key of the agent registered at enrollment, or the pinned key of the endpoint. The
+binding happens before the HTTP start. For every request, the remote bouncer checks again that the agent is registered
+and not revoked.
 
-1. Remote-Bouncer: `swarmblock-bouncer agent token create --config <p> --name web-1 [--ttl 1h]`
-   gibt ein Einmal-Token aus (Zone, CA-Fingerprint und hybride Key-ID des
-   Endpunkts, Endpunkt, 256-Bit-Geheimnis; Standard 1 h, hoechstens 7 Tage).
-2. Agent-Host (als der Benutzer von `run`):
-   `swarmblock-bouncer-agent enroll --config <p> --token-file <datei|->`
-   (das Token nie als Argument). Der Agent erzeugt lokal hybriden Schluessel,
-   TLS-Schluessel und CSR, verbindet sich ohne Zertifikat (CA per Fingerprint,
-   Endpunkt per Key-ID gepinnt), beweist den Schluesselbesitz (Kontext
-   `swarmblock-agent-enroll-v1`: Token, CSR, Schluessel, TLS-Exporter) und
-   erhaelt sein Zertifikat. Ergebnis: `state_dir/identity.bin` (0600, atomar).
-3. Danach nur noch Pull per mTLS + Kanalbindung. Die Zertifikate sind kurzlebig
-   (`agent_pull.cert_validity_secs`, Standard 7 Tage) und werden erneuert, wenn
-   weniger als `pull.renew_remaining_fraction` (Standard ein Drittel) uebrig ist
-   (`POST /v1/agent/renew`, Proof `swarmblock-agent-renew-v1` ueber CSR-Hash und
-   Exporter, neuer TLS-Schluessel, gleicher hybrider Schluessel). Ist das
-   Zertifikat abgelaufen, ist Erneuerung nicht mehr moeglich (neu enrollen).
-4. Widerruf: `swarmblock-bouncer agent revoke --config <p> <id|name>`,
-   Liste: `swarmblock-bouncer agent list --config <p>`. Der Widerruf wirkt sofort
-   (auch auf offene Verbindungen), ohne Neustart des Daemons.
+1. Remote bouncer: `swarmblock-bouncer agent token create --config <p> --name web-1 [--ttl 1h]` issues a one-time token
+   (zone, CA fingerprint and hybrid key ID of the endpoint, endpoint, 256-bit secret; default 1 h, at most 7 days).
+2. Agent host (as the user of `run`):
+   `swarmblock-bouncer-agent enroll --config <p> --token-file <file|->`
+   (never pass the token as an argument). The agent generates a hybrid key, a TLS key and a CSR locally, connects without
+   a certificate (CA pinned by fingerprint, endpoint pinned by key ID), proves possession of the key (context
+   `swarmblock-agent-enroll-v1`: token, CSR, key, TLS exporter), and receives its certificate. Result:
+   `state_dir/identity.bin` (0600, atomic).
+3. From then on, only pull via mTLS + channel binding. The certificates are short-lived
+   (`agent_pull.cert_validity_secs`, default 7 days) and are renewed when less than
+   `pull.renew_remaining_fraction` (default one third) of their lifetime remains (`POST /v1/agent/renew`, proof
+   `swarmblock-agent-renew-v1` over the CSR hash and exporter, new TLS key, same hybrid key). If the certificate has
+   expired, renewal is no longer possible (enroll again).
+4. Revocation: `swarmblock-bouncer agent revoke --config <p> <id|name>`; list:
+   `swarmblock-bouncer agent list --config <p>`. Revocation takes effect immediately (also on open connections),
+   without restarting the daemon.
 
-## Ablauf
+## Flow
 
-1. **Abruf** (`run`): `GET /v1/snapshot` beim Start, bei Luecke in der Delta-Kette
-   und alle `snapshot_refresh_secs`; sonst `GET /v1/deltas?from=<Version des
-   apply-daemon>`. Antworten werden gestreamt mit hartem Limit
-   (`max_response_bytes`) gelesen; Timeouts; bei Fehlern exponentielles Backoff
-   mit Jitter. Keine Proxys, keine Weiterleitungen, nur die gepinnte CA.
-2. **Pruefung und Anwenden** (`apply-daemon`) wie oben. Ungueltiges wird
-   verworfen, der letzte gueltige Stand bleibt bis zu seinem `valid_until`
-   aktiv; danach ist die Sollmenge leer und alle eigenen Eintraege werden
-   entfernt.
-3. **Never-Block automatisch** (zusaetzlich zu `never_block`/`allowlist` und den
-   eingebauten reservierten Bereichen): eigene Interface-IPs, Default-Gateway,
-   DNS-Resolver und der Endpunkt des Remote-Bouncers (IP-Literal aus der
-   Konfiguration; aufgeloeste Adressen meldet `run` als Host-Adressen, sie
-   koennen nur schuetzen). Die Ableitung wird bei jedem Durchlauf erneuert:
-   Linux `/proc/net/route` + `/proc/net/ipv6_route`, FreeBSD/OpenBSD
-   `netstat -rn`, Resolver aus `/etc/resolv.conf`; Windows: `route print`
-   (nicht ausgefuehrt), Resolver dort in `never_block` eintragen.
-4. **Ablauf und Bereinigung**: Der `apply-daemon` persistiert die durchgesetzte
-   Menge mit `expires_at` je Eintrag und `valid_until` der Liste
-   (`apply_state_dir/entries.json`, 0600). Er entfernt abgelaufene Eintraege im
-   Intervall `interval_secs` selbst, auch wenn der Remote-Bouncer nicht erreichbar
-   ist. Beim Start gleicht er das Ziel mit dieser Menge ab: abgelaufene und
-   verwaiste Eintraege verschwinden; ohne persistierten Stand (oder nach
-   `valid_until`) wird die eigene Tabelle geleert, bis eine gueltige Liste
-   eintrifft. Faellt der Prozess ohne Wiederanlauf aus, bleiben Eintraege bis zum
-   naechsten Lauf bestehen (TECH_STACK 2.10, bekannte Einschraenkung).
-5. **Dry-Run** (`dry_run = true`, nur lokal): keine neuen Eintraege,
-   Entfernungen laufen weiter, "would block" im Log. Setzt der Remote-Bouncer
-   selbst Dry-Run, liefert er keine neuen Sperreintraege aus.
-6. **Metrik und Alarm "Bouncer nicht synchron"** (TECH_STACK 2.7): optional
-   `[metrics] textfile` (Prometheus-Textformat fuer den Textfile-Collector des
-   node_exporter, jeder Durchlauf atomar neu): `swarmblock_agent_in_sync`
-   (0 = Alarm), `..._last_successful_pull_timestamp_seconds`,
-   `..._last_successful_sync_timestamp_seconds`, `..._sync_failing`,
-   `..._list_state`, `..._list_version`, `..._entries`, `..._evicted_entries`,
-   `..._dry_run`. Nicht synchron: kein erfolgreicher Abruf seit
-   max(3 x `interval_secs`, 120 s), letzter Zielabgleich fehlgeschlagen, keine
-   gueltige Liste oder `apply-daemon` nicht erreichbar; zusaetzlich eine
-   Log-Zeile `ALARM: bouncer agent not in sync`. Der Remote-Bouncer exportiert je
-   Agent `swarmblock_bouncer_agent_last_pull_timestamp_seconds{agent,name}`
-   (Alarm: `time() - metric > X`).
+1. **Fetch** (`run`): `GET /v1/snapshot` at start, on a gap in the delta chain, and every `snapshot_refresh_secs`;
+   otherwise `GET /v1/deltas?from=<version of the apply-daemon>`. Responses are read as a stream with a hard limit
+   (`max_response_bytes`); timeouts; on errors, exponential backoff with jitter. No proxies, no redirects, only the
+   pinned CA.
+2. **Check and apply** (`apply-daemon`) as above. Invalid data is discarded; the last valid state stays active until its
+   `valid_until`; after that the target set is empty and all own entries are removed.
+3. **Never-block automatically** (in addition to `never_block`/`allowlist` and the built-in reserved ranges): own interface
+   IPs, default gateway, DNS resolvers, and the endpoint of the remote bouncer (IP literal from the configuration; resolved
+   addresses are reported by `run` as host addresses, and they can only protect). The derivation is renewed on every
+   cycle: Linux `/proc/net/route` + `/proc/net/ipv6_route`, FreeBSD/OpenBSD `netstat -rn`, resolvers from
+   `/etc/resolv.conf`; Windows: `route print` (not executed); resolvers there must be entered in `never_block`.
+4. **Expiry and cleanup**: The `apply-daemon` persists the enforced set with `expires_at` per entry and `valid_until` of
+   the list (`apply_state_dir/entries.json`, 0600). It removes expired entries itself at the interval `interval_secs`,
+   even if the remote bouncer is unreachable. At start it reconciles the target with this set: expired and orphaned entries
+   disappear; without persisted state (or after `valid_until`), the own table is emptied until a valid list arrives. If the
+   process fails without restarting, entries remain until the next run (TECH_STACK 2.10, known limitation).
+5. **Dry run** (`dry_run = true`, local only): no new entries, removals continue, "would block" in the log. If the remote
+   bouncer itself runs in dry run, it delivers no new block entries.
+6. **Metric and alarm "bouncer not in sync"** (TECH_STACK 2.7): optionally `[metrics] textfile` (Prometheus text format
+   for the textfile collector of node_exporter, rewritten atomically on each cycle): `swarmblock_agent_in_sync`
+   (0 = alarm), `..._last_successful_pull_timestamp_seconds`, `..._last_successful_sync_timestamp_seconds`,
+   `..._sync_failing`, `..._list_state`, `..._list_version`, `..._entries`, `..._evicted_entries`, `..._dry_run`.
+   Not in sync: no successful pull since max(3 x `interval_secs`, 120 s), the last target reconciliation failed, no
+   valid list, or `apply-daemon` unreachable; additionally a log line `ALARM: bouncer agent not in sync`. The remote
+   bouncer exports `swarmblock_bouncer_agent_last_pull_timestamp_seconds{agent,name}` per agent
+   (alarm: `time() - metric > X`).
 
-## Installation und Konfiguration
+## Installation and configuration
 
-Binary bauen: `cargo build --release -p swarmblock-bouncer-agent`. Aufruf:
+Build the binary: `cargo build --release -p swarmblock-bouncer-agent`. Invocation:
 
 ```
 swarmblock-bouncer-agent enroll       --config /usr/local/etc/swarmblock/bouncer-agent.toml --token-file -
@@ -159,121 +118,91 @@ swarmblock-bouncer-agent apply-daemon --config /usr/local/etc/swarmblock/bouncer
 swarmblock-bouncer-agent run          --config /usr/local/etc/swarmblock/bouncer-agent.toml
 ```
 
-Beispiel: [`examples/bouncer-agent.toml`](examples/bouncer-agent.toml).
-Unbekannte Felder werden abgelehnt (die frueheren `pull.token_file`,
-`pull.ca_file`, `pull.server_cert_sha256` entfallen). Dateien:
+Example: [`examples/bouncer-agent.toml`](examples/bouncer-agent.toml).
+Unknown fields are rejected (the former `pull.token_file`, `pull.ca_file` and `pull.server_cert_sha256` are removed). Files:
 
-| Datei | Anforderung (Unix) |
+| File | Requirement (Unix) |
 |---|---|
-| `state_dir/identity.bin` | Identitaet nach `enroll` (Schluessel!), kein Symlink, Eigentuemer root/eigener Benutzer, Modus 0600 |
-| `master_public_key_file` | `HybridPublicKey::to_bytes` (wie `master.pub` beim Client), kein Symlink, nicht fuer Gruppe/Andere schreibbar |
-| `state_dir` | unprivilegierter Benutzer, wird mit 0700 angelegt |
-| `apply_state_dir` | privilegierter Prozess, 0700; fuer den unprivilegierten Benutzer nicht schreibbar |
-| `ipc.socket_path` | Verzeichnis 0750 (Gruppe des unprivilegierten Benutzers), Eigentuemer = Benutzer des Prozesses, Socket 0660 |
+| `state_dir/identity.bin` | identity after `enroll` (key!), not a symlink, owner root/own user, mode 0600 |
+| `master_public_key_file` | `HybridPublicKey::to_bytes` (like `master.pub` on the client), not a symlink, not writable by group/others |
+| `state_dir` | unprivileged user, created with 0700 |
+| `apply_state_dir` | privileged process, 0700; not writable by the unprivileged user |
+| `ipc.socket_path` | directory 0750 (group of the unprivileged user), owner = user of the process, socket 0660 |
 
-Unter Windows entfallen die Unix-Rechtepruefungen; Schluessel und Verzeichnisse
-sind ueber ACLs auf SYSTEM/Administratoren bzw. das Dienstkonto zu beschraenken.
+Under Windows, the Unix permission checks do not apply; keys and directories must be restricted via ACLs to
+SYSTEM/administrators or to the service account.
 
 ### pf (FreeBSD/OpenBSD)
 
-`backend.type = "pf"`: verwaltet ausschliesslich die eigene Tabelle
-(`table`, Standard `swarmblock`) mit `/sbin/pfctl` (absoluter Pfad, geleerte
-Umgebung, keine Shell, Adressen ueber stdin):
+`backend.type = "pf"`: manages only its own table (`table`, default `swarmblock`) with `/sbin/pfctl` (absolute path,
+cleared environment, no shell, addresses via stdin):
 
-* Lesen: `pfctl -t swarmblock -T show` (fehlende Tabelle = leer)
-* Abgleich: `pfctl -t swarmblock -T replace -f -` (atomar, nur bei Aenderung)
-* Dry-Run: nur `pfctl -t swarmblock -T delete -f -`
+* Read: `pfctl -t swarmblock -T show` (missing table = empty)
+* Reconcile: `pfctl -t swarmblock -T replace -f -` (atomic, only on change)
+* Dry run: only `pfctl -t swarmblock -T delete -f -`
 
-Die Regel, die die Tabelle nutzt, liegt beim Administrator, z. B. in
-`/etc/pf.conf`:
+The rule that uses the table is the administrator's responsibility, e.g. in `/etc/pf.conf`:
 
 ```
 table <swarmblock> persist
 block in quick from <swarmblock>
 ```
 
-FreeBSD, zwei `rc.d`-Skripte aus `packaging/freebsd/` nach
-`/usr/local/etc/rc.d/` (Modus 755), in `/etc/rc.conf`:
+FreeBSD: two `rc.d` scripts from `packaging/freebsd/` to `/usr/local/etc/rc.d/` (mode 755), and in `/etc/rc.conf`:
 
 ```
-swarmblock_bouncer_agent_apply_enable="YES"   # privilegiert
-swarmblock_bouncer_agent_enable="YES"         # unprivilegiert (REQUIRE: ..._apply)
+swarmblock_bouncer_agent_apply_enable="YES"   # privileged
+swarmblock_bouncer_agent_enable="YES"         # unprivileged (REQUIRE: ..._apply)
 ```
 
-Benutzer und Rechte (Empfehlung):
+Users and rights (recommendation):
 
-* `_swarmblock_agent` (eigener Benutzer/Gruppe) fuer `run`: Schreibrecht nur auf
-  `state_dir`; seine UID steht als `ipc.peer_uid` in der Konfiguration.
-* `_swarmblock_apply` fuer `apply-daemon` (Standard im Skript: root). Das
-  Schreiben der Tabelle braucht Zugriff auf `/dev/pf`; per `devfs.rules` kann er
-  der Gruppe des Benutzers gegeben werden (siehe Kopf des Skripts). **Hinweis:**
-  `/dev/pf`-Zugriff erlaubt alle pf-Operationen, nicht nur die eigene Tabelle.
-  Die Einschraenkung auf die eigene Tabelle laesst sich nur ueber einen
-  `doas`-Wrapper erreichen, z. B. in `/usr/local/etc/doas.conf`
+* `_swarmblock_agent` (own user/group) for `run`: write access only to `state_dir`; its UID is set as `ipc.peer_uid` in the configuration.
+* `_swarmblock_apply` for `apply-daemon` (default in the script: root). Writing the table requires access to `/dev/pf`; it can be granted to the user's group via `devfs.rules` (see the header of the script). **Note:** access to `/dev/pf` permits all pf operations, not only those on the own table. Restricting access to the own table can only be achieved with a `doas` wrapper, e.g. in `/usr/local/etc/doas.conf`
   `permit nopass _swarmblock_apply cmd /sbin/pfctl args -t swarmblock -T show`
-  (je Aktion eine Regel) mit einem Wrapper-Skript als `backend.pfctl`; das ist
-  hier **nicht umgesetzt** und nicht getestet.
-* Socket-Verzeichnis (`/var/run/swarmblock-bouncer-agent`): Eigentuemer
-  `_swarmblock_apply`, Gruppe `_swarmblock_agent`, Modus 0750.
+  (one rule per action) together with a wrapper script as `backend.pfctl`. This is **not implemented** here and not tested.
+* Socket directory (`/var/run/swarmblock-bouncer-agent`): owner `_swarmblock_apply`, group `_swarmblock_agent`, mode 0750.
 
-### Windows-Firewall
+### Windows firewall
 
-`backend.type = "windows_firewall"`: Sammelregeln `swarmblock-in-0000`,
-`swarmblock-in-0001`, ... (und `swarmblock-out-NNNN` bei
-`directions = ["outbound"]`), Aktion Block, Gruppe `swarmblock`, mit je
-hoechstens 200 `RemoteAddress`-Eintraegen. Nur Regeln mit genau diesem
-Namensschema **und** der Gruppe `swarmblock` gelten als eigen (Regeln mit
-Schema-Namen ohne diese Gruppe werden nicht angefasst und als Warnung gemeldet;
-unbekannte `RemoteAddress`-Werte in eigenen Regeln werden protokolliert und beim
-naechsten Schreiben ersetzt). Aufruf von `powershell.exe` mit
-`-EncodedCommand`, geleerter Umgebung, festen Vorlagen; variabel sind nur
-Regelnamen und formatierte `IpNet`-Adressen. Der `apply-daemon` muss als
-Administrator/SYSTEM laufen.
+`backend.type = "windows_firewall"`: collective rules `swarmblock-in-0000`, `swarmblock-in-0001`, ... (and
+`swarmblock-out-NNNN` with `directions = ["outbound"]`), action Block, group `swarmblock`, each with at most 200
+`RemoteAddress` entries. Only rules with exactly this naming scheme **and** the group `swarmblock` count as own. Rules
+with scheme names but without this group are not touched and are reported as a warning; unknown `RemoteAddress` values in
+own rules are logged and replaced on the next write. `powershell.exe` is called with `-EncodedCommand`, an empty
+environment and fixed templates; only rule names and formatted `IpNet` addresses are variable. The `apply-daemon` must
+run as Administrator/SYSTEM.
 
-IPC unter Windows: `src/ipc.rs` enthaelt eine Named-Pipe-Variante
-(`ipc.socket_path = '\\.\pipe\swarmblock-bouncer-agent'`, keine Remote-Clients,
-erste Instanz). Sie ist **nur skizziert** (kompiliert nur unter Windows, nicht
-ausgefuehrt). Eine eigene ACL und damit die Peer-Pruefung gibt es dort nicht
-(sie braucht `unsafe` bzw. Windows-Crates); es gilt die Standard-ACL des
-erzeugenden Dienstkontos, ein nicht administrativer Client kann daher
-voraussichtlich nicht schreiben. Die Privilegientrennung ist unter Windows
-deshalb **nicht wirksam umgesetzt**. Dienste: z. B. mit WinSW zwei Dienste
-(`apply-daemon` als SYSTEM/eingeschraenktes Konto mit Firewall-Rechten, `run` als
-Dienstkonto ohne Firewall-Rechte).
+IPC under Windows: `src/ipc.rs` contains a named-pipe variant
+(`ipc.socket_path = '\\.\pipe\swarmblock-bouncer-agent'`, no remote clients, first instance). It is **only sketched**
+(it compiles only under Windows and has not been run). A dedicated ACL, and with it the peer check, does not exist there
+(it needs `unsafe` or Windows crates). The default ACL of the creating service account applies, so a non-administrative
+client presumably cannot write. Privilege separation is therefore **not effectively implemented** under Windows.
+Services: e.g. two services with WinSW (`apply-daemon` as SYSTEM or a restricted account with firewall rights, `run` as a
+service account without firewall rights).
 
-## Tests und Plattformen
+## Tests and platforms
 
 `cargo test -p swarmblock-bouncer-agent` (Linux):
 
-* `tests/privsep.rs`: Agent mit Quellen-Attrappe, lokaler und echter IPC
-  (Unix-Socket): Snapshot/Delta/Luecke, manipulierte/fremd signierte/falsche
-  Zone/abgelaufene/Rollback-Nachrichten werden im privilegierten Prozess
-  verworfen, Rollback-Schutz nach Neustart, Dry-Run, Never-Block/Allowlist,
-  abgeleitete Schutzadressen (Testdateien fuer Gateway/Resolver), Obergrenze,
-  `expires_at`-Bereinigung ohne neue Liste, Abgleich/Verwaiste beim Start,
-  Peer-Credentials, nur typisierte Werte (falsche Art, Adressgroesse, Anzahl,
-  Nicht-Protobuf, uebergrosser Rahmen).
-* Parser fuer `/proc/net/route`, `netstat -rn`, `route print`, `resolv.conf`.
-* Metrik-Text und Alarm-Logik, Konfiguration, pf-Kommandos und
-  Windows-Regelaufteilung ueber eine `Exec`-Attrappe.
-* Enrollment, mTLS + Kanalbindung (fremder Schluessel, widerrufener Agent,
-  abgelaufenes Zertifikat, Erneuerung, nur `X25519MLKEM768`) gegen den echten
-  Listener: `crates/swarmblock-bouncer/tests/agent_pull.rs`.
+* `tests/privsep.rs`: agent with a source dummy, local and real IPC (Unix socket): snapshot/delta/gap; manipulated,
+  foreign-signed, wrong-zone, expired and rollback messages are discarded in the privileged process; rollback protection
+  after restart; dry run; never-block/allowlist; derived protection addresses (test files for gateway/resolver); cap;
+  `expires_at` cleanup without a new list; reconciliation/orphans at start; peer credentials; only typed values (wrong kind,
+  address size, count, non-protobuf, oversized frame).
+* Parsers for `/proc/net/route`, `netstat -rn`, `route print`, `resolv.conf`.
+* Metric text and alarm logic, configuration, pf commands and the Windows rule split via an `Exec` dummy.
+* Enrollment, mTLS + channel binding (foreign key, revoked agent, expired certificate, renewal, only `X25519MLKEM768`)
+  against the real listener: `crates/swarmblock-bouncer/tests/agent_pull.rs`.
 
-**Nur Linux getestet; nicht ausgefuehrt:** `pfctl` und `powershell.exe` selbst,
-`netstat -rn`/`route print` auf echten Systemen, FreeBSD-`LOCAL_PEERCRED`,
-der Windows-Pfad (`cfg(windows)`, Named Pipe), `rc.d`-Start und die
-FreeBSD-/Windows-Builds. Plattformspezifisches ist mit `cfg(unix)` bzw.
-`cfg(windows)` gekapselt. `aws-lc-rs` braucht auf diesen Zielen einen
-C-Compiler und CMake.
+**Only tested on Linux; not executed:** `pfctl` and `powershell.exe` themselves, `netstat -rn`/`route print` on real
+systems, FreeBSD `LOCAL_PEERCRED`, the Windows path (`cfg(windows)`, named pipe), the `rc.d` start, and the FreeBSD/Windows
+builds. Platform-specific code is encapsulated with `cfg(unix)` or `cfg(windows)`. `aws-lc-rs` requires a C compiler and
+CMake on these targets.
 
-## Bekannte Grenzen
+## Known limits
 
-* Windows: keine wirksame Privilegientrennung (siehe oben).
-* pf: Rechte nur auf die eigene Tabelle sind nur ueber einen nicht
-  mitgelieferten `doas`-Wrapper erreichbar; `/dev/pf` gibt sonst alle pf-Rechte.
-* Der Pull-Listener der Agents ist ein eigener Port (`[agent_pull]`), getrennt
-  vom Token-Endpunkt `[pull]` (die Kanalbindung muss vor HTTP erfolgen).
-* Nach `enroll` zeigt `pull.url` auf den Endpunkt des Tokens; der Host muss in
-  den `server_names` des Remote-Bouncers stehen, sonst scheitert die
-  Zertifikatspruefung.
+* Windows: no effective privilege separation (see above).
+* pf: rights limited to the own table are reachable only via a `doas` wrapper that is not shipped; otherwise `/dev/pf` grants all pf rights.
+* The agents' pull listener is on its own port (`[agent_pull]`), separate from the token endpoint `[pull]` (the channel binding must happen before HTTP).
+* After `enroll`, `pull.url` points to the endpoint of the token; the host must be listed in the `server_names` of the remote bouncer, otherwise the certificate check fails.

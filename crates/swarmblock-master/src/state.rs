@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 use std::num::NonZeroU32;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard};
 
 use governor::clock::DefaultClock;
@@ -15,12 +16,12 @@ use governor::{Quota, RateLimiter};
 use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 use swarmblock_core::blocklist::{DecisionLimits, DEFAULT_MAX_PAYLOAD_BYTES};
-use swarmblock_core::net::{normalize_ip, normalize_net, ProtectedSet};
+use swarmblock_core::net::{normalize_ip, normalize_net, PrefixLimits, ProtectedSet};
 use swarmblock_core::scoring::{ClientInfo, ScoreBoard, TrustLedger, ZonePolicy};
 use swarmblock_proto::v1::{
     target_dry_run, BlocklistSnapshot, ControlInfo, DecisionBody, DryRunSetting, TargetDryRun,
 };
-use tokio::sync::{watch, Mutex as AsyncMutex};
+use tokio::sync::{watch, Mutex as AsyncMutex, RwLock as AsyncRwLock};
 
 use crate::allowlist::{overlapping_nets, Allowlists};
 use crate::bus::{BroadcastBus, DecisionBus, DeltaEvent};
@@ -257,8 +258,10 @@ pub(crate) fn split_host_port(endpoint: &str) -> Option<(&str, u16)> {
 
 /// Admin- und Management-Netze (`admin_networks` und `admin_source_nets`), dedupliziert.
 /// Ein Netz mit Praefixlaenge 0 (Wildcard) wird NICHT uebernommen: sonst waere alles
-/// geschuetzt. Der Standard ist leer (kein Wildcard-Default), Loopback ist ohnehin
-/// eingebaut.
+/// geschuetzt. Netze breiter als die absolute Admin-Grenze (IPv4 /16, IPv6 /32) werden
+/// ebenfalls nicht uebernommen (sonst schuetzt z. B. `0.0.0.0/1` die halbe Welt vor
+/// Sperren). Der Standard ist leer (kein Wildcard-Default), Loopback ist ohnehin
+/// eingebaut. Die Liste dient nur dem Schutz vor Sperren (Never-Block).
 pub(crate) fn admin_protected_nets(cfg: &MasterConfig) -> Result<Vec<IpNet>, MasterError> {
     let conv = |e: crate::config::ConfigError| MasterError::Invalid(e.to_string());
     let mut nets = cfg.admin_networks().map_err(conv)?;
@@ -270,11 +273,122 @@ pub(crate) fn admin_protected_nets(cfg: &MasterConfig) -> Result<Vec<IpNet>, Mas
             tracing::warn!(net = %n, "wildcard admin network is not treated as protected");
             continue;
         }
+        let floor = match n {
+            IpNet::V4(_) => PrefixLimits::ABS_FLOOR_V4,
+            IpNet::V6(_) => PrefixLimits::ABS_FLOOR_V6,
+        };
+        if n.prefix_len() < floor {
+            tracing::warn!(
+                net = %n,
+                floor,
+                "admin network wider than the absolute admin floor is not treated as protected"
+            );
+            continue;
+        }
         if !out.contains(&n) {
             out.push(n);
         }
     }
     Ok(out)
+}
+
+/// Obergrenze aufgeloester Adressen je Peer-Endpunkt (Schutz vor aufgeblaehten Antworten).
+pub(crate) const MAX_PEER_ADDRS_PER_ENDPOINT: usize = 16;
+
+/// Zeitlimit je Namensaufloesung eines Peer-Endpunkts.
+pub(crate) const PEER_LOOKUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Herkunft eines Treffers in der Infrastruktur-Menge (never-block ohne Allowlist).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InfraKind {
+    /// Admin-/Management-Netz oder IP-Literal eines Peer-Endpunkts: vom Master selbst konfiguriert.
+    Configured,
+    /// Adresse aus der Namensaufloesung eines Peer-Endpunkts: vom Betreiber des DNS beeinflussbar.
+    Resolved,
+}
+
+/// Ordnet einen Treffer der Infrastruktur zu. Konfigurierte Netze gehen vor, damit ein
+/// Treffer auf ein eigenes Netz nie als aufgeloester Endpunkt gilt.
+pub(crate) fn classify_infra_hit(
+    net: &IpNet,
+    configured: &[IpNet],
+    resolved: &[IpNet],
+) -> Option<InfraKind> {
+    let hits = |list: &[IpNet]| list.iter().any(|n| n.contains(net) || net.contains(n));
+    if hits(configured) {
+        Some(InfraKind::Configured)
+    } else if hits(resolved) {
+        Some(InfraKind::Resolved)
+    } else {
+        None
+    }
+}
+
+/// Ergebnis von [`filter_peer_addrs`].
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct FilteredPeerAddrs {
+    /// Verbleibende Adressen (ohne Duplikate, hoechstens [`MAX_PEER_ADDRS_PER_ENDPOINT`]).
+    pub ips: Vec<IpAddr>,
+    /// Verworfene, nicht geeignete Adressen (Loopback, Unspecified, Multicast, Link-Local, Broadcast).
+    pub rejected: usize,
+    /// Abgeschnittene Adressen ueber der Obergrenze.
+    pub truncated: usize,
+}
+
+/// Ist die Adresse als Schutzziel fuer Peer-Endpunkte ungeeignet?
+fn unsuitable_peer_addr(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+        }
+        IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                // Link-Local fe80::/10 (Rust-Stable hat dafuer keine Methode).
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// Filtert die von der Namensaufloesung gelieferten Adressen eines Peer-Endpunkts:
+/// ungeeignete Adressen werden verworfen, Duplikate entfernt (Reihenfolge bleibt
+/// erhalten) und die Liste auf [`MAX_PEER_ADDRS_PER_ENDPOINT`] begrenzt.
+pub(crate) fn filter_peer_addrs(addrs: impl IntoIterator<Item = IpAddr>) -> FilteredPeerAddrs {
+    let mut out = FilteredPeerAddrs::default();
+    for raw in addrs {
+        let ip = normalize_ip(raw);
+        if unsuitable_peer_addr(ip) {
+            out.rejected += 1;
+        } else if !out.ips.contains(&ip) {
+            out.ips.push(ip);
+        }
+    }
+    if out.ips.len() > MAX_PEER_ADDRS_PER_ENDPOINT {
+        out.truncated = out.ips.len() - MAX_PEER_ADDRS_PER_ENDPOINT;
+        out.ips.truncate(MAX_PEER_ADDRS_PER_ENDPOINT);
+    }
+    out
+}
+
+/// Haelt das Flag eines laufenden Namensaufloesungs-Laufs; gibt es beim Drop frei.
+pub(crate) struct PeerRefreshGuard(Arc<AtomicBool>);
+
+/// Setzt das Flag, wenn kein Lauf aktiv ist. `None`, wenn schon ein Lauf laeuft.
+pub(crate) fn begin_peer_refresh(flag: &Arc<AtomicBool>) -> Option<PeerRefreshGuard> {
+    flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .ok()
+        .map(|_| PeerRefreshGuard(Arc::clone(flag)))
+}
+
+impl Drop for PeerRefreshGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 /// Gemeinsamer Zustand (hinter `Arc` geteilt).
@@ -302,11 +416,18 @@ pub struct MasterState<S> {
     pub limits: DecisionLimits,
     pub(crate) zones: Mutex<HashMap<String, ZoneRuntime>>,
     pub(crate) decide_lock: AsyncMutex<()>,
+    /// Serialisiert `PUT /allowlist` (Speichern, Anwenden, Signal) und die Start-Anpassung.
+    /// Write side: every effective allowlist change (persist, apply, version bump, signal).
+    /// Read side: snapshot building and catch-up deltas. This way the version and the
+    /// allowlist of a sent message always belong to the same state.
+    pub(crate) allowlist_lock: AsyncRwLock<()>,
     pub(crate) client_ips: Mutex<HashMap<(String, String), IpAddr>>,
     /// Admin-/Management-Netze (nie sperren).
     admin_nets: Vec<IpNet>,
     /// Aufgeloeste Adressen der Peer-Endpunkte mit Hostnamen (Schluessel: `host:port`).
     peer_addrs: Mutex<HashMap<String, Vec<IpAddr>>>,
+    /// Laeuft gerade eine Namensaufloesung der Peer-Endpunkte (kein Ueberlappen).
+    peer_addr_busy: Arc<AtomicBool>,
     /// Clients im Status `active` (Zone, Client).
     active_client_keys: Mutex<HashSet<(String, String)>>,
     /// Verworfene Client-Adressen (fuer die gedrosselte Meldung).
@@ -399,9 +520,11 @@ impl<S: MasterStore> MasterState<S> {
             limits,
             zones: Mutex::new(HashMap::new()),
             decide_lock: AsyncMutex::new(()),
+            allowlist_lock: AsyncRwLock::new(()),
             client_ips: Mutex::new(HashMap::new()),
             admin_nets,
             peer_addrs: Mutex::new(HashMap::new()),
+            peer_addr_busy: Arc::new(AtomicBool::new(false)),
             active_client_keys: Mutex::new(HashSet::new()),
             client_ip_overflow: Mutex::new(ClientIpOverflow::default()),
             signal_stats: Mutex::new(HashMap::new()),
@@ -596,7 +719,16 @@ impl<S: MasterStore> MasterState<S> {
     /// sowie die Adressen der Peer-Endpunkte (IP-Literale direkt, Hostnamen aus dem
     /// Cache der Namensaufloesung).
     pub(crate) fn infra_nets(&self) -> Vec<IpNet> {
-        let mut out = self.admin_nets.clone();
+        let (mut out, resolved) = self.infra_parts();
+        out.extend(resolved);
+        out
+    }
+
+    /// Infrastruktur-Netze aufgeteilt: (vom Master konfiguriert = Admin-Netze und
+    /// IP-Literale der Peer-Endpunkte, aus Namensaufloesung).
+    fn infra_parts(&self) -> (Vec<IpNet>, Vec<IpNet>) {
+        let mut configured = self.admin_nets.clone();
+        let mut resolved_nets = Vec::new();
         let resolved = self
             .peer_addrs
             .lock()
@@ -606,15 +738,38 @@ impl<S: MasterStore> MasterState<S> {
                 continue;
             };
             match host.parse::<IpAddr>() {
-                Ok(ip) => out.push(IpNet::from(normalize_ip(ip))),
+                Ok(ip) => configured.push(IpNet::from(normalize_ip(ip))),
                 Err(_) => {
                     if let Some(ips) = resolved.get(&p.endpoint) {
-                        out.extend(ips.iter().map(|ip| IpNet::from(*ip)));
+                        resolved_nets.extend(ips.iter().map(|ip| IpNet::from(*ip)));
                     }
                 }
             }
         }
-        out
+        (configured, resolved_nets)
+    }
+
+    /// Woher stammt ein Treffer der Infrastruktur-Menge? `None`: kein Treffer.
+    pub(crate) fn infra_hit_kind(&self, net: &IpNet) -> Option<InfraKind> {
+        let (configured, resolved) = self.infra_parts();
+        classify_infra_hit(net, &configured, &resolved)
+    }
+
+    /// Grund, warum der Master `net` in `zone` nie sperrt (Allowlists, Admin-/Peer-Netze,
+    /// aktive Clients der Zone); `None`, wenn keiner greift. Die Labels entsprechen den
+    /// Ablehnungsgruenden beim Eingang.
+    pub(crate) fn never_block_reason(&self, zone_id: &str, net: &IpNet) -> Option<&'static str> {
+        if self.allow().overlaps(zone_id, net) {
+            return Some("allowlisted");
+        }
+        if self.infra_overlaps(net) {
+            return Some("never_block");
+        }
+        let own = self
+            .active_client_nets_where(|z| z == zone_id)
+            .iter()
+            .any(|n| n.contains(net) || net.contains(n));
+        own.then_some("own_client")
     }
 
     /// Adressen aktiver Clients, deren Zone `keep` zulaesst.
@@ -673,8 +828,16 @@ impl<S: MasterStore> MasterState<S> {
         overlapping_nets(&all, net)
     }
 
+    /// Startet die Namensaufloesung der Peer-Endpunkte, sofern kein Lauf aktiv ist.
+    /// Der Guard gibt das Flag beim Drop frei (auch bei Panic).
+    pub(crate) fn try_begin_peer_refresh(&self) -> Option<PeerRefreshGuard> {
+        begin_peer_refresh(&self.peer_addr_busy)
+    }
+
     /// Erneuert den Cache der aufgeloesten Peer-Hostnamen. Ein fehlgeschlagener
-    /// Aufloesungsversuch behaelt die letzten bekannten Adressen (Warnung im Log).
+    /// Aufloesungsversuch (auch ein Timeout) behaelt die letzten bekannten Adressen
+    /// (Warnung im Log). Je Endpunkt gilt [`PEER_LOOKUP_TIMEOUT`], die Adressen werden
+    /// durch [`filter_peer_addrs`] gefiltert und begrenzt.
     /// Liefert die Zahl der Hostnamen, die aufgeloest wurden.
     pub async fn refresh_peer_addresses(&self) -> Result<usize, MasterError> {
         let endpoints: Vec<String> = self
@@ -693,17 +856,29 @@ impl<S: MasterStore> MasterState<S> {
             if host.parse::<IpAddr>().is_ok() || !seen.insert(ep.clone()) {
                 continue;
             }
-            match tokio::net::lookup_host((host, port)).await {
-                Ok(addrs) => {
-                    let ips: Vec<IpAddr> = addrs.map(|a| normalize_ip(a.ip())).collect();
-                    if ips.is_empty() {
-                        tracing::warn!(endpoint = %ep, "peer endpoint resolved to no address; keeping last known");
+            let lookup =
+                tokio::time::timeout(PEER_LOOKUP_TIMEOUT, tokio::net::lookup_host((host, port)))
+                    .await;
+            match lookup {
+                Ok(Ok(addrs)) => {
+                    let filtered = filter_peer_addrs(addrs.map(|a| a.ip()));
+                    if filtered.rejected > 0 {
+                        tracing::warn!(endpoint = %ep, rejected = filtered.rejected, "ignored unsuitable peer addresses (loopback, unspecified, multicast, link-local, broadcast)");
+                    }
+                    if filtered.truncated > 0 {
+                        tracing::warn!(endpoint = %ep, max = MAX_PEER_ADDRS_PER_ENDPOINT, truncated = filtered.truncated, "peer endpoint resolved to too many addresses; cache truncated");
+                    }
+                    if filtered.ips.is_empty() {
+                        tracing::warn!(endpoint = %ep, "peer endpoint resolved to no usable address; keeping last known");
                     } else {
-                        resolved.push((ep.clone(), ips));
+                        resolved.push((ep.clone(), filtered.ips));
                     }
                 }
-                Err(e) => {
+                Ok(Err(e)) => {
                     tracing::warn!(endpoint = %ep, error = %e, "cannot resolve peer endpoint; keeping last known addresses");
+                }
+                Err(_) => {
+                    tracing::warn!(endpoint = %ep, timeout_secs = PEER_LOOKUP_TIMEOUT.as_secs(), "peer endpoint resolution timed out; keeping last known addresses");
                 }
             }
         }
@@ -742,13 +917,16 @@ impl<S: MasterStore> MasterState<S> {
     /// Konfiguration ihres Geltungsbereichs) und die zuletzt gesehenen Client-Adressen.
     pub async fn restore_runtime(&self) -> Result<(), MasterError> {
         for (scope, entries) in self.store.list_allowlists().await? {
-            if entries.len() > crate::allowlist::MAX_ALLOWLIST_ENTRIES {
+            if entries.len() > swarmblock_core::blocklist::MAX_SIGNED_ALLOWLIST_ENTRIES {
+                // Alarm statt nur Warnung: Der Stand wird unveraendert geladen, verteilt
+                // werden aber nur die ersten Eintraege bis zur signierten Grenze.
+                crate::service::alarm_allowlist_over_cap(&scope, entries.len());
+            } else if entries.len() > crate::allowlist::MAX_ALLOWLIST_ENTRIES {
                 tracing::warn!(
                     scope = %scope,
                     entries = entries.len(),
                     max = crate::allowlist::MAX_ALLOWLIST_ENTRIES,
-                    "stored allowlist exceeds the API cap; loaded unchanged, receivers reject \
-                     signed snapshots above the signed limit until it is reduced"
+                    "stored allowlist exceeds the API cap; loaded unchanged"
                 );
             }
             let nets =
@@ -782,6 +960,16 @@ impl<S: MasterStore> MasterState<S> {
             self.note_client_ip(&z, &c, ip);
         }
         self.report_client_ip_overflow().await;
+        // Ein Absturz zwischen Speichern und Anwenden einer Allowlist-Aenderung wird hier
+        // repariert: Bestandsdecisions global und je Zone einmal gegen die geladenen Listen pruefen.
+        let _allow_guard = self.allowlist_lock.write().await;
+        self.apply_allowlist_change(None, "system").await?;
+        for zone in self.store.list_zones().await? {
+            self.apply_allowlist_change(Some(&zone.zone_id), "system")
+                .await?;
+        }
+        // Allowlist changed since the last start: bump each zone's version (under the same lock).
+        self.bump_allowlists_changed_since_start().await?;
         Ok(())
     }
 
@@ -1050,7 +1238,11 @@ impl<S: MasterStore> MasterState<S> {
         zone_id: &str,
     ) -> Result<(BlocklistSnapshot, usize), MasterError> {
         let now = self.now();
+        // Read version and allowlist under the same read lock: a change completes entirely
+        // before or after this read, never in between.
+        let _allow_guard = self.allowlist_lock.read().await;
         let snap = self.store.snapshot(zone_id, now).await?;
+        let allowlist = crate::service::zone_allowlist(&self.allow(), zone_id);
         let mut decisions = snap.decisions;
         let total = decisions.len();
         let max_len = DEFAULT_MAX_PAYLOAD_BYTES - 1024;
@@ -1086,7 +1278,7 @@ impl<S: MasterStore> MasterState<S> {
                 valid_until_ms: self.valid_until(now),
                 master_time_ms: now,
                 decisions,
-                allowlist: crate::service::zone_allowlist(&self.allow(), zone_id),
+                allowlist,
             },
             omitted,
         ))
@@ -1096,6 +1288,38 @@ impl<S: MasterStore> MasterState<S> {
     #[must_use]
     pub fn max_message_len(&self) -> usize {
         self.cfg.max_push_bytes.saturating_add(16 * 1024)
+    }
+}
+
+#[cfg(test)]
+mod infra_hit_tests {
+    use super::*;
+
+    fn net(s: &str) -> IpNet {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn configured_and_resolved_hits_are_told_apart() {
+        let configured = [net("46.44.0.0/16"), net("203.0.113.7/32")];
+        let resolved = [net("198.51.100.4/32")];
+        let kind = |n: &str| classify_infra_hit(&net(n), &configured, &resolved);
+        // Adresse eines DNS-aufgeloesten Peer-Endpunkts: verwerfen, aber kein Trust-Abzug.
+        assert_eq!(kind("198.51.100.4/32"), Some(InfraKind::Resolved));
+        // Admin-Netz und IP-Literal: wie bisher bestrafen.
+        assert_eq!(kind("46.44.1.1/32"), Some(InfraKind::Configured));
+        assert_eq!(kind("203.0.113.0/24"), Some(InfraKind::Configured));
+        assert_eq!(kind("192.0.2.1/32"), None);
+    }
+
+    #[test]
+    fn configured_wins_when_both_sets_overlap() {
+        let configured = [net("198.51.100.0/24")];
+        let resolved = [net("198.51.100.4/32")];
+        assert_eq!(
+            classify_infra_hit(&net("198.51.100.4/32"), &configured, &resolved),
+            Some(InfraKind::Configured)
+        );
     }
 }
 
@@ -1125,6 +1349,71 @@ mod never_block_tests {
         assert!(nets.iter().all(|n| n.prefix_len() > 0));
         assert!(nets.contains(&"46.44.0.0/16".parse().unwrap()));
         assert!(!nets.iter().any(|n| n.contains(&ip("8.8.8.8"))));
+    }
+
+    #[test]
+    fn admin_network_wider_than_floor_is_skipped() {
+        let mut cfg = MasterConfig::for_tests("m1", std::env::temp_dir().join("swb-unit-floor"));
+        cfg.admin_allowed_networks = vec![
+            "10.0.0.0/8".into(),
+            "0.0.0.0/1".into(),
+            "46.44.0.0/16".into(),
+            "2001:db8::/16".into(),
+            "2001:db8:1::/48".into(),
+        ];
+        let nets = admin_protected_nets(&cfg).unwrap();
+        assert!(!nets.contains(&"10.0.0.0/8".parse().unwrap()));
+        assert!(!nets.iter().any(|n| n.contains(&ip("8.8.8.8"))));
+        assert!(!nets.iter().any(|n| n.contains(&ip("10.1.2.3"))));
+        assert!(nets.contains(&"46.44.0.0/16".parse().unwrap()));
+        // IPv6: alles breiter als /32 wird verworfen, /48 bleibt.
+        assert!(!nets
+            .iter()
+            .any(|n| matches!(n, IpNet::V6(_)) && n.prefix_len() < 32));
+        assert!(nets.contains(&"2001:db8:1::/48".parse().unwrap()));
+    }
+
+    #[test]
+    fn peer_addr_filter_drops_unsuitable_and_dedups() {
+        let input = [
+            "46.1.1.1",
+            "127.0.0.1",
+            "0.0.0.0",
+            "224.0.0.1",
+            "169.254.1.1",
+            "255.255.255.255",
+            "::1",
+            "::",
+            "ff02::1",
+            "fe80::1",
+            "::ffff:46.1.1.1",
+            "2001:db8::1",
+        ]
+        .map(ip);
+        let f = filter_peer_addrs(input);
+        assert_eq!(f.ips, vec![ip("46.1.1.1"), ip("2001:db8::1")]);
+        assert_eq!(f.rejected, 9);
+        assert_eq!(f.truncated, 0);
+    }
+
+    #[test]
+    fn peer_addr_filter_caps_the_list() {
+        let input = (1..=20u8).map(|i| IpAddr::from([46, 1, 1, i]));
+        let f = filter_peer_addrs(input);
+        assert_eq!(f.ips.len(), MAX_PEER_ADDRS_PER_ENDPOINT);
+        assert_eq!(f.truncated, 20 - MAX_PEER_ADDRS_PER_ENDPOINT);
+        assert_eq!(f.ips[0], ip("46.1.1.1"));
+        assert_eq!(f.rejected, 0);
+    }
+
+    #[test]
+    fn peer_refresh_runs_do_not_overlap() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let first = begin_peer_refresh(&flag);
+        assert!(first.is_some());
+        assert!(begin_peer_refresh(&flag).is_none());
+        drop(first);
+        assert!(begin_peer_refresh(&flag).is_some());
     }
 
     #[test]

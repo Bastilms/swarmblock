@@ -13,9 +13,11 @@ use governor::clock::DefaultClock;
 use governor::state::keyed::DefaultKeyedStateStore;
 use governor::{Quota, RateLimiter};
 
+use ipnet::IpNet;
 use prost::Message;
 use swarmblock_core::blocklist::{
     net_to_ip_prefix, sign_control, sign_delta, sign_snapshot, BlocklistError,
+    MAX_SIGNED_ALLOWLIST_ENTRIES,
 };
 use swarmblock_core::crypto::{
     HybridKeyPair, HybridPublicKey, HybridSignature, CTX_RENEW, CTX_SIGNAL_BATCH,
@@ -79,13 +81,60 @@ struct CachedSnapshot {
     built_at_ms: i64,
 }
 
+/// Mindestabstand zwischen zwei Alarmen wegen einer zu grossen Allowlist je Scope.
+const ALLOWLIST_ALARM_INTERVAL: Duration = Duration::from_secs(300);
+
+/// Zeitpunkt des letzten Alarms je Scope (gedrosselt).
+static ALLOWLIST_ALARMS: Mutex<Option<HashMap<String, std::time::Instant>>> = Mutex::new(None);
+
+/// Alarm: Die Allowlist eines Scopes ueberschreitet [`MAX_SIGNED_ALLOWLIST_ENTRIES`].
+/// Empfaenger lehnen Snapshots mit mehr Eintraegen ab, deshalb wird nur ein gekuerzter
+/// Stand verteilt. Je Scope hoechstens ein Alarm pro [`ALLOWLIST_ALARM_INTERVAL`].
+pub(crate) fn alarm_allowlist_over_cap(scope: &str, entries: usize) {
+    let now = std::time::Instant::now();
+    let mut guard = ALLOWLIST_ALARMS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let map = guard.get_or_insert_with(HashMap::new);
+    if map
+        .get(scope)
+        .is_some_and(|last| now.duration_since(*last) < ALLOWLIST_ALARM_INTERVAL)
+    {
+        return;
+    }
+    map.insert(scope.to_owned(), now);
+    crate::metrics::allowlist_over_cap(scope);
+    tracing::error!(
+        scope,
+        entries,
+        max = MAX_SIGNED_ALLOWLIST_ENTRIES,
+        "ALARM: allowlist exceeds the signed limit; receivers reject snapshots above it, only the first entries are distributed"
+    );
+}
+
+/// Sortiert und dedupliziert die Netze und begrenzt sie auf `max` Eintraege (die ersten
+/// in sortierter Reihenfolge). Liefert die Netze und die Zahl der weggelassenen Eintraege.
+pub(crate) fn cap_allowlist(mut nets: Vec<IpNet>, max: usize) -> (Vec<IpNet>, usize) {
+    nets.sort();
+    nets.dedup();
+    let omitted = nets.len().saturating_sub(max);
+    nets.truncate(max);
+    (nets, omitted)
+}
+
 /// Master-Allowlist einer Zone für die Verteilung an Clients und Bouncer: globale
 /// plus zonale Netze, ohne die eingebauten Schutznetze (die hat jeder Empfänger selbst).
+/// Begrenzt auf [`MAX_SIGNED_ALLOWLIST_ENTRIES`], sonst lehnen Empfänger jeden Snapshot ab.
 pub(crate) fn zone_allowlist(allow: &Allowlists, zone_id: &str) -> Vec<IpPrefix> {
     let mut nets = allow.global_nets();
     nets.extend(allow.zone_nets(zone_id));
-    nets.sort();
-    nets.dedup();
+    let (nets, omitted) = cap_allowlist(nets, MAX_SIGNED_ALLOWLIST_ENTRIES);
+    if omitted > 0 {
+        alarm_allowlist_over_cap(
+            &format!("zone:{zone_id}"),
+            nets.len().saturating_add(omitted),
+        );
+    }
     nets.iter().map(net_to_ip_prefix).collect()
 }
 
@@ -922,7 +971,15 @@ impl<S: MasterStore> SubscribeTask<S> {
         Ok(())
     }
 
-    fn delta(&self, from: u64, to: u64, ops: Vec<DeltaOp>) -> BlocklistDelta {
+    /// Delta from `from` to `to`. `allowlist` is the allowlist that belongs to version `to`;
+    /// the caller guarantees this (see `on_event` and `send_delta_since`).
+    fn delta(
+        &self,
+        from: u64,
+        to: u64,
+        ops: Vec<DeltaOp>,
+        allowlist: Vec<IpPrefix>,
+    ) -> BlocklistDelta {
         let now = self.state.now();
         BlocklistDelta {
             zone_id: self.zone_id.clone(),
@@ -931,7 +988,7 @@ impl<S: MasterStore> SubscribeTask<S> {
             valid_until_ms: self.state.valid_until(now),
             master_time_ms: now,
             ops,
-            allowlist: self.current_allowlist(),
+            allowlist,
         }
     }
 
@@ -950,6 +1007,9 @@ impl<S: MasterStore> SubscribeTask<S> {
     }
 
     async fn send_delta_since(&mut self, from: u64) -> Result<(), End> {
+        // Read the version (from the log) and the allowlist under the same read lock: an
+        // allowlist change never lands in between, so the delta carries its version's list.
+        let guard = self.state.allowlist_lock.read().await;
         let result = self
             .state
             .store
@@ -959,13 +1019,15 @@ impl<S: MasterStore> SubscribeTask<S> {
                 tracing::error!(error = %e, "changes_since failed");
                 End
             })?;
+        let allowlist = zone_allowlist(&self.state.allow(), &self.zone_id);
+        drop(guard);
         match result {
             ChangesResult::Changes(c)
                 if !c.entries.is_empty()
                     && c.entries.len() <= self.state.cfg.snapshot_max_entries =>
             {
                 let ops = c.entries.into_iter().map(op_of).collect();
-                let delta = self.delta(from, c.to_version, ops);
+                let delta = self.delta(from, c.to_version, ops, allowlist);
                 self.send_delta(delta).await
             }
             // Nichts Neues (Gueltigkeit erneuern), zu viel oder Cursor unbrauchbar.
@@ -979,7 +1041,11 @@ impl<S: MasterStore> SubscribeTask<S> {
             return Ok(());
         }
         if v == self.cursor + 1 {
-            let delta = self.delta(self.cursor, v, vec![op_of(ev.change)]);
+            // Without a version gap there was no allowlist change since the cursor, so the
+            // delta carries the cursor's allowlist (not the current one, which may belong to
+            // a later version).
+            let allowlist = self.sent_allowlist.clone();
+            let delta = self.delta(self.cursor, v, vec![op_of(ev.change)], allowlist);
             self.send_delta(delta).await
         } else {
             // Luecke (z. B. umsortierte Ereignisse): aus dem Log nachholen.
@@ -1011,5 +1077,47 @@ fn op_of(change: Change) -> DeltaOp {
             Change::Upsert(body) => delta_op::Op::Upsert(body),
             Change::Remove { decision_id, .. } => delta_op::Op::Remove(Remove { decision_id }),
         }),
+    }
+}
+
+#[cfg(test)]
+mod allowlist_cap_tests {
+    use super::*;
+
+    fn net(s: &str) -> IpNet {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn under_the_cap_nothing_is_omitted() {
+        let (nets, omitted) = cap_allowlist(vec![net("46.2.0.0/16"), net("46.1.0.0/16")], 5);
+        assert_eq!(omitted, 0);
+        assert_eq!(nets, vec![net("46.1.0.0/16"), net("46.2.0.0/16")]);
+    }
+
+    #[test]
+    fn over_the_cap_keeps_the_first_sorted_entries() {
+        let input: Vec<IpNet> = (0..=MAX_SIGNED_ALLOWLIST_ENTRIES as u32 + 2)
+            .rev()
+            .map(|i| {
+                IpNet::from(std::net::IpAddr::V4(std::net::Ipv4Addr::from(
+                    0x2e00_0000 + i,
+                )))
+            })
+            .collect();
+        let total = input.len();
+        let (nets, omitted) = cap_allowlist(input, MAX_SIGNED_ALLOWLIST_ENTRIES);
+        assert_eq!(nets.len(), MAX_SIGNED_ALLOWLIST_ENTRIES);
+        assert_eq!(omitted, total - MAX_SIGNED_ALLOWLIST_ENTRIES);
+        assert!(nets.windows(2).all(|w| w[0] < w[1]), "sorted and unique");
+        assert_eq!(nets[0], net("46.0.0.0/32"));
+    }
+
+    #[test]
+    fn duplicates_do_not_count_against_the_cap() {
+        let input = vec![net("46.1.0.0/16"), net("46.1.0.0/16")];
+        let (nets, omitted) = cap_allowlist(input, 1);
+        assert_eq!(omitted, 0);
+        assert_eq!(nets, vec![net("46.1.0.0/16")]);
     }
 }

@@ -460,6 +460,10 @@ pub trait DecisionStore: Send + Sync {
         now: Millis,
         net: &ipnet::IpNet,
     ) -> Result<Vec<DecisionBody>>;
+    /// Assigns the next version of the zone without a decision row and without a log entry.
+    /// Used for every effective allowlist change, so receivers see the new state at a higher
+    /// version (the same version is never reused for different content).
+    async fn bump_version(&self, zone_id: &str) -> Result<u64>;
     /// Konsistenter Snapshot (Version + aktive Decisions).
     async fn snapshot(&self, zone_id: &str, now: Millis) -> Result<Snapshot>;
     /// Delta ab Cursor; zu alte oder ungueltige Cursor liefern `NeedSnapshot`.
@@ -1528,6 +1532,9 @@ pub struct CommunityDecisionRecord {
     pub signed_observe: Vec<u8>,
     /// Kodierte hochgestufte Fassung.
     pub signed_block: Option<Vec<u8>>,
+    /// Bestaetigt, aber durch manuelles Dispute-Quorum markiert: Admin-Pruefung noetig
+    /// (nicht zurueckgezogen).
+    pub review_needed: bool,
 }
 
 /// Neues Community-Ereignis (Dispute oder Bestaetigung).
@@ -1547,6 +1554,8 @@ pub struct NewCommunityEvent {
     pub reason: String,
     /// Gewicht der Stimme zum Zeitpunkt.
     pub weight: f64,
+    /// Automatischer Dispute (Hinweis; nur bei Disputes).
+    pub automatic: bool,
 }
 
 /// Gespeichertes Community-Ereignis.
@@ -1570,6 +1579,8 @@ pub struct CommunityEventRecord {
     pub weight: f64,
     /// Wegen eines falschen Disputes bereits mit Trust-Abzug belegt.
     pub penalized: bool,
+    /// Automatischer Dispute (Hinweis, siehe `NewCommunityEvent::automatic`).
+    pub automatic: bool,
 }
 
 /// Ablage der Community-Decisions und ihrer Disputes (Meilenstein 7c2).
@@ -1610,6 +1621,9 @@ pub trait CommunityStore: Send + Sync {
         -> Result<bool>;
     /// Markiert die spaete Bestaetigung; `false`, wenn schon bestaetigt.
     async fn confirm_community_decision(&self, id: i64, now: Millis) -> Result<bool>;
+    /// Markiert eine bestaetigte Decision als `review_needed`; `false`, wenn schon
+    /// markiert oder zurueckgezogen.
+    async fn mark_community_review_needed(&self, id: i64) -> Result<bool>;
     /// Legt ein Ereignis an; `false`, wenn `(decision, kind, operator)` schon existiert.
     async fn add_community_event(&self, e: &NewCommunityEvent) -> Result<bool>;
     /// Ereignisse einer Decision.
@@ -2005,6 +2019,12 @@ pub trait AccessStore: Send + Sync {
         expires_at: Option<Millis>,
         reason: &str,
     ) -> Result<()>;
+    /// Entfernt einen Sperreintrag samt seinen OIDC-Zuordnungen (einzige Stelle, die eine
+    /// Sperre aufhebt; eine erneute Sperre verkuerzt nie).
+    async fn remove_access_ban(&self, identity_hash: &[u8; 32]) -> Result<()>;
+    /// Gibt es einen Sperreintrag zu diesem Hash (auch abgelaufen, bis die Bereinigung ihn
+    /// loescht)? Dient der Pruefung vor dem Aufheben, damit fehlende Eintraege 404 liefern.
+    async fn access_ban_exists(&self, identity_hash: &[u8; 32]) -> Result<bool>;
     /// Loescht abgelaufene Sperreintraege; liefert die Anzahl.
     async fn prune_access_bans(&self, now: Millis) -> Result<u64>;
     /// Steht die Identitaet auf der Sperrliste (nicht abgelaufen)?

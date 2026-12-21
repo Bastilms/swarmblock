@@ -429,6 +429,43 @@ impl<S: MasterStore> Admin<S> {
             .ok_or(AdminError::NotFound)
     }
 
+    /// Was ein Aufrufer ueber geschuetzte Bereiche eines Ziels erfaehrt. Master-Admins
+    /// (`full`) sehen alle Netze. Alle uebrigen sehen nur Eintraege der Zonen-Allowlist
+    /// (auf das Ziel begrenzt); jede andere Ueberschneidung (Admin-Netze, Peer-Endpunkte,
+    /// globale Allowlist, Clients) wird zu einem generischen Eintrag `"protected"`.
+    /// Das Audit-Log behaelt immer die vollen Angaben.
+    #[must_use]
+    pub fn disclose_protected(
+        &self,
+        zone_id: &str,
+        target: &IpNet,
+        nets: &[IpNet],
+        full: bool,
+    ) -> Vec<String> {
+        if full {
+            return nets.iter().map(ToString::to_string).collect();
+        }
+        let target = normalize_net(*target);
+        let zone_hits =
+            crate::allowlist::overlapping_nets(&self.state.allow().zone_nets(zone_id), &target);
+        let mut out: Vec<String> = Vec::new();
+        let mut hidden = false;
+        for n in nets {
+            if zone_hits.contains(&normalize_net(*n)) {
+                let s = n.to_string();
+                if !out.contains(&s) {
+                    out.push(s);
+                }
+            } else {
+                hidden = true;
+            }
+        }
+        if hidden {
+            out.push("protected".to_owned());
+        }
+        out
+    }
+
     /// Manueller Block (5.6). `Operator`: bis /24 bzw. /64. `Admin`: breiter nur als
     /// `ADMIN_WIDE` (Begruendung, TTL-Deckel, Untergrenze, Obergrenze der Anzahl).
     /// Geschuetzte Bereiche (Allowlists, Admin-Netze, Peer-Endpunkte, Adressen aktiver
@@ -455,10 +492,12 @@ impl<S: MasterStore> Admin<S> {
         if parts.is_empty() {
             return Err(AdminError::FullyProtected(cut_out));
         }
+        // Ist das Ziel breit (Admin-Block), bleiben alle Teile breite Admin-Blocks: sie
+        // verlassen den Master nie, auch wenn ein Teil selbst schmal ist.
         let part_wide: Vec<bool> = parts
             .iter()
             .map(|p| {
-                matches!(
+                wide || matches!(
                     check_prefix(p, &st.limits.prefix, true),
                     Ok(PrefixClass::Wide)
                 )

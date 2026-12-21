@@ -1016,6 +1016,34 @@ async fn manual_block_cuts_out_addresses_of_own_active_clients() {
 }
 
 #[tokio::test]
+async fn admin_wide_block_cut_by_client_ip_keeps_all_parts_admin_wide_and_unshareable() {
+    let env = Env::start().await;
+    let a = env.active(ClientKind::Client).await;
+    env.state
+        .note_client_ip(ZONE, &a.client_id, "46.33.8.9".parse().unwrap());
+    let r = env
+        .admin
+        .add_manual_block(
+            ZONE,
+            net("46.33.0.0/16"),
+            Duration::from_secs(3600),
+            &adm(),
+            "x",
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.cut_out, vec![net("46.33.8.9/32")]);
+    assert!(r.decisions.len() > 1);
+    for d in &r.decisions {
+        // Auch schmale Teile eines breiten Blocks bleiben breite Admin-Blocks und
+        // verlassen den Master nie.
+        assert_eq!(d.override_class, i32::from(OverrideClass::AdminWide));
+        assert!(!d.shareable);
+        assert_eq!(d.audit_id, r.audit_id.to_string());
+    }
+}
+
+#[tokio::test]
 async fn manual_block_on_admin_network_is_fully_protected() {
     let env = Env::start_tuned(
         test_policy(),

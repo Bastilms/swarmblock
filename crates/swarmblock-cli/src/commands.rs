@@ -624,6 +624,18 @@ pub async fn execute(api: &ApiClient, command: &Command, json_out: bool) -> anyh
                         eprintln!("identity of account '{id}' set");
                     }
                 }
+                AccessCmd::Unban { identity_file } => {
+                    let text = read_identity(identity_file)?;
+                    api.call(
+                        Method::POST,
+                        "/access/bans/unban",
+                        Some(json!({ "login_identity": text.trim() })),
+                    )
+                    .await?;
+                    eprintln!(
+                        "ban removed; the address and its OIDC accounts are no longer banned"
+                    );
+                }
                 AccessCmd::RevokeKey { id, key_id } => {
                     api.call(
                         Method::DELETE,
@@ -706,10 +718,15 @@ pub async fn execute(api: &ApiClient, command: &Command, json_out: bool) -> anyh
                 )
                 .await?
             }
-            PeerCmd::Remove { id } => {
-                api.call(Method::DELETE, &format!("/peers/{id}"), None)
+            PeerCmd::Remove { id, keep_key } => {
+                let q = if *keep_key { "?keep_key=true" } else { "" };
+                api.call(Method::DELETE, &format!("/peers/{id}{q}"), None)
                     .await?;
-                eprintln!("peer '{id}' removed; its key is on the revocation list");
+                if *keep_key {
+                    eprintln!("peer '{id}' removed; its key was kept (not revoked)");
+                } else {
+                    eprintln!("peer '{id}' removed; its key is on the revocation list");
+                }
                 return Ok(());
             }
             PeerCmd::Dispute {

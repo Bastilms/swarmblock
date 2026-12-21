@@ -542,12 +542,26 @@ mod tests {
             reason: "legit".into(),
             observed_at_ms: 1,
             origin_master_id: origin.into(),
+            automatic: false,
         };
         let signed = sign_dispute(&keys.pairs[0].0, &dispute("sub")).unwrap();
         assert_eq!(
             verify_dispute(&signed, keys.resolver()).unwrap(),
             dispute("sub")
         );
+        // Das Flag `automatic` ist signiert: ein auf `true` umgesetztes Feld bricht die
+        // Signatur (die alte Signatur bleibt, nur die Payload wird veraendert).
+        let mut flipped = dispute("sub");
+        flipped.automatic = true;
+        let tampered = Signed {
+            payload: flipped.encode_to_vec(),
+            ..signed.clone()
+        };
+        assert!(verify_dispute(&tampered, keys.resolver()).is_err());
+        // Die korrekt signierte Variante mit `automatic = true` bleibt gueltig und
+        // liefert das Flag zurueck.
+        let auto = sign_dispute(&keys.pairs[0].0, &flipped).unwrap();
+        assert!(verify_dispute(&auto, keys.resolver()).unwrap().automatic);
         // Fremde Identitaet im Body.
         let forged = sign_dispute(&keys.pairs[1].0, &dispute("sub")).unwrap();
         assert!(verify_dispute(&forged, keys.resolver()).is_err());

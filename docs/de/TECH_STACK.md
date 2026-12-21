@@ -1,3 +1,5 @@
+[English](../en/TECH_STACK.md) | Deutsch
+
 # swarmblock – Tech Stack und Architektur
 
 Status: Entwurf (kein Code vorhanden). Sprache der Implementierung: Rust. Lizenz: Dual-Lizenz Apache-2.0 / MIT.
@@ -230,7 +232,7 @@ Hinweis PQ: `async-nats` bindet über `rustls` an und bietet nur X25519MLKEM768 
 | Artefakte | statisch gelinkte Binaries (`x86_64`/`aarch64`-musl) via `cargo-zigbuild` oder `cross`; `aws-lc-rs` bringt eine C/ASM-Abhängigkeit mit (C-Compiler und CMake im Build), musl-Builds über `cargo-zigbuild` bleiben möglich | Ein Binary pro Rolle (Client, Master, Remote-Bouncer, Bouncer-Agent), einfache Installation. Der Bouncer-Agent wird zusätzlich für FreeBSD und Windows gebaut; er ist dort das einzige Binary (Client-Daemon und Master nur Linux bzw. Server-Plattformen wie bisher). |
 | Signierte Releases und Updates | Release-Artefakte und Prüfsummen aller Plattformen sind signiert; Windows zusätzlich mit Code-Signatur des Binaries. Updates des Bouncer-Agents nur über signierte Pakete, die vor der Installation geprüft werden. Keine Festlegung auf konkrete Tools. | Der Bouncer-Agent läuft mit erhöhten Rechten auf dem Zielhost; manipulierte Binaries oder Updates dürfen nicht installierbar sein. |
 | Container | OCI-Images (distroless/scratch), Build mit Docker/Podman | Standard. |
-| Pakete | `.deb`/`.rpm` über `cargo-deb`, `cargo-generate-rpm`; systemd-Unit mit Hardening-Direktiven (`NoNewPrivileges`, `ProtectSystem=strict`, `CapabilityBoundingSet` auf das Nötige begrenzt, `SystemCallFilter`) | Client läuft meist auf Bare-Metal/VMs. |
+| Pakete | `.deb`/`.rpm` über `cargo-deb`, `cargo-generate-rpm`; systemd-Unit mit Hardening-Direktiven (`NoNewPrivileges`, `ProtectSystem=strict`, `CapabilityBoundingSet` auf das Nötige begrenzt, `SystemCallFilter`) | Client läuft meist auf Bare-Metal/VMs. Anforderung vom 2026-12-21: Der Client-Daemon muss als Paket installierbar sein. Die Pipeline läuft vorerst auf Woodpecker; GitHub Actions kann später folgen. |
 | Cluster | Helm-Chart/Kustomize für Large-Setup | Master als Deployment (zustandslos), PostgreSQL/NATS extern oder per Operator. |
 | Load Balancer | L4-LB mit TCP-Passthrough (Envoy, HAProxy, Cloud-NLB); L7 nur für die Admin-API zulässig | Für Client-, Bouncer- und Peer-Datenpfad ist **L4-Passthrough Pflicht**, damit das Client-Zertifikat am Master geprüft wird; TLS-Terminierung am LB wird für den Datenpfad nicht unterstützt. |
 | Webpanel | Statische Dateien (Vite-Build), eigenes Deployment auf beliebigem Webserver/Reverse-Proxy | Bevorzugt gleiche Origin wie die Admin-API (2.11). |
@@ -247,7 +249,7 @@ Hinweis PQ: `async-nats` bindet über `rustls` an und bietet nur X25519MLKEM768 
 | DB-/Bus-Tests | `testcontainers` (PostgreSQL, NATS, Valkey) | Reale Backends in CI. |
 | Frontend-Tests | `vitest` (Unit), Playwright `@playwright/test` (E2E) | Webpanel-Tests; Lint mit `eslint` (2.11). |
 | Lint/Sicherheit | `clippy`, `rustfmt`, `cargo-deny`, `cargo-audit` | Lizenz-/CVE-Prüfung der Abhängigkeiten. |
-| CI | GitHub Actions | Entscheidung Nr. 18. |
+| CI | Woodpecker für die Client-Pakete (`.woodpecker/`); die übrigen Pipelines laufen noch auf GitHub Actions (`.github/workflows/`) | Entscheidung Nr. 18. |
 
 ### 2.10 Remote-Bouncer
 
@@ -714,7 +716,7 @@ Stand: 2026-12-18.
 | 15 | PKI | Eigene interne CA pro Master für dessen Clients und Bouncer (klassische Ed25519-Zertifikate, Nr. 27); Master-zu-Master per gepinntem Zertifikat und hybridem Schlüssel; keine gemeinsame Root-CA. |
 | 16 | IPv6-Präfixlogik | Pro Szenario konfigurierbar; Zählung standardmäßig pro /64; das Szenario legt fest, ob Einzeladresse oder /64 gesperrt wird. |
 | 17 | Szenario-Verteilung | Signierte Standard-Szenarien im Release; eigene Szenarien legt der Admin am Master ab, der sie signiert an seine Clients verteilt. Kein Hub. |
-| 18 | CI-Plattform | GitHub Actions. |
+| 18 | CI-Plattform | Woodpecker für die Client-Pakete (`.woodpecker/`), seit 2026-12-21; die übrigen Pipelines laufen noch auf GitHub Actions. Die Pakete können später auf GitHub Actions wechseln. |
 | 19 | Log-Tailing | `notify` + eigener Offset-Tracker. |
 | 20 | journald-Anbindung | `journalctl -o json --follow` als Subprozess. |
 | 21 | Lokaler Client-Zustand | `sqlx` (SQLite). |

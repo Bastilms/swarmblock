@@ -1,12 +1,12 @@
-# swarmblock Webpanel
+English | [Deutsch](README.de.md)
 
-React + TypeScript (strict) + Vite, React Router, TanStack Query, eigenes CSS (keine externen Ressourcen).
-Das Panel spricht ausschliesslich relativ `/api/v1/...` mit dem Master (TECH_STACK 1.3, 2.11, 5.9).
-Es ist eine reine statische SPA; die Autorisierung liegt vollstaendig im Master. Das Panel fragt
-`GET /api/v1/me` ab und blendet Navigation und Aktionen nach Rolle und Geltungsbereich ein bzw. aus
-(`src/lib/permissions.ts`); das ist nur Anzeige, der Master prueft jeden Request verbindlich (403/404).
+# swarmblock web panel
 
-## Entwicklung (nur im Container, nichts auf dem Host installieren)
+React + TypeScript (strict) + Vite, React Router, TanStack Query, custom CSS (no external resources).
+The panel communicates exclusively with the master using relative `/api/v1/...` paths (TECH_STACK 1.3, 2.11, 5.9).
+It is a pure static SPA; authorization lies entirely in the master. The panel queries `GET /api/v1/me` and shows or hides navigation and actions according to role and scope (`src/lib/permissions.ts`); this is display only, the master checks every request authoritatively (403/404).
+
+## Development (only in the container, install nothing on the host)
 
 ```sh
 cd web
@@ -15,59 +15,57 @@ eval $RUN npm ci
 eval $RUN npm run typecheck
 eval $RUN npm run lint
 eval $RUN npm test
-eval $RUN npm run build          # Ergebnis: web/dist
+eval $RUN npm run build          # Result: web/dist
 eval $RUN npm audit --omit=dev
-# Dev-Server (Port 5173), /api/v1 wird an den Master weitergereicht:
+# Dev server (port 5173), /api/v1 is forwarded to the master:
 docker run --rm -p 5173:5173 -e SWARMBLOCK_API=http://host.docker.internal:8443 \
   -v "$PWD":/web -v swarmblock-npm:/root/.npm -w /web node:22-bookworm npm run dev
 ```
 
-Hinweis zum Dev-Server: `changeOrigin` ist aus, d. h. der `Origin` bleibt `http://localhost:5173`;
-diesen Wert muss man fuer die Entwicklung in `admin_allowed_origins` eintragen.
+Note on the dev server: `changeOrigin` is off, i.e. the `Origin` stays `http://localhost:5173`; for development this value must be entered in `admin_allowed_origins`.
 
-## Authentifizierung
+## Authentication
 
-`src/auth/adapter.ts` definiert das Interface `AuthAdapter` (`headers(method)`, `credentials`, `login`, `restore`,
-`logout`, `subscribe`) mit drei Implementierungen:
+`src/auth/adapter.ts` defines the interface `AuthAdapter` (`headers(method)`, `credentials`, `login`, `restore`,
+`logout`, `subscribe`) with three implementations:
 
-- `MemoryTokenAdapter`: API-Token (`swbt1.…`) nur im Speicher, nie in localStorage/Cookies; `credentials = 'omit'`.
-- `CookieSessionAdapter`: Login per Benutzer + Passwort + TOTP (`POST /api/v1/session/login`). Das Session-Cookie
-  (`__Host-swb_session`, `HttpOnly; Secure; SameSite=Strict`) setzt der Master und ist fuer JavaScript unsichtbar;
-  im Speicher liegt nur das CSRF-Token, das bei schreibenden Requests als `X-CSRF-Token` gesendet wird
-  (`credentials = 'same-origin'`). Nach einem Neuladen setzt `restore()` die Sitzung ueber `GET /api/v1/me` fort.
-  Sitzungsende: 30 Minuten Inaktivitaet oder 8 Stunden absolut.
-- `MultiAuthAdapter` (in `main.tsx`): die Login-Seite bietet beide Wege; es wird nie gleichzeitig Token und Cookie
-  gesendet (der Master lehnt das mit 400 ab).
+- `MemoryTokenAdapter`: API token (`swbt1.…`) only in memory, never in localStorage/cookies; `credentials = 'omit'`.
+- `CookieSessionAdapter`: login with user name + password + TOTP (`POST /api/v1/session/login`). The session cookie
+  (`__Host-swb_session`, `HttpOnly; Secure; SameSite=Strict`) is set by the master and is invisible to JavaScript;
+  only the CSRF token is kept in memory and sent as `X-CSRF-Token` on write requests
+  (`credentials = 'same-origin'`). After a reload, `restore()` resumes the session via `GET /api/v1/me`.
+  Session end: 30 minutes of inactivity or 8 hours absolute.
+- `MultiAuthAdapter` (in `main.tsx`): the login page offers both paths; a token and a cookie are never sent at the same time (the master rejects that with 400).
 
-Benutzer legt ein `admin@master` ueber die Seite „Benutzer“, `swarmblockctl user create` oder
-`swarmblock-master user create` an; OIDC ist noch nicht umgesetzt.
+A user such as `admin@master` is created on the page „Benutzer“, with `swarmblockctl user create` or with `swarmblock-master user create`; OIDC is not yet implemented.
 
-## Seiten
+## Pages
 
-Dashboard, Zonen (Policy als validiertes Formular + JSON, Zonen-Dry-Run, anlegen), Clients, Enrollment-Tokens,
-Decisions (Filter, Paging, Block/Allow, Entfernen), Allowlists (global/Zone), Community (Kandidaten, Community-Decisions, Disputes), Peers (Import mit Fingerprint-Anzeige
-und Pflicht-Checkbox, Bearbeiten, enable/disable, withdraw, remove, Einspruch/Dispute an Community-Peers; `admin@master` am kleinen Master: Access-Master beitreten mit Token-Feld (Passwortfeld, wird nach dem Absenden geleert, nie gespeichert), Senden/Empfangsmodus, und verlassen mit Bestaetigung), Access-Accounts (nur master-weite Rollen; Liste, Detail mit Schluesseln/offenen Tokens/Statistik; `admin@master`: anlegen, Token einmalig ausstellen, offene Tokens invalidieren, sperren/freigeben, Schluessel widerrufen, entfernen optional mit Sperreintrag; bei inaktiver Access-Rolle erscheint ein Hinweis), API-Tokens, Benutzer (admin@master), Audit-Log (serverseitige Filter), Master-Dry-Run (aktueller Zustand mit Frist).
+Dashboard, Zonen (policy as a validated form + JSON, zone dry run, create), Clients, Enrollment-Tokens,
+Decisions (filter, paging, block/allow, remove), Allowlists (global/zone), Community (candidates, community decisions, disputes), Peers (import with fingerprint display and a mandatory checkbox, edit, enable/disable, withdraw, remove, objection/dispute to community peers; `admin@master` on the small master: join an access master with a token field (password field, cleared after submission, never stored), send/receive mode, and leave with confirmation), Access-Accounts (only master-wide roles; list, detail with keys/open tokens/statistics; `admin@master`: create, issue a token once, invalidate open tokens, block/unblock, revoke keys, remove optionally with a block entry; if the access role is inactive, a notice appears), API-Tokens, Benutzer (admin@master), Audit-Log (server-side filters), Master-Dry-Run (current state with deadline).
 
-## Auslieferung direkt durch den Master
+The labels „Zonen“ and „Benutzer“ are kept as they appear in the panel's user interface (`web/src/components/Layout.tsx`), which is still in German.
 
-Mit `admin_panel_dir = "/pfad/zu/web/dist"` in der Master-Konfiguration liefert der Admin-Listener das Panel unter `/`
-aus (SPA-Fallback auf `index.html` fuer Pfade ausserhalb von `/api/`), mit CSP, `nosniff`, `Referrer-Policy: no-referrer`,
-HSTS und COOP. Die Origin des Panels (`https://host:port` des Admin-Listeners) muss in `admin_allowed_origins` stehen,
-sonst lehnt der Master Login und schreibende Requests mit 403 ab.
+## Delivery directly by the master
 
-## Auslieferung hinter einem Reverse-Proxy
+With `admin_panel_dir = "/pfad/zu/web/dist"` in the master configuration, the admin listener serves the panel under `/`
+(SPA fallback to `index.html` for paths outside `/api/`), with CSP, `nosniff`, `Referrer-Policy: no-referrer`,
+HSTS and COOP. The origin of the panel (`https://host:port` of the admin listener) must be listed in `admin_allowed_origins`,
+otherwise the master rejects login and write requests with 403.
 
-Das Panel und die API muessen **dieselbe Origin** haben (schreibende Requests pruefen `Origin` gegen
-`admin_allowed_origins`; keine CORS-Freigaben). Der Proxy liefert `dist/` aus und leitet `/api/v1` an den
-Admin-Listener des Masters (TLS, Zertifikat gegen die Master-CA pruefen). Im Master:
+## Delivery behind a reverse proxy
+
+The panel and the API must have **the same origin** (write requests check `Origin` against
+`admin_allowed_origins`; there are no CORS grants). The proxy serves `dist/` and forwards `/api/v1` to the
+admin listener of the master (TLS, certificate verified against the master CA). In the master:
 
 ```toml
-admin_trusted_proxies  = ["10.0.0.5/32"]               # IP des Proxys (fuer die echte Client-IP)
-admin_allowed_origins  = ["https://panel.example.org"] # exakt die Origin des Panels
+admin_trusted_proxies  = ["10.0.0.5/32"]               # IP of the proxy (for the real client IP)
+admin_allowed_origins  = ["https://panel.example.org"] # exactly the origin of the panel
 ```
 
-CSP des Panels: `default-src 'self'; script-src 'self'; style-src 'self'` (kein Inline-Script/-Style, keine
-externen Ressourcen, kein `dangerouslySetInnerHTML`; per ESLint erzwungen).
+CSP of the panel: `default-src 'self'; script-src 'self'; style-src 'self'` (no inline script/style, no
+external resources, no `dangerouslySetInnerHTML`; enforced by ESLint).
 
 ### Caddy
 
@@ -119,9 +117,9 @@ server {
 
     root /srv/swarmblock-web;
     location /api/v1/ {
-        # Ein eigenes `add_header` in diesem location hebt die Vererbung der
-        # Header aus `server` auf: Die Sicherheits-Header muessen hier erneut
-        # eingebunden werden (per `include`), sonst fehlen sie bei API-Antworten.
+        # A separate `add_header` in this location cancels the inheritance of the
+        # headers from `server`: the security headers must be included again here
+        # (via `include`), otherwise they are missing from API responses.
         include snippets/swarmblock-security-headers.conf;
         add_header Cache-Control "no-store" always;
 
@@ -136,14 +134,14 @@ server {
 }
 ```
 
-Der Master setzt auf API-Antworten zusaetzlich selbst `X-Content-Type-Options: nosniff` und
-`Referrer-Policy: no-referrer`; die uebrigen Header (CSP, HSTS, Frame-Optionen) liefert der
-Reverse-Proxy.
+On API responses the master additionally sets `X-Content-Type-Options: nosniff` and
+`Referrer-Policy: no-referrer` itself; the other headers (CSP, HSTS, frame options) are provided by the
+reverse proxy.
 
-Passen sich `X-Forwarded-For`-Behandlung und Header-Namen an die Master-Konfiguration an (siehe
+Match the `X-Forwarded-For` handling and header names to the master configuration (see
 `crates/swarmblock-master/src/api/source.rs`).
 
-## Bekannte Luecken
+## Known gaps
 
-- Kein OIDC-Login.
-- Die Zonen-Policy ist nur fuer `admin` der Zone im Panel sichtbar (Bearbeiten und Lesen laufen ueber denselben Editor).
+- No OIDC login.
+- The zone policy is only visible in the panel to the `admin` of the zone (editing and reading use the same editor).

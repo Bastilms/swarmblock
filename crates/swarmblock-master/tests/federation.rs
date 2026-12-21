@@ -29,8 +29,8 @@ use swarmblock_master::peer::{DirectoryEntry, KeyDirectory};
 use swarmblock_master::signals::ClientCtx;
 use swarmblock_master::state::MasterState;
 use swarmblock_master::store::{
-    AuditLog, Change, DecisionStore, PeerDecisionStore, PeerStore, ReceiveMode, SqliteStore,
-    TrustLevel, ZoneStore,
+    AllowlistStore, AuditLog, Change, ClientKind, ClientStatus, ClientStore, DecisionStore,
+    NewClient, PeerDecisionStore, PeerStore, ReceiveMode, SqliteStore, TrustLevel, ZoneStore,
 };
 use swarmblock_proto::v1::{
     Action, Aggregate, AggregateBatch, Decision, DecisionBody, DecisionRevocation, DecisionSource,
@@ -181,6 +181,16 @@ impl Node {
 
 fn accept(extra: &str) -> String {
     format!(r#"{{"scenarios":["ssh-bruteforce"],"target_zones":["z"]{extra}}}"#)
+}
+
+/// Annahme wie [`accept`], zusaetzlich mit dem Pseudo-Szenario `manual` (manuelle Blocks).
+fn manual_accept() -> String {
+    r#"{"scenarios":["ssh-bruteforce","manual"],"target_zones":["z"]}"#.to_owned()
+}
+
+fn manual_params(me: &str, other: &str) -> ImportParams {
+    let _ = (me, other);
+    import_params(ReceiveMode::Apply, true, &manual_accept())
 }
 
 fn import_params(mode: ReceiveMode, send: bool, accept_json: &str) -> ImportParams {
@@ -590,7 +600,7 @@ async fn narrow_manual_block_goes_as_single_source_only_to_send_enabled_peers() 
     // A sendet an B, aber nicht an C (`send_enabled = false`).
     let (a, b, c) = trio(2, |me, other| {
         let send = !(me == "fed-a" && other == "fed-c");
-        import_params(ReceiveMode::Apply, send, &accept(""))
+        import_params(ReceiveMode::Apply, send, &manual_accept())
     })
     .await;
     b.set_peer_policy(1, 0.4).await;
@@ -620,8 +630,32 @@ async fn narrow_manual_block_goes_as_single_source_only_to_send_enabled_peers() 
 }
 
 #[tokio::test]
-async fn removing_a_shared_manual_block_revokes_it_at_peers() {
+async fn manual_block_from_peer_is_rejected_without_manual_in_accept_policy() {
+    // Die Annahme-Policy listet `manual` nicht: die Decision ohne Szenario wird abgelehnt.
     let (a, b, _c) = trio(2, default_params).await;
+    b.set_peer_policy(1, 0.4).await;
+    Admin::new(a.state.clone())
+        .add_manual_block(
+            "z",
+            "45.67.89.9/32".parse().unwrap(),
+            Duration::from_secs(600),
+            &Actor::admin("root"),
+            "test",
+        )
+        .await
+        .unwrap();
+    forward_until(&a, 1).await;
+    eventually("b rejects manual block", || async {
+        b.results("fed-a", "scenario") == 1
+    })
+    .await;
+    assert_eq!(b.results("fed-a", "pending"), 0);
+    assert!(b.active().await.is_empty());
+}
+
+#[tokio::test]
+async fn removing_a_shared_manual_block_revokes_it_at_peers() {
+    let (a, b, _c) = trio(2, manual_params).await;
     b.set_peer_policy(1, 0.4).await;
     let manual = Admin::new(a.state.clone())
         .add_manual_block(
@@ -646,7 +680,7 @@ async fn removing_a_shared_manual_block_revokes_it_at_peers() {
 
 #[tokio::test]
 async fn allowlist_change_revokes_shared_manual_block_at_peers() {
-    let (a, b, _c) = trio(2, default_params).await;
+    let (a, b, _c) = trio(2, manual_params).await;
     b.set_peer_policy(1, 0.4).await;
     Admin::new(a.state.clone())
         .add_manual_block(
@@ -687,7 +721,7 @@ async fn allowlist_change_revokes_shared_manual_block_at_peers() {
 
 #[tokio::test]
 async fn allowlist_cut_of_shared_manual_block_revokes_original_at_peers() {
-    let (a, b, _c) = trio(2, default_params).await;
+    let (a, b, _c) = trio(2, manual_params).await;
     b.set_peer_policy(1, 0.4).await;
     Admin::new(a.state.clone())
         .add_manual_block(
@@ -873,6 +907,75 @@ async fn decision_on_other_peers_endpoint_is_discarded() {
 }
 
 // ------------------------------------------------------- Sicherheitsfixes (Peers)
+
+#[tokio::test]
+async fn pending_contribution_is_not_applied_once_its_ip_is_allowlisted() {
+    // Ein Beitrag wartet auf den Quorum-Partner. Danach wird die IP bei B erlaubt: der
+    // Quorum-Partner erreicht das Quorum nicht mehr, die Decision entsteht nicht.
+    let (a, b, c) = trio(2, default_params).await;
+    b.set_peer_policy(2, 0.4).await;
+    local_decision(&a, body("fed-a", 1, [45, 67, 89, 9], 32)).await;
+    forward_until(&a, 1).await;
+    eventually("b pending", || async { b.results("fed-a", "pending") == 1 }).await;
+    b.state
+        .replace_allowlist(Some("z"), vec!["45.67.89.9/32".parse().unwrap()]);
+    local_decision(&c, body("fed-c", 1, [45, 67, 89, 9], 32)).await;
+    forward_until(&c, 1).await;
+    eventually("c contribution refused", || async {
+        b.results("fed-c", "allowlisted") == 1
+    })
+    .await;
+    assert!(b.active().await.is_empty());
+}
+
+#[tokio::test]
+async fn withdrawn_block_is_not_resurrected_as_parts_by_a_later_cut() {
+    // Ein zurueckgezogener Block darf beim Ausschneiden nicht als Teilnetze wieder entstehen.
+    // (Das echte Zwischenspiel zwischen Planen und Ausfuehren ist hier nicht nachgestellt.)
+    let a = Node::start("fed-a", 2).await;
+    let saved = local_decision(&a, body("fed-a", 3, [45, 67, 89, 0], 24)).await;
+    admin_remove(&a, &saved.decision_id).await;
+    assert!(a.active().await.is_empty());
+    a.state
+        .replace_allowlist(Some("z"), vec!["45.67.89.16/28".parse().unwrap()]);
+    let adjusted = a
+        .state
+        .apply_allowlist_change(Some("z"), "root")
+        .await
+        .unwrap();
+    assert_eq!(adjusted.cut, 0);
+    assert_eq!(adjusted.revoked, 0);
+    assert!(a.active().await.is_empty());
+}
+
+#[tokio::test]
+async fn restart_repairs_allowlist_change_that_was_persisted_but_not_applied() {
+    // Simuliert einen Absturz nach dem Speichern der Allowlist: Die Decision liegt noch
+    // aktiv im Store und wird beim Neustart gegen die gespeicherte Allowlist angepasst.
+    let a = Node::start("fed-a", 2).await;
+    let now = now_ms();
+    a.store
+        .set_allowlist("zone:z", &["45.67.89.0/24".to_owned()], now, "root")
+        .await
+        .unwrap();
+    let mut b = body("fed-a", 9, [45, 67, 89, 9], 32);
+    b.shareable = false;
+    b.source = DecisionSource::Local.into();
+    a.store.put_decision("z", b).await.unwrap();
+    assert_eq!(a.active().await.len(), 1);
+    let restarted = MasterState::new(
+        a.store.clone(),
+        a.state.identity.clone(),
+        &a.cfg,
+        Arc::new(SystemClock),
+    )
+    .unwrap();
+    restarted.restore_runtime().await.unwrap();
+    let left = a.store.active_decisions("z", now_ms()).await.unwrap();
+    assert!(left.is_empty(), "covered block removed at startup");
+    let audit = a.store.list(100, None).await.unwrap();
+    assert_eq!(audit_count(&audit, "allowlist.adjust_decisions"), 1);
+}
 
 fn signed_by(node: &Node, n: u8, ip: [u8; 4]) -> Decision {
     Decision {
@@ -1174,6 +1277,66 @@ async fn source_limit_is_checked_when_entering_the_quorum() {
             .await,
         "source_limit"
     );
+}
+
+#[tokio::test]
+async fn peer_decision_on_own_active_client_ip_costs_trust() {
+    let (a, b, _c) = trio(2, default_params).await;
+    b.set_peer_policy(1, 0.4).await;
+    b.store
+        .add_client(&NewClient {
+            zone_id: "z".into(),
+            client_id: "own-client".into(),
+            kind: ClientKind::Client,
+            hybrid_public_key: HybridKeyPair::generate().unwrap().public_key().to_bytes(),
+            cert_serial: None,
+            enrolled_at: now_ms(),
+        })
+        .await
+        .unwrap();
+    b.store
+        .set_client_status("z", "own-client", ClientStatus::Active)
+        .await
+        .unwrap();
+    b.store
+        .set_client_last_addr("z", "own-client", "45.67.89.80")
+        .await
+        .unwrap();
+    b.state.restore_runtime().await.unwrap();
+    let before = b.trust("fed-a").await;
+    assert_eq!(
+        b.state
+            .handle_peer_decision(&dir_of(&b), "fed-a", signed_by(&a, 1, [45, 67, 89, 80]))
+            .await,
+        "own_client"
+    );
+    let after = b.trust("fed-a").await;
+    assert!(after < before, "trust lowered: {before} -> {after}");
+    assert!(b.active().await.is_empty());
+}
+
+#[tokio::test]
+async fn allowlist_change_that_removes_a_peer_decision_costs_no_trust() {
+    let (a, b, _c) = trio(2, default_params).await;
+    b.set_peer_policy(1, 0.4).await;
+    let dir = dir_of(&b);
+    assert_eq!(
+        b.state
+            .handle_peer_decision(&dir, "fed-a", signed_by(&a, 1, [45, 67, 89, 78]))
+            .await,
+        "applied"
+    );
+    assert_eq!(b.active().await.len(), 1);
+    let before = b.trust("fed-a").await;
+    // Der Admin erweitert die Allowlist um die uebernommene Adresse.
+    b.state
+        .replace_allowlist(None, vec!["45.67.89.78/32".parse().unwrap()]);
+    b.state.apply_allowlist_change(None, "op").await.unwrap();
+    // Die Decision ist weg, der Peer aber nicht bestraft.
+    assert!(b.active().await.is_empty());
+    assert!((b.trust("fed-a").await - before).abs() < 1e-12);
+    let audit = b.store.list(200, None).await.unwrap();
+    assert_eq!(audit_count(&audit, "peer.trust_adjusted"), 0);
 }
 
 #[tokio::test]

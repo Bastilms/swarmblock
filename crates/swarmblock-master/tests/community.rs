@@ -979,9 +979,10 @@ async fn sub_master_disputes_automatically_on_local_allowlist_hit() {
     )
     .await;
     let _ = await_decision(&w).await;
-    // s1 (Canary) hat die Adresse auf der eigenen Allowlist: Dispute ohne Zutun.
+    // s1 (Canary) hat die Adresse auf der eigenen Allowlist: automatischer Dispute ohne
+    // Zutun. Er ist nur ein Hinweis: keine Pause, kein Quorum.
     w.wait("auto dispute", || async {
-        w.c.results("com-s1", "paused") == 1
+        w.c.results("com-s1", "hint") == 1
     })
     .await;
     // Der Zaehler steigt erst nach der Bewertung, der Dispute geht schon waehrend dieser hinaus.
@@ -990,7 +991,13 @@ async fn sub_master_disputes_automatically_on_local_allowlist_hit() {
     })
     .await;
     assert!(w.s("com-s1").active().await.is_empty());
-    assert!(only_decision(&w.c).await.disputed_at.is_some());
+    let rec = only_decision(&w.c).await;
+    assert!(rec.disputed_at.is_none());
+    assert_eq!(rec.paused_until, 0);
+    let status = w.c.state.community_status(10).await.unwrap();
+    assert_eq!(status.decisions[0].disputes.len(), 1);
+    assert!(status.decisions[0].disputes[0].automatic);
+    assert!(!status.decisions[0].disputes[0].penalized);
 }
 
 // ------------------------------------------------- Limits, Allowlist, Quorum
@@ -1261,11 +1268,11 @@ async fn automatic_dispute_is_sent_once_per_decision_not_per_zone() {
         .unwrap();
     let _ = await_decision(&w).await;
     w.wait("auto dispute", || async {
-        w.c.results("com-s1", "paused") == 1
+        w.c.results("com-s1", "hint") == 1
     })
     .await;
     w.pump_for(1_000).await;
-    assert_eq!(w.c.results("com-s1", "paused"), 1);
+    assert_eq!(w.c.results("com-s1", "hint"), 1);
     assert_eq!(w.c.results("com-s1", "duplicate"), 0);
 }
 
@@ -1407,7 +1414,7 @@ async fn confirmations_need_weight_and_zero_trust_confirmers_do_not_count() {
 }
 
 #[tokio::test]
-async fn automatic_disputes_are_not_punished_when_the_decision_is_confirmed() {
+async fn automatic_hint_costs_no_trust_while_a_manual_false_dispute_is_penalized() {
     let w = world(&dispute_specs([0.5, 0.5, 0.5]), small_quorum, |id, cfg| {
         if id == "com-s3" {
             cfg.allowlist.global = vec!["45.67.89.0/24".into()];
@@ -1416,21 +1423,49 @@ async fn automatic_disputes_are_not_punished_when_the_decision_is_confirmed() {
     .await;
     w.s("com-s1").contribute(1, IP, false).await;
     w.s("com-s2").contribute(2, IP, false).await;
-    // s3 (Canary) disputet automatisch (lokale Allowlist), spaeter bestaetigen s4/s5.
-    w.wait("auto dispute", || async {
-        w.c.results("com-s3", "paused") == 1
+    w.wait("decision", || async { !w.c.decisions().await.is_empty() })
+        .await;
+    let d = only_decision(&w.c).await;
+    // s3 (Canary) disputet automatisch (Hinweis); s4 (Canary) disputet manuell.
+    w.wait("auto hint", || async { w.c.results("com-s3", "hint") == 1 })
+        .await;
+    w.wait("s4 observed", || async {
+        w.s("com-s4").results("com-c", "observed") == 1
     })
     .await;
-    w.s("com-s4").contribute(3, IP, false).await;
-    w.s("com-s5").contribute(4, IP, false).await;
+    dispute(&w, "com-s4", &d, &d.observe_id).await;
+    w.wait("manual paused", || async {
+        w.c.results("com-s4", "paused") == 1
+    })
+    .await;
+    // Zwei unabhaengige Bestaetiger machen den manuellen Dispute falsch.
+    w.s("com-s5").contribute(3, IP, false).await;
+    w.s("com-s6").contribute(4, IP, false).await;
     w.wait("confirmed", || async {
         only_decision(&w.c).await.confirmed_at.is_some()
     })
     .await;
-    // Der ehrliche (automatische) Dispute bleibt ohne Trust-Abzug.
+    w.wait("manual penalty", || async {
+        (w.c.trust("com-s4").await - 0.4).abs() < 1e-9
+    })
+    .await;
+    // Der Hinweis kostet nichts, der manuelle Dispute genau einmal.
     assert!((w.c.trust("com-s3").await - 0.5).abs() < 1e-9);
     let status = w.c.state.community_status(10).await.unwrap();
-    assert!(!status.decisions[0].disputes[0].penalized);
+    let auto = status.decisions[0]
+        .disputes
+        .iter()
+        .find(|x| x.operator_id == "op-c")
+        .unwrap();
+    assert!(auto.automatic);
+    assert!(!auto.penalized);
+    let manual = status.decisions[0]
+        .disputes
+        .iter()
+        .find(|x| x.operator_id == "op-d")
+        .unwrap();
+    assert!(!manual.automatic);
+    assert!(manual.penalized);
 }
 
 #[tokio::test]
@@ -1471,6 +1506,156 @@ async fn withdrawn_target_is_locked_and_contributors_lose_trust() {
 }
 
 #[tokio::test]
+async fn three_automatic_hints_from_high_trust_operators_do_not_withdraw() {
+    let mut specs = vec![
+        sub("com-s1", Some("op-a")),
+        sub("com-s2", Some("op-b")),
+        sub("com-s3", Some("op-c")),
+        sub("com-s4", Some("op-d")),
+        sub("com-s5", Some("op-e")),
+    ];
+    for s in &mut specs[2..] {
+        s.canary = true;
+        s.trust = 0.9;
+    }
+    let w = world(&specs, small_quorum, |id, cfg| {
+        if matches!(id, "com-s3" | "com-s4" | "com-s5") {
+            cfg.allowlist.global = vec!["45.67.89.0/24".into()];
+        }
+    })
+    .await;
+    w.s("com-s1").contribute(1, IP, false).await;
+    w.s("com-s2").contribute(2, IP, false).await;
+    w.wait("decision", || async { !w.c.decisions().await.is_empty() })
+        .await;
+    // Drei unabhaengige Betreiber mit hohem Trust melden lokale Allowlist-Treffer.
+    w.wait("three hints", || async {
+        ["com-s3", "com-s4", "com-s5"]
+            .iter()
+            .all(|id| w.c.results(id, "hint") == 1)
+    })
+    .await;
+    w.pump_for(1_000).await;
+    let rec = only_decision(&w.c).await;
+    assert_eq!(rec.state, CommunityState::Canary);
+    assert!(rec.withdrawn_reason.is_none());
+    assert!(rec.disputed_at.is_none());
+    assert_eq!(rec.paused_until, 0);
+    let status = w.c.state.community_status(10).await.unwrap();
+    assert_eq!(status.decisions[0].disputes.len(), 3);
+    assert!(status.decisions[0].disputes.iter().all(|x| x.automatic));
+    assert!((w.c.trust("com-s3").await - 0.9).abs() < 1e-9);
+}
+
+#[tokio::test]
+async fn manual_dispute_with_an_automatic_reason_text_counts_as_manual() {
+    let w = world(&dispute_specs([0.5, 0.5, 0.5]), small_quorum, plain_sub).await;
+    w.s("com-s1").contribute(1, IP, false).await;
+    w.s("com-s2").contribute(2, IP, false).await;
+    w.wait("decision", || async { !w.c.decisions().await.is_empty() })
+        .await;
+    let d = only_decision(&w.c).await;
+    w.wait("s3 observed", || async {
+        w.s("com-s3").results("com-c", "observed") == 1
+    })
+    .await;
+    // Manuell (automatic = false), aber mit dem Grund eines automatischen Disputes.
+    w.s("com-s3")
+        .state
+        .send_dispute("com-c", net(IP), d.observe_id.clone(), "allowlisted")
+        .await
+        .unwrap();
+    w.wait("manual paused", || async {
+        w.c.results("com-s3", "paused") == 1
+    })
+    .await;
+    assert!(only_decision(&w.c).await.disputed_at.is_some());
+    // Unabhaengige Bestaetiger machen den Dispute falsch: Trust-Abzug.
+    w.s("com-s5").contribute(3, IP, false).await;
+    w.s("com-s6").contribute(4, IP, false).await;
+    w.wait("confirmed", || async {
+        only_decision(&w.c).await.confirmed_at.is_some()
+    })
+    .await;
+    w.wait("penalty", || async {
+        (w.c.trust("com-s3").await - 0.4).abs() < 1e-9
+    })
+    .await;
+    let status = w.c.state.community_status(10).await.unwrap();
+    assert!(!status.decisions[0].disputes[0].automatic);
+    assert!(status.decisions[0].disputes[0].penalized);
+}
+
+#[tokio::test]
+async fn manual_quorum_on_a_confirmed_decision_marks_review_and_admin_withdraw_penalizes_nobody() {
+    let mut specs = vec![
+        sub("com-s1", Some("op-a")),
+        sub("com-s2", Some("op-b")),
+        sub("com-s3", Some("op-c")),
+        sub("com-s4", Some("op-d")),
+        sub("com-s5", Some("op-e")),
+        sub("com-s6", Some("op-f")),
+        sub("com-s7", Some("op-g")),
+    ];
+    for s in &mut specs[2..5] {
+        s.canary = true;
+    }
+    let w = world(&specs, small_quorum, plain_sub).await;
+    w.s("com-s1").contribute(1, IP, false).await;
+    w.s("com-s2").contribute(2, IP, false).await;
+    w.wait("decision", || async { !w.c.decisions().await.is_empty() })
+        .await;
+    let d = only_decision(&w.c).await;
+    w.wait("canaries observed", || async {
+        ["com-s3", "com-s4", "com-s5"]
+            .iter()
+            .all(|id| w.s(id).results("com-c", "observed") == 1)
+    })
+    .await;
+    // Ein manueller Dispute, danach bestaetigen zwei unabhaengige Betreiber.
+    dispute(&w, "com-s3", &d, &d.observe_id).await;
+    w.wait("first paused", || async {
+        w.c.results("com-s3", "paused") == 1
+    })
+    .await;
+    w.s("com-s6").contribute(3, IP, false).await;
+    w.s("com-s7").contribute(4, IP, false).await;
+    w.wait("confirmed", || async {
+        only_decision(&w.c).await.confirmed_at.is_some()
+    })
+    .await;
+    // Zweiter manueller Dispute erreicht das Quorum auf einer bestaetigten Decision.
+    dispute(&w, "com-s4", &d, &d.observe_id).await;
+    w.wait("review", || async {
+        w.c.results("com-s4", "review_needed") == 1
+    })
+    .await;
+    let rec = only_decision(&w.c).await;
+    assert_eq!(rec.state, CommunityState::Canary);
+    assert!(rec.review_needed);
+    assert!(rec.withdrawn_at.is_none());
+    assert_eq!(audit_count(&w.c, "community.dispute_review").await, 1);
+    // Ein dritter Dispute bleibt ohne zweiten Alarm oder Audit-Eintrag.
+    dispute(&w, "com-s5", &d, &d.observe_id).await;
+    w.wait("second quorum dispute", || async {
+        w.c.results("com-s5", "review_needed") == 1
+    })
+    .await;
+    assert_eq!(audit_count(&w.c, "community.dispute_review").await, 1);
+    assert_eq!(audit_count(&w.c, "peer.community_dispute_review").await, 1);
+    assert_eq!(audit_count(&w.c, "community.decision_withdrawn").await, 0);
+    // Der Admin zieht zurueck: ohne Trust-Abzug fuer die Beitragenden.
+    let trust_before = w.c.trust("com-s1").await;
+    assert!(w.c.state.withdraw_community_by_admin(rec.id).await.unwrap());
+    let rec = only_decision(&w.c).await;
+    assert_eq!(rec.state, CommunityState::Withdrawn);
+    assert_eq!(rec.withdrawn_reason.as_deref(), Some("admin_withdraw"));
+    assert!((w.c.trust("com-s1").await - trust_before).abs() < 1e-9);
+    assert!((w.c.trust("com-s2").await - trust_before).abs() < 1e-9);
+    assert!(!w.c.state.withdraw_community_by_admin(rec.id).await.unwrap());
+}
+
+#[tokio::test]
 async fn dispute_reason_is_sanitized_in_the_audit_log() {
     let mut specs = three();
     specs[0].canary = true;
@@ -1490,6 +1675,7 @@ async fn dispute_reason_is_sanitized_in_the_audit_log() {
         reason: "bad\n\u{1b}[31mreason".into(),
         observed_at_ms: now_ms(),
         origin_master_id: "com-s1".into(),
+        automatic: false,
     };
     let signed =
         swarmblock_core::provenance::sign_dispute(&s1.state.identity.signing_key, &forged).unwrap();
@@ -1529,4 +1715,143 @@ fn shipped_example_allowlist_parses_and_protects_resolvers() {
     let nets = cfg.allowlist_nets().unwrap();
     assert!(nets.len() >= 10);
     assert!(nets.contains(&"8.8.8.8/32".parse().unwrap()));
+}
+
+// ------------------------------------------------------------ Migration 0019
+
+/// Contents of a migration file from the repository.
+fn migration_sql(name: &str) -> String {
+    std::fs::read_to_string(format!(
+        "{}/migrations/sqlite/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
+}
+
+/// `0019_community_review` rebuilds `community_events`. Existing rows (votes and
+/// disputes) keep all columns and values, `automatic` is 0, and the decision gets
+/// `review_needed = 0`.
+#[tokio::test]
+async fn migration_0019_preserves_community_rows_and_marks_them_manual() {
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+    use sqlx::AssertSqlSafe;
+
+    type Event = (i64, i64, String, String, String, i64, String, f64, i64);
+    // Two queries per decision (tuples up to arity 12).
+    type DecisionA = (Vec<u8>, Vec<u8>, String, String, i64, i64, f64, f64);
+    type DecisionB = (
+        String,
+        String,
+        Option<i64>,
+        Option<i64>,
+        i64,
+        Vec<u8>,
+        String,
+        i64,
+    );
+    const EVENTS: &str =
+        "SELECT id, decision_id, kind, operator_id, peer_id, at, reason, weight, penalized \
+         FROM community_events ORDER BY id";
+    const DECISIONS_A: &str =
+        "SELECT observe_id, block_id, target, state, created_at, expires_at, score, \
+         confidence FROM community_decisions ORDER BY id";
+    const DECISIONS_B: &str =
+        "SELECT scenarios_json, contributors_json, disputed_at, confirmed_at, \
+         paused_until, signed_observe, votes_json, covered FROM community_decisions ORDER BY id";
+
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(SqliteConnectOptions::new().in_memory(true))
+        .await
+        .unwrap();
+
+    // Apply all migrations before 0019, in order.
+    let dir = format!("{}/migrations/sqlite", env!("CARGO_MANIFEST_DIR"));
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.ends_with(".sql"))
+        .collect();
+    names.sort();
+    for name in names.iter().filter(|n| n.as_str() < "0019") {
+        let sql = migration_sql(name);
+        sqlx::query(AssertSqlSafe(sql.as_str()))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    // One confirmed, disputed decision with confirm and dispute events.
+    sqlx::query(
+        "INSERT INTO community_decisions (id, observe_id, block_id, target, state, created_at, \
+         canary_until, promoted_at, expires_at, score, confidence, scenarios_json, contributors_json, \
+         disputed_at, paused_until, confirmed_at, signed_observe, signed_block) VALUES \
+         (1, X'00000000000000000000000000000001', X'00000000000000000000000000000002', \
+         '198.51.100.7/32', 'distributed', 1000, 2000, 2500, 9000000000000, 0.9, 0.8, '[\"ssh\"]', \
+         '[\"op-a\",\"op-b\",\"op-c\"]', 3000, 0, 4000, X'AA', NULL)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO community_events (decision_id, kind, operator_id, peer_id, at, reason, weight, penalized) \
+         VALUES (1, 'confirm', 'op-a', 'peer-a', 1500, '', 1.0, 0), \
+         (1, 'dispute', 'op-b', 'peer-b', 3000, 'false positive', 0.5, 1), \
+         (1, 'dispute', 'op-c', 'peer-c', 3100, '', 0.5, 0)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let events_before: Vec<Event> = sqlx::query_as(AssertSqlSafe(EVENTS))
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    let a_before: Vec<DecisionA> = sqlx::query_as(AssertSqlSafe(DECISIONS_A))
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    let b_before: Vec<DecisionB> = sqlx::query_as(AssertSqlSafe(DECISIONS_B))
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(events_before.len(), 3);
+    assert_eq!(a_before.len(), 1);
+
+    // Apply 0019.
+    let sql = migration_sql("0019_community_review.sql");
+    sqlx::query(AssertSqlSafe(sql.as_str()))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let events_after: Vec<Event> = sqlx::query_as(AssertSqlSafe(EVENTS))
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    let a_after: Vec<DecisionA> = sqlx::query_as(AssertSqlSafe(DECISIONS_A))
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    let b_after: Vec<DecisionB> = sqlx::query_as(AssertSqlSafe(DECISIONS_B))
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(events_after, events_before, "community_events rows changed");
+    assert_eq!(a_after, a_before, "community_decisions rows changed");
+    assert_eq!(b_after, b_before, "community_decisions rows changed");
+
+    // New columns: existing events are manual, the decision is not flagged.
+    let automatic_all_zero: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM community_events WHERE automatic = 0")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(automatic_all_zero, 3);
+    let review: i64 =
+        sqlx::query_scalar("SELECT review_needed FROM community_decisions WHERE id = 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(review, 0);
 }

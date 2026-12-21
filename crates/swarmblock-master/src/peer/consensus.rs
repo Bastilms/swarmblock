@@ -73,6 +73,9 @@
 //! (automatisch bei lokalem Allowlist-/Allow-Treffer einer empfangenen Community-
 //! Decision, `auto_dispute`; oder per API). Auf dem Community-Master gilt:
 //!
+//! * Automatische Disputes (`Dispute.automatic`, nur von `auto_dispute` gesetzt) sind
+//!   reine Hinweise: sie werden gespeichert und sichtbar, pausieren nichts, zaehlen
+//!   weder in Betreibern noch in der Gewichtssumme des Quorums und kosten keinen Trust.
 //! * je `operator_id` hoechstens `dispute_max_per_hour` Disputes (jeder Versuch zaehlt,
 //!   ausser Duplikate desselben Betreibers fuer dieselbe Decision),
 //! * nur Sub-Master mit Trust >= `dispute_min_trust`, die die Decision (genau diese
@@ -80,18 +83,22 @@
 //! * ein einzelner Dispute markiert die Decision und pausiert Hochstufung und weiteres
 //!   Senden fuer `dispute_pause`; die Pause endet spaetestens `dispute_pause_max` nach
 //!   dem ersten Dispute,
-//! * ein Dispute-Quorum (mindestens `k_dispute` verschiedene `operator_id`, Summe der
-//!   Gewichte >= `t_dispute`, Gewicht je Stimme wie oben gedeckelt; `2 <= k_dispute <=
-//!   k_c`) zieht die Decision zurueck: signierte Revocations (Canary- und ggf.
-//!   Block-Fassung) an alle Peers; fuer `withdraw_cooldown` werden Kandidaten fuer das
-//!   Ziel abgelehnt (`cooldown`), und die Beitragenden erhalten (gedrosselt) einen
-//!   Trust-Abzug (`penalize_contributors_on_withdraw`),
+//! * ein Dispute-Quorum aus manuellen Disputes (mindestens `k_dispute` verschiedene
+//!   `operator_id`, Summe der Gewichte >= `t_dispute`, Gewicht je Stimme wie oben
+//!   gedeckelt; `2 <= k_dispute <= k_c`) zieht eine unbestaetigte Decision zurueck:
+//!   signierte Revocations (Canary- und ggf. Block-Fassung) an alle Peers; fuer
+//!   `withdraw_cooldown` werden Kandidaten fuer das Ziel abgelehnt (`cooldown`), und die
+//!   Beitragenden erhalten (gedrosselt) einen Trust-Abzug
+//!   (`penalize_contributors_on_withdraw`),
+//! * ist die Decision bereits bestaetigt (siehe unten), zieht das Quorum sie nicht
+//!   zurueck: sie wird als `review_needed` markiert, es gibt einen Alarm und den
+//!   Audit-Eintrag `community.dispute_review`; der Admin entscheidet ueber den Rueckzug
+//!   (`withdraw_community_by_admin`, ohne Trust-Abzug der Beitragenden),
 //! * gehen nach einem Dispute weitere unabhaengige Meldungen (andere `operator_id`,
 //!   nicht `single_source`, Gewicht > 0) fuer dasselbe Ziel ein und erreichen `k_dispute`
-//!   mit Gewichtssumme >= `t_dispute`, gilt die Decision als bestaetigt und die
-//!   Dispute-Sender erhalten einen Trust-Abzug (falscher Dispute) - ausgenommen
-//!   automatische Disputes (`local_allow`, `own_client`, `allowlisted`). Berechtigte
-//!   Disputes erhoehen den Trust nicht.
+//!   mit Gewichtssumme >= `t_dispute`, gilt die Decision als bestaetigt und die manuellen
+//!   Dispute-Sender erhalten einen Trust-Abzug (falscher Dispute). Automatische
+//!   Disputes sind davon nicht betroffen. Berechtigte Disputes erhoehen den Trust nicht.
 //!
 //! # Verteilungsregel
 //!
@@ -120,7 +127,7 @@ use super::receive::PeerBody;
 use super::ForwardPolicy;
 use crate::admin::AdminError;
 use crate::error::MasterError;
-use crate::state::{MasterState, MasterStore};
+use crate::state::{InfraKind, MasterState, MasterStore};
 use crate::store::{
     CommunityDecisionRecord, CommunityEventKind, CommunityEventRecord, CommunityState,
     CommunityVote, Millis, NewCommunityDecision, NewCommunityEvent, PeerRecord, PeerRole,
@@ -132,8 +139,6 @@ use crate::util::{hex, uuid_v7};
 const COMMUNITY_ZONE: &str = "community";
 /// Laengster Dispute-Grund (Zeichen).
 const MAX_REASON: usize = swarmblock_core::provenance::MAX_DISPUTE_REASON_CHARS;
-/// Gruende automatischer Disputes (`auto_dispute`): ehrliche Disputes, kein Trust-Abzug.
-const AUTO_DISPUTE_REASONS: [&str; 3] = ["local_allow", "own_client", "allowlisted"];
 /// Abstand des Neuladens der Community-Allowlist.
 const ALLOWLIST_RELOAD_MS: Millis = 5 * 60 * 1000;
 const HOUR_MS: Millis = 3_600_000;
@@ -199,6 +204,21 @@ impl<S: MasterStore> MasterState<S> {
     /// allowlist`/`allowlist_file`) oder der API-gepflegten globalen Allowlist?
     pub(super) fn community_protected(&self, net: &IpNet) -> bool {
         self.peers.community_allow_overlaps(net) || self.allow().global_overlaps(net)
+    }
+
+    /// Grund, warum der Master ein Community-Ergebnis fuer `net` nie uebernimmt (Community-
+    /// und globale Allowlist, eigene aktive Clients, Admin-/Peer-Netze); sonst `None`.
+    pub(super) fn community_never_block_reason(&self, net: &IpNet) -> Option<&'static str> {
+        if self.community_protected(net) {
+            return Some("allowlisted");
+        }
+        if self.active_client_overlaps_any_zone(net) {
+            return Some("own_client");
+        }
+        if self.infra_overlaps(net) {
+            return Some("never_block");
+        }
+        None
     }
 
     /// Liest die Community-Allowlist neu (Konfiguration und Datei). Bei einem Fehler
@@ -341,7 +361,10 @@ impl<S: MasterStore> MasterState<S> {
                 .await;
             return Err("own_client");
         }
-        if self.infra_overlaps(&inc.net) {
+        // Admin and peer networks are never taken over. A hit on an address resolved from a
+        // peer endpoint's DNS name also drops the contribution, but does not penalise the
+        // sender: whoever controls the DNS name can set that address freely.
+        if let Some(kind) = self.infra_hit_kind(&inc.net) {
             self.peers
                 .alarm(
                     self.store.as_ref(),
@@ -350,8 +373,10 @@ impl<S: MasterStore> MasterState<S> {
                     serde_json::json!({ "target": inc.net.to_string(), "origin": inc.origin }),
                 )
                 .await;
-            self.peer_trust_penalty_limited(&inc.sender.peer_id, "allowlisted")
-                .await;
+            if kind == InfraKind::Configured {
+                self.peer_trust_penalty_limited(&inc.sender.peer_id, "allowlisted")
+                    .await;
+            }
             return Err("never_block");
         }
         let _guard = self.peers.community_lock.lock().await;
@@ -495,6 +520,17 @@ impl<S: MasterStore> MasterState<S> {
         // Beteiligte Betreiber duerfen ihre Limits nicht ueberschreiten.
         self.check_community_limits(&v.voters, &net, peer, now)
             .await?;
+        // Schutz kann seit den Beitraegen entstanden sein: ohne Trust-Abzug verwerfen.
+        if let Some(reason) = self.community_never_block_reason(&net) {
+            self.audit(
+                "system",
+                "community.contribution_dropped",
+                Some(net.to_string()),
+                serde_json::json!({ "reason": reason, "by": peer, "voters": v.voters }),
+            )
+            .await;
+            return Err(reason);
+        }
         // Score und Szenarien bestimmt nie ein einzelner Beitrag: Minimum bzw.
         // Schnittmenge der starken Stimmen.
         if v.common_scenarios.is_empty() || !v.min_score.is_finite() {
@@ -601,7 +637,7 @@ impl<S: MasterStore> MasterState<S> {
             .map_err(|e| internal(&e))?;
         if events
             .iter()
-            .any(|e| e.kind == "dispute" && e.operator_id == inc.voter)
+            .any(|e| e.kind == "dispute" && !e.automatic && e.operator_id == inc.voter)
         {
             return Ok("covered");
         }
@@ -615,6 +651,7 @@ impl<S: MasterStore> MasterState<S> {
                 at: inc.now,
                 reason: String::new(),
                 weight,
+                automatic: false,
             })
             .await
             .map_err(|e| internal(&e))?;
@@ -655,13 +692,12 @@ impl<S: MasterStore> MasterState<S> {
     /// Trust-Abzug fuer Dispute-Sender einer spaeter bestaetigten Decision (einmal je
     /// Dispute).
     async fn penalize_false_disputes(&self, events: &[CommunityEventRecord]) {
-        // Automatische Disputes (lokaler Allowlist-/Allow-/Eigen-Client-Treffer) sind
-        // ehrlich und werden nicht bestraft.
-        for e in events.iter().filter(|e| {
-            e.kind == "dispute"
-                && !e.penalized
-                && !AUTO_DISPUTE_REASONS.contains(&e.reason.as_str())
-        }) {
+        // Automatische Disputes (Hinweise) werden nie bestraft; bestraft werden nur
+        // manuelle Disputes.
+        for e in events
+            .iter()
+            .filter(|e| e.kind == "dispute" && !e.automatic && !e.penalized)
+        {
             if self
                 .store
                 .mark_community_event_penalized(e.id)
@@ -780,7 +816,7 @@ impl<S: MasterStore> MasterState<S> {
             .map_err(|e| internal(&e))?;
         if events
             .iter()
-            .any(|e| e.kind == "dispute" && e.operator_id == operator)
+            .any(|e| e.kind == "dispute" && e.operator_id == operator && e.automatic == d.automatic)
         {
             self.peers.dispute_refund(&operator);
             return Ok("duplicate");
@@ -813,12 +849,30 @@ impl<S: MasterStore> MasterState<S> {
                 at: now,
                 reason: reason.clone(),
                 weight,
+                automatic: d.automatic,
             })
             .await
             .map_err(|e| internal(&e))?;
         if !added {
             self.peers.dispute_refund(&operator);
             return Ok("duplicate");
+        }
+        if d.automatic {
+            // Hinweis: kein Pausieren, kein Quorum, kein Trust-Abzug.
+            self.audit(
+                "system",
+                "community.dispute",
+                Some(rec.target.clone()),
+                serde_json::json!({
+                    "decision_id": hex(&d.community_decision_id),
+                    "operator": operator,
+                    "peer": peer_id,
+                    "reason": reason,
+                    "automatic": true,
+                }),
+            )
+            .await;
+            return Ok("hint");
         }
         self.store
             .pause_community_decision(
@@ -838,6 +892,7 @@ impl<S: MasterStore> MasterState<S> {
                 "operator": operator,
                 "peer": peer_id,
                 "reason": reason,
+                "automatic": false,
             }),
         )
         .await;
@@ -850,27 +905,89 @@ impl<S: MasterStore> MasterState<S> {
             // Bereits durch unabhaengige Meldungen bestaetigt: falscher Dispute.
             self.penalize_false_disputes(&events).await;
         }
+        // Zaehlend sind nur manuelle Disputes.
         let ops: BTreeSet<&str> = events
             .iter()
-            .filter(|e| e.kind == "dispute")
+            .filter(|e| e.kind == "dispute" && !e.automatic)
             .map(|e| e.operator_id.as_str())
             .collect();
         let sum: f64 = events
             .iter()
-            .filter(|e| e.kind == "dispute")
+            .filter(|e| e.kind == "dispute" && !e.automatic)
             .map(|e| e.weight)
             .sum();
         if ops.len() >= usize::try_from(cfg.k_dispute).unwrap_or(usize::MAX) && sum >= cfg.t_dispute
         {
+            if rec.confirmed_at.is_some() {
+                // Bestaetigt: kein automatischer Rueckzug, sondern Admin-Pruefung.
+                let marked = self
+                    .store
+                    .mark_community_review_needed(rec.id)
+                    .await
+                    .map_err(|e| internal(&e))?;
+                if marked {
+                    self.peers
+                        .alarm(
+                            self.store.as_ref(),
+                            peer_id,
+                            "community_dispute_review",
+                            serde_json::json!({
+                                "decision_id": hex(&rec.observe_id),
+                                "operator": operator,
+                            }),
+                        )
+                        .await;
+                    self.audit(
+                        "system",
+                        "community.dispute_review",
+                        Some(rec.target.clone()),
+                        serde_json::json!({
+                            "decision_id": hex(&rec.observe_id),
+                            "disputing_operators": ops.len(),
+                        }),
+                    )
+                    .await;
+                }
+                return Ok("review_needed");
+            }
             self.withdraw_community_locked(&rec, "dispute_quorum")
                 .await
                 .map_err(|e| internal(&e))?;
-            if cfg.penalize_contributors_on_withdraw && rec.confirmed_at.is_none() {
+            if cfg.penalize_contributors_on_withdraw {
                 self.penalize_contributors(&rec).await;
             }
             return Ok("withdrawn");
         }
         Ok("paused")
+    }
+
+    /// Admin-Rueckzug einer aktiven Community-Decision (z. B. nach `review_needed`).
+    /// Ohne Trust-Abzug der Beitragenden. Liefert `false`, wenn keine aktive Decision
+    /// mit dieser ID existiert.
+    ///
+    /// # Errors
+    /// Speicherfehler.
+    pub async fn withdraw_community_by_admin(&self, decision_id: i64) -> Result<bool, MasterError> {
+        let _guard = self.peers.community_lock.lock().await;
+        let now = self.now();
+        let Some(rec) = self
+            .store
+            .active_community_decisions(now)
+            .await?
+            .into_iter()
+            .find(|r| r.id == decision_id)
+        else {
+            return Ok(false);
+        };
+        self.withdraw_community_locked(&rec, "admin_withdraw")
+            .await?;
+        Ok(true)
+    }
+
+    /// Whether the community master role (`[community] enabled`) is active on this master.
+    #[must_use]
+    pub fn community_enabled(&self) -> bool {
+        self.peers.community.enabled
     }
 
     /// Gedrosselter Trust-Abzug fuer die Sub-Master, die zu einer per Dispute-Quorum
@@ -986,6 +1103,19 @@ impl<S: MasterStore> MasterState<S> {
         community_decision_id: Vec<u8>,
         reason: &str,
     ) -> Result<(), AdminError> {
+        self.send_dispute_inner(peer_id, target, community_decision_id, reason, false)
+            .await
+    }
+
+    /// Gemeinsamer Versand; `automatic` wird nur von `auto_dispute` gesetzt.
+    async fn send_dispute_inner(
+        &self,
+        peer_id: &str,
+        target: IpNet,
+        community_decision_id: Vec<u8>,
+        reason: &str,
+        automatic: bool,
+    ) -> Result<(), AdminError> {
         let peer = self
             .peers
             .registry
@@ -1013,6 +1143,7 @@ impl<S: MasterStore> MasterState<S> {
             reason: reason.to_owned(),
             observed_at_ms: self.now(),
             origin_master_id: self.master_id.clone(),
+            automatic,
         };
         let signed = sign_dispute(&self.identity.signing_key, &dispute)
             .map_err(|e| AdminError::Invalid(format!("signing dispute failed: {e}")))?;
@@ -1034,6 +1165,7 @@ impl<S: MasterStore> MasterState<S> {
                 "target": target.to_string(),
                 "decision_id": hex(&community_decision_id),
                 "reason": reason,
+                "automatic": automatic,
             }),
         )
         .await;
@@ -1055,11 +1187,12 @@ impl<S: MasterStore> MasterState<S> {
             return;
         }
         if let Err(e) = self
-            .send_dispute(
+            .send_dispute_inner(
                 &inc.sender.peer_id,
                 inc.net,
                 inc.body.decision_id.clone(),
                 reason,
+                true,
             )
             .await
         {
@@ -1094,8 +1227,8 @@ impl<S: MasterStore> MasterState<S> {
             let Ok(net) = rec.target.parse::<IpNet>() else {
                 continue;
             };
-            if self.community_protected(&net) {
-                self.withdraw_community_locked(&rec, "allowlisted").await?;
+            if let Some(reason) = self.community_never_block_reason(&net) {
+                self.withdraw_community_locked(&rec, reason).await?;
                 continue;
             }
             if rec.expires_at <= now.saturating_add(1000) {

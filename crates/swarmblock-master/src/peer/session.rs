@@ -38,6 +38,10 @@ pub(crate) async fn run_session<S: MasterStore>(
             msg = inbound.message() => match msg {
                 Ok(Some(signed)) => {
                     handle_message(&hub, state.store.as_ref(), inbox.as_ref(), &mut st, signed).await;
+                    // Zu viele ungueltige Nachrichten: trennen (Abzug, Alarm, Sperrzeit).
+                    if state.enforce_abuse(&peer.peer_id).await {
+                        break;
+                    }
                 }
                 Ok(None) => break,
                 Err(e) => {

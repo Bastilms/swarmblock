@@ -172,6 +172,9 @@ async fn dial_once<S: MasterStore>(
         .get(peer_id)
         .filter(|p| p.enabled)
         .ok_or_else(|| MasterError::Invalid("peer not enabled".into()))?;
+    if hub.abuse_cooldown_active(peer_id) {
+        return Err(MasterError::Invalid("peer in abuse cooldown".into()));
+    }
     let (host, port) = split_endpoint(&peer.endpoint)?;
     let addr = tokio::net::lookup_host((host, port))
         .await?

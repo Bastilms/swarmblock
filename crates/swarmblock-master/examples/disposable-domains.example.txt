@@ -1,13 +1,13 @@
-# BEISPIEL fuer `[access.portal] disposable_domains_file` -- keine vollstaendige Liste!
+# EXAMPLE for `[access.portal] disposable_domains_file` -- not a complete list!
 #
-# Diese Datei zeigt nur das Format und enthaelt einige wenige, offensichtliche Beispiele.
-# Wegwerf-Anbieter entstehen und verschwinden laufend: Der Betreiber muss die Liste aus einer
-# gepflegten Quelle bestuecken und aktuell halten (die Datei wird bei Aenderung automatisch
-# neu geladen, ein fehlerhafter Stand wird verworfen und der bisherige behalten).
+# This file only shows the format and contains a few obvious examples.
+# Disposable-address providers appear and disappear constantly: the operator must populate the list
+# from a maintained source and keep it up to date (the file is reloaded automatically when it
+# changes; a faulty version is discarded and the previous one is kept).
 #
-# Format: eine Domain je Zeile, `#` leitet einen Kommentar ein, Leerzeilen werden ignoriert.
-# Eine Domain deckt auch alle ihre Subdomains ab (`mailinator.com` -> `x.mailinator.com`).
-# Ein vorangestelltes `*.` oder `.` ist erlaubt und aendert nichts.
+# Format: one domain per line; `#` starts a comment; blank lines are ignored.
+# One domain also covers all of its subdomains (`mailinator.com` -> `x.mailinator.com`).
+# A leading `*.` or `.` is allowed and changes nothing.
 
 mailinator.com
 guerrillamail.com

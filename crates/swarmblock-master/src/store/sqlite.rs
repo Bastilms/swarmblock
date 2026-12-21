@@ -844,6 +844,15 @@ impl DecisionStore for SqliteStore {
         Ok(Some(version))
     }
 
+    async fn bump_version(&self, zone_id: &str) -> Result<u64> {
+        validate_id(zone_id)?;
+        // Own transaction: the first statement is the write that locks the zone's version row.
+        let mut tx = self.pool.begin().await?;
+        let version = next_version(&mut tx, zone_id).await?;
+        tx.commit().await?;
+        Ok(version)
+    }
+
     async fn active_decisions(&self, zone_id: &str, now: Millis) -> Result<Vec<DecisionBody>> {
         validate_id(zone_id)?;
         sqlx::query(
@@ -2556,6 +2565,7 @@ fn community_from_row(row: &SqliteRow) -> Result<CommunityDecisionRecord> {
         withdrawn_reason: row.try_get("withdrawn_reason")?,
         signed_observe: row.try_get("signed_observe")?,
         signed_block: row.try_get("signed_block")?,
+        review_needed: row.try_get("review_needed")?,
     })
 }
 
@@ -2698,7 +2708,7 @@ impl CommunityStore for SqliteStore {
         check_text(reason, MAX_TEXT_LEN, "withdraw reason")?;
         let res = sqlx::query(
             "UPDATE community_decisions SET state = 'withdrawn', withdrawn_at = ?2, \
-             withdrawn_reason = ?3 WHERE id = ?1 AND state <> 'withdrawn'",
+             withdrawn_reason = ?3, review_needed = 0 WHERE id = ?1 AND state <> 'withdrawn'",
         )
         .bind(id)
         .bind(now)
@@ -2731,8 +2741,8 @@ impl CommunityStore for SqliteStore {
         }
         let res = sqlx::query(
             "INSERT INTO community_events (decision_id, kind, operator_id, peer_id, at, reason, \
-             weight) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
-             ON CONFLICT (decision_id, kind, operator_id) DO NOTHING",
+             weight, automatic) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+             ON CONFLICT (decision_id, kind, operator_id, automatic) DO NOTHING",
         )
         .bind(e.decision_id)
         .bind(e.kind.as_str())
@@ -2741,6 +2751,18 @@ impl CommunityStore for SqliteStore {
         .bind(e.at)
         .bind(&e.reason)
         .bind(e.weight)
+        .bind(e.automatic)
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() == 1)
+    }
+
+    async fn mark_community_review_needed(&self, id: i64) -> Result<bool> {
+        let res = sqlx::query(
+            "UPDATE community_decisions SET review_needed = 1 \
+             WHERE id = ?1 AND review_needed = 0 AND state <> 'withdrawn'",
+        )
+        .bind(id)
         .execute(&self.pool)
         .await?;
         Ok(res.rows_affected() == 1)
@@ -2763,6 +2785,7 @@ impl CommunityStore for SqliteStore {
                     reason: r.try_get("reason")?,
                     weight: r.try_get("weight")?,
                     penalized: r.try_get("penalized")?,
+                    automatic: r.try_get("automatic")?,
                 })
             })
             .collect()
@@ -2956,8 +2979,9 @@ impl AccessStore for SqliteStore {
             };
             let banned_oidc = match &a.oidc_identity_hash {
                 Some(h) => sqlx::query(
-                    "SELECT 1 FROM access_bans WHERE oidc_identity_hash = ?1 \
-                     AND (expires_at IS NULL OR expires_at > ?2)",
+                    "SELECT 1 FROM access_ban_oidc o JOIN access_bans b \
+                     ON b.identity_hash = o.ban_key WHERE o.oidc_identity_hash = ?1 \
+                     AND (b.expires_at IS NULL OR b.expires_at > ?2)",
                 )
                 .bind(h.as_slice())
                 .bind(a.created_at)
@@ -3723,21 +3747,60 @@ impl AccessStore for SqliteStore {
         if reason.len() > MAX_REASON_LEN {
             return Err(StoreError::InvalidInput("ban reason"));
         }
+        let mut tx = self.pool.begin().await?;
+        // Eine erneute Sperre verkuerzt nie: NULL (unbefristet) gewinnt, sonst das spaetere Ende.
+        // Abgelaufene alte Eintraege liegen in der Vergangenheit und verlieren gegen die neue Frist.
         sqlx::query(
-            "INSERT INTO access_bans (identity_hash, oidc_identity_hash, created_at, expires_at, \
-             reason) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (identity_hash) DO UPDATE SET \
-             oidc_identity_hash = COALESCE(excluded.oidc_identity_hash, access_bans.oidc_identity_hash), \
-             created_at = excluded.created_at, expires_at = excluded.expires_at, \
+            "INSERT INTO access_bans (identity_hash, created_at, expires_at, reason) \
+             VALUES (?1, ?2, ?3, ?4) ON CONFLICT (identity_hash) DO UPDATE SET \
+             created_at = excluded.created_at, \
+             expires_at = CASE WHEN access_bans.expires_at IS NULL OR excluded.expires_at IS NULL \
+                 THEN NULL ELSE MAX(access_bans.expires_at, excluded.expires_at) END, \
              reason = excluded.reason",
         )
         .bind(identity_hash.as_slice())
-        .bind(oidc_identity_hash.map(<[u8; 32]>::as_slice))
         .bind(now)
         .bind(expires_at)
         .bind(reason)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        if let Some(oidc) = oidc_identity_hash {
+            // Mehrere OIDC-Hashes je Sperre; ein Hash gibt die anderen nicht frei.
+            sqlx::query(
+                "INSERT INTO access_ban_oidc (ban_key, oidc_identity_hash) VALUES (?1, ?2) \
+                 ON CONFLICT (ban_key, oidc_identity_hash) DO NOTHING",
+            )
+            .bind(identity_hash.as_slice())
+            .bind(oidc.as_slice())
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
         Ok(())
+    }
+
+    async fn remove_access_ban(&self, identity_hash: &[u8; 32]) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM access_ban_oidc WHERE ban_key = ?1")
+            .bind(identity_hash.as_slice())
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM access_bans WHERE identity_hash = ?1")
+            .bind(identity_hash.as_slice())
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn access_ban_exists(&self, identity_hash: &[u8; 32]) -> Result<bool> {
+        Ok(
+            sqlx::query("SELECT 1 FROM access_bans WHERE identity_hash = ?1")
+                .bind(identity_hash.as_slice())
+                .fetch_optional(&self.pool)
+                .await?
+                .is_some(),
+        )
     }
 
     async fn prune_access_bans(&self, now: Millis) -> Result<u64> {
@@ -3756,8 +3819,9 @@ impl AccessStore for SqliteStore {
         now: Millis,
     ) -> Result<bool> {
         Ok(sqlx::query(
-            "SELECT 1 FROM access_bans WHERE oidc_identity_hash = ?1 \
-             AND (expires_at IS NULL OR expires_at > ?2)",
+            "SELECT 1 FROM access_ban_oidc o JOIN access_bans b \
+             ON b.identity_hash = o.ban_key WHERE o.oidc_identity_hash = ?1 \
+             AND (b.expires_at IS NULL OR b.expires_at > ?2)",
         )
         .bind(oidc_identity_hash.as_slice())
         .bind(now)
@@ -3940,5 +4004,130 @@ mod tests {
             .await
             .unwrap();
         assert!(s.is_access_oidc_banned(&oidc, 3_000).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn reban_with_earlier_expiry_keeps_the_later_one() {
+        let s = SqliteStore::open_in_memory(SqliteOptions::default())
+            .await
+            .unwrap();
+        let identity = [1u8; 32];
+        s.add_access_ban(&identity, None, 1_000, Some(5_000), "long")
+            .await
+            .unwrap();
+        s.add_access_ban(&identity, None, 2_000, Some(3_000), "short")
+            .await
+            .unwrap();
+        assert!(s.is_access_banned(&identity, 4_000).await.unwrap());
+        assert!(!s.is_access_banned(&identity, 5_000).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn permanent_ban_stays_permanent_after_reban_with_expiry() {
+        let s = SqliteStore::open_in_memory(SqliteOptions::default())
+            .await
+            .unwrap();
+        let identity = [1u8; 32];
+        let oidc = [2u8; 32];
+        s.add_access_ban(&identity, Some(&oidc), 1_000, None, "forever")
+            .await
+            .unwrap();
+        s.add_access_ban(&identity, None, 2_000, Some(3_000), "short")
+            .await
+            .unwrap();
+        assert!(s.is_access_banned(&identity, i64::MAX).await.unwrap());
+        assert!(s.is_access_oidc_banned(&oidc, i64::MAX).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn reban_with_another_oidc_hash_keeps_both_banned() {
+        let s = SqliteStore::open_in_memory(SqliteOptions::default())
+            .await
+            .unwrap();
+        let identity = [1u8; 32];
+        let a = [2u8; 32];
+        let b = [3u8; 32];
+        s.add_access_ban(&identity, Some(&a), 1_000, None, "first")
+            .await
+            .unwrap();
+        s.add_access_ban(&identity, Some(&b), 2_000, None, "second")
+            .await
+            .unwrap();
+        assert!(s.is_access_oidc_banned(&a, 3_000).await.unwrap());
+        assert!(s.is_access_oidc_banned(&b, 3_000).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn bump_version_advances_zone_without_a_log_entry() {
+        let s = SqliteStore::open_in_memory(SqliteOptions::default())
+            .await
+            .unwrap();
+        s.create_zone("z", "{}", 1_000).await.unwrap();
+        assert_eq!(s.bump_version("z").await.unwrap(), 1);
+        assert_eq!(s.snapshot("z", 1_000).await.unwrap().version, 1);
+        // Without a log entry the delta is empty; the caller then sends a snapshot.
+        match s.changes_since("z", 0).await.unwrap() {
+            ChangesResult::Changes(c) => {
+                assert!(c.entries.is_empty());
+                assert_eq!(c.to_version, 1);
+            }
+            ChangesResult::NeedSnapshot => panic!("a bump alone must not force NeedSnapshot"),
+        }
+        assert_eq!(s.bump_version("z").await.unwrap(), 2);
+        assert!(s.bump_version("missing").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn expired_oidc_ban_does_not_block() {
+        let s = SqliteStore::open_in_memory(SqliteOptions::default())
+            .await
+            .unwrap();
+        let identity = [1u8; 32];
+        let oidc = [2u8; 32];
+        s.add_access_ban(&identity, Some(&oidc), 1_000, Some(2_000), "short")
+            .await
+            .unwrap();
+        assert!(!s.is_access_oidc_banned(&oidc, 2_000).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn unban_clears_email_and_oidc_bans() {
+        let s = SqliteStore::open_in_memory(SqliteOptions::default())
+            .await
+            .unwrap();
+        let identity = [1u8; 32];
+        let a = [2u8; 32];
+        let b = [3u8; 32];
+        s.add_access_ban(&identity, Some(&a), 1_000, None, "first")
+            .await
+            .unwrap();
+        s.add_access_ban(&identity, Some(&b), 2_000, None, "second")
+            .await
+            .unwrap();
+        s.remove_access_ban(&identity).await.unwrap();
+        assert!(!s.is_access_banned(&identity, 3_000).await.unwrap());
+        assert!(!s.is_access_oidc_banned(&a, 3_000).await.unwrap());
+        assert!(!s.is_access_oidc_banned(&b, 3_000).await.unwrap());
+        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM access_ban_oidc")
+            .fetch_one(&s.pool)
+            .await
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[tokio::test]
+    async fn ban_exists_reports_the_entry_until_it_is_removed() {
+        let s = SqliteStore::open_in_memory(SqliteOptions::default())
+            .await
+            .unwrap();
+        let identity = [1u8; 32];
+        assert!(!s.access_ban_exists(&identity).await.unwrap());
+        s.add_access_ban(&identity, None, 1_000, Some(2_000), "short")
+            .await
+            .unwrap();
+        // Ein abgelaufener, noch nicht bereinigter Eintrag zaehlt als vorhanden.
+        assert!(s.access_ban_exists(&identity).await.unwrap());
+        s.remove_access_ban(&identity).await.unwrap();
+        assert!(!s.access_ban_exists(&identity).await.unwrap());
     }
 }

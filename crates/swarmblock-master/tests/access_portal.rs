@@ -2982,3 +2982,127 @@ async fn new_registrations_share_only_half_of_the_sign_in_mail_budget_and_droppe
         "only the two accepted mails left link rows (the sign-in link was consumed)"
     );
 }
+
+/// Die Migration 0017 uebernimmt die OIDC-Hashes bestehender Sperreintraege in die neue
+/// Zuordnungstabelle und entfernt die alte Spalte. Danach wirken beide Sperren wie vorher,
+/// und der OIDC-Hash bleibt gesperrt.
+#[tokio::test]
+async fn migration_0017_keeps_existing_bans_and_their_oidc_hashes_working() {
+    use sqlx::migrate::Migrator;
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+    use sqlx::Row;
+    use swarmblock_master::store::{SqliteOptions, SqliteStore};
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/migrations/sqlite");
+    let path = std::env::temp_dir().join(format!(
+        "swb-migration-0017-{}-{}.db",
+        std::process::id(),
+        now_ms()
+    ));
+    let full = Migrator::new(Path::new(dir)).await.unwrap();
+    let mut before = Migrator::new(Path::new(dir)).await.unwrap();
+    before.migrations = std::borrow::Cow::Owned(
+        full.migrations
+            .iter()
+            .filter(|m| m.version <= 16)
+            .cloned()
+            .collect(),
+    );
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(&path)
+                .create_if_missing(true),
+        )
+        .await
+        .unwrap();
+    before.run(&pool).await.unwrap();
+    // Zwei Bestandssperren: eine mit OIDC-Hash, eine ohne.
+    for (identity, oidc) in [(vec![1u8; 32], Some(vec![2u8; 32])), (vec![3u8; 32], None)] {
+        sqlx::query(
+            "INSERT INTO access_bans (identity_hash, created_at, reason, oidc_identity_hash) \
+             VALUES (?1, 1, 'abuse', ?2)",
+        )
+        .bind(identity)
+        .bind(oidc)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    pool.close().await;
+
+    // Das Oeffnen des Stores fuehrt die restlichen Migrationen aus.
+    let store = SqliteStore::open(&path, SqliteOptions::default())
+        .await
+        .unwrap();
+    let now = now_ms();
+    assert!(store.is_access_banned(&[1u8; 32], now).await.unwrap());
+    assert!(store.is_access_banned(&[3u8; 32], now).await.unwrap());
+    assert!(store.is_access_oidc_banned(&[2u8; 32], now).await.unwrap());
+    assert!(!store.is_access_oidc_banned(&[4u8; 32], now).await.unwrap());
+
+    let check = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(SqliteConnectOptions::new().filename(&path))
+        .await
+        .unwrap();
+    let mapped: i64 = sqlx::query(
+        "SELECT COUNT(*) AS n FROM access_ban_oidc WHERE ban_key = ?1 AND oidc_identity_hash = ?2",
+    )
+    .bind(vec![1u8; 32])
+    .bind(vec![2u8; 32])
+    .fetch_one(&check)
+    .await
+    .unwrap()
+    .get("n");
+    assert_eq!(mapped, 1);
+    let all: i64 = sqlx::query("SELECT COUNT(*) AS n FROM access_ban_oidc")
+        .fetch_one(&check)
+        .await
+        .unwrap()
+        .get("n");
+    assert_eq!(all, 1, "the ban without OIDC hash gets no mapping");
+    let column: i64 = sqlx::query(
+        "SELECT COUNT(*) AS n FROM pragma_table_info('access_bans') WHERE name = 'oidc_identity_hash'",
+    )
+    .fetch_one(&check)
+    .await
+    .unwrap()
+    .get("n");
+    assert_eq!(column, 0, "the old column is dropped");
+    check.close().await;
+    drop(store);
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+}
+
+/// Stimmt der gespeicherte Stand der E-Mail-Kanonisierung nicht, startet das Portal nicht.
+/// Der Master laeuft weiter, und die Abweisung steht im Audit.
+#[tokio::test]
+async fn a_changed_canonical_email_state_keeps_the_portal_from_starting_and_is_audited() {
+    use swarmblock_master::access::portal::portal_may_start;
+    use swarmblock_master::store::StateStore;
+    let n = solo(portal()).await;
+    // Der erste Start speichert den aktuellen Stand und gibt das Portal frei.
+    assert!(portal_may_start(&n.state).await);
+    assert!(audit(&n, "access.portal_refused").await.is_empty());
+    // Ein manipulierter gespeicherter Wert: das Portal startet nicht, die Abweisung wird auditiert.
+    n.store
+        .set_state("access.canonical_email", "v0:manipulated")
+        .await
+        .unwrap();
+    assert!(!portal_may_start(&n.state).await);
+    let refused = audit(&n, "access.portal_refused").await;
+    assert_eq!(refused.len(), 1);
+    assert_eq!(refused[0].actor, "portal");
+    assert_eq!(
+        refused[0].details["reason"],
+        "canonical_email_changed_or_unverified"
+    );
+    // Der Rest des Masters bleibt benutzbar.
+    n.state
+        .access_create_account(&admin(), None, false)
+        .await
+        .unwrap();
+}

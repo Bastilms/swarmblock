@@ -65,6 +65,8 @@ export function endpoints(c: ApiClient) {
     withdrawPeer: (id: string) => c.request<{ withdrawn: number }>('POST', `/peers/${e(id)}/withdraw`),
     disputePeer: (id: string, b: T.DisputeRequest) => c.request('POST', `/peers/${e(id)}/dispute`, { body: b }),
     community: () => c.request<T.CommunityStatusView>('GET', '/community'),
+    withdrawCommunityDecision: (id: string, b: T.CommunityWithdrawRequest) =>
+      c.request('POST', `/community/decisions/${e(id)}/withdraw`, { body: b }),
     removePeer: (id: string) => c.request('DELETE', `/peers/${e(id)}`),
 
     accessAccounts: () => c.request<T.AccessAccountView[]>('GET', '/access/accounts'),

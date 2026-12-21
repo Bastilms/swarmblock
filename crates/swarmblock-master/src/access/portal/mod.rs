@@ -47,6 +47,7 @@ pub mod mail;
 pub mod oidc;
 pub mod service;
 
+use super::identity;
 use disposable::DisposableDomains;
 use mail::MailQueue;
 
@@ -501,6 +502,36 @@ pub struct PortalState {
     pub(crate) banned_audit: Mutex<HashMap<[u8; 32], Millis>>,
     /// OIDC-Anbieter des Logins (`[[access.portal.oidc]]`; leer = aus).
     pub(crate) oidc: oidc::OidcRuntime,
+}
+
+/// Darf das Portal starten? `false`, wenn der Stand der E-Mail-Kanonisierung nicht zum
+/// gespeicherten passt oder nicht geprueft werden kann. Dann startet nur das Portal nicht
+/// (Fehler im Log und Audit); der Master laeuft weiter.
+pub async fn portal_may_start(master: &MasterState<SqliteStore>) -> bool {
+    match identity::check_canonical_email_state(master.store.as_ref()).await {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::error!(
+                error = %e,
+                "access portal NOT started; the rest of the master keeps running"
+            );
+            if let Err(ae) = master
+                .audit_checked(
+                    "portal",
+                    "access.portal_refused",
+                    None,
+                    serde_json::json!({
+                        "reason": "canonical_email_changed_or_unverified",
+                        "canonical_email_version": identity::CANONICAL_EMAIL_VERSION,
+                    }),
+                )
+                .await
+            {
+                tracing::error!(error = %ae, "portal refusal: cannot write the audit entry");
+            }
+            false
+        }
+    }
 }
 
 impl std::fmt::Debug for PortalState {

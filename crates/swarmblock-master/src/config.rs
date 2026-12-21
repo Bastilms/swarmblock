@@ -1058,6 +1058,11 @@ pub struct OidcProviderConfig {
     /// `"*"`; nur für eigene Firmen-Tenants gedacht.
     #[serde(default)]
     pub trust_unverified_email: bool,
+    /// Verbindet sich dieser Anbieter ueber die Umgebungsvariablen `HTTP(S)_PROXY` (Standard:
+    /// aus, direkte Verbindung). Mit einem Proxy loest der Proxy die Zieladressen auf; der
+    /// Schutz gegen interne Adressen (SSRF) liegt dann beim Proxy, nicht beim Master.
+    #[serde(default)]
+    pub use_proxy: bool,
 }
 
 /// Normalisiert eine Domain wie die E-Mail-Adressen (IDNA, Kleinschreibung); `None`, wenn sie
@@ -2336,6 +2341,22 @@ passphrase_file = "/tmp/pass"
                 .is_ok(),
             "trust with a concrete list"
         );
+    }
+
+    #[test]
+    fn oidc_use_proxy_defaults_to_false() {
+        let base = "name = \"google\"\nissuer_url = \"https://accounts.google.com\"\n\
+                    client_id = \"id\"\nclient_secret_file = \"/s\"\n\
+                    allowed_email_domains = [\"example.com\"]\n";
+        let parse = |extra: &str| {
+            Figment::new()
+                .merge(Toml::string(&format!("{base}{extra}")))
+                .extract::<OidcProviderConfig>()
+                .unwrap()
+        };
+        assert!(!parse("").use_proxy, "the default is a direct connection");
+        assert!(parse("use_proxy = true").use_proxy, "explicitly enabled");
+        assert!(!parse("use_proxy = false").use_proxy, "explicitly disabled");
     }
 
     #[test]

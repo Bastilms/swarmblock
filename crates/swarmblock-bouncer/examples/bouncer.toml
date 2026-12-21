@@ -1,9 +1,9 @@
-# swarmblock-bouncer: Beispielkonfiguration.
-# Zugangsdaten stehen nie hier, nur Pfade zu Dateien mit Modus 0600.
+# swarmblock-bouncer: example configuration.
+# Credentials are never stored here, only paths to files with mode 0600.
 state_dir = "/var/lib/swarmblock-bouncer"
-dry_run = false                       # lokaler Dry-Run-Schalter
-allowlist = ["203.0.113.0/24"]        # wird nie gesperrt
-never_block = ["198.51.100.7"]        # Admin-Netze, Master, eigene Egress-Adressen
+dry_run = false                       # local dry-run switch
+allowlist = ["203.0.113.0/24"]        # never blocked
+never_block = ["198.51.100.7"]        # admin networks, master, own egress addresses
 sync_interval_secs = 30
 
 [master]
@@ -25,8 +25,8 @@ scope = "REGIONAL"
 ipset_v4 = { name = "swarmblock-v4", id = "11111111-1111-1111-1111-111111111111" }
 ipset_v6 = { name = "swarmblock-v6", id = "22222222-2222-2222-2222-222222222222" }
 credentials_file = "/etc/swarmblock/aws.credentials"
-# UpdateIPSet ersetzt das ganze Set. Enthaelt es Eintraege, die nicht zuletzt von
-# diesem Bouncer geschrieben wurden, bricht das Ziel ab, bis dies bestaetigt ist:
+# UpdateIPSet replaces the whole set. If it contains entries that were not last written by
+# this bouncer, the target aborts until this is confirmed:
 # take_ownership = true
 
 [[targets]]
@@ -37,29 +37,29 @@ alias = "swarmblock"
 api_credentials_file = "/etc/swarmblock/opnsense.credentials"
 ca_file = "/etc/swarmblock/opnsense-ca.pem"
 
-# Pull-Endpunkt fuer Reverse-Proxys/Provider (Bearer-Token). Tokens verwaltet
-# `swarmblock-bouncer pull-token create|list|revoke` (Name, Zone, erlaubte
-# Abnehmer-Netze, Ablauf; gespeichert wird nur der Hash in
-# <state_dir>/pull-tokens.json). Die frueher statische `token_file` entfaellt.
+# Pull endpoint for reverse proxies/providers (bearer token). Tokens are managed with
+# `swarmblock-bouncer pull-token create|list|revoke` (name, zone, allowed subscriber networks,
+# expiry; only the hash is stored, in <state_dir>/pull-tokens.json). The formerly static
+# `token_file` is removed.
 [pull]
 listen = "0.0.0.0:8443"
 cert_file = "/etc/swarmblock/pull.crt.pem"
 key_file = "/etc/swarmblock/pull.key.pem"
 allowed_networks = ["10.0.0.0/8"]
 rate_limit_per_min = 60
-# Gleichzeitige Verbindungen je Quell-IP (IPv6 je /64)
+# Concurrent connections per source IP (IPv6 per /64)
 max_connections_per_ip = 16
 
-# Pull-Listener fuer Bouncer-Agents: mTLS mit Zertifikaten der eigenen kleinen CA
-# des Remote-Bouncers (<state_dir>/agents/) plus hybride Kanalbindung gegen den
-# beim Enrollment registrierten Schluessel. Enrollment-Token:
+# Pull listener for bouncer agents: mTLS with certificates from the bouncer's own small CA
+# (<state_dir>/agents/) plus hybrid channel binding against the key registered at enrollment.
+# Enrollment token:
 #   swarmblock-bouncer agent token create --config <p> --name web-1 [--ttl 1h]
-# Verwaltung: `swarmblock-bouncer agent list|revoke`.
+# Management: `swarmblock-bouncer agent list|revoke`.
 [agent_pull]
 listen = "0.0.0.0:8444"
-server_names = ["bouncer.example.org"]   # SANs des Serverzertifikats
-endpoint = "bouncer.example.org:8444"    # steht im Enrollment-Token
-cert_validity_secs = 604800              # Agent-Zertifikate: 7 Tage, Erneuerung durch den Agent
+server_names = ["bouncer.example.org"]   # SANs of the server certificate
+endpoint = "bouncer.example.org:8444"    # is in the enrollment token
+cert_validity_secs = 604800              # agent certificates: 7 days, renewed by the agent
 allowed_networks = ["10.0.0.0/8"]
 rate_limit_per_min = 60
 max_connections_per_ip = 16

@@ -214,8 +214,8 @@ pub fn spawn_jobs<S: MasterStore>(state: Arc<MasterState<S>>) -> JoinHandle<()> 
         loop {
             tokio::select! {
                 _ = expire.tick() => timed("expire", state.run_expire()).await,
-                _ = peer_addr.tick() => timed("peer_addresses", state.refresh_peer_addresses()).await,
-                Ok(()) = peers_changed.changed() => timed("peer_addresses", state.refresh_peer_addresses()).await,
+                _ = peer_addr.tick() => spawn_peer_addr_refresh(&state),
+                Ok(()) = peers_changed.changed() => spawn_peer_addr_refresh(&state),
                 _ = compact.tick() => timed("compact", state.run_compact()).await,
                 _ = prune.tick() => timed("prune", state.run_prune()).await,
                 _ = forward.tick() => timed("peer_forward", state.run_peer_forward()).await,
@@ -227,6 +227,21 @@ pub fn spawn_jobs<S: MasterStore>(state: Arc<MasterState<S>>) -> JoinHandle<()> 
         }
         timed("trust_flush", state.run_trust_flush()).await;
     })
+}
+
+/// Startet die Namensaufloesung der Peer-Endpunkte in einer eigenen Task, damit
+/// haengende Resolver die Job-Schleife nicht blockieren. Laeuft noch ein Lauf, wird
+/// dieser Tick uebersprungen.
+fn spawn_peer_addr_refresh<S: MasterStore>(state: &Arc<MasterState<S>>) {
+    let Some(guard) = state.try_begin_peer_refresh() else {
+        tracing::debug!("peer address refresh still running; skipping this tick");
+        return;
+    };
+    let st = Arc::clone(state);
+    tokio::spawn(async move {
+        let _guard = guard;
+        timed("peer_addresses", st.refresh_peer_addresses()).await;
+    });
 }
 
 /// Fuehrt einen Job aus, misst die Laufzeit (Metrik) und loggt Fehler.

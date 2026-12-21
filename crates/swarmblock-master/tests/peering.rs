@@ -16,7 +16,7 @@ use swarmblock_core::pki::{cert_matches_key, cert_supports_mutual_tls};
 use swarmblock_core::provenance::{add_hop, sign_origin, verify_chain};
 use swarmblock_core::transport::connect;
 use swarmblock_master::admin::AdminError;
-use swarmblock_master::clock::SystemClock;
+use swarmblock_master::clock::{Clock, ManualClock, SystemClock};
 use swarmblock_master::config::{MasterConfig, PeerConfig};
 use swarmblock_master::error::MasterError;
 use swarmblock_master::identity::{ensure_peer_capable_cert, MasterIdentity, STATE_SERVER_CERT};
@@ -88,6 +88,15 @@ impl Node {
     }
 
     async fn start_with(id: &str, dial: bool, tune: impl FnOnce(&mut PeerConfig)) -> Self {
+        Self::start_clocked(id, dial, tune, Arc::new(SystemClock)).await
+    }
+
+    async fn start_clocked(
+        id: &str,
+        dial: bool,
+        tune: impl FnOnce(&mut PeerConfig),
+        clock: Arc<dyn Clock>,
+    ) -> Self {
         let tmp = TempDir::new();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -111,8 +120,7 @@ impl Node {
                 .await
                 .unwrap(),
         );
-        let state =
-            MasterState::new(store.clone(), identity.clone(), &cfg, Arc::new(SystemClock)).unwrap();
+        let state = MasterState::new(store.clone(), identity.clone(), &cfg, clock).unwrap();
         let inbox = Arc::new(CaptureInbox {
             inner: StoreInbox::new(store.clone()).with_max_rows(cfg.peer.inbox_max_rows_per_peer),
             messages: Mutex::new(Vec::new()),
@@ -573,6 +581,108 @@ async fn removed_peer_is_disconnected_and_key_is_revoked() {
     // Und A kommt nicht mehr durch.
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(!b.connected("node-a"));
+}
+
+#[tokio::test]
+async fn keep_key_removal_allows_reimport_of_the_same_peer() {
+    let a = Node::start("node-a", true).await;
+    let b = Node::start("node-b", true).await;
+    a.import(&b, params(true, ReceiveMode::Apply)).await;
+    let rec = b.import(&a, params(true, ReceiveMode::Apply)).await;
+    eventually("connected", || async { b.connected("node-a") }).await;
+    b.state.remove_peer_with("node-a", true).await.unwrap();
+    eventually("disconnected", || async { !b.connected("node-a") }).await;
+    assert!(b.store.get_peer("node-a").await.unwrap().is_none());
+    assert!(!b
+        .store
+        .is_revoked(RevocationKind::KeyId, &rec.key_id)
+        .await
+        .unwrap());
+    // Der gleiche Schluessel darf wieder importiert werden; die Verbindung kommt zurueck.
+    b.import(&a, params(true, ReceiveMode::Apply)).await;
+    eventually("reconnected", || async { b.connected("node-a") }).await;
+}
+
+/// Roher Stream von `a` nach `b`, `b` mit ManualClock (fuer die Sperrzeit).
+async fn raw_setup_clocked(clock: Arc<ManualClock>) -> (Node, Node, Raw) {
+    let a = Node::start("node-a", false).await;
+    let b = Node::start_clocked("node-b", false, |_| {}, clock).await;
+    b.import(
+        &a,
+        ImportParams {
+            trust_score: 0.5,
+            ..params(false, ReceiveMode::Apply)
+        },
+    )
+    .await;
+    let raw = raw_connect(&a, &b).await.unwrap();
+    eventually("session on b", || async { b.connected("node-a") }).await;
+    (a, b, raw)
+}
+
+#[tokio::test]
+async fn invalid_message_flood_disconnects_penalizes_once_and_cools_down() {
+    let clock = Arc::new(ManualClock::new(now_ms()));
+    let (a, b, raw) = raw_setup_clocked(clock.clone()).await;
+    let before = b
+        .store
+        .get_peer("node-a")
+        .await
+        .unwrap()
+        .unwrap()
+        .trust_score;
+    let good = sign_env(&a.identity.signing_key, &envelope(5, body_of(&a)));
+    let mut bad = good.clone();
+    bad.signature[3] ^= 0x01;
+    // 49 ungueltige Nachrichten innerhalb des Fensters: noch keine Trennung.
+    for _ in 0..49 {
+        raw.tx.send(bad.clone()).await.unwrap();
+    }
+    settle(&b, 49).await;
+    assert!(b.connected("node-a"));
+    assert_eq!(
+        b.state.peers.stats("node-a").dropped.get("bad_signature"),
+        Some(&49)
+    );
+    // Die 50. ungueltige Nachricht trennt die Verbindung.
+    raw.tx.send(bad.clone()).await.unwrap();
+    eventually("disconnected", || async { !b.connected("node-a") }).await;
+    // Genau ein Trust-Abzug, genau ein Audit-Eintrag.
+    let after = b
+        .store
+        .get_peer("node-a")
+        .await
+        .unwrap()
+        .unwrap()
+        .trust_score;
+    assert!(
+        (before - after - b.cfg.peer.trust_penalty).abs() < 1e-9,
+        "before {before}, after {after}"
+    );
+    let audit = b.store.list(200, None).await.unwrap();
+    assert_eq!(
+        audit
+            .iter()
+            .filter(|e| e.action == "peer.abuse_disconnect")
+            .count(),
+        1
+    );
+    // Wiederverbindung innerhalb der 30-minuetigen Sperrzeit wird abgelehnt.
+    assert!(raw_connect(&a, &b).await.is_err());
+    clock.advance(20 * 60 * 1000);
+    assert!(raw_connect(&a, &b).await.is_err());
+    // Nach der Sperrzeit ist die Verbindung wieder erlaubt.
+    clock.advance(11 * 60 * 1000);
+    let _again = raw_connect(&a, &b).await.unwrap();
+    eventually("reconnected", || async { b.connected("node-a") }).await;
+    let final_trust = b
+        .store
+        .get_peer("node-a")
+        .await
+        .unwrap()
+        .unwrap()
+        .trust_score;
+    assert!((final_trust - after).abs() < 1e-9, "no second penalty");
 }
 
 // -------------------------------------------------------- Huellen-Pruefung

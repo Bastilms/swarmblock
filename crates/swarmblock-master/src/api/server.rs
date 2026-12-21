@@ -128,6 +128,10 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route("/api/v1/peers/{id}/dispute", post(h::send_peer_dispute))
         .route("/api/v1/community", get(h::community_status))
         .route(
+            "/api/v1/community/decisions/{id}/withdraw",
+            post(h::withdraw_community_decision),
+        )
+        .route(
             "/api/v1/community/join",
             post(super::access::community_join).delete(super::access::community_leave),
         )
@@ -163,6 +167,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
             "/api/v1/access/accounts/{id}/keys/{key_id}",
             delete(super::access::revoke_key),
         )
+        .route("/api/v1/access/bans/unban", post(super::access::unban))
         .fallback(super::panel::serve)
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),

@@ -231,6 +231,7 @@ fn asymmetric_algs() -> [CoreJwsSigningAlgorithm; 10] {
 fn http_client(
     extra: &[CertificateDer<'static>],
     policy: Arc<HostPolicy>,
+    use_proxy: bool,
 ) -> Result<reqwest::Client, MasterError> {
     let bad = |m: &str| MasterError::Invalid(format!("access.portal.oidc: {m}"));
     let mut roots = rustls::RootCertStore::empty();
@@ -252,13 +253,20 @@ fn http_client(
         .map_err(|_| bad("TLS parameters"))?
         .with_root_certificates(roots)
         .with_no_client_auth();
-    reqwest::Client::builder()
+    let builder = reqwest::Client::builder()
         .use_preconfigured_tls(config)
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(HTTP_TIMEOUT)
         .timeout(HTTP_TIMEOUT)
-        .dns_resolver(Arc::new(PolicyResolver { policy }))
+        .dns_resolver(Arc::new(PolicyResolver { policy }));
+    // Ohne `use_proxy` ignoriert der Client HTTP(S)_PROXY: der Resolver prueft dann jedes Ziel.
+    let builder = if use_proxy {
+        builder
+    } else {
+        builder.no_proxy()
+    };
+    builder
         .build()
         .map_err(|_| bad("cannot build the HTTP client"))
 }
@@ -552,6 +560,14 @@ impl OidcRuntime {
                     );
                 }
             }
+            if p.use_proxy {
+                tracing::warn!(
+                    provider = %p.name,
+                    "oidc: use_proxy is set; HTTP(S)_PROXY is used and the SSRF protection \
+                     against internal targets is the proxy's responsibility, because the proxy \
+                     resolves the target hostnames"
+                );
+            }
             // Die Konfiguration ist geprueft; eine nicht normalisierbare Domain fiele weg
             // (Ablehnung statt Erlaubnis).
             providers.push(Provider {
@@ -568,7 +584,7 @@ impl OidcRuntime {
                     .collect(),
                 trust_unverified_email: p.trust_unverified_email,
                 redirect_uri: format!("{public_url}/oidc/{}/callback", p.name),
-                http: http_client(extra_roots, policy.clone())?,
+                http: http_client(extra_roots, policy.clone(), p.use_proxy)?,
                 policy,
                 known: Mutex::new(Known::default()),
             });

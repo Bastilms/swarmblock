@@ -9,6 +9,7 @@ use swarmblock_core::crypto::{HybridKeyPair, HybridPublicKey};
 use swarmblock_proto::v1::Signed;
 use tokio::sync::{mpsc, Mutex as AsyncMutex, Notify};
 
+use super::abuse::AbuseCounter;
 use super::aggregate::AggregateStore;
 use super::community::{CommunityDirectory, DirectoryCache};
 use super::directory::{CompositeDirectory, DirectoryEntry, KeyDirectory, PeerTableDirectory};
@@ -166,6 +167,8 @@ pub struct PeerHub {
     stats: Mutex<HashMap<String, PeerStats>>,
     audit_last: Mutex<HashMap<(String, String), Millis>>,
     penalty_last: Mutex<HashMap<String, Millis>>,
+    /// Missbrauchszaehler je Peer (ungueltige Nachrichten, Trennung, Sperrzeit).
+    pub(super) abuse: Mutex<HashMap<String, AbuseCounter>>,
     next_session: AtomicU64,
     quorum: Mutex<Quorum>,
     sent: Mutex<HashMap<String, HashSet<String>>>,
@@ -250,6 +253,7 @@ impl PeerHub {
             stats: Mutex::new(HashMap::new()),
             audit_last: Mutex::new(HashMap::new()),
             penalty_last: Mutex::new(HashMap::new()),
+            abuse: Mutex::new(HashMap::new()),
             next_session: AtomicU64::new(1),
             quorum: Mutex::new(Quorum::default()),
             sent: Mutex::new(HashMap::new()),
@@ -437,6 +441,9 @@ impl PeerHub {
     pub(crate) fn count_decision(&self, peer_id: &str, result: &'static str) {
         self.with_stats(peer_id, |s| *s.decisions.entry(result).or_default() += 1);
         crate::metrics::peer_decision_received(peer_id, result);
+        if result == "invalid" {
+            self.count_invalid(peer_id);
+        }
     }
 
     pub(crate) fn quorum(&self) -> MutexGuard<'_, Quorum> {

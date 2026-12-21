@@ -18,7 +18,7 @@ use super::quorum::{Contribution, QuorumError, QuorumLimits, Verdict};
 use super::receive::{InboundMessage, PeerBody, PeerInbox, StoreInbox};
 use super::{AcceptPolicy, RateLimitOverrides};
 use crate::error::MasterError;
-use crate::state::{MasterState, MasterStore};
+use crate::state::{InfraKind, MasterState, MasterStore};
 use crate::store::{
     Millis, NewPeerDecision, PeerDecisionRecord, PeerRecord, PeerRole, ReceiveMode, TrustLevel,
 };
@@ -228,7 +228,7 @@ impl<S: MasterStore> MasterState<S> {
             self.now(),
             self.is_community_origin(&claimed.origin_master_id),
         )?;
-        if claimed.scenarios.iter().any(|s| !accept.allows_scenario(s)) {
+        if !accept.allows_decision(&claimed.scenarios) {
             return Err("scenario");
         }
         if claimed.score < accept.min_score {
@@ -466,9 +466,11 @@ impl<S: MasterStore> MasterState<S> {
             self.auto_dispute(inc, "allowlisted").await;
             return Err("allowlisted");
         }
-        // Admin-/Management-Netze und Peer-Endpunkte werden nie gesperrt (5.5); wie ein
-        // Allowlist-Treffer behandelt (Trust-Abzug und Dispute).
-        if self.infra_overlaps(&inc.net) {
+        // Admin-/Management-Netze und Peer-Endpunkte werden nie gesperrt (5.5). Treffer auf
+        // konfigurierte Netze wirken wie ein Allowlist-Treffer (Trust-Abzug und Dispute).
+        // Adressen aus der Namensaufloesung eines Peer-Endpunkts verwirft der Master ebenso,
+        // ohne den Absender zu bestrafen: der DNS-Betreiber kann sie frei setzen.
+        if let Some(kind) = self.infra_hit_kind(&inc.net) {
             self.peers
                 .alarm(
                     self.store.as_ref(),
@@ -477,9 +479,11 @@ impl<S: MasterStore> MasterState<S> {
                     serde_json::json!({ "zone": zone, "target": inc.net.to_string(), "origin": inc.origin }),
                 )
                 .await;
-            self.peer_trust_penalty_limited(&inc.sender.peer_id, "allowlisted")
-                .await;
-            self.auto_dispute(inc, "allowlisted").await;
+            if kind == InfraKind::Configured {
+                self.peer_trust_penalty_limited(&inc.sender.peer_id, "allowlisted")
+                    .await;
+                self.auto_dispute(inc, "allowlisted").await;
+            }
             return Err("never_block");
         }
         let own_hit = self
@@ -673,6 +677,18 @@ impl<S: MasterStore> MasterState<S> {
         let Some(v) = verdict else {
             return Ok("pending");
         };
+        // Der Schutz kann seit dem Eintritt des Beitrags entstanden sein (Allowlist, eigener
+        // Client, Admin-/Peer-Netz). Kein Trust-Abzug: der Peer konnte das nicht wissen.
+        if let Some(reason) = self.never_block_reason(zone, &inc.net) {
+            self.audit(
+                "system",
+                "peer.decision_dropped",
+                Some(format!("{zone}/{}", inc.net)),
+                serde_json::json!({ "reason": reason, "origin": v.lead.origin, "contributors": v.contributors }),
+            )
+            .await;
+            return Err(reason);
+        }
         // Uebernahme; das Limit gilt fuer den Absender des ausloesenden Beitrags.
         let lead_sender = self
             .peers
@@ -935,6 +951,8 @@ impl<S: MasterStore> MasterState<S> {
             .mark_peer_decision_removed(r.id, self.now(), reason)
             .await
             .unwrap_or(false)
+            // Eine Allowlist-Aenderung trifft Peers ohne Vorwissen ueber die neue Liste: kein Abzug.
+            && reason != crate::allowlist_apply::ADJUST_REASON
         {
             self.peer_trust_penalty(&r.contributors, reason).await;
         }

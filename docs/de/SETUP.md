@@ -1,9 +1,11 @@
+[English](../en/SETUP.md) | Deutsch
+
 # swarmblock – Einrichtung Schritt für Schritt
 
 Alle Befehle und Konfigurationsschlüssel sind aus dem Code und den Beispielkonfigurationen
 übernommen (`crates/*/examples/*.toml`, clap-Definitionen in `src/main.rs` bzw.
 `crates/swarmblock-cli/src/cli.rs`). Was nicht implementiert ist, steht in [STATUS.md](STATUS.md).
-Die Funktionsweise erklärt [ARCHITEKTUR.md](ARCHITEKTUR.md).
+Die Funktionsweise erklärt [ARCHITECTURE.md](ARCHITECTURE.md).
 
 **Wichtiger Hinweis vorab (Lücke):** Der Client-Daemon startet nur mit einem **vom Master-Schlüssel
 signierten Szenario-Paket** (`scenario_package`, siehe [Schritt 8.5](#85-szenario-paket)). Im Repository
@@ -392,7 +394,7 @@ swarmblock-master token create --config /etc/swarmblock/master.toml --zone defau
 ## 6. Webpanel
 
 Das Panel ist eine statische SPA (`web/`), die ausschließlich `/api/v1` derselben Origin anspricht
-(Details und Reverse-Proxy-Beispiele: [web/README.md](../web/README.md)). Voraussetzung ist ein
+(Details und Reverse-Proxy-Beispiele: [web/README.md](../../web/README.md)). Voraussetzung ist ein
 Panel-Benutzer (4.3). Das Session-Cookie `__Host-swb_session` erfordert HTTPS.
 
 ### Variante A (empfohlen): Master liefert das Panel selbst aus
@@ -435,7 +437,7 @@ direkte Peer in `admin_trusted_proxies` steht.
 
 Empfehlung: Neue Zonen/Clients zunächst im Dry-Run betreiben, die Signale/Decisions auf Plausibilität
 prüfen und erst dann scharf schalten. Wirksam ist die **Oder-Verknüpfung** der Ebenen (Funktionsweise:
-[ARCHITEKTUR 6.5](ARCHITEKTUR.md#65-dry-run)); solange ein Client noch keinen Control-Frame vom Master
+[ARCHITEKTUR 6.5](ARCHITECTURE.md#65-dry-run)); solange ein Client noch keinen Control-Frame vom Master
 akzeptiert hat, ist er fail-safe im Dry-Run.
 
 | Ebene | Befehl | Wer darf |
@@ -462,7 +464,76 @@ Initial-Abgleich.
 Auf jedem zu schützenden Linux-Host. Reihenfolge: Benutzer → Konfiguration → Szenario-Paket →
 `enroll` → Freigabe → Enforcer-Konfiguration → Dienste starten.
 
-### 8.1 Installation und Benutzer
+### 8.0 Installation als Paket (empfohlen)
+
+Das Paket `swarmblock-client` (`.deb` und `.rpm`, x86_64 und aarch64) enthält das Programm
+`/usr/bin/swarmblock-client`, die drei Units, die sysusers.d- und tmpfiles.d-Dateien sowie
+Beispielkonfigurationen unter `/usr/share/doc/swarmblock-client/examples/`. Es legt **keine**
+Konfiguration an und startet **keine** Dienste.
+
+Die Pakete liegen in der Paket-Registry des Forgejo-Servers. Platzhalter ersetzen: `<forgejo-host>`
+(Server) und `<owner>` (Besitzer des Repositorys).
+
+Debian/Ubuntu (apt):
+
+```sh
+sudo install -d -m 0755 /etc/apt/keyrings
+sudo curl -fsSL https://<forgejo-host>/api/packages/<owner>/debian/repository.key \
+     -o /etc/apt/keyrings/forgejo-<owner>.asc
+echo "deb [signed-by=/etc/apt/keyrings/forgejo-<owner>.asc] https://<forgejo-host>/api/packages/<owner>/debian stable main" \
+     | sudo tee /etc/apt/sources.list.d/forgejo-<owner>.list
+sudo apt-get update
+sudo apt-get install swarmblock-client
+```
+
+RHEL/Rocky/Fedora (dnf) — auf einem echten Forgejo-17-Server geprüft:
+
+```sh
+sudo tee /etc/yum.repos.d/swarmblock.repo >/dev/null <<'EOF'
+[swarmblock]
+name=swarmblock
+baseurl=https://<forgejo-host>/api/packages/<owner>/rpm
+enabled=1
+gpgcheck=0
+repo_gpgcheck=1
+gpgkey=https://<forgejo-host>/api/packages/<owner>/rpm/repository.key
+EOF
+sudo dnf install swarmblock-client
+```
+
+- Forgejo liefert unter `https://<forgejo-host>/api/packages/<owner>/rpm.repo` eine Repo-Datei mit
+  `baseurl=…/rpm`, `gpgcheck=1` und `gpgkey=…/rpm/repository.key`; die Schlüssel-URL existiert. Die
+  Pakete dieses Projekts sind **nicht signiert** (`build.sh` ruft kein `rpmsign` auf). Mit `gpgcheck=1`
+  aus der erzeugten Datei würde dnf sie deshalb ablehnen. Die Datei oben übernimmt `baseurl` und
+  `gpgkey` und setzt `gpgcheck=0`.
+- Forgejo signiert die Repo-Metadaten. Diese enthalten die Prüfsumme jedes Pakets, deshalb werden die
+  Pakete trotzdem geprüft; dasselbe Prinzip wie bei apt. `gpgcheck=0` und `repo_gpgcheck=1` dürfen nie
+  gleichzeitig ausgeschaltet sein.
+- Die Signaturprüfung der Repo-Metadaten ist noch nicht mit einem veröffentlichten Paket getestet.
+  Paketsignierung (`rpmsign`) ist im Projekt noch nicht eingerichtet.
+
+Bei einem privaten Repository braucht apt bzw. dnf Zugangsdaten. Bei apt gehören sie in die Quelldatei, bei dnf in die
+Repo-Datei, die Sie selbst anlegen. Tippen Sie sie nie in einen Befehl ein, damit sie nicht in der Shell-Historie landen.
+Die Datei in `/etc/yum.repos.d/` ist standardmäßig für alle Benutzer lesbar; enthält sie ein Token, schränken Sie sie mit
+`chmod 600` ein. Das Format der Zugangsdaten in der URL ist in dieser Anleitung nicht geprüft; es steht in der
+Forgejo-Dokumentation (RPM-Registry). Für apt ist das Format
+der Zugangsdaten nicht geprüft; `repository.key` und die Quellzeile oben stammen aus der
+Forgejo-Dokumentation (Debian-Registry).
+
+Update: `sudo apt-get upgrade swarmblock-client` bzw. `sudo dnf upgrade swarmblock-client`. Laufende
+Dienste werden dabei neu gestartet, gestoppte bleiben gestoppt.
+
+Entfernen: `sudo apt-get remove swarmblock-client` bzw. `sudo dnf remove swarmblock-client`. Dabei
+werden die Dienste gestoppt und deaktiviert. `/etc/swarmblock` (Konfiguration und Schlüssel) und die
+Zustandsverzeichnisse `/var/lib/swarmblock*` bleiben erhalten, ebenso die Benutzer.
+
+Nach der Installation folgen die Schritte aus 8.2 bis 8.6: Konfiguration (Vorlagen in
+`/usr/share/doc/swarmblock-client/examples/`), Enrollment (8.3), Enforcer-Konfiguration (8.4),
+Szenario-Paket (8.5), dann `sudo systemctl enable --now swarmblock-enforcer swarmblockd` (8.6).
+
+Abschnitt 8.1 beschreibt die manuelle Installation für alle, die das Paket nicht verwenden. Wer das Paket nutzt, überspringt 8.1 und macht mit den oben genannten Schritten weiter, beginnend mit der Konfiguration (8.2) und dem Enrollment (8.3).
+
+### 8.1 Installation und Benutzer (manuell)
 
 ```sh
 sudo install -m 0755 swarmblock-client /usr/bin/swarmblock-client
@@ -476,7 +547,9 @@ sudo install -m 0644 crates/swarmblock-client/packaging/systemd/swarmblockd.serv
 
 (Die Units erwarten die Benutzer `swarmblock` (Daemon) und `swarmblock-enforcer`, Gruppe
 `swarmblock`; `swarmblock-enforcer` ist per Alternative auch durch `User=root` ersetzbar.
-Das Repository liefert keine `sysusers.d`-Datei.) Der Daemon-Benutzer braucht Leserechte auf die
+Die Dateien `packaging/sysusers.d/swarmblock.conf` und `packaging/tmpfiles.d/swarmblock.conf` gehören
+bei manueller Installation nach `/usr/lib/sysusers.d/` bzw. `/usr/lib/tmpfiles.d/` (siehe
+`packaging/README.md`); das Paket aus 8.0 installiert sie automatisch.) Für den Docker-Reader (nur wenn Docker-Container-Logs gelesen werden) muss der Benutzer `swarmblock-docker` zusätzlich in der Gruppe `docker` sein. Die Gruppe steht bewusst nicht in der sysusers.d-Datei; nach der Installation von Docker ausführen: `sudo usermod -aG docker swarmblock-docker`. Der Daemon-Benutzer braucht Leserechte auf die
 Logs; die Unit setzt `SupplementaryGroups=systemd-journal adm`.
 
 ### 8.2 `client.toml`
@@ -509,7 +582,11 @@ journalctl_path = "/usr/bin/journalctl"                      # absolut
 # optional, nur TCP
 # [sources.syslog]
 # listen = "0.0.0.0:6514"
-# allowed_senders = ["198.51.100.10"]      # darf nicht leer sein; der Daemon startet den Empfänger ohne TLS (Klartext, reduziertes Vertrauen)
+# allowed_senders = ["198.51.100.10"]      # darf nicht leer sein; ohne TLS-Dateien läuft der Empfänger im Klartext (reduziertes Vertrauen)
+# tls_cert_file = "/etc/swarmblock/syslog.crt"   # TLS nur 1.3; Zertifikat und Schlüssel gemeinsam
+# tls_key_file = "/etc/swarmblock/syslog.key"
+# tls_client_ca_file = "/etc/swarmblock/syslog-senders-ca.pem"  # optional: mTLS, Absender mit Client-Zertifikat erhalten Vertrauen SyslogTls
+# tls_pq_only = false                      # true: nur X25519MLKEM768 als Schlüsselaustausch (Standard: X25519MLKEM768 und X25519)
 
 [immediate]            # lokale Sofortsperren (nur Szenarien mit unambiguous = true)
 ttl_secs = 3600
@@ -518,6 +595,10 @@ period_secs = 3600
 ```
 
 Der lokale Dry-Run-Schalter gehört zur Enforcer-Konfiguration, nicht hierher.
+
+Syslog-TLS: `tls_pq_only = true` erlaubt am Empfänger nur den Schlüsselaustausch X25519MLKEM768
+(post-quantum); Absender ohne diesen Schlüsselaustausch können sich dann nicht verbinden. rsyslog
+für TLS mit X25519MLKEM768 braucht OpenSSL >= 3.5.
 
 Verzeichnisrechte: `/etc/swarmblock` muss root-eigen und nicht gruppen-/weltbeschreibbar sein.
 Das Zustandsverzeichnis (`state_dir`) enthält `state.db` und `keys/` (Dateien 0600, Verzeichnis 0700)
@@ -587,8 +668,11 @@ peer_uid = 998                # UID des Benutzers "swarmblock" (id -u swarmblock
 ```
 
 Weitere optionale Schlüssel: `dry_run_alarm_interval_secs`, `master_silence_secs`, `tick_secs`,
-`protect_refresh_secs`. `master_endpoints` müssen **IP-Literale** sein (kein Hostname). Mit
-`backend = "ufw"` ist `limits.max_set_entries` zu begrenzen. Mit iptables/ipset oder ufw sind
+`protect_refresh_secs`. `master_endpoints` akzeptiert **nur IP-Literale** (kein Hostname): der Enforcer
+hat kein DNS, ein Hostname ist ein Konfigurationsfehler. Den Master-Hostnamen aus `client.toml`
+(`master.addr`) löst der Client-Daemon auf, meldet die Adressen beim Start und danach alle 10 Minuten
+an den Enforcer, und der Enforcer schützt sie automatisch. Schlägt die Auflösung fehl, bleibt die
+zuletzt gemeldete Menge gültig. Bei `backend = "ufw"` muss `limits.max_set_entries` höchstens 1000 sein (`MAX_ENTRIES` in `enforcer/ufw.rs`); der Standardwert 100000 wird bei der Konfigurationsprüfung abgelehnt. Mit iptables/ipset oder ufw sind
 Anpassungen der systemd-Unit nötig (siehe Kommentare am Ende von
 `swarmblock-enforcer.service`; ufw ist mit dem gehärteten Profil nicht unterstützt).
 
@@ -749,6 +833,8 @@ Ablauf (auf **beiden** Seiten durchführen, da Pinning bilateral ist):
      "min_trust_level": "observer", "target_zones": ["default"] }
    ```
    `forward.json`: `{ "only_local": true, "min_score": 0.0, "scenarios": ["ssh-bruteforce"], "max_ttl_secs": 86400 }`.
+   Manuelle Blocks haben kein Szenario; sie werden unter dem Pseudo-Szenario `"manual"` geprüft.
+   Sie werden nur angenommen, wenn `"manual"` in `accept.json` steht, und nur weitergeleitet, wenn `forward.json` `"manual"` erlaubt (leere Liste: keine Einschränkung).
    Optional `--rate-limits <JSON>` (Schlüssel: `messages_per_minute`, `message_burst`,
    `verify_per_minute`, `verify_burst`, `max_message_bytes`, `max_new_decisions_per_hour`,
    `max_covered_addresses`), `--disabled` (importieren, aber nicht aktivieren), `--trust-score <f64>`.
@@ -763,6 +849,7 @@ Ablauf (auf **beiden** Seiten durchführen, da Pinning bilateral ist):
    swarmblockctl peer enable <peer-id>
    swarmblockctl peer withdraw <peer-id>  # Not-Aus: zieht übernommene Decisions zurück
    swarmblockctl peer remove <peer-id>    # Schlüssel kommt auf die Sperrliste
+   swarmblockctl peer remove <peer-id> --keep-key   # nur vorläufig: Schlüssel bleibt gültig
    ```
 
 Hinweise:
@@ -777,12 +864,14 @@ Hinweise:
   einen Audit-Hinweis `peer.warning`.
 - **Trust:** Stufen `untrusted`, `observer`, `trusted`, `core`; `min_trust_level` der Annahme-Policy
   filtert danach. Rollen: `peer`, `upstream_community`, `downstream_submaster` (die Community-/Sub-
-  Master-Logik darüber hinaus ist nicht implementiert, siehe STATUS.md).
+  Master-Logik ist nur mit `[community] enabled` aktiv, siehe STATUS.md).
 - **Manuelle Blocks:** Schmale manuelle Blocks (bis /24 bzw. /64) gehen an Peers mit `send_enabled` und
   werden dort als `single_source` gewertet, also nie allein für eine Übernahme. Breite Admin-Blocks
   (`admin_wide`) verlassen den Master dagegen nie. Wird ein geteilter Block entfernt, wird die Rücknahme an die Peers gesendet.
   Das gilt auch für Allowlist-Änderungen: Das ursprüngliche Original wird zurückgenommen, ausgeschnittene Teile werden als neue Decisions gesendet.
-- **Nicht fertig:** Peer-Aggregate und ein Community-Schlüsselverzeichnis sind in Arbeit (STATUS.md).
+- **Vorläufig entfernen:** Mit `--keep-key` (API: `DELETE /api/v1/peers/{id}?keep_key=true`) wird der Peer entfernt, ohne seinen Schlüssel zu sperren; ein erneuter Import desselben Schlüssels ist danach möglich. Ohne die Option bleibt der Schlüssel gesperrt.
+- **Bestätigte Decisions prüfen:** Der Community-Admin sieht solche Prüffälle in `GET /api/v1/community` am Feld `review_needed: true` (im Panel als „Prüfung nötig“). Sie bleiben aktiv, bis der Admin sie zurückzieht. Das geht über `POST /api/v1/community/decisions/{id}/withdraw` mit optionalem Feld `reason` oder im Panel über „Zurückziehen“ (Begründung und Bestätigung). Der Rückzug ist nur dem Master-Admin erlaubt, gilt für bestätigte und unbestätigte Decisions und entfernt sie aus der Verteilung; Beitragende verlieren dabei keinen Trust. Die ID ist die `observe_id` aus `GET /api/v1/community`. Antworten: 204 bei Erfolg, 404 bei unbekannter oder abgelaufener Decision (auch wenn die Community-Rolle nicht aktiv ist), 409, wenn sie bereits zurückgezogen ist, 403 für Nicht-Admins.
+- **Nicht fertig:** Widerruf von Zertifikaten und Schlüsseln an Peers (siehe STATUS.md).
 
 ---
 
@@ -877,7 +966,16 @@ beim E-Mail-Link.
 unterstützt:** GitHub bietet für Benutzeranmeldungen kein OIDC, nur OAuth2, und liefert eine
 verifizierte E-Mail-Adresse nur über einen zusätzlichen API-Aufruf.
 
-**Netzwerkziele:** Der Master verbindet sich zu Anbietern nur mit öffentlichen Adressen. Ein Anbieter im internen Netz funktioniert, wenn alle seine Endpunkte (Discovery, JWKS, Token) auf demselben Host wie `issuer_url` liegen. Loopback- und Link-Local-Adressen (etwa 127.0.0.1 oder 169.254.169.254) sind immer gesperrt.
+**Kanonisierung der E-Mail-Adressen:** Konten und Sperren hängen an einem Hash der kanonisierten
+Adresse. Der Master speichert beim ersten Portal-Start Version und Fingerabdruck dieser Regeln. Ändert
+eine neue Version die Regeln, startet das Portal nicht (Audit `access.portal_refused`); der übrige
+Master läuft weiter. Dann ist eine Migration nötig, die Konten und Sperren auf die neuen Regeln umstellt.
+
+**Netzwerkziele:** Der Master prüft jede Adresse, zu der er sich verbindet (Discovery, Schlüssel, Token):
+
+- Öffentliche Adressen sind erlaubt.
+- Private und andere nicht öffentliche Adressen (etwa 10.x, 172.16.x bis 172.31.x, 192.168.x, IPv6 fc00::/7) sind nur für den Host von `issuer_url` erlaubt. So funktioniert ein Anbieter im internen Netz, wenn seine Endpunkte auf diesem Host liegen. Endpunkte auf anderen Hosts mit privaten Adressen werden abgelehnt.
+- Loopback (127.0.0.0/8, ::1) und Link-Local-Adressen (169.254.0.0/16, fe80::/10, etwa Cloud-Metadaten wie 169.254.169.254) sind immer gesperrt.
 
 ### 11a.1 Konfiguration
 
@@ -917,6 +1015,11 @@ allowed_email_domains = ["example.org"]
   weiterverkauften Domain kann ein Angreifer dort die Adresse `opfer@example.org` anlegen, die der
   Anbieter als verifiziert meldet. Damit meldet er sich im Konto des Opfers an, oder er bindet sich
   an die Adresse, bevor das Opfer sich registriert. Setzen Sie die Liste daher für jeden Anbieter einzeln.
+- `use_proxy` (Standard `false`) legt fest, ob der OIDC-Client die Umgebungsvariablen
+  `HTTP(S)_PROXY` nutzt. Standardmäßig verbindet er sich direkt, und der Schutz gegen interne Ziele
+  (SSRF) prüft jede Zieladresse. Mit `use_proxy = true` löst der Proxy die Adressen auf, und der
+  Schutz liegt beim Proxy. Der Master protokolliert dann beim Start eine Warnung. Der Schalter gilt
+  je Anbieter, weil jeder Anbieter seinen eigenen HTTP-Client hat.
 - Das Client-Secret steht **nie** in der Konfiguration, sondern in der Datei `client_secret_file`:
   eine Zeile, reguläre Datei (keine Symlinks, keine Sonderdateien), höchstens 4 KiB. Die Datei muss
   Modus `0600` haben (nur der Eigentümer hat Zugriff); andere Rechte weist der Dienst beim Start ab.
@@ -998,6 +1101,10 @@ Ein Konto gehört zu einer E-Mail-Adresse, unabhängig davon, wie man sich anmel
   Audit-Eintrag `access.oidc_rejected` (Feld `reason`, z. B. `email_unverified`, `disposable`,
   `subject_bound_elsewhere`, `domain_not_allowed`, `state_unknown`, `token_exchange`).
 
+### 11a.6 Sperre aufheben
+
+Eine Sperre hebt ein Admin mit `swarmblockctl access unban --identity-file <Datei|->` auf; die Adresse kommt aus einer Datei oder von stdin, nie als Argument. Der Befehl entfernt den Sperreintrag samt allen OIDC-Konten, die daran hängen, und schreibt die Aufhebung ohne die Adresse in das Audit (`access.ban_removed`). Danach kann sich die Adresse wieder registrieren, sofern keine Wartezeit nach einer Selbstlöschung noch läuft.
+
 ## 12. Troubleshooting
 
 | Symptom | Ursache / Lösung |
@@ -1015,7 +1122,7 @@ Ein Konto gehört zu einer E-Mail-Adresse, unabhängig davon, wie man sich anmel
 | Client bleibt `pending` | `swarmblockctl client approve --zone … <id>` |
 | Daemon: „cannot read scenario package“ | `scenario_package` fehlt/ungültig (siehe 8.5) |
 | Enforcer lehnt Konfiguration/Schlüssel ab | Eigentümer/Rechte: `enforcer.toml` und `master.pub` root-eigen, nicht gruppen-/weltbeschreibbar, keine Symlinks, nicht im Besitz von `ipc.peer_uid`; `enroll` als root |
-| Enforcer: `master_endpoints must list at least one master address` | IP-Literal(e) des Masters eintragen |
+| Enforcer: `master_endpoints must list at least one master address` | Die IP-Adresse(n) des Masters eintragen; der Enforcer nimmt nur IP-Adressen an. Den Hostnamen des Masters aus `client.toml` schützt der Client-Daemon automatisch |
 | nft-Set bleibt leer | Dry-Run aktiv (lokal, Client, Zone oder Master) oder noch kein Control-Frame (fail-safe); Enforcer-Log/Status prüfen |
 | Daemon kann Enforcer-Socket nicht erreichen | Socket 0660 in Gruppe `swarmblock`, `ipc.peer_uid` falsch, Enforcer läuft nicht |
 | Bouncer startet nicht: Versionsdatei fehlt/defekt | `run --reset-rollback-state` (bewusst) |

@@ -605,6 +605,7 @@ async fn start_portal_with_trust(
                 scopes: vec!["openid".into(), "email".into()],
                 allowed_email_domains: domains.iter().map(|d| (*d).to_owned()).collect(),
                 trust_unverified_email: *trust,
+                use_proxy: false,
             }
         })
         .collect();
@@ -1239,6 +1240,7 @@ async fn config_validation_rejects_http_issuers_and_duplicate_names() {
         scopes: vec!["openid".into(), "email".into()],
         allowed_email_domains: vec!["*".into()],
         trust_unverified_email: false,
+        use_proxy: false,
     };
 
     let mut ok = base();

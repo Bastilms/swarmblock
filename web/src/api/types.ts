@@ -158,6 +158,8 @@ export interface CommunityDisputeView {
   reason: string;
   weight: number;
   penalized: boolean;
+  /** Automatischer Hinweis (nur Anzeige; zaehlt nicht im Quorum). */
+  automatic?: boolean;
 }
 
 export interface CommunityDecisionView {
@@ -181,6 +183,8 @@ export interface CommunityDecisionView {
   withdrawn_reason: string | null;
   disputes: CommunityDisputeView[];
   confirmations: number;
+  /** Bestaetigt, aber durch manuelles Dispute-Quorum markiert: Admin-Pruefung noetig. */
+  review_needed?: boolean;
 }
 
 /** Antwort von GET /community. */
@@ -188,6 +192,11 @@ export interface CommunityStatusView {
   enabled: boolean;
   candidates: CommunityCandidateView[];
   decisions: CommunityDecisionView[];
+}
+
+/** Request body for POST /community/decisions/{id}/withdraw. */
+export interface CommunityWithdrawRequest {
+  reason?: string;
 }
 
 export type ZonePolicy = Record<string, unknown>;

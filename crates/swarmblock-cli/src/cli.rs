@@ -347,6 +347,10 @@ pub enum PeerCmd {
     Remove {
         /// Peer-ID.
         id: String,
+        /// Schluessel nicht sperren (vorlaeufige Trennung; danach ist ein erneuter Import
+        /// desselben Peers moeglich).
+        #[arg(long)]
+        keep_key: bool,
     },
     /// Deaktiviert einen Peer und trennt laufende Streams.
     Disable {
@@ -457,6 +461,12 @@ pub enum AccessCmd {
     SetIdentity {
         /// Account-ID.
         id: String,
+        /// Datei mit der E-Mail-Adresse oder `-` fuer stdin.
+        identity_file: PathBuf,
+    },
+    /// Hebt den Sperreintrag einer Adresse samt ihrer OIDC-Zuordnungen auf (admin@master).
+    /// Die Adresse kommt aus einer Datei oder von stdin (`-`), nie aus einem Argument.
+    Unban {
         /// Datei mit der E-Mail-Adresse oder `-` fuer stdin.
         identity_file: PathBuf,
     },
@@ -924,6 +934,7 @@ mod tests {
             &["peer", "list"][..],
             &["peer", "show", "m2"],
             &["peer", "remove", "m2"],
+            &["peer", "remove", "m2", "--keep-key"],
             &["peer", "disable", "m2"],
             &["peer", "enable", "m2"],
             &["peer", "withdraw", "m2"],
@@ -1046,6 +1057,34 @@ mod tests {
     }
 
     #[test]
+    fn access_unban_takes_the_identity_only_from_a_file_or_stdin() {
+        let c = Cli::try_parse_from(["swarmblockctl", "access", "unban", "-"]).unwrap();
+        match c.command {
+            Command::Access {
+                command: AccessCmd::Unban { identity_file },
+            } => assert_eq!(identity_file, PathBuf::from("-")),
+            other => panic!("unexpected {other:?}"),
+        }
+        let c = Cli::try_parse_from(["swarmblockctl", "access", "unban", "/run/ban-id"]).unwrap();
+        assert!(matches!(
+            c.command,
+            Command::Access {
+                command: AccessCmd::Unban { .. }
+            }
+        ));
+        // Die Datei ist Pflicht; ein Adressfeld als Flag gibt es nicht.
+        assert!(Cli::try_parse_from(["swarmblockctl", "access", "unban"]).is_err());
+        assert!(Cli::try_parse_from([
+            "swarmblockctl",
+            "access",
+            "unban",
+            "--login-identity",
+            "a@b.example",
+        ])
+        .is_err());
+    }
+
+    #[test]
     fn community_join_takes_the_token_only_from_a_file_or_stdin() {
         let c = Cli::try_parse_from([
             "swarmblockctl",
@@ -1085,6 +1124,28 @@ mod tests {
             c.command,
             Command::Access {
                 command: AccessCmd::Remove { ban: true, .. }
+            }
+        ));
+    }
+
+    #[test]
+    fn peer_remove_keep_key_flag() {
+        let c = Cli::try_parse_from(["swarmblockctl", "peer", "remove", "m2"]).unwrap();
+        assert!(matches!(
+            c.command,
+            Command::Peer {
+                command: PeerCmd::Remove {
+                    keep_key: false,
+                    ..
+                }
+            }
+        ));
+        let c =
+            Cli::try_parse_from(["swarmblockctl", "peer", "remove", "m2", "--keep-key"]).unwrap();
+        assert!(matches!(
+            c.command,
+            Command::Peer {
+                command: PeerCmd::Remove { keep_key: true, .. }
             }
         ));
     }

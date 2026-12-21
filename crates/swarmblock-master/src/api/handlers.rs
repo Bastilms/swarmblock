@@ -18,17 +18,19 @@ use super::tokens::{create_api_token, validate_name};
 use super::types::{
     AllowResponse, AllowlistBody, AllowlistChangeBody, ApiJson, ApiQuery, ApiTokenView, AuditPage,
     AuditQuery, AuditView, BlockResponse, ClientCounts, ClientView, CommunityStatusView,
-    CreateApiToken, CreateZone, CreatedApiToken, DecisionCounts, DecisionPage, DecisionQuery,
-    DecisionView, DisputeRequest, DryRunRequest, EnrollmentTokenRequest, EnrollmentTokenResponse,
-    Health, ImportPeerRequest, ManualDecisionRequest, MasterDryRun, PeerEnabledRequest, PeerView,
+    CommunityWithdrawRequest, CreateApiToken, CreateZone, CreatedApiToken, DecisionCounts,
+    DecisionPage, DecisionQuery, DecisionView, DisputeRequest, DryRunRequest,
+    EnrollmentTokenRequest, EnrollmentTokenResponse, Health, ImportPeerRequest,
+    ManualDecisionRequest, MasterDryRun, PeerEnabledRequest, PeerView, RemovePeerQuery,
     SignalCount, StatsQuery, StatsView, TopTarget, UpdatePeerRequest, WithdrawResponse, ZoneView,
 };
-use crate::admin::DryRunScope;
+use crate::admin::{AdminError, DryRunScope};
 use crate::allowlist::{check_widths, parse_entries};
 use crate::peer::{ImportParams, PeerUpdate};
 use crate::store::{
     AllowlistStore, ApiRole, ApiScope, ApiTokenStore, AuditFilter, AuditLog, ClientKind,
-    ClientStatus, ClientStore, DecisionStore, PeerStore, StoreError, ZoneStore,
+    ClientStatus, ClientStore, CommunityState, CommunityStore, DecisionStore, PeerStore,
+    StoreError, ZoneStore,
 };
 use crate::token::issue_enrollment_token;
 use crate::util::hex;
@@ -539,6 +541,8 @@ pub async fn block(
     ApiJson(req): ApiJson<ManualDecisionRequest>,
 ) -> Result<(StatusCode, Json<BlockResponse>), ApiError> {
     p.require_zone(&zone, ApiRole::Operator)?;
+    // Nur Master-Admins sehen alle geschuetzten Netze; andere nur Zonen-Allowlist-Eintraege.
+    let full = p.require_master_admin().is_ok();
     let target = parse_target(&req.target)?;
     let res = st
         .admin
@@ -549,12 +553,20 @@ pub async fn block(
             &p.actor(),
             &req.reason,
         )
-        .await?;
+        .await
+        .map_err(|e| match e {
+            AdminError::FullyProtected(nets) => {
+                ApiError::target_protected(st.admin.disclose_protected(&zone, &target, &nets, full))
+            }
+            other => ApiError::from(other),
+        })?;
     Ok((
         StatusCode::CREATED,
         Json(BlockResponse {
             decisions: res.decisions.into_iter().map(DecisionView::from).collect(),
-            cut_out: res.cut_out.iter().map(ToString::to_string).collect(),
+            cut_out: st
+                .admin
+                .disclose_protected(&zone, &target, &res.cut_out, full),
             audit_id: res.audit_id,
         }),
     ))
@@ -655,6 +667,22 @@ async fn put_allowlist(
     let nets = parse_entries(entries).map_err(ApiError::bad_request)?;
     let wide = check_allowlist_widths(st, p, &nets, reason)?;
     let scope = zone.map_or_else(|| "global".to_owned(), |z| format!("zone:{z}"));
+    // Speichern, Anwenden und Signal einer Allowlist-Aenderung laufen nacheinander.
+    let _guard = st.master.allowlist_lock.write().await;
+    let before_allow = (*st.master.allow()).clone();
+    // Vorab gegen die neue Liste planen: ein admin_wide-Block, der zu viele Teile ergaebe,
+    // lehnt die ganze Aenderung ab, bevor etwas gespeichert wird.
+    let next = {
+        let mut next = (*st.master.allow()).clone();
+        match zone {
+            None => next.set_global(nets.clone()),
+            Some(z) => next.set_zone(z, nets.clone()),
+        }
+        next
+    };
+    if let Some(id) = st.master.admin_block_fragmented_by(zone, &next).await? {
+        return Err(ApiError::admin_block_fragmented(&hex(&id)));
+    }
     let text: Vec<String> = nets.iter().map(ToString::to_string).collect();
     let before: Vec<String> = {
         let allow = st.master.allow();
@@ -692,14 +720,21 @@ async fn put_allowlist(
         .set_allowlist(&scope, &text, st.master.now(), &p.name)
         .await?;
     st.master.replace_allowlist(zone, nets);
-    // Bestehende Block-Decisions im Geltungsbereich an die neue Allowlist anpassen.
-    let adjusted = st.master.apply_allowlist_change(zone, &p.name).await?;
+    // Bestehende Block-Decisions im Geltungsbereich an die neue Allowlist anpassen. Die
+    // Allowlist ist gespeichert, also wird auch bei einem Fehler des Anpassens signalisiert.
+    let adjusted = st.master.apply_allowlist_change(zone, &p.name).await;
+    // Every effective change gets a new version before snapshots with the new state go out:
+    // reusing the version with a different allowlist would let a replay be accepted.
+    let bumped = st.master.bump_allowlist_versions(&before_allow, zone).await;
     // Laufende Subscriptions prüfen die Allowlist und schicken einen neuen Snapshot.
     st.master.bump_control();
+    let adjusted = adjusted?;
+    bumped?;
     Ok(AllowlistChangeBody {
         entries: text,
         decisions_revoked: adjusted.revoked,
         decisions_cut: adjusted.cut,
+        parts_failed: adjusted.parts_failed,
     })
 }
 
@@ -1503,6 +1538,64 @@ pub async fn community_status(State(st): St, Auth(p): Auth) -> Res<CommunityStat
     Ok(Json(st.master.community_status(200).await?.into()))
 }
 
+/// Admin withdrawal of a community decision, confirmed or not (only `admin@master`).
+/// Contributors keep their trust. `id` is the wire `decision_id` (canary or block
+/// version), as shown by `GET /community`.
+#[utoipa::path(post, path = "/api/v1/community/decisions/{id}/withdraw", tag = "community",
+    request_body = CommunityWithdrawRequest,
+    params(("id" = String, Path, description = "decision_id der Community-Decision (hex, 16 Byte)")),
+    responses((status = 204, description = "withdrawn"), (status = 400, body = ErrorBody), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found: unknown or expired decision, or community role inactive"), (status = 409, body = ErrorBody, description = "already withdrawn"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn withdraw_community_decision(
+    State(st): St,
+    Auth(p): Auth,
+    Path(id): Path<String>,
+    ApiJson(req): ApiJson<CommunityWithdrawRequest>,
+) -> Result<StatusCode, ApiError> {
+    p.require_master_admin()?;
+    let wire_id = parse_hex16(&id)
+        .ok_or_else(|| ApiError::bad_request("decision id must be 32 hex characters"))?;
+    let reason = req.reason.unwrap_or_default();
+    if reason.chars().count() > 256 {
+        return Err(ApiError::bad_request(
+            "reason must be at most 256 characters",
+        ));
+    }
+    if !st.master.community_enabled() {
+        return Err(ApiError::not_found());
+    }
+    let now = st.master.now();
+    let Some(rec) = st
+        .master
+        .store
+        .get_community_decision_by_wire_id(&wire_id, now)
+        .await?
+    else {
+        return Err(ApiError::not_found());
+    };
+    if matches!(rec.state, CommunityState::Withdrawn) {
+        return Err(ApiError::conflict(
+            "community decision is already withdrawn",
+        ));
+    }
+    audit(
+        &st,
+        &p,
+        "community.withdraw_requested",
+        Some(rec.target.clone()),
+        serde_json::json!({
+            "result": "intended",
+            "decision_id": hex(&rec.observe_id),
+            "reason": reason,
+        }),
+    )
+    .await?;
+    if !st.master.withdraw_community_by_admin(rec.id).await? {
+        return Err(ApiError::conflict("community decision is no longer active"));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
 fn parse_hex16(text: &str) -> Option<[u8; 16]> {
     if text.len() != 32 || !text.is_ascii() {
         return None;
@@ -1515,15 +1608,16 @@ fn parse_hex16(text: &str) -> Option<[u8; 16]> {
 }
 
 /// Entfernt einen Peer (nur `admin@master`): Streams werden getrennt, der
-/// Schluessel kommt auf die Sperrliste.
+/// Schluessel kommt auf die Sperrliste (sofern nicht `keep_key=true`).
 #[utoipa::path(delete, path = "/api/v1/peers/{id}", tag = "peers",
-    params(("id" = String, Path, description = "Peer-ID")),
+    params(("id" = String, Path, description = "Peer-ID"), RemovePeerQuery),
     responses((status = 204, description = "entfernt"), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found"), (status = 429, body = ErrorBody, description = "rate limited")),
     security(("bearer" = [])))]
 pub async fn remove_peer(
     State(st): St,
     Auth(p): Auth,
     Path(id): Path<String>,
+    ApiQuery(q): ApiQuery<RemovePeerQuery>,
 ) -> Result<StatusCode, ApiError> {
     p.require_master_admin()?;
     let peer = st
@@ -1540,10 +1634,11 @@ pub async fn remove_peer(
         serde_json::json!({
             "result": "intended",
             "key_id": hex(&peer.key_id),
-            "key_revoked": true,
+            "key_revoked": !q.keep_key,
+            "keep_key": q.keep_key,
         }),
     )
     .await?;
-    st.master.remove_peer(&id).await?;
+    st.master.remove_peer_with(&id, q.keep_key).await?;
     Ok(StatusCode::NO_CONTENT)
 }

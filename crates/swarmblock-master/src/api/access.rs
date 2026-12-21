@@ -342,6 +342,29 @@ pub async fn set_identity(
     Ok(Json(account_view(&a)))
 }
 
+/// Anfrage `POST /access/bans/unban`: hebt den Sperreintrag einer Adresse auf.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UnbanAccessBody {
+    /// Die gesperrte Adresse (wird kanonisiert und gehasht, nie gespeichert oder auditiert).
+    pub login_identity: String,
+}
+
+/// Sperreintrag einer Adresse aufheben, samt ihrer OIDC-Zuordnungen (nur `admin@master`).
+#[utoipa::path(post, path = "/api/v1/access/bans/unban", tag = "access", request_body = UnbanAccessBody, responses((status = 204, description = "unbanned"), (status = 400, body = ErrorBody, description = "invalid login identity"), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "no ban for this login identity"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn unban(
+    State(st): St,
+    Auth(p): Auth,
+    ApiJson(req): ApiJson<UnbanAccessBody>,
+) -> Result<StatusCode, ApiError> {
+    p.require_master_admin()?;
+    st.master
+        .access_unban(&p.actor(), &req.login_identity)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// Schluessel eines Accounts widerrufen (nur `admin@master`).
 #[utoipa::path(delete, path = "/api/v1/access/accounts/{id}/keys/{key_id}", tag = "access", params(("id" = String, Path, description = "Account-ID"), ("key_id" = String, Path, description = "Key-ID, 64 hex characters")), responses((status = 204, description = "revoked"), (status = 409, body = ErrorBody), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 429, body = ErrorBody, description = "rate limited")),
     security(("bearer" = [])))]

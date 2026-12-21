@@ -102,6 +102,11 @@ pub fn snapshot_truncated(zone: &str) {
     counter!("swarmblock_snapshot_truncations_total", "zone" => zone.to_owned()).increment(1);
 }
 
+/// Alarm: Allowlist eines Scopes ueber der signierten Obergrenze (gedrosselt je Scope).
+pub fn allowlist_over_cap(scope: &str) {
+    counter!("swarmblock_allowlist_over_cap_total", "scope" => scope.to_owned()).increment(1);
+}
+
 /// Trust-Abzug (Grund: `false_positive`, `rate_limit_violation`, `invalid_signature`).
 pub fn trust_penalty(zone: &str, reason: &'static str) {
     counter!("swarmblock_trust_penalties_total", "zone" => zone.to_owned(), "reason" => reason)

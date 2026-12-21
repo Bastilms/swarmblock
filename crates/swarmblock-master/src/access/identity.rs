@@ -25,6 +25,9 @@ use std::net::IpAddr;
 use unicode_normalization::UnicodeNormalization;
 use zeroize::Zeroizing;
 
+use crate::error::MasterError;
+use crate::store::StateStore;
+
 /// Laengste akzeptierte Adresse (RFC 5321).
 const MAX_ADDRESS_LEN: usize = 254;
 /// Laengster lokaler Teil.
@@ -184,6 +187,78 @@ pub fn canonical_identity(raw: &str, rules: &CanonRules) -> Option<String> {
     parse_email(raw, rules).map(|p| p.canonical)
 }
 
+/// Version der Kanonisierung ([`canonical_identity`]). Aendern sich die Ergebnisse (Regeln,
+/// Aliase, Normalisierung), finden bestehende Konten und Sperren nicht mehr zueinander; dann
+/// ist eine Migration noetig. Der Portal-Start prueft das ueber [`check_canonical_email_state`].
+pub const CANONICAL_EMAIL_VERSION: u32 = 1;
+
+/// Schluessel des gespeicherten Kanonisierungs-Stands in `master_state`.
+const CANONICAL_STATE_KEY: &str = "access.canonical_email";
+
+/// Feste Beispieladressen fuer den Fingerabdruck: Aliase, Plus-Suffix, Punkte, Unicode,
+/// IDNA, gueltige und abgelehnte Eingaben.
+const CANONICAL_SAMPLES: [&str; 8] = [
+    "Alice+spam@Example.COM",
+    "alice@example.com.",
+    "a.l.i.c.e@gmail.com",
+    "Alice+tag@googlemail.com",
+    "\u{ff41}\u{ff4c}ice@example.com",
+    "alice@b\u{fc}cher.example",
+    "+tag@example.com",
+    "not an address",
+];
+
+/// Fingerabdruck der Kanonisierung: BLAKE3 ueber die kanonischen Formen der festen Beispiele
+/// mit festen Regeln (unabhaengig von der Konfiguration). Faengt eine Regelaenderung auch
+/// dann, wenn [`CANONICAL_EMAIL_VERSION`] nicht erhoeht wurde.
+#[must_use]
+pub fn canonical_fingerprint() -> String {
+    let rules = CanonRules::new(&["gmail.com".to_owned()], true);
+    let mut hasher = blake3::Hasher::new();
+    for sample in CANONICAL_SAMPLES {
+        hasher.update(sample.as_bytes());
+        hasher.update(b"\n");
+        match canonical_identity(sample, &rules) {
+            Some(canonical) => {
+                hasher.update(b"ok:");
+                hasher.update(canonical.as_bytes());
+            }
+            None => {
+                hasher.update(b"rejected");
+            }
+        }
+        hasher.update(b"\n");
+    }
+    hasher.finalize().to_hex().to_string()
+}
+
+/// Gespeicherter Wert: Version und Fingerabdruck.
+fn canonical_state_value() -> String {
+    format!("v{CANONICAL_EMAIL_VERSION}:{}", canonical_fingerprint())
+}
+
+/// Prueft beim Portal-Start den Stand der Kanonisierung: ohne Eintrag wird der aktuelle
+/// gespeichert; stimmt der gespeicherte Wert nicht, ist das ein Fehler (das Portal startet
+/// nicht, bis eine Migration die Konten und Sperren umstellt).
+pub async fn check_canonical_email_state<S: StateStore + ?Sized>(
+    store: &S,
+) -> Result<(), MasterError> {
+    let current = canonical_state_value();
+    match store.get_state(CANONICAL_STATE_KEY).await? {
+        None => {
+            store.set_state(CANONICAL_STATE_KEY, &current).await?;
+            Ok(())
+        }
+        Some(stored) if stored == current => Ok(()),
+        Some(_) => Err(MasterError::Invalid(
+            "access portal: the email canonicalization changed (version or fingerprint differ \
+             from the stored value); existing accounts and bans would no longer match. A \
+             migration is required before the portal can start"
+                .into(),
+        )),
+    }
+}
+
 /// Maskierte Anzeige (`a***@e***.com`), fuer `viewer`/`operator` und Listen.
 #[must_use]
 pub fn mask_identity(canonical: &str) -> String {
@@ -313,6 +388,57 @@ mod tests {
         // Ohne Alias ist auch ein Lokalteil mit fuehrendem Plus eine eigene Mailbox.
         assert!(canonical_identity("+tag@example.com", &off).is_some());
         assert!(canonical_identity("+tag@example.com", &on).is_none());
+    }
+
+    #[tokio::test]
+    async fn first_start_stores_the_canonical_state() {
+        let store =
+            crate::store::SqliteStore::open_in_memory(crate::store::SqliteOptions::default())
+                .await
+                .unwrap();
+        assert!(store
+            .get_state(CANONICAL_STATE_KEY)
+            .await
+            .unwrap()
+            .is_none());
+        check_canonical_email_state(&store).await.unwrap();
+        assert_eq!(
+            store.get_state(CANONICAL_STATE_KEY).await.unwrap(),
+            Some(canonical_state_value())
+        );
+    }
+
+    #[tokio::test]
+    async fn the_same_value_starts_fine() {
+        let store =
+            crate::store::SqliteStore::open_in_memory(crate::store::SqliteOptions::default())
+                .await
+                .unwrap();
+        check_canonical_email_state(&store).await.unwrap();
+        check_canonical_email_state(&store).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_changed_canonicalization_refuses_to_start() {
+        let store =
+            crate::store::SqliteStore::open_in_memory(crate::store::SqliteOptions::default())
+                .await
+                .unwrap();
+        check_canonical_email_state(&store).await.unwrap();
+        store
+            .set_state(CANONICAL_STATE_KEY, "v0:0000000000000000")
+            .await
+            .unwrap();
+        let err = check_canonical_email_state(&store).await.unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("email canonicalization changed"), "{msg}");
+        assert!(msg.contains("migration is required"), "{msg}");
+    }
+
+    #[test]
+    fn the_fingerprint_is_stable_and_covers_the_samples() {
+        assert_eq!(canonical_fingerprint(), canonical_fingerprint());
+        assert_eq!(canonical_fingerprint().len(), 64);
     }
 
     #[test]

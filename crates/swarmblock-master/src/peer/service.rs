@@ -71,6 +71,9 @@ impl<S: MasterStore> PeerService for PeerServiceImpl<S> {
             .get(&master_id)
             .filter(|p| p.enabled && p.key_id.as_slice() == info.key_id.as_bytes().as_slice())
             .ok_or_else(|| unauthenticated("peer unknown, disabled or key mismatch"))?;
+        if hub.abuse_cooldown_active(&master_id) {
+            return Err(unauthenticated("peer in abuse cooldown"));
+        }
         if hub.master_id.as_str() < master_id.as_str() {
             return Err(Status::permission_denied("permission denied"));
         }

@@ -82,6 +82,24 @@ impl ApiError {
         Self::new(StatusCode::FORBIDDEN, "forbidden")
     }
 
+    /// 422 `target_protected`; `protected` ist bereits fuer den Aufrufer gefiltert.
+    #[must_use]
+    pub fn target_protected(protected: Vec<String>) -> Self {
+        let mut err = Self::new(StatusCode::UNPROCESSABLE_ENTITY, "target_protected")
+            .with_message("target is fully covered by protected networks");
+        err.body.protected = Some(protected);
+        err
+    }
+
+    /// 422 `admin_block_fragmented`: die Allowlist-Aenderung wuerde den `admin_wide`-Block
+    /// `decision_id` in zu viele Teile zerlegen; sie wird vollstaendig abgelehnt.
+    #[must_use]
+    pub fn admin_block_fragmented(decision_id: &str) -> Self {
+        Self::new(StatusCode::UNPROCESSABLE_ENTITY, "admin_block_fragmented").with_message(
+            format!("allowlist change would split admin_wide decision {decision_id} into too many parts; nothing was changed"),
+        )
+    }
+
     /// 404.
     #[must_use]
     pub fn not_found() -> Self {
@@ -182,10 +200,7 @@ impl From<AdminError> for ApiError {
             AdminError::Prefix(e) => Self::bad_request(e.to_string()),
             AdminError::TooManyWideBlocks => Self::conflict("limit of wide admin blocks reached"),
             AdminError::FullyProtected(nets) => {
-                let mut err = Self::new(StatusCode::UNPROCESSABLE_ENTITY, "target_protected")
-                    .with_message("target is fully covered by protected networks");
-                err.body.protected = Some(nets.iter().map(ToString::to_string).collect());
-                err
+                Self::target_protected(nets.iter().map(ToString::to_string).collect())
             }
             AdminError::Internal(e) => e.into(),
         }

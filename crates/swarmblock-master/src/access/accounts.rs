@@ -593,6 +593,40 @@ impl<S: MasterStore> MasterState<S> {
             .ok_or(AdminError::NotFound)
     }
 
+    /// Hebt den Sperreintrag einer Adresse auf (nur `admin@master`). Entfernt den Eintrag
+    /// samt allen OIDC-Zuordnungen, danach sind Adresse und zugehoerige Anbieter-Konten wieder
+    /// anlegbar. Die Adresse wird zum Hash kanonisiert, nie gespeichert oder auditiert. Ohne
+    /// Sperreintrag: `NotFound`. Eine Wartezeit nach Selbstloeschung
+    /// (`access_reregister_cooldowns`) bleibt unberuehrt.
+    pub async fn access_unban(
+        &self,
+        actor: &Actor,
+        login_identity: &str,
+    ) -> Result<(), AdminError> {
+        require_admin(actor)?;
+        self.require_access_enabled()?;
+        // Pruefung und Aufhebung unter dem Statuslock; Sperreintraege entstehen nur dort.
+        let _status = self.access.lock_status().await;
+        let parsed = parse_email(login_identity, &self.access.rules).ok_or_else(|| {
+            AdminError::Invalid("login_identity must look like local@domain".into())
+        })?;
+        let hash = self.access_identity_hash(&parsed.canonical).await?;
+        if !self.store.access_ban_exists(&hash).await? {
+            return Err(AdminError::NotFound);
+        }
+        // Nur ein Hash-Praefix, nie die Adresse (wie bei der Selbstloeschung).
+        let reference = hex(&hash[..8]);
+        self.access_audit(
+            actor,
+            "access.ban_removed",
+            format!("ban:{reference}"),
+            serde_json::json!({ "identity_ref": reference }),
+        )
+        .await?;
+        self.store.remove_access_ban(&hash).await?;
+        Ok(())
+    }
+
     /// Entfernt den Account auf Wunsch seines Inhabers (Portal): wie die Entfernung durch
     /// einen Admin (Schluessel und Zertifikate auf die Sperrliste, Tokens ungueltig,
     /// Verbindungen getrennt, Decisions zurueckgezogen, alle personenbezogenen Daten

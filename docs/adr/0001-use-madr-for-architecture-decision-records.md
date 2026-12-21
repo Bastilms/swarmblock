@@ -8,7 +8,7 @@ accepted
 
 ## Context and Problem Statement
 
-swarmblock is a distributed IP-blocklist system in Rust (master, clients, bouncers, federation, post-quantum TLS). Its architectural decisions so far live only in prose documentation (docs/ARCHITEKTUR.md, docs/TECH_STACK.md). The rationale and the rejected alternatives for individual decisions are not recorded in a traceable, per-decision form. Question: how should architectural decisions be recorded?
+swarmblock is a distributed IP-blocklist system in Rust (master, clients, bouncers, federation, post-quantum TLS). Its architectural decisions so far live only in prose documentation (docs/en/ARCHITECTURE.md, docs/en/TECH_STACK.md). The rationale and the rejected alternatives for individual decisions are not recorded in a traceable, per-decision form. Question: how should architectural decisions be recorded?
 
 ## Decision Drivers
 
@@ -21,7 +21,7 @@ swarmblock is a distributed IP-blocklist system in Rust (master, clients, bounce
 
 * "MADR (Markdown Architectural Decision Records)"
 * "Michael Nygard's ADR format"
-* "Continue with prose documentation only (ARCHITEKTUR.md / TECH_STACK.md)"
+* "Continue with prose documentation only (ARCHITECTURE.md / TECH_STACK.md)"
 
 ## Decision Outcome
 
@@ -58,7 +58,7 @@ Lightweight ADR format with the sections Context, Decision, and Consequences.
 * Neutral, because it has no dedicated section for considered options and their pros and cons
 * Bad, because rejected alternatives and their trade-offs are not captured by default
 
-### Continue with prose documentation only (ARCHITEKTUR.md / TECH_STACK.md)
+### Continue with prose documentation only (ARCHITECTURE.md / TECH_STACK.md)
 
 Decisions are described within the existing prose documents without a separate per-decision record.
 

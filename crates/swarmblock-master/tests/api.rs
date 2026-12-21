@@ -21,8 +21,8 @@ use swarmblock_master::init::{init, open_initialized_store, open_keystore};
 use swarmblock_master::serve::serve_enrollment;
 use swarmblock_master::state::MasterState;
 use swarmblock_master::store::{
-    AllowlistStore, ApiRole, ApiScope, ApiTokenStore, ClientStatus, ClientStore, PeerStore,
-    SqliteStore, ZoneStore,
+    AllowlistStore, ApiRole, ApiScope, ApiTokenStore, AuditLog, ClientStatus, ClientStore,
+    CommunityStore, CommunityVote, NewCommunityDecision, PeerStore, SqliteStore, ZoneStore,
 };
 use swarmblock_proto::v1::enrollment_service_client::EnrollmentServiceClient;
 use swarmblock_proto::v1::EnrollRequest;
@@ -693,6 +693,138 @@ async fn allowlist_changes_take_effect_and_persist() {
     )
     .await;
     assert!(!env.state.allow().is_protected_ip("zone-a", ip));
+}
+
+/// Current version of a zone in the store.
+async fn zone_version(env: &Env, zone: &str) -> u64 {
+    use swarmblock_master::store::DecisionStore;
+    env.store
+        .snapshot(zone, env.clock.now_millis())
+        .await
+        .unwrap()
+        .version
+}
+
+#[tokio::test]
+async fn allowlist_put_bumps_version_only_when_effective_list_changes() {
+    let env = Env::start().await;
+    let am = env.token("am", ApiRole::Admin, "master").await;
+    let (a0, b0) = (
+        zone_version(&env, "zone-a").await,
+        zone_version(&env, "zone-b").await,
+    );
+
+    // Zone change: only zone-a gets a new version.
+    let (s, _) = env
+        .put(
+            "/api/v1/zones/zone-a/allowlist",
+            &am,
+            json!({"entries": ["46.44.1.0/24"]}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (a1, b1) = (
+        zone_version(&env, "zone-a").await,
+        zone_version(&env, "zone-b").await,
+    );
+    assert!(a1 > a0);
+    assert_eq!(b1, b0);
+
+    // Unchanged: no new version.
+    let (s, _) = env
+        .put(
+            "/api/v1/zones/zone-a/allowlist",
+            &am,
+            json!({"entries": ["46.44.1.0/24"]}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(zone_version(&env, "zone-a").await, a1);
+
+    // Global change: all zones get a new version.
+    let (s, _) = env
+        .put(
+            "/api/v1/allowlist/global",
+            &am,
+            json!({"entries": ["46.44.2.0/24"]}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (a2, b2) = (
+        zone_version(&env, "zone-a").await,
+        zone_version(&env, "zone-b").await,
+    );
+    assert!(a2 > a1);
+    assert!(b2 > b1);
+
+    // A zone entry that the global list already covers: the effective list stays the same,
+    // so no new version (zone-a keeps 46.44.1.0/24; 46.44.2.0/24 is only listed twice).
+    let (s, _) = env
+        .put(
+            "/api/v1/zones/zone-a/allowlist",
+            &am,
+            json!({"entries": ["46.44.1.0/24", "46.44.2.0/24"]}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(zone_version(&env, "zone-a").await, a2);
+    assert_eq!(zone_version(&env, "zone-b").await, b2);
+}
+
+#[tokio::test]
+async fn allowlist_version_bumps_at_start_only_when_config_allowlist_changed() {
+    let env = Env::start().await;
+    let (a0, b0) = (
+        zone_version(&env, "zone-a").await,
+        zone_version(&env, "zone-b").await,
+    );
+
+    // First start without a stored fingerprint: bump once.
+    let fresh = MasterState::new(
+        env.store.clone(),
+        env.identity.clone(),
+        &env.cfg,
+        env.clock.clone(),
+    )
+    .unwrap();
+    fresh.restore_runtime().await.unwrap();
+    let (a1, b1) = (
+        zone_version(&env, "zone-a").await,
+        zone_version(&env, "zone-b").await,
+    );
+    assert!(a1 > a0 && b1 > b0);
+
+    // Same configuration: no bump.
+    let again = MasterState::new(
+        env.store.clone(),
+        env.identity.clone(),
+        &env.cfg,
+        env.clock.clone(),
+    )
+    .unwrap();
+    again.restore_runtime().await.unwrap();
+    assert_eq!(zone_version(&env, "zone-a").await, a1);
+    assert_eq!(zone_version(&env, "zone-b").await, b1);
+
+    // Changed config allowlist: the effective list is new, so bump.
+    let mut changed = env.cfg.clone();
+    changed.allowlist.global = vec!["46.44.3.0/24".to_owned()];
+    let restarted = MasterState::new(
+        env.store.clone(),
+        env.identity.clone(),
+        &changed,
+        env.clock.clone(),
+    )
+    .unwrap();
+    restarted.restore_runtime().await.unwrap();
+    let (a2, b2) = (
+        zone_version(&env, "zone-a").await,
+        zone_version(&env, "zone-b").await,
+    );
+    assert!(a2 > a1 && b2 > b1);
+    assert!(restarted
+        .allow()
+        .global_overlaps(&"46.44.3.7/32".parse().unwrap()));
 }
 
 #[tokio::test]
@@ -1707,6 +1839,39 @@ async fn peer_endpoints_require_master_admin_for_writes_and_master_scope_for_rea
     assert!(doc["paths"]["/api/v1/peers/{id}/enabled"].is_object());
 }
 
+#[tokio::test]
+async fn peer_remove_with_keep_key_skips_revocation_and_allows_reimport() {
+    let env = Env::start().await;
+    let offer = foreign_offer(&env, "peer-b").await;
+    let admin = env.token("adm", ApiRole::Admin, "master").await;
+    let body = json!({ "offer": offer });
+    let (s, v) = env.post("/api/v1/peers", &admin, body.clone()).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    assert_eq!(
+        env.call(
+            Method::DELETE,
+            "/api/v1/peers/peer-b?keep_key=true",
+            Some(&admin),
+            None
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    let (_, audit) = env.get("/api/v1/audit", &admin).await;
+    let removed = audit["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["action"] == "peer.remove")
+        .unwrap();
+    assert_eq!(removed["details"]["key_revoked"], false);
+    assert_eq!(removed["details"]["keep_key"], true);
+    // Der Schluessel ist nicht gesperrt: der erneute Import gelingt.
+    let (s, v) = env.post("/api/v1/peers", &admin, body).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+}
+
 // ------------------------------------------------------------ Sicherheitsfixes
 
 /// Fuehrt SQL direkt gegen die Datenbank des Test-Masters aus (Fehlerinjektion).
@@ -2445,4 +2610,383 @@ async fn allowlist_cut_beyond_max_block_parts_revokes_the_decision() {
     assert_eq!(v["decisions_revoked"], 1);
     assert_eq!(v["decisions_cut"], 0);
     assert!(active_targets(&env, "zone-a").await.is_empty());
+}
+
+#[tokio::test]
+async fn allowlist_that_would_fragment_an_admin_block_is_rejected_unchanged() {
+    // Drei Eintraege in einem admin_wide-/16 ergeben mehr Teile als erlaubt: der Admin-Block
+    // bleibt, die Allowlist wird nicht gespeichert.
+    let env = Env::start_with(|c| c.service.max_block_parts = 2).await;
+    let op = env.token("op", ApiRole::Operator, "master").await;
+    let admin = env.token("adm", ApiRole::Admin, "master").await;
+    let (s, v) = env
+        .post(
+            "/api/v1/zones/zone-a/decisions/block",
+            &admin,
+            json!({"target": "46.9.0.0/16", "ttl_secs": 600, "reason": "campaign"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    assert_eq!(v["decisions"][0]["override_class"], "admin_wide");
+    let block_id = v["decisions"][0]["decision_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let before = active_targets(&env, "zone-a").await;
+    assert_eq!(before.len(), 1);
+
+    let (s, v) = env
+        .put(
+            "/api/v1/zones/zone-a/allowlist",
+            &op,
+            json!({"entries": ["46.9.0.10/32", "46.9.0.20/32", "46.9.0.30/32"]}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+    assert_eq!(v["error"], "admin_block_fragmented", "{v}");
+    assert!(v["message"].as_str().unwrap().contains(&block_id), "{v}");
+
+    assert!(env
+        .store
+        .get_allowlist("zone:zone-a")
+        .await
+        .unwrap()
+        .is_none_or(|e| e.is_empty()));
+    assert!(env.state.allow().zone_nets("zone-a").is_empty());
+    assert_eq!(active_targets(&env, "zone-a").await, before);
+}
+
+#[tokio::test]
+async fn block_over_admin_network_discloses_only_zone_entries_to_non_master_admins() {
+    let env = Env::start_with(|c| c.admin_allowed_networks = vec!["46.44.5.7/32".into()]).await;
+    let op = env.token("op", ApiRole::Operator, "zone:zone-a").await;
+    let zone_admin = env.token("zadm", ApiRole::Admin, "zone:zone-a").await;
+    let master_admin = env.token("root", ApiRole::Admin, "master").await;
+    let (s, _) = env
+        .put(
+            "/api/v1/zones/zone-a/allowlist",
+            &op,
+            json!({"entries": ["46.44.5.9"]}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+
+    // Operator: Zonen-Allowlist-Eintrag darf genannt werden, das Admin-Netz nicht.
+    let body = json!({"target": "46.44.5.0/24", "ttl_secs": 600});
+    let (s, v) = env
+        .post("/api/v1/zones/zone-a/decisions/block", &op, body.clone())
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let cut = v["cut_out"].to_string();
+    assert!(cut.contains("46.44.5.9/32"), "{cut}");
+    assert!(cut.contains("protected"), "{cut}");
+    assert!(!cut.contains("46.44.5.7"), "admin address leaked: {cut}");
+
+    // Zonen-Admin ist kein Master-Admin: gleiche Sicht wie Operator.
+    let (s, v) = env
+        .post(
+            "/api/v1/zones/zone-a/decisions/block",
+            &zone_admin,
+            body.clone(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    assert!(!v["cut_out"].to_string().contains("46.44.5.7"), "{v}");
+
+    // Master-Admin sieht alles.
+    let (s, v) = env
+        .post("/api/v1/zones/zone-a/decisions/block", &master_admin, body)
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let cut = v["cut_out"].to_string();
+    assert!(cut.contains("46.44.5.7/32"), "{cut}");
+    assert!(cut.contains("46.44.5.9/32"), "{cut}");
+
+    // 422 target_protected: Operator sieht kein Admin-Netz, Master-Admin schon.
+    let target = json!({"target": "46.44.5.7", "ttl_secs": 600});
+    let (s, v) = env
+        .post("/api/v1/zones/zone-a/decisions/block", &op, target.clone())
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+    assert_eq!(v["error"], "target_protected");
+    assert_eq!(v["protected"], json!(["protected"]));
+    let (s, v) = env
+        .post(
+            "/api/v1/zones/zone-a/decisions/block",
+            &master_admin,
+            target,
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+    assert_eq!(v["protected"], json!(["46.44.5.7/32"]));
+}
+
+#[tokio::test]
+async fn an_admin_lifts_a_ban_and_the_address_registers_again_and_other_roles_are_refused() {
+    let env = Env::start_with(|c| {
+        c.access.enabled = true;
+        c.access.data_endpoint = "127.0.0.1:9".into();
+        c.peer_listen = Some("127.0.0.1:0".parse().unwrap());
+    })
+    .await;
+    let admin = env.token("adm", ApiRole::Admin, "master").await;
+    let viewer = env.token("view", ApiRole::Viewer, "master").await;
+    let operator = env.token("oper", ApiRole::Operator, "master").await;
+    let zone_admin = env.token("zadm", ApiRole::Admin, "zone:zone-a").await;
+    let unban = "/api/v1/access/bans/unban";
+    let identity = json!({ "login_identity": "Mallory+x@Example.com" });
+
+    // Sperre: Konto anlegen und mit Sperreintrag entfernen.
+    let (s, v) = env
+        .post(
+            "/api/v1/access/accounts",
+            &admin,
+            json!({ "login_identity": "mallory@example.com" }),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let id = v["account_id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        env.call(
+            Method::DELETE,
+            &format!("/api/v1/access/accounts/{id}?ban=true"),
+            Some(&admin),
+            None
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    let (s, _) = env
+        .post(
+            "/api/v1/access/accounts",
+            &admin,
+            json!({ "login_identity": "mallory@example.com" }),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "the ban still holds");
+
+    // Aufheben nur durch admin@master; ohne Anmeldung 401, mit anderer Rolle 403.
+    assert_eq!(
+        env.call(Method::POST, unban, None, Some(identity.clone()))
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    for t in [&viewer, &operator, &zone_admin] {
+        assert_eq!(
+            env.post(unban, t, identity.clone()).await.0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    assert_eq!(
+        env.post(
+            unban,
+            &admin,
+            json!({ "login_identity": "kein-Adressformat" })
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    // Ohne Sperreintrag: 404 (auch nach dem Aufheben).
+    assert_eq!(
+        env.post(
+            unban,
+            &admin,
+            json!({ "login_identity": "nobody@example.com" })
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        env.post(unban, &admin, identity.clone()).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        env.post(unban, &admin, identity.clone()).await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    // Die Adresse ist wieder anlegbar.
+    let (s, v) = env
+        .post(
+            "/api/v1/access/accounts",
+            &admin,
+            json!({ "login_identity": "mallory@example.com" }),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+
+    // Audit: genau ein Eintrag, ohne Adresse.
+    let events = env.store.list(500, None).await.unwrap();
+    let removed: Vec<_> = events
+        .iter()
+        .filter(|e| e.action == "access.ban_removed")
+        .collect();
+    assert_eq!(removed.len(), 1);
+    let text = format!("{:?}", removed[0]);
+    assert!(
+        !text.to_lowercase().contains("mallory") && !text.contains("example.com"),
+        "{text}"
+    );
+}
+
+// -------------------------------------------------- Community-Rueckzug (Admin)
+
+/// Inserts a community decision directly into the store (target `198.51.100.x/32`,
+/// contributor `op-b` via `peer-b`) and returns its internal ID.
+async fn community_decision(env: &Env, observe: u8) -> i64 {
+    let now = env.clock.now_millis();
+    env.store
+        .add_community_decision(&NewCommunityDecision {
+            observe_id: vec![observe; 16],
+            block_id: vec![observe ^ 0x40; 16],
+            target: format!("198.51.100.{observe}/32"),
+            created_at: now,
+            canary_until: now,
+            expires_at: now + 86_400_000,
+            score: 0.9,
+            confidence: 0.8,
+            scenarios: vec!["ssh".into()],
+            contributors: vec!["op-b".into()],
+            votes: vec![CommunityVote {
+                operator: "op-b".into(),
+                weight: 1.0,
+                strong: true,
+                sender: "peer-b".into(),
+                origin: "peer-b".into(),
+            }],
+            covered: 1,
+            signed_observe: Vec::new(),
+        })
+        .await
+        .unwrap()
+}
+
+/// Admin withdrawal of a confirmed community decision with `review_needed`: only the
+/// master admin may do it, contributors keep their trust, and exactly one withdrawal
+/// audit entry is written.
+#[tokio::test]
+async fn community_decision_admin_withdraw_is_admin_only_keeps_trust_and_audits_once() {
+    let env = Env::start_with(|c| c.community.enabled = true).await;
+    let admin = env.token("adm", ApiRole::Admin, "master").await;
+    let operator = env.token("ops", ApiRole::Operator, "master").await;
+    let (s, v) = env
+        .post(
+            "/api/v1/peers",
+            &admin,
+            json!({"offer": foreign_offer(&env, "peer-b").await, "receive_mode": "apply", "operator_id": "op-b"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let trust_before = env
+        .store
+        .get_peer("peer-b")
+        .await
+        .unwrap()
+        .unwrap()
+        .trust_score;
+
+    let id = community_decision(&env, 0x11).await;
+    assert!(env
+        .store
+        .confirm_community_decision(id, env.clock.now_millis())
+        .await
+        .unwrap());
+    assert!(env.store.mark_community_review_needed(id).await.unwrap());
+    let (_, list) = env.get("/api/v1/community", &admin).await;
+    assert_eq!(list["decisions"][0]["review_needed"], true);
+    let path = format!("/api/v1/community/decisions/{}/withdraw", "11".repeat(16));
+
+    // Operator: 403. Unknown ID: 404. Invalid ID: 400.
+    let (s, _) = env.post(&path, &operator, json!({"reason": "x"})).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let unknown = format!("/api/v1/community/decisions/{}/withdraw", "ff".repeat(16));
+    let (s, _) = env.post(&unknown, &admin, json!({})).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, _) = env
+        .post("/api/v1/community/decisions/zz/withdraw", &admin, json!({}))
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert!(audit_events(&env, &admin, "community.withdraw_requested")
+        .await
+        .is_empty());
+
+    // Admin: 204, the decision is gone and `review_needed` is cleared.
+    let (s, v) = env
+        .post(&path, &admin, json!({"reason": "reviewed: false positive"}))
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+    let (_, list) = env.get("/api/v1/community", &admin).await;
+    let d = &list["decisions"][0];
+    assert_eq!(d["state"], "withdrawn");
+    assert_eq!(d["withdrawn_reason"], "admin_withdraw");
+    assert_eq!(d["review_needed"], false);
+    assert!(env
+        .store
+        .active_community_decisions(env.clock.now_millis())
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        env.store
+            .get_peer("peer-b")
+            .await
+            .unwrap()
+            .unwrap()
+            .trust_score,
+        trust_before
+    );
+
+    // Already withdrawn: 409. Exactly one withdrawal audit entry, with the request reason.
+    let (s, _) = env.post(&path, &admin, json!({})).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    let done = audit_events(&env, &admin, "community.decision_withdrawn").await;
+    assert_eq!(done.len(), 1);
+    assert_eq!(done[0]["details"]["reason"], "admin_withdraw");
+    let requested = audit_events(&env, &admin, "community.withdraw_requested").await;
+    assert_eq!(requested.len(), 1);
+    assert_eq!(
+        requested[0]["details"]["reason"],
+        "reviewed: false positive"
+    );
+    assert_eq!(requested[0]["details"]["result"], "intended");
+}
+
+/// Fail-closed: if the audit write fails, the decision stays active.
+#[tokio::test]
+async fn community_decision_withdraw_fails_closed_without_audit() {
+    let env = Env::start_with(|c| c.community.enabled = true).await;
+    let admin = env.token("adm", ApiRole::Admin, "master").await;
+    community_decision(&env, 0x22).await;
+    inject_sql(
+        &env,
+        "CREATE TRIGGER inject_audit_failure BEFORE INSERT ON audit_events \
+         BEGIN SELECT RAISE(ABORT, 'injected failure'); END",
+    )
+    .await;
+    let path = format!("/api/v1/community/decisions/{}/withdraw", "22".repeat(16));
+    let (s, _) = env.post(&path, &admin, json!({"reason": "x"})).await;
+    assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        env.store
+            .active_community_decisions(env.clock.now_millis())
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    inject_sql(&env, "DROP TRIGGER inject_audit_failure").await;
+}
+
+/// Without the community role the endpoint answers like it does for an unknown decision.
+#[tokio::test]
+async fn community_decision_withdraw_is_not_found_outside_community_mode() {
+    let env = Env::start().await;
+    let admin = env.token("adm", ApiRole::Admin, "master").await;
+    let path = format!("/api/v1/community/decisions/{}/withdraw", "11".repeat(16));
+    let (s, _) = env.post(&path, &admin, json!({})).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
 }

@@ -6,17 +6,18 @@ use utoipa::{Modify, OpenApi};
 use super::access::{
     AccessAccountDetailView, AccessAccountView, AccessKeyView, AccessTokenResponse,
     CreateAccessAccount, JoinRequestBody, JoinResponseBody, RemoveAccessBody, SetAccessIdentity,
+    UnbanAccessBody,
 };
 use super::error::ErrorBody;
 use super::types::{
     AllowResponse, AllowlistBody, AllowlistChangeBody, ApiTokenView, AuditPage, AuditView,
     BlockResponse, ClientCounts, ClientView, CommunityCandidateView, CommunityDecisionView,
-    CommunityDisputeView, CommunityStatusView, CreateApiToken, CreateUser, CreateZone,
-    CreatedApiToken, CreatedUser, DecisionCounts, DecisionPage, DecisionView, DisabledRequest,
-    DisputeRequest, DryRunRequest, EnrollmentTokenRequest, EnrollmentTokenResponse, Health,
-    ImportPeerRequest, LoginRequest, ManualDecisionRequest, MasterDryRun, Me, PeerEnabledRequest,
-    PeerView, SignalCount, StatsView, TopTarget, UpdatePeerRequest, UserView, WithdrawResponse,
-    ZoneView,
+    CommunityDisputeView, CommunityStatusView, CommunityWithdrawRequest, CreateApiToken,
+    CreateUser, CreateZone, CreatedApiToken, CreatedUser, DecisionCounts, DecisionPage,
+    DecisionView, DisabledRequest, DisputeRequest, DryRunRequest, EnrollmentTokenRequest,
+    EnrollmentTokenResponse, Health, ImportPeerRequest, LoginRequest, ManualDecisionRequest,
+    MasterDryRun, Me, PeerEnabledRequest, PeerView, SignalCount, StatsView, TopTarget,
+    UpdatePeerRequest, UserView, WithdrawResponse, ZoneView,
 };
 use super::{access, handlers, session, user_admin};
 
@@ -92,6 +93,7 @@ impl Modify for BearerAuth {
         handlers::withdraw_peer,
         handlers::send_peer_dispute,
         handlers::community_status,
+        handlers::withdraw_community_decision,
         handlers::remove_peer,
         access::list_accounts,
         access::create_account,
@@ -104,6 +106,7 @@ impl Modify for BearerAuth {
         access::remove_account,
         access::set_identity,
         access::revoke_key,
+        access::unban,
         access::community_join,
         access::community_leave,
     ),
@@ -114,9 +117,9 @@ impl Modify for BearerAuth {
         DecisionCounts, TopTarget, SignalCount, StatsView, AuditView, AuditPage,
         ApiTokenView, CreateApiToken, CreatedApiToken, PeerView, ImportPeerRequest,
         UpdatePeerRequest, PeerEnabledRequest, WithdrawResponse, DisputeRequest,
-        CommunityStatusView, CommunityDecisionView, CommunityCandidateView, CommunityDisputeView, LoginRequest, Me, MasterDryRun,
+        CommunityStatusView, CommunityDecisionView, CommunityCandidateView, CommunityDisputeView, CommunityWithdrawRequest, LoginRequest, Me, MasterDryRun,
         UserView, CreateUser, CreatedUser, DisabledRequest,
-        AccessAccountView, AccessKeyView, AccessAccountDetailView, CreateAccessAccount, RemoveAccessBody, SetAccessIdentity,
+        AccessAccountView, AccessKeyView, AccessAccountDetailView, CreateAccessAccount, RemoveAccessBody, SetAccessIdentity, UnbanAccessBody,
         AccessTokenResponse, JoinRequestBody, JoinResponseBody, crate::access::AccountStats,
     )),
     modifiers(&BearerAuth)

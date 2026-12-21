@@ -1,3 +1,5 @@
+[English](../en/ARCHITECTURE.md) | Deutsch
+
 # swarmblock – Architektur: wie es funktioniert
 
 Dieses Dokument beschreibt den **implementierten** Stand. Was nur im Konzept
@@ -12,6 +14,7 @@ Inhalt:
 4. [Erkennung bis Durchsetzung](#4-erkennung-signal-quorum-decision-verteilung-enforcer)
 5. [Föderation (Peers)](#5-föderation-peers)
 6. [Vertrauens- und Sicherheitsmodell](#6-vertrauens--und-sicherheitsmodell)
+7. [Zugangs-Master und Zugangsportal](#7-zugangs-master-und-zugangsportal)
 
 ---
 
@@ -259,8 +262,7 @@ Outbox (persistent) --PushSignals (signiert, batch_id)--> Master
 Details:
 
 - **Quellen** (`crates/swarmblock-client/src/source/`): Dateien (Tailer mit Rotations-/Truncate-
-  Erkennung und persistenten Offsets), journald (über `journalctl` mit absolutem Pfad) und
-  Syslog (nur TCP, Absender-Allowlist). Docker-/Kubernetes-Quellen gibt es nicht.
+  Erkennung und persistenten Offsets), journald (über `journalctl` mit absolutem Pfad), Syslog (TCP, Absender-Allowlist; TLS optional, mit Client-Zertifikaten) sowie Container-Logs von Docker, Kubernetes und CRI (`docker.rs`, `kubernetes.rs`, `cri.rs`; der Docker-Reader läuft als eigener Dienst `swarmblock-docker-reader`).
 - **Szenarien** (`scenario.rs`): TOML, vom Master-Schlüssel signiert als Paket
   (`scenario_package`), Versions-Rollback-Schutz. Patterns müssen verankert sein (`^…$`),
   die IP stammt nur aus der Gruppe `ip`. Zeilen mit Steuerzeichen werden verworfen.
@@ -354,13 +356,14 @@ Details (aus `crates/swarmblock-master/src/peer/`):
 - **Trust-Rückkopplung**: Abzug bei lokal verworfenen/entfernten Peer-Decisions, Zuwachs nur bei
   lokaler Bestätigung (Konfiguration `[peer]`: `trust_penalty`, `trust_gain`, `trust_floor`,
   `trust_cap`).
+- **Missbrauchsschutz**: Sendet ein Peer 50 ungültige Nachrichten (Signatur-, Prüf- oder Formatfehler) innerhalb von 10 Minuten, trennt der Master die Verbindung, sperrt Wiederverbindungen 30 Minuten lang, zieht einmal Trust ab und meldet einen Alarm (Audit `peer.abuse_disconnect`). Die Werte sind feste Konstanten, keine Konfiguration.
 - **Not-Aus**: `swarmblockctl peer withdraw <id>` zieht alle von diesem Peer übernommenen
   Decisions zurück; `disable` trennt Streams; `remove` setzt den Schlüssel auf die Sperrliste.
 - **Widerruf an Peers**: Entfernt der Master eine eigene geteilte Decision (Admin-Remove, Allow-Override,
   Allowlist-Änderung oder Ausschneiden), wird die Rücknahme signiert an die Peers mit `send_enabled` gesendet.
   Gilt auch für geteilte manuelle Blocks.
-- **Noch nicht fertig**: Siehe [STATUS.md](STATUS.md), Abschnitt „In Arbeit“ (Peer-Aggregate,
-  Community-Schlüsselverzeichnis).
+- **Community-Disputes** (Gegen-Evidenz zu Community-Decisions): Ein Dispute ist signiert und trägt das Feld `automatic`, das nur der Sub-Master bei einem lokalen Allowlist-, Allow- oder Eigen-Client-Treffer setzt. Automatische Disputes werden gespeichert und angezeigt, pausieren aber nichts, zählen nicht im Quorum und kosten keinen Trust. Manuelle Disputes, auch mit einem Grund wie `allowlisted`, pausieren die Verteilung und zählen im Quorum; ein falscher manueller Dispute kostet Trust, sobald die Decision später unabhängig bestätigt wird. Ein manuelles Quorum zieht eine unbestätigte Decision zurück und bestraft die Beitragenden. Ist die Decision bereits bestätigt, zieht das Quorum sie nicht zurück: Der Community-Master markiert sie als `review_needed`, alarmiert und schreibt `community.dispute_review`, und der Admin entscheidet über den Rückzug ohne Trust-Abzug.
+- **Noch nicht fertig**: Widerruf von Zertifikaten und Schlüsseln an Peers (Widerruf von Entscheidungen ist umgesetzt). Siehe [STATUS.md](STATUS.md), Abschnitte 2 und 3.
 
 ---
 
@@ -370,10 +373,16 @@ Details (aus `crates/swarmblock-master/src/peer/`):
 
 | Ebene | Verfahren | Fundstelle |
 |---|---|---|
-| Schlüsselaustausch (TLS) | TLS 1.3, **ausschließlich `X25519MLKEM768`**, Cipher-Suites AES-256-GCM/ChaCha20-Poly1305, keine Session-Wiederaufnahme | `swarmblock-core/src/tls.rs` (`crypto_provider`); gilt für Datenpfad, Enrollment, Admin-API, Peering, Pull-Endpunkt und `swarmblockctl` |
+| Schlüsselaustausch (TLS) | TLS 1.3, **ausschließlich `X25519MLKEM768`**, Cipher-Suites AES-256-GCM/ChaCha20-Poly1305, keine Session-Wiederaufnahme | `swarmblock-core/src/tls.rs` (`crypto_provider`); gilt für die eigenen Wege von Swarmblock: Datenpfad, Enrollment, Admin-API, Peering, Pull-Endpunkt und `swarmblockctl` |
 | Signaturen | **hybrid: Ed25519 UND ML-DSA-65**, beide müssen gültig sein; Domänentrennung durch Kontext-Label je Nachrichtentyp | `swarmblock-core/src/crypto.rs` |
 | Zertifikate | klassisch (Ed25519, rcgen), interne CA je Master; PQ-Absicherung der Authentifizierung durch die Kanalbindung | `swarmblock-core/src/pki.rs` |
 | Kanalbindung | Beide Seiten signieren hybrid über TLS-Exporter-Wert, Rolle und Zertifikat-Fingerprint (`Strict`-Modus: gegen gepinnten hybriden Schlüssel) | `swarmblock-core/src/channel_binding.rs` |
+| Syslog-Absender (Client `[sources.syslog]`) | TLS 1.3, `X25519MLKEM768` bevorzugt, klassisch `X25519` als Fallback; nur `X25519MLKEM768` mit `tls_pq_only = true` | `swarmblock-client/src/source/syslog.rs` (`build_tls_config`) |
+| Zugangsportal für Browser (HTTPS) | TLS 1.3, `X25519MLKEM768` bevorzugt, Fallback `X25519`, P-256, P-384 (Browser bieten nicht alle Hybrid-Schlüsselaustausch an) | `swarmblock-master/src/access/portal/listener.rs`, `swarmblock-core/src/tls.rs` (`portal_server_config`) |
+| SMTP-Relay (Anmeldelinks) | `X25519MLKEM768` bevorzugt, klassische Gruppen bleiben als Fallback | `swarmblock-master/src/access/portal/mail.rs` |
+| OIDC-Anbieter | `X25519MLKEM768` bevorzugt, Fallback `X25519`, P-256, P-384; best effort, der Anbieter entscheidet | `swarmblock-master/src/access/portal/oidc.rs` |
+
+Die eigenen Wege von Swarmblock (erste Zeile) fallen nie auf klassischen Schlüsselaustausch zurück. Die externen Wege oben bevorzugen `X25519MLKEM768` und fallen auf klassische Gruppen zurück, weil die Gegenseite hybriden Schlüsselaustausch nicht unbedingt anbietet.
 
 Kontext-Labels (`CTX_*`) sind je Nachrichtentyp eindeutig (Signalbatch, Decision-Origin, Hop,
 Snapshot, Delta, ControlInfo, PeerEnvelope, Enroll-Proof, Szenario-Set, Kanalbindung, Widerruf).
@@ -480,10 +489,25 @@ nur **keine neuen Sperren** durch.
 
 ### 6.8 Bekannte Einschränkungen des Sicherheitsmodells
 
-- Zertifikatserneuerung ist nicht implementiert (siehe [STATUS.md](STATUS.md)): Client-/Bouncer-
-  Zertifikate laufen nach `cert_validity_client` ab (Standard 7 Tage), das Serverzertifikat des
-  Masters nach 365 Tagen.
+- Laufzeiten der Zertifikate: Client- und Bouncer-Zertifikate laufen nach `cert_validity_client` ab (Standard 7 Tage), sofern sie nicht vor Ablauf erneuert werden; Client-Daemon und Bouncer erledigen das selbst. Das Serverzertifikat des Masters gilt 365 Tage und wird erneuert, wenn es fällig ist (siehe [STATUS.md](STATUS.md)).
 - Verbindungen des Bouncers zu externen APIs (Cloudflare, AWS, OPNsense) sind nur „best effort“
   PQ-geschützt; diese Ziele können die Master-Signatur nicht selbst prüfen. Der Bouncer ist dort
   die vertrauenswürdige Komponente. Die Ziel-Backends sind nicht gegen echte APIs getestet.
 - Die Textliste des Pull-Endpunkts (`/v1/blocklist.txt`) ist unsigniert.
+
+---
+
+## 7. Zugangs-Master und Zugangsportal
+
+Kleine Setups betreiben keine eigene Community. Sie treten einem **Zugangs-Master** bei: einem Master mit `[access] enabled = true`. Der Zugangs-Master führt die Konten kleiner Master und deren Tokens. Ein kleiner Master tritt mit einem Einmal-Token bei (`swarmblockctl community join --token-file`).
+
+Konten können sich auch am **Zugangsportal** anmelden, einem eigenen öffentlichen HTTPS-Listener (`[access.portal]`). Die Seiten werden serverseitig erzeugt, brauchen kein JavaScript und senden eine strikte Content-Security-Policy. Es gibt zwei Anmeldewege:
+
+- **E-Mail-Link**: Der Benutzer gibt eine Adresse ein, und der Master sendet einen Anmeldelink per SMTP. Der Link ist `link_ttl` gültig (Standard 15 Minuten; erlaubt sind 1 Minute bis 24 Stunden). Nach dem Klick erhält der Browser ein Sitzungs-Cookie (`__Host-swb_portal`). Der Master speichert einen Hash der kanonischen Adresse für Anmeldung, Eindeutigkeit und Sperren. Die Adresse selbst wird verschlüsselt gespeichert und nur für Benachrichtigungen genutzt. Die Zahl offener Links je Adresse ist begrenzt (`link_address_per_hour`).
+- **OIDC-Login**: Das Portal leitet zu einem konfigurierten Anbieter weiter (`[access.portal.oidc]`). Der Master prüft die Antwort des Anbieters und ordnet das Konto über die E-Mail-Adresse und über die OIDC-Identität zu. `allowed_email_domains` begrenzt, welche E-Mail-Domänen sich anmelden dürfen. Der OIDC-Zustand liegt im Cookie `__Host-swb_oidc`. Die Regeln für die Verbindung zum Anbieter stehen in [SETUP.md](SETUP.md), Abschnitt 11a.
+
+**Konten und Tokens**: Kontoinhaber verwalten das eigene Konto im Portal (nur Selbstbedienung). Master-weite Admins können Zugangs-Tokens ausstellen und ungültig machen sowie Konten sperren oder entfernen (`access/accounts.rs`).
+
+**Sperren**: Ein Admin sperrt eine Anmelde-Identität (E-Mail-Adresse oder OIDC-Identität). Eine gesperrte Identität kann sich nicht anmelden. Jeder Versuch wird protokolliert (`access.portal_banned_attempt`, höchstens einmal je Zeitraum). Wer sich mit einer gesperrten Identität erneut registrieren will, braucht die Freigabe eines master-weiten Admins (`approve_banned`). Ein Admin hebt eine Sperre mit `POST /api/v1/access/bans/unban` auf.
+
+**Wartezeit**: Nach dem Löschen eines Kontos kann dieselbe Adresse für `reregister_cooldown` (Standard 7 Tage) nicht erneut registriert werden. Während der Wartezeit wird die Registrierung abgelehnt.

@@ -307,6 +307,9 @@ pub struct AllowlistChangeBody {
     pub decisions_revoked: u64,
     /// Durch Teilnetze ersetzte Decisions.
     pub decisions_cut: u64,
+    /// Teile ersetzter Decisions, die nicht gespeichert werden konnten (siehe Audit
+    /// `allowlist.adjust_part_failed`).
+    pub parts_failed: u64,
 }
 
 /// Antwort `POST .../decisions/allow`.
@@ -424,6 +427,14 @@ pub struct AuditView {
     /// Details.
     #[schema(value_type = Object)]
     pub details: serde_json::Value,
+}
+
+/// Parameter fuer `DELETE /peers/{id}`.
+#[derive(Debug, Default, Deserialize, IntoParams)]
+pub struct RemovePeerQuery {
+    /// Schluessel nicht sperren (vorlaeufige Trennung; ein erneuter Import ist danach moeglich).
+    #[serde(default)]
+    pub keep_key: bool,
 }
 
 /// Parameter fuer `GET /audit`.
@@ -728,6 +739,15 @@ pub struct DisputeRequest {
     pub reason: Option<String>,
 }
 
+/// Request for `POST /community/decisions/{id}/withdraw`: admin withdrawal of a
+/// community decision (without trust penalties for the contributors).
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct CommunityWithdrawRequest {
+    /// Reason recorded in the audit log (at most 256 characters).
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
 /// Offener Kandidat der Community (noch kein Quorum).
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct CommunityCandidateView {
@@ -754,6 +774,9 @@ pub struct CommunityDisputeView {
     pub weight: f64,
     /// Wegen eines falschen Disputes mit Trust-Abzug belegt.
     pub penalized: bool,
+    /// Automatischer Dispute (lokaler Treffer des Absenders): nur Hinweis, zaehlt nicht.
+    #[serde(default)]
+    pub automatic: bool,
 }
 
 /// Community-Decision (Canary, verteilt oder zurueckgezogen).
@@ -797,6 +820,9 @@ pub struct CommunityDecisionView {
     pub disputes: Vec<CommunityDisputeView>,
     /// Zahl spaeter Bestaetigungen.
     pub confirmations: usize,
+    /// Bestaetigt, aber durch manuelles Dispute-Quorum markiert: Admin-Pruefung noetig.
+    #[serde(default)]
+    pub review_needed: bool,
 }
 
 /// Antwort `GET /community`.
@@ -854,9 +880,11 @@ impl From<crate::peer::CommunityStatus> for CommunityStatusView {
                             reason: e.reason,
                             weight: e.weight,
                             penalized: e.penalized,
+                            automatic: e.automatic,
                         })
                         .collect(),
                     confirmations: d.confirmations,
+                    review_needed: d.record.review_needed,
                 })
                 .collect(),
         }

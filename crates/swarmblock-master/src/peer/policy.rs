@@ -9,6 +9,8 @@ use crate::store::{validate_id, TrustLevel};
 const MAX_LIST: usize = 64;
 /// Laengste Szenario-Bezeichnung (wie bei Signalen).
 const MAX_SCENARIO_LEN: usize = 64;
+/// Pseudo-Szenario fuer Decisions ohne Szenarien (manuelle Blocks, `single_source`).
+pub const MANUAL_SCENARIO: &str = "manual";
 /// Groesste TTL in Sekunden, die eine Policy setzen darf (10 Jahre).
 const MAX_SECS: u64 = 315_360_000;
 
@@ -76,6 +78,16 @@ impl AcceptPolicy {
     pub fn allows_scenario(&self, scenario: &str) -> bool {
         self.scenarios.iter().any(|s| s == scenario)
     }
+
+    /// Sind die Szenarien einer eingehenden Decision erlaubt? Ohne Szenarien (manueller
+    /// Block) gilt das Pseudo-Szenario `manual`; sonst muessen alle Szenarien erlaubt sein.
+    #[must_use]
+    pub fn allows_decision(&self, scenarios: &[String]) -> bool {
+        if scenarios.is_empty() {
+            return self.allows_scenario(MANUAL_SCENARIO);
+        }
+        scenarios.iter().all(|s| self.allows_scenario(s))
+    }
 }
 
 /// Weiterleitungs-/Sende-Policy eines Peers (`send_enabled`).
@@ -134,9 +146,15 @@ impl ForwardPolicy {
     /// Erfuellt eine Decision mit diesen Szenarien/Score die Filter?
     #[must_use]
     pub fn permits(&self, score: f32, scenarios: &[String]) -> bool {
+        // Ohne Szenarien gilt das Pseudo-Szenario `manual` (wie bei `AcceptPolicy`).
+        let manual = [MANUAL_SCENARIO.to_owned()];
+        let scenarios = if scenarios.is_empty() {
+            &manual[..]
+        } else {
+            scenarios
+        };
         score >= self.min_score
-            && (self.scenarios.is_empty()
-                || (!scenarios.is_empty() && scenarios.iter().all(|s| self.scenarios.contains(s))))
+            && (self.scenarios.is_empty() || scenarios.iter().all(|s| self.scenarios.contains(s)))
     }
 }
 
@@ -174,6 +192,10 @@ mod tests {
         .unwrap();
         assert_eq!(p.min_trust(), Some(TrustLevel::Trusted));
         assert!(p.allows_scenario("a") && !p.allows_scenario("b"));
+        assert!(p.allows_decision(&["a".into()]) && !p.allows_decision(&["a".into(), "b".into()]));
+        assert!(!p.allows_decision(&[]));
+        let p = AcceptPolicy::parse(r#"{"scenarios":["manual"]}"#).unwrap();
+        assert!(p.allows_decision(&[]) && !p.allows_decision(&["a".into()]));
         for bad in [
             r#"{"bogus":1}"#,
             r#"{"max_ttl_secs":0}"#,
@@ -196,5 +218,12 @@ mod tests {
         assert!(p.permits(2.0, &["a".into()]));
         assert!(!p.permits(2.0, &["b".into()]));
         assert!(ForwardPolicy::parse(r#"{"x":1}"#).is_err());
+        // Manuelle Blocks (ohne Szenario) brauchen `manual` in einer nicht leeren Liste.
+        assert!(!p.permits(2.0, &[]));
+        let p = ForwardPolicy::parse(r#"{"scenarios":["a","manual"]}"#).unwrap();
+        assert!(p.permits(0.0, &[]));
+        assert!(!ForwardPolicy::parse(r#"{"scenarios":["a"]}"#)
+            .unwrap()
+            .permits(0.0, &[]));
     }
 }

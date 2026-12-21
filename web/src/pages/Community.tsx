@@ -1,7 +1,10 @@
-import { useQuery } from '@tanstack/react-query';
+import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useApi } from '../api/ApiProvider';
-import { Loading, Notice } from '../components/common';
+import { ErrorView, Field, Loading, Notice } from '../components/common';
 import { fmtTime } from '../lib/format';
+import { useMe } from '../lib/queries';
+import { canMaster } from '../lib/permissions';
 import type { CommunityDecisionView } from '../api/types';
 
 /** Anzeige-Status: canary, block (verteilt), paused oder withdrawn. */
@@ -11,9 +14,45 @@ export function communityStatus(d: CommunityDecisionView, now = Date.now()): 'ca
   return d.state === 'canary' ? 'canary' : 'block';
 }
 
+/** Admin withdrawal with a reason. Submitting the form after the warning text is the confirmation. */
+function WithdrawForm({ decision, onDone }: { decision: CommunityDecisionView; onDone: () => void }) {
+  const api = useApi();
+  const qc = useQueryClient();
+  const [reason, setReason] = useState('');
+  const withdraw = useMutation({
+    mutationFn: () => api.withdrawCommunityDecision(decision.observe_id, { reason: reason.trim() }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['community'] });
+      onDone();
+    },
+  });
+  return (
+    <div className="card">
+      <h5>Decision {decision.target} zurueckziehen</h5>
+      <p className="muted">
+        Die Decision wird widerrufen und nicht mehr verteilt. Beitragende verlieren dadurch keinen Trust.
+      </p>
+      <form onSubmit={(e) => { e.preventDefault(); withdraw.mutate(); }}>
+        <Field label="Begruendung (hoechstens 256 Zeichen)">
+          <textarea rows={2} maxLength={256} value={reason} onChange={(e) => setReason(e.target.value)} />
+        </Field>
+        <div className="actions">
+          <button type="submit" className="danger" disabled={!reason.trim() || withdraw.isPending}>
+            Ja, zurueckziehen
+          </button>
+          <button type="button" onClick={onDone}>Abbrechen</button>
+        </div>
+      </form>
+      <ErrorView error={withdraw.error} />
+    </div>
+  );
+}
+
 export function Community() {
   const api = useApi();
+  const canWrite = canMaster(useMe().data, 'admin');
   const q = useQuery({ queryKey: ['community'], queryFn: () => api.community(), refetchInterval: 15_000 });
+  const [withdrawing, setWithdrawing] = useState<string | null>(null);
   const c = q.data;
   return (
     <>
@@ -44,7 +83,10 @@ export function Community() {
               const st = communityStatus(d);
               return (
                 <article key={d.observe_id} className="card">
-                  <h4>{d.target} <span className="badge">{st}</span></h4>
+                  <h4>
+                    {d.target} <span className="badge">{st}</span>
+                    {d.review_needed && <> <span className="badge suspended">Prüfung nötig</span></>}
+                  </h4>
                   <dl>
                     <dt>Decision-IDs (observe / block)</dt><dd><code>{d.observe_id}</code> / <code>{d.block_id}</code></dd>
                     <dt>Konfidenz / Score</dt><dd>{d.confidence} / {d.score}</dd>
@@ -64,12 +106,25 @@ export function Community() {
                         <tbody>
                           {d.disputes.map((x) => (
                             <tr key={`${x.operator_id}-${x.at}`}>
-                              <td>{fmtTime(x.at)}</td><td>{x.operator_id}</td><td>{x.peer_id}</td><td>{x.weight}</td><td>{x.reason}</td><td>{x.penalized ? 'ja' : 'nein'}</td>
+                              <td>{fmtTime(x.at)}</td><td>{x.operator_id}</td><td>{x.peer_id}</td><td>{x.weight}</td><td>{x.reason}{x.automatic && <> <span className="badge">Hinweis</span></>}</td><td>{x.penalized ? 'ja' : 'nein'}</td>
                             </tr>
                           ))}
                         </tbody>
                       </table>
                     </>
+                  )}
+                  {canWrite && st !== 'withdrawn' && (
+                    <div className="actions">
+                      <button
+                        type="button"
+                        onClick={() => setWithdrawing(withdrawing === d.observe_id ? null : d.observe_id)}
+                      >
+                        Zurueckziehen
+                      </button>
+                    </div>
+                  )}
+                  {canWrite && withdrawing === d.observe_id && (
+                    <WithdrawForm decision={d} onDone={() => setWithdrawing(null)} />
                   )}
                 </article>
               );
