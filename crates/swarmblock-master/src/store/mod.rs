@@ -564,6 +564,8 @@ pub trait StateStore: Send + Sync {
     async fn get_state(&self, key: &str) -> Result<Option<String>>;
     /// Sets a value.
     async fn set_state(&self, key: &str, value: &str) -> Result<()>;
+    /// Deletes a value (no error if it does not exist).
+    async fn delete_state(&self, key: &str) -> Result<()>;
 }
 
 /// Role of an API token.

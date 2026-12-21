@@ -22,6 +22,10 @@ export interface ClientView {
   last_addr: string | null;
   /** Address alarm open for the current address (role operator only): confirm it. */
   address_alarm_open: boolean;
+  /** Address the client is confirmed with, if any (role operator only). */
+  confirmed_address: string | null;
+  /** Active blocks that cover the address of an open alarm (role operator only). */
+  covering_blocks: number | null;
 }
 
 /** Optional body of POST .../clients/{client}/approve. `trust` requires the admin role. */

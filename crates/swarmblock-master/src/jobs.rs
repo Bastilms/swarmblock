@@ -215,8 +215,8 @@ pub fn spawn_jobs<S: MasterStore>(state: Arc<MasterState<S>>) -> JoinHandle<()> 
             tokio::select! {
                 _ = expire.tick() => timed("expire", state.run_expire()).await,
                 _ = peer_addr.tick() => {
-                    // Same 10-minute tick: re-runs adjustments whose last run failed.
-                    timed("never_block_retry", state.retry_pending_adjustments()).await;
+                    // Same 10-minute tick: re-runs adjustments whose retry is due.
+                    spawn_never_block_retry(&state);
                     spawn_peer_addr_refresh(&state);
                 }
                 Ok(()) = peers_changed.changed() => spawn_peer_addr_refresh(&state),
@@ -231,6 +231,21 @@ pub fn spawn_jobs<S: MasterStore>(state: Arc<MasterState<S>>) -> JoinHandle<()> 
         }
         timed("trust_flush", state.run_trust_flush()).await;
     })
+}
+
+/// Runs the due retries of the pending adjustments in their own task, so that a long pass
+/// (it holds the write side of `allowlist_lock`) does not block the job loop. If a run is still
+/// going, this tick is skipped.
+fn spawn_never_block_retry<S: MasterStore>(state: &Arc<MasterState<S>>) {
+    let Some(guard) = state.try_begin_retry() else {
+        tracing::debug!("retry of the pending adjustments still running; skipping this tick");
+        return;
+    };
+    let st = Arc::clone(state);
+    tokio::spawn(async move {
+        let _guard = guard;
+        timed("never_block_retry", st.retry_pending_adjustments()).await;
+    });
 }
 
 /// Starts the name resolution of the peer endpoints in its own task, so that

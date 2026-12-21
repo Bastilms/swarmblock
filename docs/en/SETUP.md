@@ -664,6 +664,10 @@ The API equivalent is `POST /api/v1/zones/{zone}/clients/{client}/protect-addres
 The role is `operator`, the same as for approving clients and changing zone allowlists. The address must be the client's
 current address; if the client has moved again, the call fails with 409, so read the current address and confirm again.
 Covered blocks are then cut around the address or withdrawn, and the revocations go to the peers.
+Before confirming, the panel shows the address confirmed so far (if any) and the number of blocks that cover the address.
+The confirmation protects only while the client is at that address: if the client moves away, its blocks there are no
+longer protected, and they are protected again when the client returns. Checks of changed addresses run at most every
+10 minutes per client, and the audit entry is written at most once per hour per client.
 
 ### 8.4 Enforcer configuration `/etc/swarmblock/enforcer.toml`
 

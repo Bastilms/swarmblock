@@ -317,7 +317,8 @@ impl<S: MasterStore> ClientServiceImpl<S> {
             return Err(unauthenticated("client not active or key mismatch"));
         }
         let addr = peer.remote_addr.ip();
-        // A changed address changes the never-block set: existing blocks are adjusted.
+        // A changed address protects new blocks at once and may raise an alarm. Existing blocks
+        // are not adjusted for it; only an administrator's confirmation does that.
         let changed = self.state.client_ip_seen(&zone_id, &client_id, addr).await;
         self.state.report_client_ip_overflow().await;
         if changed {

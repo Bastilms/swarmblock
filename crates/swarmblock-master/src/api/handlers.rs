@@ -298,25 +298,27 @@ pub async fn list_clients(
     p.require_zone(&zone, ApiRole::Viewer)?;
     require_zone_exists(&st, &zone).await?;
     let with_addr = p.role >= ApiRole::Operator;
-    Ok(Json(
-        st.master
-            .store
-            .list_clients(&zone)
-            .await?
-            .into_iter()
-            .map(|c| {
-                let alarm = if with_addr {
-                    st.master.open_address_alarm(&zone, &c.client_id)
-                } else {
-                    None
-                };
-                let open = alarm.is_some() && alarm == st.master.client_ip(&zone, &c.client_id);
-                let mut view = ClientView::new(c, with_addr);
-                view.address_alarm_open = open;
-                view
-            })
-            .collect(),
-    ))
+    let mut views = Vec::new();
+    for c in st.master.store.list_clients(&zone).await? {
+        let mut view = ClientView::new(c, with_addr);
+        if with_addr {
+            let alarm = st.master.open_address_alarm(&zone, &view.client_id);
+            let current = st.master.client_ip(&zone, &view.client_id);
+            let open = alarm.is_some() && alarm == current;
+            view.address_alarm_open = open;
+            view.confirmed_address = st
+                .master
+                .confirmed_address(&zone, &view.client_id)
+                .map(|ip| swarmblock_core::net::normalize_ip(ip).to_string());
+            // Counted only for an open alarm: the operator sees what confirming it cuts.
+            if let (true, Some(ip)) = (open, alarm) {
+                let n = st.master.covering_block_count(&zone, ip).await?;
+                view.covering_blocks = Some(u32::try_from(n).unwrap_or(u32::MAX));
+            }
+        }
+        views.push(view);
+    }
+    Ok(Json(views))
 }
 
 /// Approves a waiting client (`operator`). An explicit `trust` in the body requires `admin`.

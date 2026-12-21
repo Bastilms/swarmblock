@@ -664,6 +664,10 @@ Die Rolle ist `operator`, wie für die Freigabe von Clients und die Änderung vo
 aktuelle Adresse des Clients sein; ist der Client inzwischen weitergezogen, schlägt der Aufruf mit 409 fehl. Lesen Sie
 dann die aktuelle Adresse und bestätigen Sie erneut. Abgedeckte Sperren werden danach um die Adresse geschnitten oder
 zurückgezogen, und die Rücknahmen gehen an die Peers.
+Vor dem Bestätigen zeigt das Panel die bisher bestätigte Adresse (falls vorhanden) und die Anzahl der Sperren, die die
+Adresse abdecken. Die Bestätigung schützt nur, solange der Client an dieser Adresse ist: zieht er weiter, sind seine
+Sperren dort nicht mehr geschützt, und sie sind es wieder, sobald er zurückkehrt. Prüfungen geänderter Adressen laufen
+je Client höchstens alle 10 Minuten, der Audit-Eintrag wird je Client höchstens einmal pro Stunde geschrieben.
 
 ### 8.4 Enforcer-Konfiguration `/etc/swarmblock/enforcer.toml`
 

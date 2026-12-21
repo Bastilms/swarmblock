@@ -132,11 +132,16 @@ export function Clients() {
                     <ConfirmButton label="Freigeben" confirmLabel="Ja, freigeben" onConfirm={() => act.mutate({ op: 'approve', id: c.client_id })} />
                   ))}
                   {c.address_alarm_open && c.last_addr && (
-                    <ConfirmButton
-                      label="Adresse bestätigen"
-                      confirmLabel="Ja, Adresse bestätigen"
-                      onConfirm={() => act.mutate({ op: 'protect', id: c.client_id, address: c.last_addr ?? undefined })}
-                    />
+                    <>
+                      <ConfirmButton
+                        label="Adresse bestätigen"
+                        confirmLabel="Ja, Adresse bestätigen"
+                        onConfirm={() => act.mutate({ op: 'protect', id: c.client_id, address: c.last_addr ?? undefined })}
+                      />
+                      <div className="muted">
+                        Bisher bestätigt: {c.confirmed_address ?? 'keine'}. Blöcke, die {c.last_addr} abdecken: {c.covering_blocks ?? 0}.
+                      </div>
+                    </>
                   )}
                   {c.status !== 'suspended' && (
                     <ConfirmButton label="Sperren" confirmLabel="Ja, sperren" danger onConfirm={() => act.mutate({ op: 'suspend', id: c.client_id })} />

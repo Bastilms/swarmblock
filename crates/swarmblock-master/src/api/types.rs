@@ -158,6 +158,12 @@ pub struct ClientView {
     /// An address alarm is open for the current address: it changed and active blocks cover it
     /// (only from role `operator`). Confirm with `protect-address`.
     pub address_alarm_open: bool,
+    /// Address the client is confirmed with, if any (only from role `operator`). It protects
+    /// existing blocks while the client is at it.
+    pub confirmed_address: Option<String>,
+    /// Active block decisions that cover the address of an open address alarm (only from role
+    /// `operator`, and only if the alarm is open).
+    pub covering_blocks: Option<u32>,
 }
 
 impl ClientView {
@@ -182,6 +188,8 @@ impl ClientView {
             last_seen: c.last_seen,
             last_addr: if with_addr { c.last_addr } else { None },
             address_alarm_open: false,
+            confirmed_address: None,
+            covering_blocks: None,
         }
     }
 }

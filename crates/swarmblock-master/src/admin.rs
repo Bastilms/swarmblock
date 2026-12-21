@@ -250,6 +250,13 @@ impl<S: MasterStore> Admin<S> {
         } else {
             None
         };
+        // The approval confirms the address the client is known with, and adds it to the
+        // never-block set. The change and the adjustment of the zone's blocks run under the write
+        // side of `allowlist_lock`, which is taken before the intent is written, so the audited
+        // address is the one that gets confirmed. A client whose address is not known yet has no
+        // confirmed address; its first address needs `protect-address`.
+        let _allow_guard = st.allowlist_lock.write().await;
+        let current = st.client_ip(zone_id, client_id);
         self.audit_intent(
             actor,
             "client.approve",
@@ -257,14 +264,10 @@ impl<S: MasterStore> Admin<S> {
             serde_json::json!({
                 "start_trust": start_trust,
                 "start_trust_explicit": trust.is_some(),
+                "address": current.map(|ip| normalize_ip(ip).to_string()),
             }),
         )
         .await?;
-        // The approval confirms the address the client is known with, and adds it to the
-        // never-block set. The change and the adjustment of the zone's blocks run under the write
-        // side of `allowlist_lock`. A client whose address is not known yet has no confirmed
-        // address; its first address needs `protect-address`.
-        let _allow_guard = st.allowlist_lock.write().await;
         if let Some(t) = start_trust {
             st.store.set_client_trust(zone_id, client_id, t).await?;
         }
@@ -273,7 +276,6 @@ impl<S: MasterStore> Admin<S> {
             .await?;
         st.set_client_active(zone_id, client_id, true);
         st.invalidate_active_clients(zone_id);
-        let current = st.client_ip(zone_id, client_id);
         if let Err(e) = st.set_confirmed_address(zone_id, client_id, current).await {
             st.report_never_block_failure(&actor.name, "client_approved", &e.to_string())
                 .await;
@@ -425,6 +427,7 @@ impl<S: MasterStore> Admin<S> {
         st.sessions.terminate(zone_id, client_id);
         st.set_client_active(zone_id, client_id, false);
         st.forget_client_ip(zone_id, client_id);
+        st.forget_client_address_state(zone_id, client_id).await?;
         st.invalidate_active_clients(zone_id);
         Ok(())
     }

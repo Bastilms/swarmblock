@@ -1388,6 +1388,15 @@ impl StateStore for SqliteStore {
         .await?;
         Ok(())
     }
+
+    async fn delete_state(&self, key: &str) -> Result<()> {
+        check_text(key, MAX_TEXT_LEN, "state key")?;
+        sqlx::query("DELETE FROM master_state WHERE key = ?1")
+            .bind(key)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
 }
 
 // ------------------------------------------------------------- API tokens

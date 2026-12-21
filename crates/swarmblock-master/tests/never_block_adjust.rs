@@ -13,7 +13,7 @@ use swarmblock_core::crypto::HybridKeyPair;
 use swarmblock_core::scoring::ZonePolicy;
 use swarmblock_master::admin::{Actor, Admin, AdminError};
 use swarmblock_master::bus::DeltaStream;
-use swarmblock_master::clock::SystemClock;
+use swarmblock_master::clock::{Clock, ManualClock, SystemClock};
 use swarmblock_master::config::{MasterConfig, PeerConfig};
 use swarmblock_master::identity::MasterIdentity;
 use swarmblock_master::init::{init, open_initialized_store, open_keystore};
@@ -21,7 +21,7 @@ use swarmblock_master::peer::{export_peer_offer, ImportParams, PeerUpdate};
 use swarmblock_master::state::MasterState;
 use swarmblock_master::store::{
     AuditEvent, AuditLog, Change, ClientKind, ClientStatus, ClientStore, DecisionStore, NewClient,
-    SqliteStore, ZoneStore,
+    SqliteStore, StateStore, ZoneStore,
 };
 use swarmblock_proto::v1::{Action, DecisionBody, DecisionSource, IpPrefix, OverrideClass};
 
@@ -46,6 +46,15 @@ fn now_ms() -> i64 {
     swarmblock_master::util::now_millis()
 }
 
+/// Start of the current hour (Unix ms): manual clocks start here, so that "same hour" rules
+/// are deterministic.
+fn hour_start() -> i64 {
+    let now = now_ms();
+    now - now.rem_euclid(3_600_000)
+}
+
+const MIN: i64 = 60_000;
+
 fn ip(s: &str) -> IpAddr {
     s.parse().unwrap()
 }
@@ -60,6 +69,11 @@ struct Node {
 impl Node {
     /// A master with zone `z`; `endpoint` is its own public peer endpoint.
     async fn start(id: &str, endpoint: &str) -> Self {
+        Self::start_with_clock(id, endpoint, Arc::new(SystemClock)).await
+    }
+
+    /// As [`Self::start`], with the given clock (manual clocks for time-dependent rules).
+    async fn start_with_clock(id: &str, endpoint: &str, clock: Arc<dyn Clock>) -> Self {
         let tmp = TempDir::new();
         let cfg = MasterConfig {
             peer: PeerConfig {
@@ -76,7 +90,7 @@ impl Node {
                 .await
                 .unwrap(),
         );
-        let state = MasterState::new(store.clone(), identity, &cfg, Arc::new(SystemClock)).unwrap();
+        let state = MasterState::new(store.clone(), identity, &cfg, clock).unwrap();
         store
             .create_zone(
                 "z",
@@ -136,7 +150,8 @@ fn local_block(n: u8, ip: [u8; 4], len: u32) -> DecisionBody {
         confidence: 1.0,
         scenarios: vec!["ssh-bruteforce".into()],
         created_at_ms: now_ms(),
-        expires_at_ms: now_ms() + 3_600_000,
+        // Long-lived: some tests move the manual clock by many hours.
+        expires_at_ms: now_ms() + 40 * 24 * 3_600_000,
         origin_master_id: "nb".into(),
         ..DecisionBody::default()
     }
@@ -450,7 +465,8 @@ async fn adjustment_audit_names_the_cause_and_the_outcome() {
 
 #[tokio::test]
 async fn failed_adjustment_stays_pending_until_the_retry_job_runs_it() {
-    let a = Node::start("nb-a", "45.67.90.1:7445").await;
+    let clock = Arc::new(ManualClock::new(hour_start()));
+    let a = Node::start_with_clock("nb-a", "45.67.90.1:7445", clock.clone()).await;
     let db = sqlx_pool(&a).await;
     put(&a, local_block(30, [45, 67, 89, 0], 24)).await;
     add_pending_client(&a, "c6").await;
@@ -476,11 +492,14 @@ async fn failed_adjustment_stays_pending_until_the_retry_job_runs_it() {
         1
     );
 
-    // Injection removed: the retry job runs the pending adjustment.
+    // Injection removed. The first retry is due after the first backoff (10 minutes), not before.
     sqlx::query("DROP TRIGGER fail_revocations")
         .execute(&db)
         .await
         .unwrap();
+    a.state.retry_pending_adjustments().await.unwrap();
+    assert_eq!(a.active_blocks().await.len(), 1, "not due yet");
+    clock.advance(10 * MIN);
     a.state.retry_pending_adjustments().await.unwrap();
     let blocks = a.active_blocks().await;
     assert_eq!(blocks.len(), 8, "the /24 is cut around the client's /32");
@@ -489,6 +508,7 @@ async fn failed_adjustment_stays_pending_until_the_retry_job_runs_it() {
 
     // Nothing is pending anymore: another retry writes no run.
     let runs = count_action(&a.audit().await, "never_block.adjust_decisions");
+    clock.advance(24 * 60 * MIN);
     a.state.retry_pending_adjustments().await.unwrap();
     assert_eq!(
         count_action(&a.audit().await, "never_block.adjust_decisions"),
@@ -556,7 +576,8 @@ async fn peer_endpoint_change_cuts_block_on_the_new_endpoint() {
 
 #[tokio::test]
 async fn resolved_peer_address_is_adjusted_only_when_seen_in_two_refreshes() {
-    let a = Node::start("nb-a", "45.67.90.1:7445").await;
+    let clock = Arc::new(ManualClock::new(hour_start()));
+    let a = Node::start_with_clock("nb-a", "45.67.90.1:7445", clock.clone()).await;
     let b = Node::start("nb-b", "45.67.90.30:7445").await;
     let offer = export_peer_offer(&b.cfg).await.unwrap().encode().unwrap();
     a.state
@@ -596,13 +617,26 @@ async fn resolved_peer_address_is_adjusted_only_when_seen_in_two_refreshes() {
         0
     );
 
-    // Seen in the second consecutive refresh: adjusted.
+    // Seen again in the next refresh, but first seen only moments ago: not admitted yet.
+    clock.advance(10_000);
     let changed = a
         .state
         .apply_resolved_peer_addrs(&endpoints, answer())
         .await
         .unwrap();
     assert!(!changed, "the same set again");
+    assert_eq!(
+        a.active_blocks().await.len(),
+        1,
+        "two refreshes within seconds do not admit the address"
+    );
+
+    // Seen in a consecutive refresh 30 minutes after the first sighting: adjusted.
+    clock.advance(30 * MIN);
+    a.state
+        .apply_resolved_peer_addrs(&endpoints, answer())
+        .await
+        .unwrap();
     let blocks = a.active_blocks().await;
     assert_eq!(blocks.len(), 8);
     assert!(!blocks.iter().any(|n| n.contains(&ip("45.67.89.9"))));
@@ -632,7 +666,8 @@ async fn resolved_peer_address_is_adjusted_only_when_seen_in_two_refreshes() {
 
 #[tokio::test]
 async fn resolved_peer_addresses_are_adjusted_at_most_16_per_hour() {
-    let a = Node::start("nb-a", "45.67.90.1:7445").await;
+    let clock = Arc::new(ManualClock::new(hour_start()));
+    let a = Node::start_with_clock("nb-a", "45.67.90.1:7445", clock.clone()).await;
     let b = Node::start("nb-b", "45.67.90.30:7445").await;
     let offer = export_peer_offer(&b.cfg).await.unwrap().encode().unwrap();
     a.state
@@ -668,6 +703,8 @@ async fn resolved_peer_addresses_are_adjusted_at_most_16_per_hour() {
         "first sighting: nothing adjusted"
     );
 
+    // Second refresh 30 minutes later (same hour): the DNS rule admits the addresses.
+    clock.advance(30 * MIN);
     a.state
         .apply_resolved_peer_addrs(&endpoints, answer())
         .await
@@ -687,12 +724,19 @@ async fn resolved_peer_addresses_are_adjusted_at_most_16_per_hour() {
         "the held back address raises an alarm"
     );
 
-    // Within the hour the budget is used up: the held back address is not adjusted.
+    // Within the hour the budget is used up: the held back address is not adjusted, and the
+    // alarm for this endpoint and hour is not repeated.
+    clock.advance(MIN);
     a.state
         .apply_resolved_peer_addrs(&endpoints, answer())
         .await
         .unwrap();
     assert_eq!(a.active_blocks().await.len(), 1);
+    assert_eq!(
+        count_action(&a.audit().await, "alarm.peer_address_adjust_capped"),
+        1,
+        "one capped alarm per endpoint and hour"
+    );
 }
 #[tokio::test]
 async fn startup_applies_only_confirmed_client_addresses() {
@@ -772,4 +816,276 @@ async fn revocation_rows(db: &sqlx::SqlitePool) -> i64 {
         .fetch_one(db)
         .await
         .unwrap()
+}
+
+#[tokio::test]
+async fn stale_confirmed_address_does_not_protect_blocks_at_startup() {
+    let a = Node::start("nb-a", "45.67.90.1:7445").await;
+    add_pending_client(&a, "c7").await;
+    a.state.note_client_ip("z", "c7", ip("45.67.89.9"));
+    // Approval confirms .89.9; the client then moves on to another address.
+    approve(&a, "c7").await;
+    a.state.client_ip_seen("z", "c7", ip("45.67.200.5")).await;
+    a.store
+        .set_client_last_addr("z", "c7", "45.67.200.5")
+        .await
+        .unwrap();
+    // The block on the confirmed address is allowed while the client is elsewhere.
+    put(&a, local_block(7, [45, 67, 89, 0], 24)).await;
+    assert_eq!(a.active_blocks().await.len(), 1);
+
+    // The startup pass must not cut it: the stored confirmation protects nothing while the
+    // client is at another address.
+    restart(&a).await;
+    let blocks = a.active_blocks().await;
+    assert_eq!(blocks.len(), 1, "the /24 stays whole");
+    assert_eq!(blocks[0].prefix_len(), 24);
+}
+
+#[tokio::test]
+async fn client_address_checks_are_rate_limited_and_audited_once_per_hour() {
+    let clock = Arc::new(ManualClock::new(hour_start()));
+    let a = Node::start_with_clock("nb-a", "45.67.90.1:7445", clock.clone()).await;
+    add_pending_client(&a, "c8").await;
+    approve(&a, "c8").await;
+    put(&a, local_block(8, [45, 67, 89, 0], 24)).await;
+    let alarms = |entries: &[AuditEvent]| count_action(entries, "alarm.client_address_changed");
+
+    // First address: checked, alarm and audit entry.
+    assert!(a.state.client_ip_seen("z", "c8", ip("45.67.89.9")).await);
+    assert_eq!(alarms(&a.audit().await), 1);
+
+    // Two more addresses within 10 minutes: no covering check, so no audit entry.
+    clock.advance(MIN);
+    assert!(a.state.client_ip_seen("z", "c8", ip("45.67.89.10")).await);
+    clock.advance(MIN);
+    assert!(a.state.client_ip_seen("z", "c8", ip("45.67.89.11")).await);
+    assert_eq!(alarms(&a.audit().await), 1);
+
+    // Check again after 10 minutes, still in the same hour: the alarm is not audited again.
+    clock.advance(9 * MIN);
+    assert!(a.state.client_ip_seen("z", "c8", ip("45.67.89.12")).await);
+    assert_eq!(alarms(&a.audit().await), 1, "at most one entry per hour");
+
+    // Next hour: the entry is written and reports the skipped checks and the suppressed alarm.
+    clock.advance(60 * MIN);
+    assert!(a.state.client_ip_seen("z", "c8", ip("45.67.89.13")).await);
+    let entries = a.audit().await;
+    assert_eq!(alarms(&entries), 2);
+    let last = entries
+        .iter()
+        .filter(|e| e.action == "alarm.client_address_changed")
+        .max_by_key(|e| e.id)
+        .unwrap();
+    assert_eq!(
+        last.details["checks_skipped_since_last_entry"].as_u64(),
+        Some(2)
+    );
+    assert_eq!(
+        last.details["addresses_not_audited_since_last_entry"].as_u64(),
+        Some(1)
+    );
+    assert_eq!(
+        a.state.open_address_alarm("z", "c8"),
+        Some(ip("45.67.89.13")),
+        "the open alarm follows the checked address"
+    );
+}
+
+#[tokio::test]
+async fn address_change_inside_the_interval_is_checked_once_the_interval_has_passed() {
+    let clock = Arc::new(ManualClock::new(hour_start()));
+    let a = Node::start_with_clock("nb-a", "45.67.90.1:7445", clock.clone()).await;
+    add_pending_client(&a, "c21").await;
+    approve(&a, "c21").await;
+    put(&a, local_block(21, [45, 67, 89, 0], 24)).await;
+    let alarms = |entries: &[AuditEvent]| count_action(entries, "alarm.client_address_changed");
+
+    // First address is not covered: checked (no alarm), and the interval starts now.
+    assert!(a.state.client_ip_seen("z", "c21", ip("45.67.200.5")).await);
+    assert_eq!(a.state.open_address_alarm("z", "c21"), None);
+
+    // Moves into the covered /24 within the interval: the check is skipped and counted.
+    clock.advance(MIN);
+    assert!(a.state.client_ip_seen("z", "c21", ip("45.67.89.9")).await);
+    assert_eq!(a.state.open_address_alarm("z", "c21"), None);
+    assert_eq!(alarms(&a.audit().await), 0);
+
+    // The client stays on that address: no change, but the check is still owed. Nothing runs
+    // inside the interval, and no session counts as a skipped change.
+    clock.advance(4 * MIN);
+    assert!(!a.state.client_ip_seen("z", "c21", ip("45.67.89.9")).await);
+    assert_eq!(a.state.open_address_alarm("z", "c21"), None);
+    assert_eq!(alarms(&a.audit().await), 0);
+
+    // The interval has passed: the next session runs the check and raises the alarm once.
+    clock.advance(5 * MIN);
+    assert!(!a.state.client_ip_seen("z", "c21", ip("45.67.89.9")).await);
+    assert_eq!(
+        a.state.open_address_alarm("z", "c21"),
+        Some(ip("45.67.89.9"))
+    );
+    let entries = a.audit().await;
+    assert_eq!(alarms(&entries), 1);
+    let entry = entries
+        .iter()
+        .find(|e| e.action == "alarm.client_address_changed")
+        .unwrap();
+    assert_eq!(
+        entry.details["checks_skipped_since_last_entry"].as_u64(),
+        Some(1),
+        "the one skipped change is reported"
+    );
+
+    // Later sessions on the checked address do not raise it again.
+    clock.advance(MIN);
+    assert!(!a.state.client_ip_seen("z", "c21", ip("45.67.89.9")).await);
+    clock.advance(30 * MIN);
+    assert!(!a.state.client_ip_seen("z", "c21", ip("45.67.89.9")).await);
+    assert_eq!(alarms(&a.audit().await), 1);
+    assert_eq!(
+        a.state.open_address_alarm("z", "c21"),
+        Some(ip("45.67.89.9"))
+    );
+}
+
+#[tokio::test]
+async fn confirming_one_address_keeps_an_open_alarm_for_another() {
+    let clock = Arc::new(ManualClock::new(hour_start()));
+    let a = Node::start_with_clock("nb-a", "45.67.90.1:7445", clock.clone()).await;
+    add_pending_client(&a, "c12").await;
+    approve(&a, "c12").await;
+    put(&a, local_block(12, [45, 67, 89, 0], 24)).await;
+    a.state.client_ip_seen("z", "c12", ip("45.67.89.9")).await;
+    assert_eq!(
+        a.state.open_address_alarm("z", "c12"),
+        Some(ip("45.67.89.9"))
+    );
+
+    // Moves to .89.10 within 10 minutes: its covering check is skipped, the alarm for .89.9 stays.
+    clock.advance(MIN);
+    a.state.client_ip_seen("z", "c12", ip("45.67.89.10")).await;
+    assert_eq!(
+        a.state.open_address_alarm("z", "c12"),
+        Some(ip("45.67.89.9"))
+    );
+
+    // Confirming the current address closes only an alarm for that address.
+    a.admin()
+        .confirm_client_address("z", "c12", ip("45.67.89.10"), &Actor::admin("root"))
+        .await
+        .unwrap();
+    assert_eq!(
+        a.state.open_address_alarm("z", "c12"),
+        Some(ip("45.67.89.9")),
+        "the alarm for another address stays open"
+    );
+}
+
+#[tokio::test]
+async fn approval_audit_names_the_confirmed_address() {
+    let a = Node::start("nb-a", "45.67.90.1:7445").await;
+    add_pending_client(&a, "c14").await;
+    a.state.note_client_ip("z", "c14", ip("45.67.89.14"));
+    approve(&a, "c14").await;
+    let entries = a.audit().await;
+    let intent = entries
+        .iter()
+        .filter(|e| e.action == "client.approve")
+        .max_by_key(|e| e.id)
+        .unwrap();
+    assert_eq!(intent.details["address"].as_str(), Some("45.67.89.14"));
+}
+
+#[tokio::test]
+async fn removing_a_client_drops_its_address_state() {
+    let a = Node::start("nb-a", "45.67.90.1:7445").await;
+    add_pending_client(&a, "c15").await;
+    a.state.note_client_ip("z", "c15", ip("45.67.89.15"));
+    approve(&a, "c15").await;
+    put(&a, local_block(15, [45, 67, 89, 0], 24)).await;
+    a.state.client_ip_seen("z", "c15", ip("45.67.89.16")).await;
+    assert_eq!(
+        a.state.open_address_alarm("z", "c15"),
+        Some(ip("45.67.89.16"))
+    );
+    assert!(a
+        .store
+        .get_state("confirmed_client_addr:z:c15")
+        .await
+        .unwrap()
+        .is_some());
+
+    a.admin()
+        .remove_client("z", "c15", &Actor::admin("root"))
+        .await
+        .unwrap();
+    assert_eq!(a.state.open_address_alarm("z", "c15"), None);
+    assert!(a
+        .store
+        .get_state("confirmed_client_addr:z:c15")
+        .await
+        .unwrap()
+        .is_none());
+    assert!(a
+        .store
+        .get_state("client_address_alarm:z:c15")
+        .await
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test]
+async fn failed_retry_backs_off_and_alarms_only_at_the_maximum() {
+    let clock = Arc::new(ManualClock::new(hour_start()));
+    let a = Node::start_with_clock("nb-a", "45.67.90.1:7445", clock.clone()).await;
+    let db = sqlx_pool(&a).await;
+    put(&a, local_block(31, [45, 67, 89, 0], 24)).await;
+    add_pending_client(&a, "c16").await;
+    a.state.note_client_ip("z", "c16", ip("45.67.89.9"));
+    // Injected failure that stays: every retry fails.
+    sqlx::query(
+        "CREATE TRIGGER fail_revocations BEFORE INSERT ON peer_revocations \
+         BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    approve(&a, "c16").await;
+    let failed_runs =
+        |entries: &[AuditEvent]| count_action(entries, "never_block.adjust_decision_failed");
+    let alarms = |entries: &[AuditEvent]| count_action(entries, "alarm.never_block_adjust_failed");
+    assert_eq!(alarms(&a.audit().await), 0);
+
+    // Failure at time 0: retries are due at 10, 30, 70, 150, 310 and 630 minutes (the delay
+    // doubles per failure). A retry runs only when due.
+    let mut prev = 0;
+    let mut due = 10;
+    for k in 1..=6u32 {
+        clock.advance((due - prev - 1) * MIN);
+        let before = failed_runs(&a.audit().await);
+        a.state.retry_pending_adjustments().await.unwrap();
+        assert_eq!(
+            failed_runs(&a.audit().await),
+            before,
+            "retry {k} does not run before it is due"
+        );
+        clock.advance(MIN);
+        a.state.retry_pending_adjustments().await.unwrap();
+        assert_eq!(
+            failed_runs(&a.audit().await),
+            before + 1,
+            "retry {k} runs when due"
+        );
+        // The alarm is written only when the backoff reaches its maximum (6 hours, retry 6).
+        let expected = if k == 6 { 1 } else { 0 };
+        assert_eq!(alarms(&a.audit().await), expected, "alarms after retry {k}");
+        prev = due;
+        due += 10 << k;
+    }
+    assert_eq!(
+        a.active_blocks().await.len(),
+        1,
+        "the block stays unchanged"
+    );
 }
