@@ -430,7 +430,13 @@ func (m *Master) receiveRevocation(ctx context.Context, p store.Peer, rs wire.Si
 	if err != nil {
 		return err
 	}
-	tomb := store.Tombstone{Revocation: raw, UntilMs: m.Now() + until, Sender: p.MasterID, Pending: !known}
+	now := m.Now()
+	// An old revocation of a decision we do not know can only fill the pending tombstones: refuse it, without a fault.
+	// The bound is compared, not subtracted from rev.RevokedAtMs, which the peer controls and may make overflow.
+	if !known && rev.RevokedAtMs < now-until-clockSkewMs {
+		return peer.Reject(peer.ReasonExpired, "revocation of %s from %d is older than the longest TTL", rev.DecisionID, rev.RevokedAtMs)
+	}
+	tomb := store.Tombstone{Revocation: raw, UntilMs: now + until, Sender: p.MasterID, Pending: !known}
 	// Pending tombstones are capped at the votes per sender: that bounds the disk a peer can fill with unseen IDs.
 	err = m.st.PutTombstone(ctx, rev.DecisionID, rev.Origin, tomb, reportPerSender)
 	if errors.Is(err, store.ErrTombstoneLimit) {

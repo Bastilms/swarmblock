@@ -75,11 +75,12 @@ const (
 	pollBurst      = 100
 )
 
-// limitPolls allows one running GET per peer (429 for a second one) and slows a peer over its rate down. It delays
-// instead of refusing, since a refused page would make an honest peer start its resync again. POST is not limited.
+// limitPolls allows one running poll per peer (429 for a second one) and slows a peer over its rate down. Every
+// method except POST is a poll: the GET route also serves HEAD, so HEAD must not bypass the limits. It delays
+// instead of refusing, since a refused page would make an honest peer start its resync again.
 func (m *Master) limitPolls(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
+		if r.Method == http.MethodPost {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -433,6 +434,10 @@ func (m *Master) peerClient(p store.Peer) (*http.Client, error) {
 // maxPeerAddrs bounds the addresses one host name of a peer may resolve to. A longer answer is ignored and alarms.
 const maxPeerAddrs = 16
 
+// peerAddrWindow is how long after the endpoint was set its first confirmed resolution counts as confirmed by the
+// administrator. Later resolutions only protect new blocks: the peer's DNS controls when they happen.
+const peerAddrWindow = time.Hour
+
 // lookupHost resolves a host name of a peer endpoint. Master.resolve is replaced in tests.
 func lookupHost(ctx context.Context, host string) ([]netip.Addr, error) {
 	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
@@ -526,7 +531,8 @@ func (m *Master) applyPeerAddrs(ctx context.Context, ps []store.Peer, answers ma
 			set, fresh := f.observe(host, ips)
 			switch {
 			case len(set) == 0:
-			case len(stored) == 0: // also when another peer with the same host name confirmed the set before
+			case len(stored) == 0 && m.Now()-p.EndpointSetMs <= peerAddrWindow.Milliseconds():
+				// Also when another peer with the same host name confirmed the set before.
 				raw, err := json.Marshal(set)
 				if err != nil {
 					return err
@@ -535,9 +541,9 @@ func (m *Master) applyPeerAddrs(ctx context.Context, ps []store.Peer, answers ma
 					return err
 				}
 				stored = set
-			case fresh && !slices.Equal(stored, set):
-				raw, _ := json.Marshal(set)
-				m.alarm(ctx, "peer_address_changed", "peer_address_changed/"+p.MasterID+"/"+string(raw), "",
+			case !slices.Equal(stored, set) && (fresh || len(stored) == 0):
+				// The key is the peer only: rotating answers raise one alarm per hour, the details keep the set.
+				m.alarm(ctx, "peer_address_changed", "peer_address_changed/"+p.MasterID, "",
 					"peer host name resolves to new addresses: they protect new blocks only",
 					map[string]any{"peer": p.MasterID, "confirmed": stored, "resolved": set})
 			}

@@ -121,6 +121,29 @@ describe('Peer-Tabelle', () => {
     expect(calls(f, 'PUT', '/peers/m2')).toHaveLength(0);
   });
 
+  it('sendet beim Speichern eines anderen Feldes keinen Endpoint', async () => {
+    const f = mockFetch(admin);
+    setup(f);
+    await userEvent.click(await screen.findByRole('button', { name: 'Bearbeiten' }));
+    await userEvent.type(screen.getByLabelText('TLS-Servername'), 'x');
+    await userEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+    await screen.findByText('Gespeichert.');
+    const body = JSON.parse(String(calls(f, 'PUT', '/peers/m2')[0]![1]?.body));
+    expect(body).not.toHaveProperty('endpoint');
+    expect(body.tls_server_name).toBe('localhostx');
+  });
+
+  it('sendet den Endpoint, wenn er geändert wurde', async () => {
+    const f = mockFetch(admin);
+    setup(f);
+    await userEvent.click(await screen.findByRole('button', { name: 'Bearbeiten' }));
+    await userEvent.type(screen.getByLabelText('Endpoint'), '2');
+    await userEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+    await screen.findByText('Gespeichert.');
+    const body = JSON.parse(String(calls(f, 'PUT', '/peers/m2')[0]![1]?.body));
+    expect(body.endpoint).toBe('h:12');
+  });
+
   it('behält Eingaben im Formular, wenn die Liste neu geladen wird', async () => {
     let n = 0;
     const f = mockFetch(admin, [], (method, path) =>

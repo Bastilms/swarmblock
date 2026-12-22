@@ -245,7 +245,7 @@ func newPeerRow(o peer.Offer, spec PeerSpec, nowMs int64) (store.Peer, error) {
 		Endpoint: o.Endpoint, ServerName: o.ServerName, Enabled: !spec.Disabled, SendEnabled: spec.SendEnabled,
 		Receive: spec.Receive, Trust: spec.Trust, TrustLevel: spec.TrustLevel, Role: spec.Role,
 		Canary: spec.Canary, RateLimits: rlJSON, AcceptPolicy: acc, ForwardPolicy: fwd, AddedAtMs: nowMs,
-		OutDue: true, InDue: true,
+		EndpointSetMs: nowMs, OutDue: true, InDue: true,
 	}
 	if spec.OperatorID != "" {
 		if !peer.ValidID(spec.OperatorID) {
@@ -358,6 +358,9 @@ func (m *Master) updatePeer(ctx context.Context, actor Actor, masterID string, c
 			return store.Peer{}, err
 		}
 		p.Endpoint = *ch.Endpoint
+		// Set again, also to the same value: the administrator confirms the addresses anew, within a new window.
+		p.EndpointSetMs = m.Now()
+		p.ConfirmedAddrs = nil
 	}
 	if ch.ServerName != nil {
 		if *ch.ServerName == "" || len(*ch.ServerName) > 255 {
@@ -406,10 +409,6 @@ func (m *Master) updatePeer(ctx context.Context, actor Actor, masterID string, c
 		return store.Peer{}, mapStoreErr(err)
 	}
 	if ch.Endpoint != nil {
-		// Set again, also to the same value: the administrator confirms the addresses of the endpoint anew.
-		if err := m.st.SetPeerConfirmedAddrs(ctx, masterID, nil); err != nil {
-			return store.Peer{}, err
-		}
 		m.fed.forgetEndpoint(p.Endpoint)
 	}
 	if before.Enabled && !p.Enabled {

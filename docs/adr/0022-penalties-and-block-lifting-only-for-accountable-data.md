@@ -39,7 +39,7 @@ Chosen option: "Penalize and lift only on verifiable own faults and on operator-
 
 Addendum of 2026-12-22, from a security review of the Go federation (`internal/master/federation*.go`):
 
-* **Peer host names.** The addresses a peer's host name resolves to are controlled by the peer. They adjust existing blocks only for the first confirmed resolution after an administrator set the endpoint; that set is stored with the peer. Later addresses protect new blocks only and raise `peer_address_changed`. Setting the endpoint again confirms the current addresses. An answer with more than 16 addresses is ignored.
+* **Peer host names.** The addresses a peer's host name resolves to are controlled by the peer. They adjust existing blocks only for the first confirmed resolution within one hour after an administrator set the endpoint; that set is stored with the peer. Later addresses, and a resolution after that hour, protect new blocks only and raise `peer_address_changed`. Setting the endpoint again confirms the current addresses. An answer with more than 16 addresses is ignored.
 * **Trust gain.** A peer knows our blocks, because we send them. A decision that repeats one of our blocks therefore confirms nothing. Trust grows only when a later own block overlaps a decision that was adopted from the peer before, once per decision.
 * **Revocations.** A revocation acts only on decisions of the origin that signed it. Tombstones are keyed by decision ID and origin, so one master cannot suppress the decision or the revocation of another.
 * **Disabled or removed peers.** Votes delivered or signed by a peer that is disabled, removed or no longer applied do not count.

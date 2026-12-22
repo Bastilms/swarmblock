@@ -43,7 +43,9 @@ type Peer struct {
 	// ConfirmedAddrs is the JSON list of the addresses the endpoint's host name resolved to when an administrator
 	// confirmed them; nil until then (see master federation_net.go).
 	ConfirmedAddrs []byte
-	AddedAtMs      int64
+	// EndpointSetMs is when the endpoint was set or set again by an administrator (Unix milliseconds).
+	EndpointSetMs int64
+	AddedAtMs     int64
 }
 
 // Report is one vote for a foreign decision of a zone and target (reference quorum.rs). Voter is the operator of the
@@ -93,7 +95,7 @@ var ErrTombstoneLimit = errors.New("pending tombstone limit of origin or sender 
 
 const peerColumns = `master_id, operator_id, ca_der, public_key, key_id, endpoint, server_name, enabled,
 	send_enabled, receive_mode, trust, trust_level, role, canary, rate_limits, accept_policy, forward_policy,
-	in_cursor, out_cursor, out_due, in_due, out_resync, in_resync, rx_run, confirmed_addrs, added_at_ms`
+	in_cursor, out_cursor, out_due, in_due, out_resync, in_resync, rx_run, confirmed_addrs, endpoint_set_ms, added_at_ms`
 
 type rowScan interface{ Scan(dest ...any) error }
 
@@ -103,7 +105,7 @@ func scanPeer(sc rowScan) (Peer, error) {
 	var rates, accept, forward, outResync, inResync, confirmed string
 	err := sc.Scan(&p.MasterID, &p.OperatorID, &p.CA, &p.PublicKey, &p.KeyID, &p.Endpoint, &p.ServerName,
 		&enabled, &send, &p.Receive, &p.Trust, &p.TrustLevel, &p.Role, &canary, &rates, &accept, &forward,
-		&p.InCursor, &p.OutCursor, &outDue, &inDue, &outResync, &inResync, &p.RxRun, &confirmed, &p.AddedAtMs)
+		&p.InCursor, &p.OutCursor, &outDue, &inDue, &outResync, &inResync, &p.RxRun, &confirmed, &p.EndpointSetMs, &p.AddedAtMs)
 	if err != nil {
 		return Peer{}, notFound(err)
 	}
@@ -152,11 +154,11 @@ func (s *sqliteStore) PeerByKeyID(ctx context.Context, keyID string) (Peer, erro
 func (s *sqliteStore) PutPeer(ctx context.Context, p Peer, audit AuditEvent) error {
 	err := s.write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO peers (`+peerColumns+`) VALUES
-			(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			p.MasterID, p.OperatorID, p.CA, p.PublicKey, p.KeyID, p.Endpoint, p.ServerName, b2i(p.Enabled),
 			b2i(p.SendEnabled), p.Receive, p.Trust, p.TrustLevel, p.Role, b2i(p.Canary), string(p.RateLimits),
 			string(p.AcceptPolicy), string(p.ForwardPolicy), p.InCursor, p.OutCursor, b2i(p.OutDue), b2i(p.InDue),
-			string(p.OutResync), string(p.InResync), p.RxRun, string(p.ConfirmedAddrs), p.AddedAtMs)
+			string(p.OutResync), string(p.InResync), p.RxRun, string(p.ConfirmedAddrs), p.EndpointSetMs, p.AddedAtMs)
 		if err != nil {
 			return err
 		}
@@ -174,14 +176,16 @@ func (s *sqliteStore) SetPeerConfirmedAddrs(ctx context.Context, masterID string
 	return updateOne(ctx, s.w, `UPDATE peers SET confirmed_addrs = ? WHERE master_id = ?`, string(addrs), masterID)
 }
 
-// UpdatePeer changes the modes, policies and addresses of a peer; keys, cursors and resync state are not changed.
+// UpdatePeer changes the modes, policies, endpoint and confirmed addresses of a peer; keys, cursors and resync
+// state are not changed. The endpoint, its time and the confirmed addresses are written in one statement.
 func (s *sqliteStore) UpdatePeer(ctx context.Context, p Peer, audit AuditEvent) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		err := updateOne(ctx, tx, `UPDATE peers SET operator_id = ?, endpoint = ?, server_name = ?, enabled = ?,
 			send_enabled = ?, receive_mode = ?, trust = ?, trust_level = ?, role = ?, canary = ?, rate_limits = ?,
-			accept_policy = ?, forward_policy = ? WHERE master_id = ?`, p.OperatorID, p.Endpoint, p.ServerName,
-			b2i(p.Enabled), b2i(p.SendEnabled), p.Receive, p.Trust, p.TrustLevel, p.Role, b2i(p.Canary),
-			string(p.RateLimits), string(p.AcceptPolicy), string(p.ForwardPolicy), p.MasterID)
+			accept_policy = ?, forward_policy = ?, endpoint_set_ms = ?, confirmed_addrs = ? WHERE master_id = ?`,
+			p.OperatorID, p.Endpoint, p.ServerName, b2i(p.Enabled), b2i(p.SendEnabled), p.Receive, p.Trust,
+			p.TrustLevel, p.Role, b2i(p.Canary), string(p.RateLimits), string(p.AcceptPolicy),
+			string(p.ForwardPolicy), p.EndpointSetMs, string(p.ConfirmedAddrs), p.MasterID)
 		if err != nil {
 			return err
 		}
@@ -330,17 +334,21 @@ func (s *sqliteStore) ActiveByID(ctx context.Context, id string) ([]wire.Decisio
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.r.QueryContext(ctx, `SELECT body FROM decisions d WHERE d.removed_at_ms = 0
-		AND (d.id = ?1 OR EXISTS (SELECT 1 FROM peer_chains c WHERE c.zone = d.zone AND c.decision_id = d.id
-		AND c.origin_id = ?1))`, raw)
+	// decisions has no index on id alone, so each part starts elsewhere: the zones (few) with the primary key
+	// (zone, id), and peer_chains by origin_id. UNION drops the rows both parts find.
+	rows, err := s.r.QueryContext(ctx, `SELECT z.zone, d.body FROM zones z CROSS JOIN decisions d
+		WHERE d.zone = z.zone AND d.id = ?1 AND d.removed_at_ms = 0
+		UNION
+		SELECT c.zone, d.body FROM peer_chains c JOIN decisions d
+		ON d.zone = c.zone AND d.id = c.decision_id WHERE c.origin_id = ?1 AND d.removed_at_ms = 0`, raw)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []wire.Decision
 	for rows.Next() {
-		var body string
-		if err := rows.Scan(&body); err != nil {
+		var zone, body string
+		if err := rows.Scan(&zone, &body); err != nil {
 			return nil, err
 		}
 		var d wire.Decision

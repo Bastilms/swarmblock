@@ -221,13 +221,17 @@ the reference (`quorum.rs`, ADR-0012). They are implemented in `internal/master/
   and a peer gains nothing by repeating a block we already have (ADR-0022).
   A decision against the address of an active client costs the sender trust.
 - **Tombstones.** They are kept per decision ID and origin. An origin and a sender hold at most 1000 tombstones each for
-  decisions this master never adopted; further ones are refused with `sender_limit`.
+  decisions this master never adopted; further ones are refused with `sender_limit`. A revocation of an unknown
+  decision that is older than the longest peer TTL plus the clock skew is refused with `expired`: it stores no tombstone
+  and costs no trust.
 - **Cut blocks.** When a protection cuts an adopted block, the parts keep the chain and the ID of the original. The
   revocation of the origin, the removal of the peer and a resync reach them.
-- **Peer addresses.** A literal endpoint address is protected at once. For a host name, the first confirmed resolution after
-  an administrator set the endpoint is stored and adjusts existing blocks. Later addresses protect new blocks only and
-  raise `peer_address_changed`. More than 16 addresses are ignored (`peer_addresses_too_many`).
-- **Polls.** A peer may have one GET running (a second one gets 429). Above 20 GETs per second they are delayed.
+- **Peer addresses.** A literal endpoint address is protected at once. For a host name, the first confirmed resolution counts
+  only within one hour after an administrator set the endpoint, or set it again. It is stored and adjusts existing blocks.
+  After that hour, addresses protect new blocks only and raise `peer_address_changed`, once per peer and hour. More than
+  16 addresses are ignored (`peer_addresses_too_many`).
+- **Polls.** A peer may have one poll running: a second GET or HEAD gets 429. Above 20 polls per second they are delayed.
+  POST is not limited.
 - **Pruning.** Every minute the master deletes votes of expired decisions and confirmations of decisions that were removed
   or expired.
 

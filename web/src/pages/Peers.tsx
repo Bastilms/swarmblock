@@ -204,7 +204,8 @@ function PeerEditor({ peer, onDone }: { peer: PeerView; onDone: () => void }) {
     for (const r of [accept, forward, rates]) if (!r.ok) return setFormError(r.error);
     setFormError(null);
     upd.mutate({
-      endpoint: f.endpoint, tls_server_name: f.tls, operator_id: f.operator, role: f.role, trust_level: f.trust,
+      // The master clears the confirmed addresses on any endpoint, even the same one: send it only when it changed.
+      endpoint: f.endpoint !== peer.endpoint ? f.endpoint : undefined, tls_server_name: f.tls, operator_id: f.operator, role: f.role, trust_level: f.trust,
       trust_score: score, send_enabled: f.send, canary: f.canary, receive_mode: f.mode,
       accept_policy: accept.ok ? accept.value : undefined, forward_policy: forward.ok ? forward.value : undefined,
       rate_limits: rates.ok ? rates.value : undefined,

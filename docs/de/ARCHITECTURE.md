@@ -232,13 +232,17 @@ erreichen. Die Regeln folgen der Referenz (`quorum.rs`, ADR-0012). Sie sind in `
   dem Absender Vertrauen.
 - **Grabsteine.** Sie gelten je Entscheidungs-ID und Ursprung. Ein Ursprung und ein Absender halten höchstens je 1000
   Grabsteine für Entscheidungen, die dieser Master nie übernommen hat; weitere werden mit `sender_limit` abgelehnt.
+  Ein Widerruf einer unbekannten Entscheidung, der älter ist als die längste Peer-Laufzeit plus Uhrenabweichung, wird mit
+  `expired` abgelehnt. Er speichert keinen Grabstein und kostet kein Vertrauen.
 - **Zerschnittene Sperren.** Zerschneidet ein Schutz eine übernommene Sperre, behalten die Teile die Kette und die ID des
   Originals. Der Widerruf des Ursprungs, das Entfernen des Peers und ein Vollabgleich erreichen sie.
-- **Adressen der Peers.** Eine feste Adresse im Endpunkt ist sofort geschützt. Bei einem Hostnamen wird die erste
-  bestätigte Auflösung nach dem Setzen des Endpunkts durch einen Administrator gespeichert und passt bestehende Sperren
-  an. Spätere Adressen schützen nur vor neuen Sperren und lösen `peer_address_changed` aus. Mehr als 16 Adressen werden
-  ignoriert (`peer_addresses_too_many`).
-- **Abrufe.** Je Peer läuft höchstens ein GET (ein zweiter bekommt 429). Ab 20 GETs pro Sekunde werden sie verzögert.
+- **Adressen der Peers.** Eine feste Adresse im Endpunkt ist sofort geschützt. Bei einem Hostnamen zählt die erste
+  bestätigte Auflösung nur innerhalb einer Stunde nach dem Setzen des Endpunkts durch einen Administrator oder nach dem
+  erneuten Setzen. Sie wird gespeichert und passt bestehende Sperren an. Danach schützen Adressen nur vor neuen Sperren
+  und lösen `peer_address_changed` aus, je Peer und Stunde einmal. Mehr als 16 Adressen werden ignoriert
+  (`peer_addresses_too_many`).
+- **Abrufe.** Je Peer läuft höchstens ein Abruf: ein zweites GET oder HEAD bekommt 429. Ab 20 Abrufen pro Sekunde werden
+  sie verzögert. POST ist nicht begrenzt.
 - **Aufräumen.** Jede Minute löscht der Master Stimmen abgelaufener Entscheidungen und Bestätigungen von Entscheidungen,
   die entfernt oder abgelaufen sind.
 

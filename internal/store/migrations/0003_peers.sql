@@ -34,6 +34,8 @@ CREATE TABLE peers (
     rx_run         TEXT NOT NULL DEFAULT '' CHECK (length(rx_run) <= 64),
     -- JSON list of the addresses of the endpoint's host name that an administrator confirmed (empty until then).
     confirmed_addrs TEXT NOT NULL DEFAULT '' CHECK (confirmed_addrs = '' OR json_valid(confirmed_addrs)),
+    -- When the endpoint was set (or set again): the first confirmed resolution of a host name counts only shortly after.
+    endpoint_set_ms INTEGER NOT NULL,
     added_at_ms    INTEGER NOT NULL
 ) STRICT;
 
