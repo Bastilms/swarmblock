@@ -355,6 +355,49 @@ pub struct StatusInfo {
     /// Extra protected addresses (master addresses reported by the daemon), as text.
     #[prost(string, repeated, tag = "11")]
     pub extra_protected: Vec<String>,
+    /// The most recent cases, oldest first (bounded ring buffer, see [`CaseInfo`]).
+    #[prost(message, repeated, tag = "12")]
+    pub recent_cases: Vec<CaseInfo>,
+}
+
+/// Kind of a recent case.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, prost::Enumeration)]
+#[repr(i32)]
+pub enum CaseKind {
+    /// Not set.
+    Unspecified = 0,
+    /// Entry trimmed by protected or allowed addresses at a reconciliation.
+    Cut = 1,
+    /// Entry not enforced: sub-prefix budget exhausted.
+    RejectedBudget = 2,
+    /// Entry not enforced: limit for broad blocks reached.
+    RejectedWideLimit = 3,
+    /// Local immediate block rejected: address protected.
+    ImmediateRejectedProtected = 4,
+    /// Local immediate block rejected: rate or count limit.
+    ImmediateRejectedLimit = 5,
+    /// Dry run: the block would have been set.
+    WouldBlock = 6,
+}
+
+/// One case of the enforcer, kept in the bounded ring buffer.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct CaseInfo {
+    /// Kind ([`CaseKind`]).
+    #[prost(enumeration = "CaseKind", tag = "1")]
+    pub kind: i32,
+    /// Network address: 4 (IPv4) or 16 (IPv6) bytes.
+    #[prost(bytes = "vec", tag = "2")]
+    pub ip: Vec<u8>,
+    /// Prefix length of the target.
+    #[prost(uint32, tag = "3")]
+    pub prefix_len: u32,
+    /// Decision ID (16 bytes), empty for local immediate blocks.
+    #[prost(bytes = "vec", tag = "4")]
+    pub decision_id: Vec<u8>,
+    /// Time of the case (Unix milliseconds).
+    #[prost(int64, tag = "5")]
+    pub time_ms: i64,
 }
 
 /// Response from the enforcer.

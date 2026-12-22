@@ -188,7 +188,7 @@ fn strict_client_cfg(p: &Pki) -> Arc<tokio_rustls::rustls::ClientConfig> {
 
 async fn heartbeat(ch: tonic::transport::Channel) -> Result<Response<HeartbeatResponse>, Status> {
     ClientServiceClient::new(ch)
-        .heartbeat(HeartbeatRequest {})
+        .heartbeat(HeartbeatRequest::default())
         .await
 }
 

@@ -1324,3 +1324,190 @@ async fn removing_a_client_succeeds_when_its_address_state_cannot_be_deleted() {
         .await
         .unwrap();
 }
+
+/// Return-cut scenario A (ADR-0016): the client was at its confirmed address, moved on to other
+/// addresses inside the interval, so the confirmed address is only remembered as skipped. No cut
+/// happens while the client is elsewhere; the cut happens once it is back at that address.
+#[tokio::test]
+async fn return_cut_is_not_run_while_the_client_is_at_another_address() {
+    let clock = Arc::new(ManualClock::new(hour_start()));
+    let a = client_returning_setup(clock.clone(), "c70").await;
+
+    // Moves to the confirmed, covered address inside the interval: skipped and remembered.
+    clock.advance(MIN);
+    assert!(a.state.client_ip_seen("z", "c70", ip("45.67.89.9")).await);
+    // Moves on to an uncovered address, still inside the interval: skipped and remembered.
+    clock.advance(MIN);
+    assert!(a.state.client_ip_seen("z", "c70", ip("45.67.201.7")).await);
+
+    // The next free slot runs with the client at 45.67.201.7; the remembered confirmed address
+    // is checked, but the client is not at it.
+    clock.advance(9 * MIN);
+    assert!(!a.state.client_ip_seen("z", "c70", ip("45.67.201.7")).await);
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(
+        a.active_blocks().await.len(),
+        1,
+        "the client is not at its confirmed address: nothing is cut"
+    );
+    assert_eq!(
+        audit_with(
+            &a.audit().await,
+            "never_block.adjust_decisions",
+            "client_address_returned"
+        ),
+        0
+    );
+
+    // Back at the confirmed address after the interval: the covering block is cut.
+    clock.advance(10 * MIN);
+    assert!(a.state.client_ip_seen("z", "c70", ip("45.67.89.9")).await);
+    wait_until_not_covering(&a, ip("45.67.89.9")).await;
+    assert!(!a
+        .active_blocks()
+        .await
+        .iter()
+        .any(|n| n.contains(&ip("45.67.89.9"))));
+}
+
+/// Return-cut scenario B (ADR-0016): the client is suspended before the return is checked, so
+/// the task must find it inactive under the lock and change nothing.
+#[tokio::test]
+async fn suspended_client_is_not_returned_to_its_confirmed_address() {
+    let clock = Arc::new(ManualClock::new(hour_start()));
+    let a = client_returning_setup(clock.clone(), "c71").await;
+    a.admin()
+        .suspend_client("z", "c71", &Actor::admin("root"))
+        .await
+        .unwrap();
+
+    clock.advance(10 * MIN);
+    assert!(a.state.client_ip_seen("z", "c71", ip("45.67.89.9")).await);
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(
+        a.active_blocks().await.len(),
+        1,
+        "a suspended client is not returned"
+    );
+    assert_eq!(
+        audit_with(
+            &a.audit().await,
+            "never_block.adjust_decisions",
+            "client_address_returned"
+        ),
+        0
+    );
+}
+
+/// Return-cut scenario B (ADR-0016): the client is removed before the return is checked.
+#[tokio::test]
+async fn removed_client_is_not_returned_to_its_confirmed_address() {
+    let clock = Arc::new(ManualClock::new(hour_start()));
+    let a = client_returning_setup(clock.clone(), "c72").await;
+    a.admin()
+        .remove_client("z", "c72", &Actor::admin("root"))
+        .await
+        .unwrap();
+
+    clock.advance(10 * MIN);
+    a.state.client_ip_seen("z", "c72", ip("45.67.89.9")).await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(
+        a.active_blocks().await.len(),
+        1,
+        "a removed client is not returned"
+    );
+    assert_eq!(
+        audit_with(
+            &a.audit().await,
+            "never_block.adjust_decisions",
+            "client_address_returned"
+        ),
+        0
+    );
+}
+
+/// Return-cut scenario B (ADR-0016): the operator confirms another address before the client
+/// returns to the old one. The old address is no longer confirmed: nothing is cut, and the
+/// covering block is alarmed instead.
+#[tokio::test]
+async fn confirming_another_address_before_the_return_cuts_nothing() {
+    let clock = Arc::new(ManualClock::new(hour_start()));
+    let a = client_returning_setup(clock.clone(), "c73").await;
+
+    clock.advance(10 * MIN);
+    assert!(a.state.client_ip_seen("z", "c73", ip("45.67.201.7")).await);
+    a.admin()
+        .confirm_client_address("z", "c73", ip("45.67.201.7"), &Actor::admin("root"))
+        .await
+        .unwrap();
+
+    clock.advance(10 * MIN);
+    assert!(a.state.client_ip_seen("z", "c73", ip("45.67.89.9")).await);
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(
+        a.active_blocks()
+            .await
+            .iter()
+            .any(|n| n.contains(&ip("45.67.89.9"))),
+        "the old address is not confirmed any more: its block stays"
+    );
+    assert_eq!(
+        audit_with(
+            &a.audit().await,
+            "never_block.adjust_decisions",
+            "client_address_returned"
+        ),
+        0
+    );
+    assert_eq!(
+        a.state.open_address_alarm("z", "c73"),
+        Some(ip("45.67.89.9"))
+    );
+}
+
+/// Skipped addresses that fall out of the bounded memory are counted and reported in the
+/// aggregated `alarm.client_address_checks_skipped` entry.
+#[tokio::test]
+async fn dropped_skipped_addresses_are_counted_in_the_aggregated_entry() {
+    let clock = Arc::new(ManualClock::new(hour_start()));
+    let a = Node::start_with_clock("nb-a", "45.67.90.1:7445", clock.clone()).await;
+    let aggregated = |entries: &[AuditEvent]| -> Vec<AuditEvent> {
+        entries
+            .iter()
+            .filter(|e| e.action == "alarm.client_address_checks_skipped")
+            .cloned()
+            .collect()
+    };
+
+    // One checked address starts the interval; then 30 changes inside it, all skipped. The
+    // memory keeps 16 of them, so 14 are dropped. The hour's entry is written at the 11th skip,
+    // before any drop happened.
+    assert!(a.state.client_ip_seen("z", "c74", ip("45.67.200.5")).await);
+    for n in 1..=30u8 {
+        a.state
+            .client_ip_seen("z", "c74", ip(&format!("45.67.89.{}", 100 + n)))
+            .await;
+    }
+    let first = aggregated(&a.audit().await);
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].details["skipped_checks_in_hour"], 11);
+    assert_eq!(first[0].details["addresses_dropped_since_last_entry"], 0);
+
+    // The next hour: a checked address, then 11 skips. The entry of this hour reports the 14
+    // addresses dropped since the previous entry.
+    clock.advance(60 * MIN);
+    assert!(a.state.client_ip_seen("z", "c74", ip("45.67.200.6")).await);
+    for n in 1..=11u8 {
+        a.state
+            .client_ip_seen("z", "c74", ip(&format!("45.67.89.{}", 130 + n)))
+            .await;
+    }
+    let all = aggregated(&a.audit().await);
+    assert_eq!(all.len(), 2, "one entry per client and hour");
+    assert!(
+        all.iter()
+            .any(|e| e.details["addresses_dropped_since_last_entry"] == 14),
+        "the second hour's entry reports the 14 dropped addresses"
+    );
+}

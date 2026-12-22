@@ -8,3 +8,4 @@ Makefile
 *.md
 /target
 /crates/*/target
+.swb-tags

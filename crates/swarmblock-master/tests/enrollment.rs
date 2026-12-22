@@ -915,7 +915,7 @@ async fn strict_listener_follows_client_status_and_revocation() {
             .await
             .map_err(|e| e.to_string())?;
             ClientServiceClient::new(ch)
-                .heartbeat(HeartbeatRequest {})
+                .heartbeat(HeartbeatRequest::default())
                 .await
                 .map(|_| ())
                 .map_err(|e| e.to_string())

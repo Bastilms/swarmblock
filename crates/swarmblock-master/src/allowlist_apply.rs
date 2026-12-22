@@ -47,7 +47,7 @@ use std::time::Instant;
 
 use ipnet::IpNet;
 use swarmblock_core::blocklist::{ip_prefix_to_net, net_to_ip_prefix, validate_decision};
-use swarmblock_core::net::{normalize_ip, NetError, ProtectedSet};
+use swarmblock_core::net::{normalize_ip, normalize_net, NetError, ProtectedSet};
 use swarmblock_proto::v1::{Action, DecisionBody, DecisionSource, OverrideClass};
 
 use crate::allowlist::{overlapping_nets, Allowlists};
@@ -144,6 +144,71 @@ fn protected_of(nets: &[IpNet]) -> ProtectedSet {
         set.insert(*n);
     }
     set
+}
+
+/// The added networks that the protected set `all_nets` of the run contains (a single protected
+/// network contains them). Only these are planned against: a candidate block that overlaps an
+/// added network which is not protected is left alone, so nothing is revoked or cut for it.
+fn protected_within(all_nets: &[IpNet], added: &[IpNet]) -> Vec<IpNet> {
+    added
+        .iter()
+        .map(|a| normalize_net(*a))
+        .filter(|a| all_nets.iter().any(|p| normalize_net(*p).contains(a)))
+        .collect()
+}
+
+/// A cut whose only part is the original network changes nothing (the network was not
+/// protected at all), so it is not planned.
+fn is_identity_cut(net: &IpNet, parts: &[IpNet]) -> bool {
+    matches!(parts, [only] if normalize_net(*only) == normalize_net(*net))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn net(s: &str) -> IpNet {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn added_network_is_planned_only_when_the_protected_set_contains_it() {
+        let protected = [net("45.67.89.9/32"), net("45.67.0.0/16")];
+        // Exactly protected, and contained in a protected network: planned.
+        assert_eq!(
+            protected_within(&protected, &[net("45.67.89.9/32")]),
+            vec![net("45.67.89.9/32")]
+        );
+        assert_eq!(
+            protected_within(&protected, &[net("45.67.89.0/24")]),
+            vec![net("45.67.89.0/24")]
+        );
+        // Not protected: dropped.
+        assert!(protected_within(&protected, &[net("45.68.1.1/32")]).is_empty());
+        assert!(protected_within(&[], &[net("45.67.89.9/32")]).is_empty());
+    }
+
+    #[test]
+    fn peer_block_overlapping_an_unprotected_address_is_not_planned() {
+        // The address 45.67.89.9 is added but not protected in this run: no candidate is
+        // considered for it, so a peer block over it is neither revoked nor cut.
+        let all_nets = [net("45.67.200.5/32")];
+        let scope = protected_within(&all_nets, &[net("45.67.89.9/32")]);
+        let peer_block = net("45.67.89.0/24");
+        assert!(overlapping_nets(&scope, &peer_block).is_empty());
+    }
+
+    #[test]
+    fn cut_with_the_original_network_as_only_part_is_identity() {
+        let block = net("45.67.89.0/24");
+        assert!(is_identity_cut(&block, &[block]));
+        assert!(!is_identity_cut(
+            &block,
+            &[net("45.67.89.0/25"), net("45.67.89.128/26")]
+        ));
+        assert!(!is_identity_cut(&block, &[net("45.67.89.0/25")]));
+        assert!(!is_identity_cut(&block, &[]));
+    }
 }
 
 /// Count of an allowlist adjustment. Only decisions that were actually withdrawn or cut
@@ -375,13 +440,14 @@ impl<S: MasterStore> MasterState<S> {
                 pending.never_block.take_due(now, true),
             )
         };
+        // Taken targets are guarded before the lock is awaited: a cancelled wait must put them back.
+        let mut taken =
+            TakenRetries::new(&self.pending_adjust, now, &allowlist_due, &never_block_due);
         if allowlist_due.is_empty() && never_block_due.is_empty() {
             return Ok(());
         }
         tracing::warn!("re-running due never-block/allowlist adjustments after a failure");
         let _allow_guard = self.allowlist_lock.write().await;
-        let mut taken =
-            TakenRetries::new(&self.pending_adjust, now, &allowlist_due, &never_block_due);
         for (zone, failures) in allowlist_due {
             let result = self.apply_allowlist_change(zone.as_deref(), "system").await;
             match failed_run_reason(&result) {
@@ -859,14 +925,20 @@ impl<S: MasterStore> MasterState<S> {
                     Some(_) => allow.zone_nets(zone_id),
                     None => allow.global_nets(),
                 },
-                Run::NeverBlock { .. } => added.map_or_else(|| all_nets.clone(), <[IpNet]>::to_vec),
+                Run::NeverBlock { .. } => added.map_or_else(
+                    || all_nets.clone(),
+                    |nets| protected_within(&all_nets, nets),
+                ),
             };
             if scope_nets.is_empty() {
                 continue;
             }
             let protected = protected_of(&all_nets);
             let candidates = match added {
-                Some(nets) => self.overlapping_candidates(zone_id, now, nets).await?,
+                Some(_) => {
+                    self.overlapping_candidates(zone_id, now, &scope_nets)
+                        .await?
+                }
                 None => self.store.active_decisions(zone_id, now).await?,
             };
             for body in candidates {
@@ -880,6 +952,11 @@ impl<S: MasterStore> MasterState<S> {
                     continue;
                 }
                 let plan = plan_for(&body, &net, &protected, self.cfg.max_block_parts)?;
+                if let Planned::Cut(parts) = &plan {
+                    if is_identity_cut(&net, parts) {
+                        continue;
+                    }
+                }
                 work.push(Work {
                     zone: zone_id.clone(),
                     body,

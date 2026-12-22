@@ -2,7 +2,7 @@
 
 # swarmblock – Tech Stack und Architektur
 
-Status: Entwurf (kein Code vorhanden). Sprache der Implementierung: Rust. Lizenz: Dual-Lizenz Apache-2.0 / MIT.
+Status: Konzept / Zielbild; Implementierungsstand siehe [STATUS.md](STATUS.md). Sprache der Implementierung: Rust. Lizenz: Dual-Lizenz Apache-2.0 / MIT.
 Entscheidungen: siehe Abschnitt 8 (Stand 2026-12-18). Crate-Versionen sind nicht festgelegt; die genannten Rust-Crates wurden am 2026-12-18 gegen die crates.io-API, die npm-Pakete des Webpanels gegen die npm-Registry auf Existenz geprüft (siehe Abschnitt 10).
 
 Umfang der ersten Version: Client, Master (Small und Large), Peering, Community-Master, Remote-Bouncer und Webpanel.

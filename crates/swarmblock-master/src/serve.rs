@@ -14,6 +14,7 @@ use crate::access::service::AccessServiceImpl;
 use crate::config::MasterConfig;
 use crate::enroll::{pre_handshake_check, EnrollService, MAX_CSR_LEN};
 use crate::error::MasterError;
+use crate::heartbeat_limit::HeartbeatSizeLimit;
 use crate::identity::MasterIdentity;
 use crate::resolver::StoreResolver;
 use crate::service::ClientServiceImpl;
@@ -97,6 +98,8 @@ pub async fn serve_client<S: MasterStore>(
     let acceptor = state.identity.strict_acceptor(resolver, cfg)?;
     let svc = ClientServiceServer::new(ClientServiceImpl::new(state.clone()))
         .max_decoding_message_size(state.max_message_len());
+    // The heartbeat is a few KiB: its request is limited before decoding (see heartbeat_limit).
+    let svc = HeartbeatSizeLimit::new(svc);
     let (reporter, health) = tonic_health::server::health_reporter();
     reporter
         .set_serving::<ClientServiceServer<ClientServiceImpl<S>>>()

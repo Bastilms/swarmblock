@@ -26,6 +26,60 @@ export interface ClientView {
   confirmed_address: string | null;
   /** Active blocks that cover the address of an open alarm (role operator only). */
   covering_blocks: number | null;
+  /** Latest report of the client's enforcer (role operator only; null for viewers). */
+  enforcer_report: EnforcerReportView | null;
+  /** The enforcer did not answer the last heartbeat (role operator only; null if unknown). */
+  enforcer_unreachable: boolean | null;
+}
+
+/** Latest enforcer report of a client, as the master stores it. */
+export interface EnforcerReportView {
+  report_time_ms: number;
+  received_at_ms: number;
+  counters: EnforcerCountersView;
+  state: EnforcerStateView;
+  /** Most recent cases, oldest first (at most 20). */
+  cases: EnforcerCaseView[];
+}
+
+/** Counters of the enforcer; cumulative unless the name says current or set. */
+export interface EnforcerCountersView {
+  immediate_blocked: number;
+  immediate_rejected_invalid: number;
+  immediate_rejected_protected: number;
+  immediate_rejected_limit: number;
+  would_block_total: number;
+  would_reject_total: number;
+  forwards_rejected: number;
+  discarded_entries: number;
+  receiver_evicted: number;
+  sync_errors: number;
+  peers_rejected: number;
+  would_block_current: number;
+  cut_entries: number;
+  rejected_entries: number;
+  rejected_wide_blocks: number;
+  evicted_set_entries: number;
+  set_entries: number;
+}
+
+/** State of the enforcer. */
+export interface EnforcerStateView {
+  backend: string;
+  dry_run_active: boolean;
+  list_version: number;
+  fallback_active: boolean;
+  list_expired: boolean;
+}
+
+/** One recent case of the enforcer. */
+export interface EnforcerCaseView {
+  kind: 'cut' | 'rejected_budget' | 'rejected_wide_limit' | 'immediate_rejected_protected' | 'immediate_rejected_limit' | 'would_block';
+  /** Target prefix (CIDR). */
+  target: string;
+  /** Decision ID (hex); null for local immediate blocks. */
+  decision_id: string | null;
+  time_ms: number;
 }
 
 /**

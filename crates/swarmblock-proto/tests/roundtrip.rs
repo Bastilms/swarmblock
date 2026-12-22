@@ -1,6 +1,7 @@
 use prost::Message;
 use swarmblock_proto::v1::{
-    peer_envelope, Action, Decision, DecisionBody, Evidence, IpPrefix, PeerEnvelope, Signal,
+    peer_envelope, Action, CaseKind, Decision, DecisionBody, EnforcerCase, EnforcerCounters,
+    EnforcerReport, EnforcerState, Evidence, HeartbeatRequest, IpPrefix, PeerEnvelope, Signal,
     SignalBatch, Signed,
 };
 
@@ -86,4 +87,60 @@ fn signed_peer_envelope_decision_roundtrip() {
         DecisionBody::decode(origin.payload.as_slice()).unwrap(),
         body
     );
+}
+
+#[test]
+fn empty_heartbeat_stays_valid_and_decodes_without_report() {
+    // A request without report (older clients) is the empty message.
+    let empty = HeartbeatRequest::default();
+    assert!(empty.encode_to_vec().is_empty());
+    let decoded = HeartbeatRequest::decode(&[][..]).unwrap();
+    assert!(decoded.report.is_none());
+    assert!(!decoded.enforcer_unreachable);
+}
+
+#[test]
+fn heartbeat_with_enforcer_report_roundtrip() {
+    let report = EnforcerReport {
+        report_time_ms: 1_700_000_000_000,
+        counters: Some(EnforcerCounters {
+            immediate_blocked: 4,
+            rejected_entries: 2,
+            ..Default::default()
+        }),
+        state: Some(EnforcerState {
+            backend: "nftables".into(),
+            dry_run_active: true,
+            list_version: 9,
+            fallback_active: false,
+            list_expired: true,
+            dry_run_sources: vec![swarmblock_proto::v1::DryRunSource::Zone as i32],
+        }),
+        cases: vec![EnforcerCase {
+            kind: CaseKind::Cut as i32,
+            target: Some(IpPrefix {
+                addr: vec![192, 0, 2, 0],
+                prefix_len: 24,
+            }),
+            decision_id: vec![3; 16],
+            time_ms: 1_700_000_000_000,
+        }],
+    };
+    let req = HeartbeatRequest {
+        report: Some(report),
+        enforcer_unreachable: false,
+    };
+    let decoded = HeartbeatRequest::decode(req.encode_to_vec().as_slice()).unwrap();
+    assert_eq!(decoded, req);
+    assert_eq!(decoded.report.unwrap().cases[0].kind, CaseKind::Cut as i32);
+}
+
+#[test]
+fn unreachable_flag_roundtrip_without_report() {
+    let req = HeartbeatRequest {
+        report: None,
+        enforcer_unreachable: true,
+    };
+    let decoded = HeartbeatRequest::decode(req.encode_to_vec().as_slice()).unwrap();
+    assert_eq!(decoded, req);
 }

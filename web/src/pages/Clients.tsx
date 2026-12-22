@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useApi } from '../api/ApiProvider';
 import { ConfirmButton, DryRunForm, ErrorView, Loading } from '../components/common';
 import { ZoneSelect } from '../components/ZoneSelect';
+import { EnforcerCell } from '../components/EnforcerReport';
 import { useMe, useZoneSelection } from '../lib/queries';
 import { canZone } from '../lib/permissions';
 import { fmtTime } from '../lib/format';
@@ -106,10 +107,10 @@ export function Clients() {
       {list.data && (
         <table>
           <thead>
-            <tr><th>ID</th><th>Art</th><th>Status</th><th>Trust</th><th>Dry-Run</th><th>Zuletzt gesehen</th><th>Adresse</th>{canOperate && <th>Aktionen</th>}</tr>
+            <tr><th>ID</th><th>Art</th><th>Status</th><th>Trust</th><th>Dry-Run</th><th>Zuletzt gesehen</th><th>Adresse</th>{canOperate && <th>Enforcer</th>}{canOperate && <th>Aktionen</th>}</tr>
           </thead>
           <tbody>
-            {list.data.length === 0 && <tr><td colSpan={canOperate ? 8 : 7} className="muted">Keine Clients.</td></tr>}
+            {list.data.length === 0 && <tr><td colSpan={canOperate ? 9 : 7} className="muted">Keine Clients.</td></tr>}
             {list.data.map((c) => (
               <tr key={c.client_id}>
                 <td><code>{c.client_id}</code></td>
@@ -125,6 +126,7 @@ export function Clients() {
                     <div className="muted">Adresse geändert: bestehende Blöcke bleiben, bis die Adresse bestätigt wird.</div>
                   )}
                 </td>
+                {canOperate && <td><EnforcerCell client={c} /></td>}
                 {canOperate && (
                 <td className="actions">
                   {c.status !== 'active' && (canAdmin ? (

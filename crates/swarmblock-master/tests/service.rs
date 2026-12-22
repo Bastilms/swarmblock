@@ -34,7 +34,8 @@ use swarmblock_master::util::uuid_v7;
 use swarmblock_proto::v1::client_service_client::ClientServiceClient;
 use swarmblock_proto::v1::enrollment_service_client::EnrollmentServiceClient;
 use swarmblock_proto::v1::{
-    delta_op, sync_message, Action, BlocklistDelta, EnrollRequest, Evidence, HeartbeatRequest,
+    delta_op, sync_message, Action, BlocklistDelta, CaseKind, EnforcerCase, EnforcerCounters,
+    EnforcerReport, EnforcerState, EnrollRequest, Evidence, HeartbeatRequest, IpPrefix,
     OverrideClass, Signal, SignalBatch, Signed, SubscribeRequest, SyncMessage,
 };
 use tokio::net::TcpListener;
@@ -494,7 +495,7 @@ async fn two_clients_create_decision_and_subscriber_gets_signed_list() {
 
     // Heartbeat sets last_seen.
     let hb = api_a
-        .heartbeat(HeartbeatRequest {})
+        .heartbeat(HeartbeatRequest::default())
         .await
         .unwrap()
         .into_inner();
@@ -604,7 +605,7 @@ async fn bouncer_cannot_push_signals() {
     // Heartbeat is allowed.
     env.api(&bouncer)
         .await
-        .heartbeat(HeartbeatRequest {})
+        .heartbeat(HeartbeatRequest::default())
         .await
         .unwrap();
 }
@@ -1144,7 +1145,7 @@ async fn last_addr_is_persisted_restored_and_signals_are_counted() {
     let env = Env::start().await;
     let a = env.active(ClientKind::Client).await;
     let mut api = env.api(&a).await;
-    api.heartbeat(HeartbeatRequest {}).await.unwrap();
+    api.heartbeat(HeartbeatRequest::default()).await.unwrap();
     let rec = env
         .store
         .get_client(ZONE, &a.client_id)
@@ -1182,7 +1183,7 @@ async fn suspend_ends_running_subscribe_stream() {
     let env = Env::start().await;
     let c = env.active(ClientKind::Client).await;
     let mut api = env.api(&c).await;
-    api.heartbeat(HeartbeatRequest {}).await.unwrap();
+    api.heartbeat(HeartbeatRequest::default()).await.unwrap();
     let mut sub = env.subscribe(&c, ClientKind::Client).await;
     sub.until(|s| s.snapshots == 1).await;
     assert_eq!(env.state.sessions.active(ZONE, &c.client_id), 1);
@@ -1196,7 +1197,10 @@ async fn suspend_ends_running_subscribe_stream() {
         tokio::time::timeout(Duration::from_secs(10), async { while sub.step().await {} }).await;
     assert!(ended.is_ok(), "stream must end after suspend");
     // New calls on the existing connection are rejected as well.
-    let err = api.heartbeat(HeartbeatRequest {}).await.unwrap_err();
+    let err = api
+        .heartbeat(HeartbeatRequest::default())
+        .await
+        .unwrap_err();
     assert_eq!(err.code(), Code::Unauthenticated);
 }
 
@@ -1205,14 +1209,17 @@ async fn removed_client_is_revoked_and_loses_access() {
     let env = Env::start().await;
     let c = env.active(ClientKind::Client).await;
     let mut api = env.api(&c).await;
-    api.heartbeat(HeartbeatRequest {}).await.unwrap();
+    api.heartbeat(HeartbeatRequest::default()).await.unwrap();
     env.admin
         .remove_client(&c.zone_id, &c.client_id, &adm())
         .await
         .unwrap();
     // existing connection: record gone -> rejected
     assert_eq!(
-        api.heartbeat(HeartbeatRequest {}).await.unwrap_err().code(),
+        api.heartbeat(HeartbeatRequest::default())
+            .await
+            .unwrap_err()
+            .code(),
         Code::Unauthenticated
     );
     // Key ID is on the revocation list
@@ -2009,20 +2016,23 @@ async fn subscribe_and_heartbeat_are_rate_limited_per_client() {
         api.subscribe(SubscribeRequest { from_version: 0 })
             .await
             .unwrap();
-        api.heartbeat(HeartbeatRequest {}).await.unwrap();
+        api.heartbeat(HeartbeatRequest::default()).await.unwrap();
     }
     let err = api
         .subscribe(SubscribeRequest { from_version: 0 })
         .await
         .unwrap_err();
     assert_eq!(err.code(), Code::ResourceExhausted);
-    let err = api.heartbeat(HeartbeatRequest {}).await.unwrap_err();
+    let err = api
+        .heartbeat(HeartbeatRequest::default())
+        .await
+        .unwrap_err();
     assert_eq!(err.code(), Code::ResourceExhausted);
     // Another client is not affected.
     let other = env.active(ClientKind::Client).await;
     env.api(&other)
         .await
-        .heartbeat(HeartbeatRequest {})
+        .heartbeat(HeartbeatRequest::default())
         .await
         .unwrap();
 }
@@ -2037,14 +2047,14 @@ async fn heartbeat_writes_last_seen_at_most_every_30_seconds() {
         let (z, id) = (c.zone_id.clone(), c.client_id.clone());
         async move { store.get_client(&z, &id).await.unwrap().unwrap().last_seen }
     };
-    api.heartbeat(HeartbeatRequest {}).await.unwrap();
+    api.heartbeat(HeartbeatRequest::default()).await.unwrap();
     let t1 = seen(&env, &c).await;
     assert!(t1.is_some());
     env.clock.advance(5_000);
-    api.heartbeat(HeartbeatRequest {}).await.unwrap();
+    api.heartbeat(HeartbeatRequest::default()).await.unwrap();
     assert_eq!(seen(&env, &c).await, t1, "no DB write within 30 s");
     env.clock.advance(30_000);
-    api.heartbeat(HeartbeatRequest {}).await.unwrap();
+    api.heartbeat(HeartbeatRequest::default()).await.unwrap();
     assert_eq!(seen(&env, &c).await, Some(env.now()));
 }
 
@@ -2083,7 +2093,7 @@ async fn session_is_released_when_client_became_inactive_after_connect() {
     let env = Env::start().await;
     let c = env.active(ClientKind::Client).await;
     let mut api = env.api(&c).await;
-    api.heartbeat(HeartbeatRequest {}).await.unwrap();
+    api.heartbeat(HeartbeatRequest::default()).await.unwrap();
     // Change status without `terminate` (like a race between check and registration).
     raw_sql(
         &env,
@@ -2161,4 +2171,266 @@ async fn client_approved_with_explicit_start_trust_decides_alone_in_single_clien
     assert_eq!(decisions.len(), 1);
     assert_eq!(decisions[0].action, i32::from(Action::Block));
     assert!(!decisions[0].shareable, "k = 1 verlaesst die Zone nie");
+}
+
+// ------------------------------------------------------------ enforcer report
+
+fn enforcer_report(
+    report_time_ms: i64,
+    dry_run_active: bool,
+    unreachable_counters: u64,
+) -> swarmblock_proto::v1::EnforcerReport {
+    swarmblock_proto::v1::EnforcerReport {
+        report_time_ms,
+        counters: Some(swarmblock_proto::v1::EnforcerCounters {
+            immediate_blocked: unreachable_counters,
+            ..Default::default()
+        }),
+        state: Some(swarmblock_proto::v1::EnforcerState {
+            backend: "nftables".into(),
+            dry_run_active,
+            list_version: 3,
+            fallback_active: false,
+            list_expired: false,
+            dry_run_sources: vec![],
+        }),
+        cases: vec![swarmblock_proto::v1::EnforcerCase {
+            kind: swarmblock_proto::v1::CaseKind::Cut as i32,
+            target: Some(swarmblock_proto::v1::IpPrefix {
+                addr: vec![192, 0, 2, 0],
+                prefix_len: 24,
+            }),
+            decision_id: vec![9; 16],
+            time_ms: report_time_ms,
+        }],
+    }
+}
+
+async fn audit_count(env: &Env, action: &str) -> usize {
+    env.store
+        .list(500, None)
+        .await
+        .unwrap()
+        .iter()
+        .filter(|e| e.action == action)
+        .count()
+}
+
+#[tokio::test]
+async fn heartbeat_stores_valid_enforcer_report_and_drops_invalid_one_with_ok() {
+    let env = Env::start().await;
+    let c = env.active(ClientKind::Client).await;
+    let mut api = env.api(&c).await;
+    // Valid report: stored.
+    let now = env.now();
+    api.heartbeat(swarmblock_proto::v1::HeartbeatRequest {
+        report: Some(enforcer_report(now, false, 4)),
+        enforcer_unreachable: false,
+    })
+    .await
+    .unwrap();
+    let snap = env
+        .state
+        .enforcer_reports
+        .snapshot(ZONE, &c.client_id)
+        .unwrap();
+    assert_eq!(snap.report.unwrap().counters.unwrap().immediate_blocked, 4);
+    assert_eq!(snap.received_ms, now);
+
+    // Invalid report (too many cases): the heartbeat is still OK, the old report stays.
+    env.clock.advance(60_000);
+    let mut bad = enforcer_report(env.now(), false, 99);
+    bad.cases = (0..21)
+        .map(|_| swarmblock_proto::v1::EnforcerCase {
+            kind: swarmblock_proto::v1::CaseKind::Cut as i32,
+            target: Some(swarmblock_proto::v1::IpPrefix {
+                addr: vec![192, 0, 2, 0],
+                prefix_len: 24,
+            }),
+            decision_id: vec![],
+            time_ms: env.now(),
+        })
+        .collect();
+    api.heartbeat(swarmblock_proto::v1::HeartbeatRequest {
+        report: Some(bad),
+        enforcer_unreachable: false,
+    })
+    .await
+    .expect("heartbeat with invalid report must succeed");
+    let snap = env
+        .state
+        .enforcer_reports
+        .snapshot(ZONE, &c.client_id)
+        .unwrap();
+    assert_eq!(snap.report.unwrap().counters.unwrap().immediate_blocked, 4);
+    assert_eq!(snap.received_ms, now);
+
+    // Empty heartbeat (older clients): still OK.
+    env.clock.advance(60_000);
+    api.heartbeat(swarmblock_proto::v1::HeartbeatRequest::default())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn enforcer_alarms_are_audited_and_deduplicated_per_hour() {
+    let env = Env::start().await;
+    let c = env.active(ClientKind::Client).await;
+    let mut api = env.api(&c).await;
+    let unreachable = swarmblock_proto::v1::HeartbeatRequest {
+        report: None,
+        enforcer_unreachable: true,
+    };
+    api.heartbeat(unreachable.clone()).await.unwrap();
+    env.clock.advance(60_000);
+    api.heartbeat(unreachable.clone()).await.unwrap();
+    assert_eq!(audit_count(&env, "alarm.enforcer_unreachable").await, 1);
+    // After one hour the alarm is raised again.
+    env.clock.advance(3_600_000);
+    api.heartbeat(unreachable).await.unwrap();
+    assert_eq!(audit_count(&env, "alarm.enforcer_unreachable").await, 2);
+    // The state itself shows the unreachable enforcer.
+    assert!(
+        env.state
+            .enforcer_reports
+            .snapshot(ZONE, &c.client_id)
+            .unwrap()
+            .unreachable
+    );
+}
+
+#[tokio::test]
+async fn dry_run_alarm_only_when_the_master_did_not_request_it() {
+    let env = Env::start().await;
+    let unrequested = env.active(ClientKind::Client).await;
+    let requested = env.active(ClientKind::Client).await;
+    let now = env.now();
+    env.api(&unrequested)
+        .await
+        .heartbeat(swarmblock_proto::v1::HeartbeatRequest {
+            report: Some(enforcer_report(now, true, 0)),
+            enforcer_unreachable: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(audit_count(&env, "alarm.dry_run_unrequested").await, 1);
+
+    // The master requests dry run for the zone: no alarm for the second client.
+    env.admin
+        .set_dry_run(&DryRunScope::Zone(ZONE.into()), true, None, &adm())
+        .await
+        .unwrap();
+    env.api(&requested)
+        .await
+        .heartbeat(swarmblock_proto::v1::HeartbeatRequest {
+            report: Some(enforcer_report(now, true, 0)),
+            enforcer_unreachable: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(audit_count(&env, "alarm.dry_run_unrequested").await, 1);
+}
+
+// ------------------------------------------------------------ Enforcer report (heartbeat)
+
+/// Valid enforcer report with no cases, at master time `now`.
+fn report_at(now: i64) -> EnforcerReport {
+    EnforcerReport {
+        report_time_ms: now,
+        counters: Some(EnforcerCounters::default()),
+        state: Some(EnforcerState {
+            backend: "nftables".into(),
+            dry_run_active: false,
+            list_version: 1,
+            fallback_active: false,
+            list_expired: false,
+            dry_run_sources: vec![],
+        }),
+        cases: vec![],
+    }
+}
+
+#[tokio::test]
+async fn oversized_heartbeat_is_rejected_before_decoding_and_normal_traffic_works() {
+    let env = Env::start().await;
+    let c = env.active(ClientKind::Client).await;
+    let now = env.now();
+    let mut api = env.api(&c).await;
+
+    // Thousands of small cases: far above the heartbeat limit of 16 KiB.
+    let mut big = report_at(now);
+    big.cases = (0..3_000)
+        .map(|_| EnforcerCase {
+            kind: CaseKind::Cut as i32,
+            target: Some(IpPrefix {
+                addr: vec![192, 0, 2, 0],
+                prefix_len: 24,
+            }),
+            decision_id: vec![0; 16],
+            time_ms: now,
+        })
+        .collect();
+    let request = HeartbeatRequest {
+        report: Some(big),
+        enforcer_unreachable: false,
+    };
+    assert!(prost::Message::encoded_len(&request) > 16 * 1024);
+    let err = api.heartbeat(request).await.unwrap_err();
+    assert_eq!(err.code(), Code::ResourceExhausted);
+    assert!(env
+        .state
+        .enforcer_reports
+        .snapshot(&c.zone_id, &c.client_id)
+        .is_none());
+
+    // A normal heartbeat with a report is accepted and stored.
+    api.heartbeat(HeartbeatRequest {
+        report: Some(report_at(now)),
+        enforcer_unreachable: false,
+    })
+    .await
+    .unwrap();
+    assert!(env
+        .state
+        .enforcer_reports
+        .snapshot(&c.zone_id, &c.client_id)
+        .is_some());
+    // Pushes are unaffected.
+    push_two_signals(&env, &c).await;
+}
+
+#[tokio::test]
+async fn suspended_and_removed_clients_lose_their_enforcer_state() {
+    let env = Env::start().await;
+    let a = env.active(ClientKind::Client).await;
+    let b = env.active(ClientKind::Client).await;
+    for c in [&a, &b] {
+        let mut api = env.api(c).await;
+        api.heartbeat(HeartbeatRequest {
+            report: Some(report_at(env.now())),
+            enforcer_unreachable: false,
+        })
+        .await
+        .unwrap();
+        assert!(env
+            .state
+            .enforcer_reports
+            .snapshot(&c.zone_id, &c.client_id)
+            .is_some());
+    }
+    env.admin
+        .suspend_client(&a.zone_id, &a.client_id, &op())
+        .await
+        .unwrap();
+    env.admin
+        .remove_client(&b.zone_id, &b.client_id, &adm())
+        .await
+        .unwrap();
+    for c in [&a, &b] {
+        assert!(env
+            .state
+            .enforcer_reports
+            .snapshot(&c.zone_id, &c.client_id)
+            .is_none());
+    }
 }

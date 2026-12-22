@@ -134,12 +134,14 @@ for a package that exists, the upload returns 409 and the script stops; the mess
 
 ### Secret and permissions
 
-Create this secret in Woodpecker for the repository, and allow the event `tag` for it:
+Create this secret in Woodpecker for the repository, and allow the events `tag` and `push` for it (the
+`push` event is needed for the image pushes to `dev`, see "Container images" below):
 
-- Name: `forgejo_token`. Used only in the `publish` step, as `FORGEJO_TOKEN`, as an `Authorization: token`
-  header read from a curl config on stdin. It is never printed and never on a command line.
+- Name: `forgejo_token`. Used in the `publish` step, as `FORGEJO_TOKEN`, as an `Authorization: token`
+  header read from a curl config on stdin. It is never printed and never on a command line. The image
+  push steps use it as the registry password.
 - Forgejo: a personal access token of a user with write access to the repository. Scopes needed:
-  package write (registries) and repository write (releases). Use a dedicated account or a token that
+  `write:package` (container and package registries) and repository write (releases). Use a dedicated account or a token that
   can be revoked, and do not reuse a personal login token.
 
 The publish step runs `publish.sh` from the tagged commit. Whoever may push a `v*` tag can therefore make
@@ -147,14 +149,59 @@ that step run any script in the repository and use the token. Protect this:
 
 - Forgejo: protect the tag pattern `v*` (repository settings, protected tags) so that only trusted users
   can create or change such tags.
-- Woodpecker: restrict the secret `forgejo_token` to the event `tag`, and, if the Woodpecker version
-  supports it, to the publish image (`alpine:3.22`) only.
+- Woodpecker: restrict the secret `forgejo_token` to the events `tag` and `push`, and, if the Woodpecker
+  version supports it, to the images `alpine:3.22` (publish step) and `woodpeckerci/plugin-docker-buildx`
+  (image push steps) only.
 - Use a token of a dedicated user that has only package write and repository write access, with no other
   rights and no admin rights, and rotate it when people leave the team.
 
 Woodpecker settings: x86_64 runners with a Docker backend (the build cross-compiles aarch64 with zig).
-The pipeline does not need privileged mode or the Docker socket: the container install tests
+The client-packages pipeline does not need privileged mode or the Docker socket: the container install tests
 (`test-install.sh`) are not run in CI and are done locally with `make client-packages-install-test`.
+(The image pipeline does need privileged mode, see "Container images".)
+
+### Container images (Woodpecker)
+
+File: `.woodpecker/docker-images.yml`. It builds the four images from `docker/` (build context: workspace
+root) and pushes them to the Forgejo container registry `git.ar21.de/sebleh/`:
+
+| Image | Dockerfile, target | Tags on push to `dev` | Tags on tag `v<version>` |
+|---|---|---|---|
+| `swarmblock-master` | `docker/master.Dockerfile`, `master` | `dev` | `<version>`, `latest` |
+| `swarmblock-master` | `docker/master.Dockerfile`, `master-panel` | `dev-panel` | `<version>-panel`, `panel` |
+| `swarmblock-panel` | `docker/master.Dockerfile`, `panel` (nginx) | `dev` | `<version>`, `latest` |
+| `swarmblock-bouncer` | `docker/bouncer.Dockerfile` | `dev` | `<version>`, `latest` |
+
+`<version>` is the tag without the `v`. The tag must be `v<MAJOR>.<MINOR>.<PATCH>` (no pre-release, as for
+the client packages). The step `prepare-tags` checks it before anything else; the push steps read the
+checked tags from files (plugin setting `tags_file`), so the tag is never written into a setting.
+
+Triggers:
+
+- A tag `v*` pushes the release tags (and the `-panel` variants of the master).
+- A push to branch `dev` pushes the `dev` tags.
+- Pushes to other branches only build (`dry_run`). Pull requests never run this pipeline (no `pull_request` event in the workflow `when`), so no privileged step runs for foreign code. These steps have no registry login and
+  no secret.
+
+Platform: `linux/amd64` (the Woodpecker runners are x86_64). It is set once, in the `variables` block of the
+file, so that arm64 can be added later.
+
+Builder: the official plugin `woodpeckerci/plugin-docker-buildx`, pinned to version 6.1.2 and to the digest
+of its multi-arch index (read from the registry API).
+
+What the operator must configure:
+
+- The secret `forgejo_token` must also be allowed for the event `push`, because dev pushes need it (see
+  "Secret and permissions" above).
+- The token needs `write:package`.
+- Protect the branch `dev` and the tags `v*` in Forgejo. Whoever can push to them can publish images under
+  the owner's account.
+- The plugin runs in privileged mode (it starts `dockerd`). Woodpecker allows privileged mode only for trusted
+  repositories, so the repository must be trusted in the Woodpecker project settings. Build-only runs
+  also run privileged, so only trusted users should be allowed to push branches. If the admin has changed the list of privileged plugins
+  (`WOODPECKER_PLUGINS_PRIVILEGED`), add `woodpeckerci/plugin-docker-buildx:6.1.2`; the entry must match the
+  image reference including the tag. The Woodpecker documentation lists no default for this setting, so the
+  plugin is not on a default list that could be verified here.
 
 ### Notes and limits
 

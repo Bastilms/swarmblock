@@ -51,16 +51,22 @@ use crate::enforcer::{Desired, Enforcer};
 use crate::error::{ClientError, Result};
 use crate::fsutil::write_atomic;
 use crate::ipc::{
-    request, BlockScope, Counters, DryRunSourceKind, ExtraProtected, ForwardKind, ForwardSigned,
-    Handler, ImmediateBlock, ListState, Outcome, ProtectedAddr, Request, Response, StatusInfo,
+    request, BlockScope, CaseKind, Counters, DryRunSourceKind, ExtraProtected, ForwardKind,
+    ForwardSigned, Handler, ImmediateBlock, ListState, Outcome, ProtectedAddr, Request, Response,
+    StatusInfo,
 };
 
+pub mod cases;
 pub mod config;
 pub mod daemon;
 pub mod netindex;
 pub mod protect;
 
+use cases::CaseRing;
 use netindex::NetIndex;
+
+/// Key of a case derived from a reconciliation: kind, target and decision.
+type CaseKey = (CaseKind, IpNet, Vec<u8>);
 
 /// Maximum number of master addresses reported by the daemon.
 pub const MAX_EXTRA_PROTECTED: usize = 64;
@@ -218,6 +224,10 @@ pub struct EnforcerCore<B: Enforcer> {
     state_file: Option<PathBuf>,
     /// Most recently accepted (persisted) list version.
     persisted_version: u64,
+    /// Most recent cases (bounded ring buffer, reported with the status).
+    cases: CaseRing,
+    /// Cases derived from the last reconciliation; only new ones are recorded.
+    reconcile_cases: BTreeSet<CaseKey>,
 }
 
 fn same_nets(a: &[Desired], b: &[Desired]) -> bool {
@@ -283,6 +293,8 @@ impl<B: Enforcer> EnforcerCore<B> {
             would_seen: BTreeSet::new(),
             state_file: None,
             persisted_version: 0,
+            cases: CaseRing::new(),
+            reconcile_cases: BTreeSet::new(),
         };
         core.rebuild_protected();
         core
@@ -507,6 +519,7 @@ impl<B: Enforcer> EnforcerCore<B> {
             protected_entries: self.protected.len() as u64,
             fallback_active: self.fallback,
             extra_protected: self.extra.iter().map(|n| n.addr().to_string()).collect(),
+            recent_cases: self.cases.snapshot(),
         }
     }
 
@@ -640,6 +653,8 @@ impl<B: Enforcer> EnforcerCore<B> {
             );
         }
         if self.master_allow_shield(now).overlaps(&net) {
+            self.cases
+                .push(CaseKind::ImmediateRejectedProtected, net, None, now.wall_ms);
             reject!(
                 immediate_rejected_protected,
                 Outcome::RejectedProtected,
@@ -648,6 +663,8 @@ impl<B: Enforcer> EnforcerCore<B> {
         }
         if dry {
             self.counters.would_block_total += 1;
+            self.cases
+                .push(CaseKind::WouldBlock, net, None, now.wall_ms);
             tracing::info!(
                 "dry-run: würde sperren {net} (lokale Sofortsperre, Szenario {})",
                 req.scenario
@@ -663,6 +680,8 @@ impl<B: Enforcer> EnforcerCore<B> {
         }
         let is_refresh = self.local.contains_key(&net);
         if !is_refresh && self.local.len() >= self.cfg.immediate.max_active {
+            self.cases
+                .push(CaseKind::ImmediateRejectedLimit, net, None, now.wall_ms);
             reject!(
                 immediate_rejected_limit,
                 Outcome::RejectedLimit,
@@ -678,6 +697,8 @@ impl<B: Enforcer> EnforcerCore<B> {
             self.rate.pop_front();
         }
         if self.rate.len() >= self.cfg.immediate.rate_limit as usize {
+            self.cases
+                .push(CaseKind::ImmediateRejectedLimit, net, None, now.wall_ms);
             reject!(
                 immediate_rejected_limit,
                 Outcome::RejectedLimit,
@@ -795,6 +816,7 @@ impl<B: Enforcer> EnforcerCore<B> {
         let mut cands: Vec<Cand> = Vec::new();
         let mut shield = self.receiver.protected_with_allowlist(&self.protected);
         let (mut cut, mut rejected, mut wide_rejected) = (0u64, 0u64, 0u64);
+        let mut current_cases: BTreeSet<CaseKey> = BTreeSet::new();
         if list_valid {
             let entries = self.receiver.current_entries(now.wall_ms);
             for d in &entries {
@@ -807,6 +829,12 @@ impl<B: Enforcer> EnforcerCore<B> {
                 .desired_blocks(now.wall_ms, &self.protected, self.cfg.max_parts);
             cut = ds.cut.len() as u64;
             rejected = ds.rejected.len() as u64;
+            for c in &ds.cut {
+                current_cases.insert((CaseKind::Cut, c.original, c.decision_id.clone()));
+            }
+            for r in &ds.rejected {
+                current_cases.insert((CaseKind::RejectedBudget, r.target, r.decision_id.clone()));
+            }
             let meta: BTreeMap<&[u8], _> = entries
                 .iter()
                 .map(|d| (d.decision_id.as_slice(), *d))
@@ -832,6 +860,11 @@ impl<B: Enforcer> EnforcerCore<B> {
                 let excess = wide.len() - self.cfg.max_wide_blocks;
                 for d in wide.iter().take(excess) {
                     dropped.insert(d.decision_id.clone());
+                    current_cases.insert((
+                        CaseKind::RejectedWideLimit,
+                        d.net,
+                        d.decision_id.clone(),
+                    ));
                 }
                 wide_rejected = excess as u64;
             }
@@ -856,6 +889,7 @@ impl<B: Enforcer> EnforcerCore<B> {
                 .cloned()
                 .collect();
         }
+        self.record_reconcile_cases(current_cases, now.wall_ms);
         self.local
             .retain(|net, exp| *exp > now.wall_ms && !shield.overlaps(net));
         for (net, exp) in &self.local {
@@ -912,6 +946,22 @@ impl<B: Enforcer> EnforcerCore<B> {
         }
     }
 
+    /// Records the cases of this reconciliation that were not part of the previous one, so
+    /// that a long-standing cut appears once and not at every reconciliation.
+    fn record_reconcile_cases(&mut self, current: BTreeSet<CaseKey>, now_ms: i64) {
+        for (kind, net, id) in &current {
+            if !self.reconcile_cases.contains(&(*kind, *net, id.clone())) {
+                self.cases.push(
+                    *kind,
+                    *net,
+                    (!id.is_empty()).then_some(id.as_slice()),
+                    now_ms,
+                );
+            }
+        }
+        self.reconcile_cases = current;
+    }
+
     async fn reconcile_dry(&mut self, target: &[Desired], now: Now) {
         let current = match self.backend.list().await {
             Ok(c) => c,
@@ -943,6 +993,7 @@ impl<B: Enforcer> EnforcerCore<B> {
         let mut newly = 0u64;
         for n in would.iter().filter(|n| !self.would_seen.contains(*n)) {
             newly += 1;
+            self.cases.push(CaseKind::WouldBlock, *n, None, now.wall_ms);
             if newly <= 20 {
                 tracing::info!("dry-run: würde sperren {n}");
             }

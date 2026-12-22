@@ -577,6 +577,14 @@ pub enum ClientCmd {
         #[arg(long)]
         zone: String,
     },
+    /// Shows one client with the latest report of its enforcer (role `operator` or above).
+    Show {
+        /// Zone.
+        #[arg(long)]
+        zone: String,
+        /// Client ID.
+        id: String,
+    },
     /// Approves a waiting client.
     Approve {
         /// Zone.
@@ -822,6 +830,21 @@ mod tests {
         assert_eq!(parse_duration("2h").unwrap(), Duration::from_secs(7200));
         assert!(parse_duration("5").is_err());
         assert!(parse_duration("5w").is_err());
+    }
+
+    #[test]
+    fn client_show_takes_zone_and_id() {
+        let cli = parse(&["client", "show", "--zone", "z1", "c1"]).unwrap();
+        match cli.command {
+            Command::Client {
+                command: ClientCmd::Show { zone, id },
+            } => {
+                assert_eq!(zone, "z1");
+                assert_eq!(id, "c1");
+            }
+            _ => panic!("expected client show"),
+        }
+        assert!(parse(&["client", "show", "c1"]).is_err());
     }
 
     #[test]

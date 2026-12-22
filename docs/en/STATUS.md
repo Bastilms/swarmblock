@@ -13,7 +13,7 @@ Legend: **Implemented** · **Partial** · **Partly built** (code exists, a part 
 
 | Area | Status | Location |
 |---|---|---|
-| Master: `init`, `run`, `token create`, `api-token create`, `user create/reset-totp/disable`, `peer export`, `ca-export`, `scenario sign` | Implemented | `swarmblock-master/src/main.rs`, `scenario_pkg.rs` |
+| Master: `init`, `run`, `token create`, `api-token create`, `user create/reset-totp/disable`, `peer export`, `ca-export`, `scenario sign`, `scenario verify` | Implemented | `swarmblock-master/src/main.rs`, `scenario_pkg.rs` |
 | Master configuration (TOML + `SWARMBLOCK_*` environment), validation | Implemented | `swarmblock-master/src/config.rs`, `examples/master.toml` |
 | Keystore (encrypted files, passphrase from file/environment) | Implemented (file storage only) | `swarmblock-master/src/keystore.rs` |
 | Persistence SQLite (WAL), embedded migrations | Implemented | `swarmblock-master/src/store/sqlite.rs`, `migrations/sqlite/` |
@@ -28,7 +28,7 @@ Legend: **Implemented** · **Partial** · **Partly built** (code exists, a part 
 | Signed allowlist distribution: the master's allowlist (global and per zone) is part of the signed payload | Implemented | `swarmblock-core/src/blocklist.rs` (`master_allowlist`, `protected_with_allowlist`) |
 | Dry run (master, zone, client/bouncer, local; OR-combined; fail-safe until the first control frame; `until`; alarm on expiry without master) | Implemented | `swarmblock-core/src/blocklist.rs` (`effective_dry_run`), `swarmblock-master/src/state.rs`, `swarmblock-client/src/enforce/mod.rs` |
 | Allowlist/never-block (built in, configurable, via API). An allowlist change cuts existing blocks: fully covered blocks are withdrawn, partly covered blocks are replaced by the remaining parts; `admin_wide` blocks are only cut, never withdrawn (`allowlist_apply.rs`). Prefix limits | Implemented | `swarmblock-master/src/allowlist.rs`, `allowlist_apply.rs`, `swarmblock-core/src/net.rs`, `swarmblock-client/src/enforce/protect.rs` |
-| Retroactive never-block (a new never-block entry is applied to blocks that already exist): on client approval, client address change, peer added or endpoint change, changed peer address resolution and at startup, existing blocks are cut or withdrawn; `admin_wide` blocks are kept with an alarm | Implemented | `swarmblock-master/src/allowlist_apply.rs`, `state.rs`, `admin.rs`, `service.rs`, `peer/manage.rs`, `peer/federation.rs`, `access/aggregate.rs`, `signals.rs`, `tests/never_block_adjust.rs` |
+| Retroactive never-block (a new never-block entry is applied to blocks that already exist): on client approval, operator confirmation of a client address (`protect-address`), peer added or endpoint changed, changed DNS-resolved peer addresses and at startup, existing blocks are cut or withdrawn; `admin_wide` blocks are kept with an alarm. A client address change alone does not adjust existing blocks; it only raises an alarm | Implemented | `swarmblock-master/src/allowlist_apply.rs`, `state.rs`, `admin.rs`, `service.rs`, `peer/manage.rs`, `peer/federation.rs`, `access/aggregate.rs`, `signals.rs`, `tests/never_block_adjust.rs` |
 | Admin unban of a banned access login identity (`POST /api/v1/access/bans/unban`) | Implemented | `swarmblock-master/src/api/access.rs` (`unban`) |
 | Client daemon: sources file/journald/syslog, detection, outbox, reconnect, IPC | Implemented | `swarmblock-client/src/daemon.rs`, `detect.rs`, `source/`, `ipc.rs` |
 | Log sources Docker, Kubernetes and CRI (container logs) | Implemented | `swarmblock-client/src/source/docker.rs`, `kubernetes.rs`, `cri.rs`; config `[sources.docker]`, `[sources.kubernetes]` |
@@ -38,8 +38,9 @@ Legend: **Implemented** · **Partial** · **Partly built** (code exists, a part 
 | Backends nftables, iptables+ipset | Implemented | `swarmblock-client/src/enforcer/nft.rs`, `ipset.rs` |
 | Client `status` command: one read-only request to the enforcer, text or `--json` (backend, dry run, alarms, blocklist, counters, protected master addresses) | Implemented | `swarmblock-client/src/status.rs`, `src/main.rs`, `tests/status_cli.rs` |
 | Backend ufw | Partial (experimental; at most 1000 entries, `enforcer/ufw.rs` `MAX_ENTRIES`; not with the hardened unit) | `swarmblock-client/src/enforcer/ufw.rs` |
-| systemd units (master, daemon, enforcer, bouncer, bouncer agent) | Implemented | `packaging/systemd/`, `crates/*/packaging/systemd/` |
+| systemd units: master; client daemon (`swarmblockd`), enforcer and docker reader; bouncer. The bouncer agent has FreeBSD rc scripts instead of a systemd unit | Implemented | `packaging/systemd/` (master), `crates/swarmblock-client/packaging/systemd/`, `crates/swarmblock-bouncer/packaging/systemd/`, `crates/swarmblock-bouncer-agent/packaging/freebsd/` |
 | Client packages (`.deb` and `.rpm`, x86_64 and aarch64) with a Woodpecker pipeline. Not yet run on a real server | Implemented (not yet run in CI on a real server) | `packaging/client/`, `.woodpecker/client-packages.yml` |
+| Container images (master, master with panel, nginx panel, bouncer) pushed to the Forgejo registry `git.ar21.de/sebleh/` by a Woodpecker pipeline (`dev` and `v*` tags). Not yet run in CI | Implemented (not yet run in CI) | `docker/`, `.woodpecker/docker-images.yml`, `packaging/README.md` |
 | Remote bouncer: check as for client, targets Cloudflare, AWS WAF (SigV4), OPNsense, rollback file, dry run | Open: implemented, **untested against real APIs** (mock tests) | `swarmblock-bouncer/src/target/` (`cloudflare.rs`, `aws.rs`, `sigv4.rs`, `opnsense.rs`, `mock.rs`), `engine.rs` |
 | Bouncer agent: privilege separation (agent and privileged process), backends for FreeBSD pf and Windows Firewall, Linux test backend | Implemented; **pf and Windows only tested as command builders on Linux** (see `crates/swarmblock-bouncer-agent/README.md`) | `swarmblock-bouncer-agent/src/backend/pf.rs`, `backend/windows.rs`, `backend/mock.rs` |
 | Pull endpoint (`/v1/snapshot`, `/v1/deltas`, `/v1/blocklist.txt`), bearer tokens, rate limits | Implemented | `swarmblock-bouncer/src/pull.rs`, `pull_tokens.rs` |
@@ -49,9 +50,9 @@ Legend: **Implemented** · **Partial** · **Partly built** (code exists, a part 
 | Web panel (dashboard, zones, clients, enrollment, decisions, allowlists, peers, API tokens, users, audit, master dry run), delivery by the master (`admin_panel_dir`) | Implemented | `web/`, `swarmblock-master/src/api/panel.rs` |
 | `swarmblockctl` (all commands of the admin API, pinned CA, token from file/stdin/environment) | Implemented | `swarmblock-cli/src/cli.rs`, `conn.rs` |
 | Peering: export/import of offers, pinning, peer listener (mTLS, PQ), envelopes with sequence/replay protection, dialer with backoff | Implemented | `swarmblock-master/src/peer/` (`offer.rs`, `service.rs`, `dialer.rs`, `receive.rs`, `registry.rs`) |
-| Peer abuse: invalid messages are counted per peer; above the limit the peer is disconnected (cooldown) and loses trust, with an audit entry | Implemented | `swarmblock-master/src/peer/abuse.rs` (`enforce_abuse`, `INVALID_THRESHOLD`, `COOLDOWN_MS`) |
+| Peer abuse: messages with reason `bad_signature`, `key_mismatch`, `malformed`, `too_large` or `too_many_entries` are counted per peer (other reasons are not counted); above the limit the peer is disconnected (cooldown) and loses trust, with an audit entry | Implemented | `swarmblock-master/src/peer/abuse.rs` (`enforce_abuse`, `is_invalid_reason`, `INVALID_THRESHOLD`, `COOLDOWN_MS`) |
 | Federation: origin/hop signatures, accept/forward policy, quorum `k_peer`/`t_peer` with independence (`operator_id`), source limits, `apply`/`observe`/`none`, emergency stop, trust feedback | Implemented | `swarmblock-master/src/peer/federation.rs`, `quorum.rs`, `policy.rs`, `forward.rs`, `swarmblock-core/src/provenance.rs` |
-| Community quorum option `community_counts_as_quorum` (zone policy, `peer`, default off): a block confirmed by the pinned community master counts as a full peer quorum on its own in that zone | Implemented | `swarmblock-core/src/scoring.rs` (`PeerPolicy`), `swarmblock-master/src/peer/federation.rs` (`counts_as_community_quorum`, `adopt_verdict`), `web/src/pages/PolicyEditor.tsx` |
+| Community quorum option `community_counts_as_quorum` (zone policy, `peer`, default off): a community block counts as a full peer quorum on its own in that zone if the sender has role `upstream_community`, the origin equals the sender (not relayed, no provenance hops), the decision is not `single_source`, the source is community and the action is block, and the sender's trust `base_weight` is at least `t_peer`. The accept policy and never-block still apply | Implemented | `swarmblock-core/src/scoring.rs` (`PeerPolicy`), `swarmblock-master/src/peer/federation.rs` (`counts_as_community_quorum`, `adopt_verdict`), `web/src/pages/PolicyEditor.tsx` |
 | Manual blocks to peers: sent only if the receiving master accepts the pseudo-scenario `manual` in its accept policy (empty scenario lists accept nothing) | Implemented | `swarmblock-master/src/peer/policy.rs` (`MANUAL_SCENARIO`) |
 | Decision revocation to peers: signed by the origin master (`CTX_DECISION_REVOCATION`); only the origin may revoke | Implemented | `swarmblock-master/src/peer/revocation.rs` (`forward_revocations`, `handle_peer_revocation`) |
 | Dispute of community decisions: automatic dispute with limits per operator, withdrawal of disputed decisions, withdrawal cooldown and penalty for contributors (`[community]`) | Implemented | `swarmblock-master/src/peer/hub.rs` (`auto_dispute_once`, `dispute_allowed`), `federation.rs` (`withdraw_peer_decisions`), `config.rs` |
@@ -64,6 +65,9 @@ Legend: **Implemented** · **Partial** · **Partly built** (code exists, a part 
 | Metrics (Prometheus), `/healthz`, audit log | Implemented | `swarmblock-master/src/metrics.rs`, `store` (audit) |
 | Bouncer metrics | Implemented | `swarmblock-bouncer/src/metrics.rs` |
 | Containers: Dockerfiles, Compose, nginx panel; `Makefile`; CI (fmt, clippy, tests, nft tests, web, cargo-deny/audit); release workflow (binaries, images, SBOM, checksums/signatures) | Implemented | `docker/`, `packaging/`, `Makefile`, `.github/workflows/` |
+| Report through the heartbeat: clients report their enforcer state to the master (memory only on the master); shown in the API client list, `swarmblockctl client show` and the panel Clients page | Implemented | `swarmblock-proto/proto/swarmblock/v1/client.proto` (`EnforcerReport`), `swarmblock-client/src/report.rs`, `swarmblock-master/src/enforcer_report.rs`, `daemon.rs`, `enforce/cases.rs` |
+| E-mail canonicalization state check: the access portal refuses to start if the stored state of the canonicalization rules does not match the implementation or the configured rules; the rest of the master keeps running | Implemented | `swarmblock-master/src/access/identity.rs` (`check_canonical_email_state`), `access/portal/mod.rs` (`portal_may_start`) |
+| Operator-confirmed client addresses: `protect-address` confirms a client's address and protects the blocks that cover it; `approve --expect-address` does the same at approval. A later address change raises `alarm.client_address_changed` (at most one per client and hour) and does not adjust existing blocks | Implemented | `swarmblock-master/src/state.rs` (`set_confirmed_address`, `alarm.client_address_changed`), `admin.rs`, `api/handlers.rs` (`protect-address`), `swarmblock-cli/src/commands.rs` (`--expect-address`) |
 
 ## 2. Partly built (code exists, a part is missing)
 
@@ -78,7 +82,6 @@ Legend: **Implemented** · **Partial** · **Partly built** (code exists, a part 
 
 | Concept item (TECH_STACK.md) | Status | Location / note |
 |---|---|---|
-| Report through the heartbeat (clients report to the master) | Planned | `HeartbeatRequest` is empty (`swarmblock-proto/proto/swarmblock/v1/client.proto`). |
 | Lists of known services (for example of well-known providers) | Planned | not present |
 | Self-protection of the master (the master does not block its own addresses) | Planned | not present |
 | Download of the community allowlist (for members) | Planned | The master allowlist is in the signed payload, but there is no separate download for community members. |
@@ -94,6 +97,7 @@ Legend: **Implemented** · **Partial** · **Partly built** (code exists, a part 
 | Key rollover of the master key (old key signs new) | Planned | not present |
 | Helm chart/Kustomize, Grafana dashboards | Planned | not present |
 | Bouncer targets tested against real APIs | Open | only mock tests (`swarmblock-bouncer/src/target/mock.rs`, `tests/e2e.rs`) |
+| OpenTelemetry traces (ADR-0018 chose them) | Planned | no code yet (no `opentelemetry` dependency in `crates/`); metrics and the audit log are implemented |
 
 ## 4. Known limitations in operation
 

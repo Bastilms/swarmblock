@@ -2,7 +2,7 @@ English | [Deutsch](../de/TECH_STACK.md)
 
 # swarmblock – Tech Stack and Architecture
 
-Status: Draft (no code exists yet). Implementation language: Rust. License: dual license Apache-2.0 / MIT.
+Status: concept / target picture; implementation status see [STATUS.md](STATUS.md). Implementation language: Rust. License: dual license Apache-2.0 / MIT.
 Decisions: see section 8 (as of 2026-12-18). Crate versions are not fixed; the Rust crates named here were checked for existence against the crates.io API on 2026-12-18, and the npm packages of the web panel against the npm registry (see section 10).
 
 Scope of the first version: client, master (small and large), peering, community master, remote bouncer and web panel.

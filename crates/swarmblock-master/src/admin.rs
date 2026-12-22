@@ -411,6 +411,7 @@ impl<S: MasterStore> Admin<S> {
             .await?;
         st.set_client_active(zone_id, client_id, false);
         st.sessions.terminate(zone_id, client_id);
+        st.enforcer_reports.forget(zone_id, client_id);
         st.invalidate_active_clients(zone_id);
         Ok(())
     }
@@ -453,6 +454,7 @@ impl<S: MasterStore> Admin<S> {
         st.store.remove_client(zone_id, client_id).await?;
         st.sessions.terminate(zone_id, client_id);
         st.set_client_active(zone_id, client_id, false);
+        st.enforcer_reports.forget(zone_id, client_id);
         st.forget_client_ip(zone_id, client_id);
         // Invalidated first: an error below must not leave a stale active-client cache.
         st.invalidate_active_clients(zone_id);

@@ -27,12 +27,12 @@ The client mostly runs on bare metal or VMs, and the bouncer agent runs with ele
 
 Chosen option: "Woodpecker for the client packages, GitHub Actions for the other pipelines", because the client daemon must be installable as a package, and the pipeline for the packages runs on Woodpecker for now. The docs state that GitHub Actions may take over the packages later. Concretely:
 
-* **Artifacts:** statically linked binaries (`x86_64` and `aarch64`, musl), built via `cargo-zigbuild` or `cross`. One binary per role (client, master, remote bouncer, bouncer agent). The bouncer agent is additionally built for FreeBSD and Windows, where it is the only binary.
+* **Artifacts:** Linux binaries for `x86_64` and `aarch64`, dynamically linked against glibc ≥ 2.28 (target `*-unknown-linux-gnu.2.28`), built via `cargo-zigbuild` (corrected 2026-12-22; earlier text said statically linked musl, which the build never used). One binary per role (client, master, remote bouncer, bouncer agent). The bouncer agent is additionally built for FreeBSD and Windows, where it is the only binary.
 * **Packages:** `.deb` and `.rpm` via `cargo-deb` and `cargo-generate-rpm`, with a systemd unit using hardening directives (`NoNewPrivileges`, `ProtectSystem=strict`, limited `CapabilityBoundingSet`, `SystemCallFilter`).
-* **Containers:** OCI images (distroless or scratch), built with Docker or Podman.
+* **Containers:** OCI images (distroless or scratch), built with Docker or Podman. Since 2026-12-22 Woodpecker builds the images `swarmblock-master` (also `-panel`), `swarmblock-panel` and `swarmblock-bouncer` with `woodpeckerci/plugin-docker-buildx` and pushes them to the Forgejo container registry: a tag `v*` pushes `<version>` and `latest`, a push to `dev` pushes `dev`; other branches only build, pull requests never run (`.woodpecker/docker-images.yml`).
 * **Cluster:** Helm chart or Kustomize for the large setup; the master runs as a stateless Deployment.
 * **Signed releases:** release artifacts and checksums are signed for all platforms, on Windows additionally with a code signature. Bouncer agent updates are installed only via signed packages that are checked before installation.
-* **CI:** Woodpecker for the client packages (`.woodpecker/`); the other pipelines still run on GitHub Actions (`.github/workflows/`).
+* **CI:** Woodpecker for the client packages and, since 2026-12-22, for the container images (`.woodpecker/`); the other pipelines still run on GitHub Actions (`.github/workflows/`).
 
 ### Consequences
 
@@ -72,6 +72,8 @@ Sources:
 * [TECH_STACK.md §2.8, §2.9, §8 no. 18](../en/TECH_STACK.md)
 
 Decision table as of 2026-12-18 (TECH_STACK.md §8).
+
+Amended 2026-12-22: container images are built and pushed by Woodpecker to the Forgejo container registry (owner decision); `.github/workflows/release.yml` still describes a GHCR push for a later move to GitHub.
 
 Related ADRs:
 

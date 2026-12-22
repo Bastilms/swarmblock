@@ -1193,3 +1193,89 @@ async fn sixty_four_extra_addresses_do_not_drop_a_wide_block_under_default_limit
         "parts of the /16 without the 64 addresses"
     );
 }
+
+async fn recent_kinds(f: &mut Fx) -> Vec<CaseKind> {
+    let st = f
+        .core
+        .handle(Request::status(), f.now)
+        .await
+        .status
+        .unwrap();
+    st.recent_cases
+        .iter()
+        .map(|c| CaseKind::try_from(c.kind).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn cases_are_recorded_once_and_reported_with_the_status() {
+    // Budget rejection of a wide entry (max_parts = 1, one protected address inside).
+    let mut c = cfg();
+    c.max_parts = 1;
+    let mut f = fx_with(c);
+    f.core
+        .set_derived_protected(vec![net("192.0.2.77/32")], f.now)
+        .await;
+    let s = snapshot(
+        1,
+        vec![body(1, "192.0.2.0/24", Action::Block, 5.0, f.now)],
+        f.now,
+    );
+    f.send_snapshot(&s).await;
+    // Repeated reconciliations do not record the same case again.
+    f.core.tick(f.now).await;
+    f.core.tick(f.now).await;
+    assert_eq!(recent_kinds(&mut f).await, vec![CaseKind::RejectedBudget]);
+    let st = f
+        .core
+        .handle(Request::status(), f.now)
+        .await
+        .status
+        .unwrap();
+    let case = &st.recent_cases[0];
+    assert_eq!(case.prefix_len, 24);
+    assert_eq!(case.decision_id, vec![1u8; 16]);
+
+    // A cut entry: the protected address 192.0.2.77 is carved out of the block.
+    let mut f = fx();
+    f.core
+        .set_derived_protected(vec![net("192.0.2.77/32")], f.now)
+        .await;
+    let s = snapshot(
+        1,
+        vec![body(2, "192.0.2.64/26", Action::Block, 5.0, f.now)],
+        f.now,
+    );
+    f.send_snapshot(&s).await;
+    assert!(!f.nets().contains(&"192.0.2.64/26".to_string()));
+    assert_eq!(recent_kinds(&mut f).await, vec![CaseKind::Cut]);
+}
+
+#[tokio::test]
+async fn immediate_rejections_and_dry_run_cases_are_bounded_to_twenty() {
+    let mut f = fx();
+    f.core
+        .set_derived_protected(vec![net("203.0.113.10/32")], f.now)
+        .await;
+    for _ in 0..25 {
+        let r = f.immediate("203.0.113.10", BlockScope::Address, 60).await;
+        assert_eq!(r.outcome(), Outcome::RejectedProtected);
+    }
+    let kinds = recent_kinds(&mut f).await;
+    assert_eq!(kinds.len(), crate::enforce::cases::CASE_CAPACITY);
+    assert!(kinds
+        .iter()
+        .all(|k| *k == CaseKind::ImmediateRejectedProtected));
+}
+
+#[tokio::test]
+async fn dry_run_immediate_block_is_recorded_as_would_block() {
+    let mut c = cfg();
+    c.local_dry_run = true;
+    let mut f = fx_with(c);
+    // The dry-run state takes effect at the next reconciliation.
+    f.core.tick(f.now).await;
+    let r = f.immediate("192.0.2.50", BlockScope::Address, 60).await;
+    assert_eq!(r.outcome(), Outcome::WouldBlock);
+    assert_eq!(recent_kinds(&mut f).await, vec![CaseKind::WouldBlock]);
+}

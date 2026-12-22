@@ -21,7 +21,7 @@ use super::types::{
     ApproveClientRequest, AuditPage, AuditQuery, AuditView, BlockResponse, ClientCounts,
     ClientView, CommunityStatusView, CommunityWithdrawRequest, ConfirmClientAddressRequest,
     ConfirmClientAddressResponse, CreateApiToken, CreateZone, CreatedApiToken, DecisionCounts,
-    DecisionPage, DecisionQuery, DecisionView, DisputeRequest, DryRunRequest,
+    DecisionPage, DecisionQuery, DecisionView, DisputeRequest, DryRunRequest, EnforcerReportView,
     EnrollmentTokenRequest, EnrollmentTokenResponse, Health, ImportPeerRequest,
     ManualDecisionRequest, MasterDryRun, PeerEnabledRequest, PeerView, RemovePeerQuery,
     SignalCount, StatsQuery, StatsView, TopTarget, UpdatePeerRequest, WithdrawResponse, ZoneView,
@@ -319,6 +319,14 @@ pub async fn list_clients(
                         tracing::error!(zone = %zone, client = %view.client_id, error = %e, "cannot count the blocks covering an open client address alarm")
                     }
                 }
+            }
+            // Enforcer report: same role as the client's address (operator and above).
+            if let Some(snap) = st.master.enforcer_reports.snapshot(&zone, &view.client_id) {
+                view.enforcer_unreachable = Some(snap.unreachable);
+                view.enforcer_report = snap
+                    .report
+                    .as_ref()
+                    .map(|r| EnforcerReportView::from_proto(r, snap.received_ms));
             }
         }
         views.push(view);

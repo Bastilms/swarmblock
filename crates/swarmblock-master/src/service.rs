@@ -769,6 +769,16 @@ impl<S: MasterStore> ClientService for ClientServiceImpl<S> {
                 .await
                 .map_err(internal)?;
         }
+        // An invalid enforcer report is dropped and counted; it never fails the heartbeat.
+        let hb = request.into_inner();
+        crate::enforcer_report::record_heartbeat(
+            &self.state,
+            &auth.zone_id,
+            &auth.client_id,
+            hb.report,
+            hb.enforcer_unreachable,
+        )
+        .await;
         Ok(Response::new(HeartbeatResponse {
             server_time_ms: now,
         }))

@@ -3553,3 +3553,94 @@ async fn approval_audit_records_start_trust_and_whether_it_was_explicit() {
     assert_eq!(default["details"]["start_trust_explicit"], json!(false));
     assert_eq!(default["actor"], "op");
 }
+
+#[tokio::test]
+async fn enforcer_report_is_shown_to_operator_and_above_only() {
+    use swarmblock_master::store::NewClient;
+    use swarmblock_proto::v1::{
+        CaseKind, EnforcerCase, EnforcerCounters, EnforcerReport, EnforcerState, IpPrefix,
+    };
+
+    let env = Env::start().await;
+    let viewer = env.token("viewer-r", ApiRole::Viewer, "zone:zone-a").await;
+    let op = env.token("op-r", ApiRole::Operator, "zone:zone-a").await;
+    let kp = HybridKeyPair::generate().unwrap();
+    env.store
+        .add_client(&NewClient {
+            zone_id: "zone-a".into(),
+            client_id: "client-r".into(),
+            kind: swarmblock_master::store::ClientKind::Client,
+            hybrid_public_key: kp.public_key().to_bytes(),
+            cert_serial: Some(vec![2]),
+            enrolled_at: 1,
+        })
+        .await
+        .unwrap();
+    let now = env.clock.now_millis();
+    let report = EnforcerReport {
+        report_time_ms: now,
+        counters: Some(EnforcerCounters {
+            immediate_blocked: 7,
+            ..Default::default()
+        }),
+        state: Some(EnforcerState {
+            backend: "nftables".into(),
+            dry_run_active: false,
+            list_version: 5,
+            fallback_active: false,
+            list_expired: false,
+            dry_run_sources: vec![],
+        }),
+        cases: vec![EnforcerCase {
+            kind: CaseKind::WouldBlock as i32,
+            target: Some(IpPrefix {
+                addr: vec![198, 51, 100, 0],
+                prefix_len: 24,
+            }),
+            decision_id: vec![],
+            time_ms: now,
+        }],
+    };
+    env.state.enforcer_reports.record(
+        "zone-a",
+        "client-r",
+        now,
+        swarmblock_master::enforcer_report::Delivery {
+            report: Some(report),
+            unreachable: true,
+            dry_run_requested: true,
+            ..Default::default()
+        },
+    );
+
+    let find = |v: &Value| {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["client_id"] == "client-r")
+            .cloned()
+            .unwrap()
+    };
+
+    // Viewer: no report, no cases.
+    let (s, v) = env.get("/api/v1/zones/zone-a/clients", &viewer).await;
+    assert_eq!(s, StatusCode::OK);
+    let c = find(&v);
+    assert!(c["enforcer_report"].is_null());
+    assert!(c["enforcer_unreachable"].is_null());
+    assert!(!v.to_string().contains("198.51.100.0"));
+
+    // Operator: report with counters, state and the case.
+    let (s, v) = env.get("/api/v1/zones/zone-a/clients", &op).await;
+    assert_eq!(s, StatusCode::OK);
+    let c = find(&v);
+    assert_eq!(c["enforcer_unreachable"], true);
+    let r = &c["enforcer_report"];
+    assert_eq!(r["report_time_ms"], now);
+    assert_eq!(r["counters"]["immediate_blocked"], 7);
+    assert_eq!(r["state"]["backend"], "nftables");
+    assert_eq!(r["state"]["list_version"], 5);
+    assert_eq!(r["cases"][0]["kind"], "would_block");
+    assert_eq!(r["cases"][0]["target"], "198.51.100.0/24");
+    assert!(r["cases"][0]["decision_id"].is_null());
+}

@@ -15,10 +15,11 @@ use super::types::{
     CommunityDecisionView, CommunityDisputeView, CommunityStatusView, CommunityWithdrawRequest,
     ConfirmClientAddressRequest, ConfirmClientAddressResponse, CreateApiToken, CreateUser,
     CreateZone, CreatedApiToken, CreatedUser, DecisionCounts, DecisionPage, DecisionView,
-    DisabledRequest, DisputeRequest, DryRunRequest, EnrollmentTokenRequest,
-    EnrollmentTokenResponse, Health, ImportPeerRequest, LoginRequest, ManualDecisionRequest,
-    MasterDryRun, Me, PeerEnabledRequest, PeerView, SignalCount, StatsView, TopTarget,
-    UpdatePeerRequest, UserView, WithdrawResponse, ZoneView,
+    DisabledRequest, DisputeRequest, DryRunRequest, EnforcerCaseView, EnforcerCountersView,
+    EnforcerReportView, EnforcerStateView, EnrollmentTokenRequest, EnrollmentTokenResponse, Health,
+    ImportPeerRequest, LoginRequest, ManualDecisionRequest, MasterDryRun, Me, PeerEnabledRequest,
+    PeerView, SignalCount, StatsView, TopTarget, UpdatePeerRequest, UserView, WithdrawResponse,
+    ZoneView,
 };
 use super::{access, handlers, session, user_admin};
 
@@ -114,6 +115,7 @@ impl Modify for BearerAuth {
     ),
     components(schemas(
         ErrorBody, Health, ZoneView, CreateZone, DryRunRequest, ApproveClientRequest, ConfirmClientAddressRequest, ConfirmClientAddressResponse, ClientView,
+        EnforcerReportView, EnforcerCountersView, EnforcerStateView, EnforcerCaseView,
         EnrollmentTokenRequest, EnrollmentTokenResponse, DecisionView, DecisionPage,
         ManualDecisionRequest, BlockResponse, AllowResponse, AllowlistBody, AllowlistChangeBody, ClientCounts,
         DecisionCounts, TopTarget, SignalCount, StatsView, AuditView, AuditPage,

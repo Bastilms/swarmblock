@@ -295,7 +295,7 @@ async fn renewal_swaps_serial_keeps_identity_and_old_serial_works_until_replaced
     assert!(env.heartbeat_ok(&a).await);
     let (ch, _) = env.channel(&a).await.unwrap();
     ClientServiceClient::new(ch)
-        .heartbeat(HeartbeatRequest {})
+        .heartbeat(HeartbeatRequest::default())
         .await
         .unwrap();
 
@@ -624,7 +624,10 @@ async fn server_certificate_is_renewed_and_new_handshakes_use_it() {
     // An existing connection survives the exchange.
     let (existing, _) = env.channel(&a).await.unwrap();
     let mut existing = ClientServiceClient::new(existing);
-    existing.heartbeat(HeartbeatRequest {}).await.unwrap();
+    existing
+        .heartbeat(HeartbeatRequest::default())
+        .await
+        .unwrap();
 
     // Default (30 days): not yet due.
     assert!(!env.state.run_server_cert_check().await.unwrap());
@@ -697,7 +700,10 @@ async fn server_certificate_is_renewed_and_new_handshakes_use_it() {
     // ... and the full connection including channel binding works with the new certificate.
     assert!(env.heartbeat_ok(&a).await);
     // The existing connection continues.
-    existing.heartbeat(HeartbeatRequest {}).await.unwrap();
+    existing
+        .heartbeat(HeartbeatRequest::default())
+        .await
+        .unwrap();
 
     // Enrollment listener: chain contains the new leaf and the CA.
     let token = swarmblock_core::enroll_token::EnrollmentToken::parse(

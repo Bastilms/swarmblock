@@ -21,10 +21,12 @@ X25519MLKEM768 and fall back to classical key exchange when the other side does 
 | Component | Crate / directory | Binary | Task |
 |---|---|---|---|
 | Master | `crates/swarmblock-master` | `swarmblock-master` | Receives signals, evaluates them, creates and distributes signed blocklists; enrollment, admin REST API, panel delivery, peer federation, metrics |
-| Client | `crates/swarmblock-client` | `swarmblock-client` (`daemon`, `enforcer`, `enroll`) | Linux host: reads logs, detects attacks, enforces blocklists via nftables/iptables+ipset/ufw |
-| Remote bouncer | `crates/swarmblock-bouncer` | `swarmblock-bouncer` (`run`, `enroll`) | Transfers the blocklist to Cloudflare, AWS WAF, OPNsense; optional pull endpoint |
+| Client | `crates/swarmblock-client` | `swarmblock-client` (`daemon`, `enforcer`, `enroll`, `status`, `docker-reader`) | Linux host: reads logs, detects attacks, enforces blocklists via nftables/iptables+ipset/ufw |
+| Remote bouncer | `crates/swarmblock-bouncer` | `swarmblock-bouncer` (`run`, `enroll`, `agent`, `pull-token`) | Transfers the blocklist to Cloudflare, AWS WAF, OPNsense; optional pull endpoint |
+| Bouncer agent | `crates/swarmblock-bouncer-agent` | `swarmblock-bouncer-agent` | Applies the blocklist on FreeBSD (pf) and Windows Firewall, with privilege separation between agent and privileged process |
 | Admin CLI | `crates/swarmblock-cli` | `swarmblockctl` | Operation of the admin API (zones, policies, clients, decisions, peers, tokens, users) |
 | Core | `crates/swarmblock-core`, `crates/swarmblock-proto` | (libraries) | Cryptography, TLS, PKI, scoring, signed blocklists, protocol definitions |
+| Scenarios | `crates/swarmblock-scenario` | (library) | Scenario format and rules, shared by master (`scenario sign`/`verify`) and client; signed scenario packages |
 | Web panel | `web/` | static SPA | React/TypeScript interface for the admin API |
 
 ## Documentation
@@ -57,9 +59,11 @@ make images       # Docker images: swarmblock-master, swarmblock-panel, swarmblo
 make deny         # cargo-deny and cargo-audit
 ```
 
-The CI (`.github/workflows/release.yml`) builds the release binaries and images. Details on
-building release binaries locally are in [docs/en/SETUP.md](docs/en/SETUP.md). The client packages
-(`.deb` and `.rpm`) are built by the Woodpecker pipeline in `.woodpecker/client-packages.yml`.
+The GitHub workflow `.github/workflows/release.yml` builds the release binaries and pushes the images to GHCR
+(`ghcr.io`). Details on building release binaries locally are in [docs/en/SETUP.md](docs/en/SETUP.md).
+The Woodpecker pipeline `.woodpecker/client-packages.yml` builds the client packages (`.deb` and `.rpm`), and
+`.woodpecker/docker-images.yml` pushes the master, panel and bouncer images to the Forgejo container registry
+`git.ar21.de/sebleh/`.
 
 ## License
 

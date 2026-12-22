@@ -148,7 +148,6 @@ impl ApiState {
     }
 
     /// Key of the TOTP secrets (loaded from the key store or created on first access).
-    /// geladen bzw. erzeugt).
     pub async fn user_key(&self) -> Result<&UserKey, crate::error::MasterError> {
         self.user_key
             .get_or_try_init(|| UserKey::load_or_create(&self.keystore))

@@ -645,7 +645,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "braucht root und CAP_NET_ADMIN (nur im Container mit --cap-add NET_ADMIN)"]
+    #[ignore = "needs root and CAP_NET_ADMIN (only in the container with --cap-add NET_ADMIN)"]
     async fn nft_end_to_end() {
         let b = NftBackend::new(NFT.into());
         let now = unix_now_ms();

@@ -30,7 +30,7 @@ Chosen option: "Local users with password and TOTP, optional OIDC, API tokens fo
 
 * **Roles:** `viewer` (read only), `operator` (decisions, overrides, client approval), `admin` (peers, zones, configuration, users). Each role assignment applies to a scope: one zone (for example `operator@zone-a`) or master-wide.
 * **Local users:** password hashed with `argon2` (Argon2id) plus TOTP with `totp-rs`, intended for small setups.
-* **OIDC (optional):** `openidconnect` with authorization code and PKCE.
+* **OIDC (optional):** `openidconnect` with authorization code and PKCE. Status 2026-12-22: not yet implemented for the admin panel (planned, see STATUS.md); OIDC exists only for the access portal.
 * **CLI/scripts:** API tokens with at least 256 bits of randomness, stored as a `blake3` hash, compared in constant time, bound to role and scope, with an expiry date.
 * **Browser sessions:** cookies `HttpOnly`, `Secure`, `SameSite=Strict`, plus CSRF protection.
 * **Access accounts:** master-wide resource; suspension, removal and approval of new registrations only by master-wide `admin`.

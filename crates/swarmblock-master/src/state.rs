@@ -445,6 +445,9 @@ pub(crate) struct AddressChangeBudget {
     /// [`MAX_SKIPPED_ADDRESSES`]. Checked at the next free slot, even when the client is back at
     /// `checked_addr`. In memory only: not carried over a restart.
     skipped_addrs: VecDeque<IpAddr>,
+    /// Skipped addresses dropped from `skipped_addrs` since the last aggregated audit entry
+    /// (`alarm.client_address_checks_skipped`), which reports and resets it.
+    dropped_skipped: u64,
     /// Start of the hour of `skips_this_hour`.
     skip_hour: Option<Millis>,
     /// Skipped covering checks in the hour starting at `skip_hour`.
@@ -475,21 +478,26 @@ impl AddressChangeBudget {
 }
 
 /// Appends `ip` as the most recent entry of `list`, without duplicates. At most
-/// [`MAX_SKIPPED_ADDRESSES`] entries are kept; the oldest are dropped.
-pub(crate) fn remember_skipped(list: &mut VecDeque<IpAddr>, ip: IpAddr) {
+/// [`MAX_SKIPPED_ADDRESSES`] entries are kept; the oldest are dropped. Returns the number of
+/// dropped addresses.
+pub(crate) fn remember_skipped(list: &mut VecDeque<IpAddr>, ip: IpAddr) -> u64 {
     list.retain(|x| *x != ip);
     list.push_back(ip);
+    let mut dropped = 0;
     while list.len() > MAX_SKIPPED_ADDRESSES {
         list.pop_front();
+        dropped += 1;
     }
+    dropped
 }
 
 /// What an address check of a client does (see `check_address_change`).
 enum AddressSlot {
     /// Nothing to do.
     Nothing,
-    /// Interval not passed: the change was remembered; carries the aggregated audit count, if due.
-    Skipped(Option<u64>),
+    /// Interval not passed: the change was remembered. Carries the aggregated audit values if
+    /// due: the skipped checks of the hour and the addresses dropped since the last entry.
+    Skipped(Option<(u64, u64)>),
     /// Covering checks of these addresses now; `old` is the last checked address before.
     Check {
         old: Option<IpAddr>,
@@ -770,6 +778,12 @@ pub struct MasterState<S> {
     pub(crate) retry_busy: Arc<AtomicBool>,
     /// Clients in status `active` (zone, client).
     active_client_keys: Mutex<HashSet<(String, String)>>,
+    /// Latest enforcer report per client, from heartbeats (memory only).
+    pub enforcer_reports: crate::enforcer_report::EnforcerReports,
+    /// Return-cut tasks running per client (see [`Self::spawn_return_cut`]). The value is the
+    /// address a further return was requested for while the task runs (`None`: none). At most
+    /// one task per client; in memory only.
+    return_cuts: Arc<ReturnCutMap>,
     /// Discarded client addresses (for the throttled report).
     client_ip_overflow: Mutex<ClientIpOverflow>,
     signal_stats: Mutex<SignalStats>,
@@ -875,6 +889,8 @@ impl<S: MasterStore> MasterState<S> {
             pending_adjust: Mutex::new(PendingAdjust::default()),
             retry_busy: Arc::new(AtomicBool::new(false)),
             active_client_keys: Mutex::new(HashSet::new()),
+            enforcer_reports: crate::enforcer_report::EnforcerReports::new(),
+            return_cuts: Arc::new(Mutex::new(HashMap::new())),
             client_ip_overflow: Mutex::new(ClientIpOverflow::default()),
             signal_stats: Mutex::new(HashMap::new()),
             push_limiter,
@@ -1118,8 +1134,8 @@ impl<S: MasterStore> MasterState<S> {
         let (old, targets) = match self.take_address_slot(&key, ip, changed, now) {
             AddressSlot::Nothing => return,
             AddressSlot::Skipped(audit) => {
-                if let Some(skipped_in_hour) = audit {
-                    self.audit_skipped_checks(zone_id, client_id, skipped_in_hour)
+                if let Some((skipped_in_hour, dropped)) = audit {
+                    self.audit_skipped_checks(zone_id, client_id, skipped_in_hour, dropped)
                         .await;
                 }
                 return;
@@ -1148,7 +1164,9 @@ impl<S: MasterStore> MasterState<S> {
             // Checked after the counts were read, right before any alarm is set: a concurrent
             // confirmation of the address must not leave an alarm behind.
             if self.confirmed_address(zone_id, client_id) == Some(target) {
-                if covering > 0 {
+                // Only the address the client is at now is returned to. A confirmed address that
+                // is merely remembered from a skipped check protects nothing (ADR-0016).
+                if covering > 0 && target == ip {
                     self.spawn_return_cut(zone_id, client_id, target);
                 }
                 continue;
@@ -1189,8 +1207,10 @@ impl<S: MasterStore> MasterState<S> {
                 return AddressSlot::Nothing;
             }
             budget.skipped_checks += 1;
-            remember_skipped(&mut budget.skipped_addrs, ip);
-            return AddressSlot::Skipped(budget.count_skip(now));
+            budget.dropped_skipped += remember_skipped(&mut budget.skipped_addrs, ip);
+            let skipped_in_hour = budget.count_skip(now);
+            let audit = skipped_in_hour.map(|n| (n, std::mem::take(&mut budget.dropped_skipped)));
+            return AddressSlot::Skipped(audit);
         }
         budget.last_check = Some(now);
         let mut targets: Vec<IpAddr> = budget.skipped_addrs.drain(..).collect();
@@ -1211,7 +1231,7 @@ impl<S: MasterStore> MasterState<S> {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let budget = budgets.entry(key.clone()).or_default();
         for ip in targets {
-            remember_skipped(&mut budget.skipped_addrs, *ip);
+            budget.dropped_skipped += remember_skipped(&mut budget.skipped_addrs, *ip);
         }
     }
 
@@ -1289,11 +1309,20 @@ impl<S: MasterStore> MasterState<S> {
 
     /// Aggregated audit entry: the skipped covering checks of a client exceeded the threshold
     /// within one hour (written once per client and hour, also without an alarm).
-    async fn audit_skipped_checks(&self, zone_id: &str, client_id: &str, skipped_in_hour: u64) {
+    /// `dropped`: the skipped addresses that fell out of the memory since the previous entry of
+    /// this kind (`addresses_dropped_since_last_entry`); they are not checked.
+    async fn audit_skipped_checks(
+        &self,
+        zone_id: &str,
+        client_id: &str,
+        skipped_in_hour: u64,
+        dropped: u64,
+    ) {
         tracing::warn!(
             zone = zone_id,
             client = client_id,
             skipped_in_hour,
+            dropped,
             "client address checks were skipped by the rate limit more than the threshold within one hour"
         );
         self.audit(
@@ -1304,6 +1333,7 @@ impl<S: MasterStore> MasterState<S> {
                 "zone": zone_id,
                 "client_id": client_id,
                 "skipped_checks_in_hour": skipped_in_hour,
+                "addresses_dropped_since_last_entry": dropped,
                 "threshold": SKIPPED_CHECKS_AUDIT_THRESHOLD,
             }),
         )
@@ -1314,29 +1344,81 @@ impl<S: MasterStore> MasterState<S> {
     /// that the session does not wait for the write lock of the adjustment. Audited with the
     /// trigger `client_address_returned`. A failure is reported; the adjustment marks the zone
     /// for the retry job.
+    ///
+    /// At most one such task per client: a return requested while a task runs is recorded and
+    /// the task runs one more pass for it when its pass is done, so no return is lost.
     fn spawn_return_cut(self: &Arc<Self>, zone_id: &str, client_id: &str, ip: IpAddr) {
+        let ip = normalize_ip(ip);
+        let key = (zone_id.to_owned(), client_id.to_owned());
+        {
+            let mut cuts = self
+                .return_cuts
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(pending) = cuts.get_mut(&key) {
+                *pending = Some(ip);
+                tracing::debug!(
+                    zone = zone_id,
+                    client = client_id,
+                    "return cut already running; the return is checked after its pass"
+                );
+                return;
+            }
+            cuts.insert(key.clone(), None);
+        }
+        // The guard is created before the task: its entry is removed even if the task is
+        // dropped before it has run.
+        let guard = ReturnCutGuard::new(Arc::clone(&self.return_cuts), key.clone());
         let st = Arc::clone(self);
-        let zone = zone_id.to_owned();
-        let net = IpNet::from(normalize_ip(ip));
+        tokio::spawn(drive_return_cuts(guard, ip, move |target| {
+            let st = Arc::clone(&st);
+            let (zone, client) = (key.0.clone(), key.1.clone());
+            async move { st.return_cut_pass(&zone, &client, target).await }
+        }));
+    }
+
+    /// One return cut for the confirmed address `ip` of a client (see [`Self::spawn_return_cut`]).
+    /// Runs under `allowlist_lock` (write side) and checks again, under the lock, that the client
+    /// is active and still at `ip` as its confirmed address. Otherwise nothing is changed: the
+    /// removal, suspension or confirmation of another address may have happened after the spawn.
+    async fn return_cut_pass(self: &Arc<Self>, zone_id: &str, client_id: &str, ip: IpAddr) {
+        let _allow_guard = self.allowlist_lock.write().await;
+        let at_confirmed = self.confirmed_address(zone_id, client_id).map(normalize_ip) == Some(ip);
+        let at_current = self.client_ip(zone_id, client_id).map(normalize_ip) == Some(ip);
+        if !self.client_is_active(zone_id, client_id) || !at_confirmed || !at_current {
+            tracing::debug!(
+                zone = zone_id,
+                client = client_id,
+                "return cut skipped: the client is not active or not at its confirmed address"
+            );
+            return;
+        }
+        let net = IpNet::from(ip);
         let cause = serde_json::json!({
             "client_id": client_id,
-            "address": normalize_ip(ip).to_string(),
+            "address": ip.to_string(),
         });
-        tokio::spawn(async move {
-            if let Err(e) = st
-                .apply_never_block_added(
-                    Some(&zone),
-                    &[net],
-                    "client_address_returned",
-                    &cause,
-                    "system",
-                )
-                .await
-            {
-                st.report_never_block_failure("system", "client_address_returned", &e.to_string())
-                    .await;
-            }
-        });
+        if let Err(e) = self
+            .apply_never_block_added_locked(
+                Some(zone_id),
+                &[net],
+                "client_address_returned",
+                &cause,
+                "system",
+            )
+            .await
+        {
+            self.report_never_block_failure("system", "client_address_returned", &e.to_string())
+                .await;
+        }
+    }
+
+    /// Is the client in status `active` (see [`Self::set_client_active`])?
+    pub(crate) fn client_is_active(&self, zone_id: &str, client_id: &str) -> bool {
+        self.active_client_keys
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&(zone_id.to_owned(), client_id.to_owned()))
     }
 
     /// Number of active block decisions of `zone_id` that cover `ip` (indexed prefilter in the
@@ -2701,14 +2783,19 @@ mod retry_backoff_tests {
     fn remembered_skipped_addresses_are_bounded_and_most_recent() {
         let mut list = VecDeque::new();
         let ip = |n: u8| IpAddr::from([198, 51, 100, n]);
+        let mut dropped = 0;
         for n in 1..=20 {
-            remember_skipped(&mut list, ip(n));
+            dropped += remember_skipped(&mut list, ip(n));
         }
         assert_eq!(list.len(), MAX_SKIPPED_ADDRESSES);
         assert_eq!(list.front(), Some(&ip(5)));
         assert_eq!(list.back(), Some(&ip(20)));
+        assert_eq!(
+            dropped, 4,
+            "the four oldest addresses were dropped and counted"
+        );
         // A repeated address moves to the most recent place without growing the list.
-        remember_skipped(&mut list, ip(10));
+        assert_eq!(remember_skipped(&mut list, ip(10)), 0);
         assert_eq!(list.len(), MAX_SKIPPED_ADDRESSES);
         assert_eq!(list.back(), Some(&ip(10)));
     }
@@ -2728,5 +2815,131 @@ mod retry_backoff_tests {
             assert_eq!(budget.count_skip(next), None);
         }
         assert_eq!(budget.count_skip(next), Some(11));
+    }
+}
+
+/// Map of the running return-cut tasks (see [`MasterState::spawn_return_cut`]). The value is the
+/// address a further return was requested for while the task runs (`None`: none).
+type ReturnCutMap = Mutex<HashMap<(String, String), Option<IpAddr>>>;
+
+/// Owns the map entry of one return-cut task. Dropping it removes the entry, so the client does
+/// not stay marked as running when the task panics, is aborted or is dropped before it ran.
+struct ReturnCutGuard {
+    cuts: Arc<ReturnCutMap>,
+    key: (String, String),
+    /// Cleared once the task has removed the entry itself (normal end).
+    armed: bool,
+}
+
+impl ReturnCutGuard {
+    fn new(cuts: Arc<ReturnCutMap>, key: (String, String)) -> Self {
+        Self {
+            cuts,
+            key,
+            armed: true,
+        }
+    }
+}
+
+impl Drop for ReturnCutGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let mut cuts = self
+                .cuts
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            cuts.remove(&self.key);
+        }
+    }
+}
+
+/// Runs `pass` for `first`, then again for each address that was requested while it ran, until
+/// none is pending. `pass` runs without the map lock.
+async fn drive_return_cuts<F, Fut>(mut guard: ReturnCutGuard, first: IpAddr, mut pass: F)
+where
+    F: FnMut(IpAddr) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut next = Some(first);
+    while let Some(target) = next {
+        pass(target).await;
+        next = {
+            let mut cuts = guard
+                .cuts
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match cuts.get_mut(&guard.key).and_then(Option::take) {
+                Some(again) => Some(again),
+                None => {
+                    cuts.remove(&guard.key);
+                    // Removed under the lock: the guard has nothing left to clean up.
+                    guard.armed = false;
+                    None
+                }
+            }
+        };
+    }
+}
+
+#[cfg(test)]
+mod return_cut_tests {
+    use super::*;
+
+    fn key() -> (String, String) {
+        ("z1".to_owned(), "c1".to_owned())
+    }
+
+    fn ip() -> IpAddr {
+        IpAddr::from([192, 0, 2, 1])
+    }
+
+    /// Map with the entry a spawn would have inserted.
+    fn map_with_entry() -> Arc<ReturnCutMap> {
+        let cuts = Arc::new(Mutex::new(HashMap::new()));
+        cuts.lock().unwrap().insert(key(), None);
+        cuts
+    }
+
+    #[tokio::test]
+    async fn entry_is_removed_when_the_pass_ends_normally() {
+        let cuts = map_with_entry();
+        let guard = ReturnCutGuard::new(Arc::clone(&cuts), key());
+        drive_return_cuts(guard, ip(), |_| async {}).await;
+        assert!(cuts.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn entry_is_removed_when_the_pass_panics() {
+        let cuts = map_with_entry();
+        let guard = ReturnCutGuard::new(Arc::clone(&cuts), key());
+        let handle = tokio::spawn(drive_return_cuts(guard, ip(), |_| async {
+            panic!("forced panic in return cut")
+        }));
+        let err = handle.await.expect_err("the task must panic");
+        assert!(err.is_panic());
+        assert!(!cuts.lock().unwrap().contains_key(&key()));
+    }
+
+    #[tokio::test]
+    async fn entry_is_removed_when_the_running_task_is_aborted() {
+        let cuts = map_with_entry();
+        let guard = ReturnCutGuard::new(Arc::clone(&cuts), key());
+        let handle = tokio::spawn(drive_return_cuts(guard, ip(), |_| {
+            std::future::pending::<()>()
+        }));
+        // Abort whether or not the task has been polled yet; both paths must clean up.
+        handle.abort();
+        let err = handle.await.expect_err("the task must be cancelled");
+        assert!(err.is_cancelled());
+        assert!(!cuts.lock().unwrap().contains_key(&key()));
+    }
+
+    #[tokio::test]
+    async fn entry_is_removed_when_the_task_is_dropped_before_it_runs() {
+        let cuts = map_with_entry();
+        let guard = ReturnCutGuard::new(Arc::clone(&cuts), key());
+        let fut = drive_return_cuts(guard, ip(), |_| std::future::pending::<()>());
+        drop(fut);
+        assert!(!cuts.lock().unwrap().contains_key(&key()));
     }
 }

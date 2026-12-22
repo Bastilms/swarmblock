@@ -64,6 +64,7 @@ use crate::ipc::{
     self, BlockScope, ExtraProtected, ForwardKind, ImmediateBlock, Outcome, ProtectedAddr, Request,
     DEFAULT_MAX_FRAME_BYTES,
 };
+use crate::report::report_from_status;
 use crate::scenario_reload::{accept_package, read_package, ScenarioReloader, DEBOUNCE};
 use crate::source::file::{FileTailer, FileTailerConfig};
 use crate::source::journald::{self, JournaldConfig};
@@ -81,6 +82,9 @@ const OUTBOX_MAX_ENTRIES: usize = 100_000;
 const LINE_QUEUE: usize = 4096;
 /// Timeout for requests to the enforcer.
 const IPC_TIMEOUT: Duration = Duration::from_secs(30);
+/// Timeout for the status request that fetches the report for a heartbeat; a heartbeat must
+/// not wait for a slow enforcer for long.
+const REPORT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Timeout for establishing the TCP/TLS connection to the master.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 /// Timeout for the `Renew` call.
@@ -97,6 +101,7 @@ pub struct DaemonStatus {
     cert_renewal_failures: AtomicU64,
     scenario_reloads: AtomicU64,
     scenario_reload_failures: AtomicU64,
+    enforcer_unreachable: AtomicBool,
 }
 
 impl DaemonStatus {
@@ -137,6 +142,23 @@ impl DaemonStatus {
         self.scenario_reload_failures.load(Ordering::Relaxed)
     }
 
+    /// Whether the enforcer did not answer the last heartbeat's status request. The heartbeat
+    /// was then sent without report.
+    #[must_use]
+    pub fn enforcer_unreachable(&self) -> bool {
+        self.enforcer_unreachable.load(Ordering::Relaxed)
+    }
+
+    fn set_enforcer_unreachable(&self, v: bool) {
+        if self.enforcer_unreachable.swap(v, Ordering::Relaxed) != v {
+            if v {
+                warn!("enforcer unreachable: heartbeats are sent without report");
+            } else {
+                info!("enforcer reachable again");
+            }
+        }
+    }
+
     pub(crate) fn record_scenario_reload(&self) {
         self.scenario_reloads.fetch_add(1, Ordering::Relaxed);
     }
@@ -161,6 +183,40 @@ fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// Builds the request for one heartbeat: fetches the enforcer status and attaches the report.
+/// If the enforcer does not answer in time, the request is sent without report and
+/// [`DaemonStatus::enforcer_unreachable`] is set. No extra traffic: one local status request per
+/// heartbeat.
+async fn heartbeat_request(socket: &std::path::Path, status: &DaemonStatus) -> HeartbeatRequest {
+    match ipc::request(
+        socket,
+        &Request::status(),
+        DEFAULT_MAX_FRAME_BYTES,
+        REPORT_TIMEOUT,
+    )
+    .await
+    {
+        Ok(resp) if resp.outcome() == Outcome::Applied => {
+            if let Some(st) = resp.status.as_ref() {
+                status.set_enforcer_unreachable(false);
+                let counters = resp.counters.unwrap_or_default();
+                return HeartbeatRequest {
+                    report: Some(report_from_status(st, &counters, now_ms())),
+                    enforcer_unreachable: false,
+                };
+            }
+            debug!("enforcer status without status information");
+        }
+        Ok(resp) => debug!("enforcer status answered {:?}", resp.outcome()),
+        Err(e) => debug!("enforcer status request failed: {e}"),
+    }
+    status.set_enforcer_unreachable(true);
+    HeartbeatRequest {
+        report: None,
+        enforcer_unreachable: true,
+    }
 }
 
 fn net_err(what: &str, e: impl std::fmt::Display) -> ClientError {
@@ -657,7 +713,7 @@ impl NetLoop {
         min: Duration,
     ) -> Result<()> {
         let mut api = self.connect(tls_cfg).await?;
-        api.heartbeat(HeartbeatRequest {})
+        api.heartbeat(self.heartbeat_request().await)
             .await
             .map_err(|s| net_err("heartbeat", s.code()))?;
         self.status.set_reachable(true);
@@ -773,6 +829,11 @@ impl NetLoop {
         )))
     }
 
+    /// The request for one heartbeat, with the enforcer report.
+    async fn heartbeat_request(&self) -> HeartbeatRequest {
+        heartbeat_request(&self.cfg.enforcer_socket, &self.status).await
+    }
+
     async fn heartbeat_loop(&self, mut api: ClientServiceClient<Channel>) -> ClientError {
         let mut iv =
             tokio::time::interval(Duration::from_secs(self.cfg.master.heartbeat_interval_secs));
@@ -780,7 +841,7 @@ impl NetLoop {
         iv.tick().await;
         loop {
             iv.tick().await;
-            match api.heartbeat(HeartbeatRequest {}).await {
+            match api.heartbeat(self.heartbeat_request().await).await {
                 Ok(_) => self.status.set_reachable(true),
                 Err(s) => return net_err("heartbeat", s.code()),
             }
@@ -1131,6 +1192,68 @@ mod master_protection_tests {
     use std::os::unix::fs::MetadataExt;
     use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
     use std::time::Instant;
+
+    /// Enforcer that answers status requests with a fixed status and counters.
+    struct StatusEnforcer;
+
+    impl Handler for StatusEnforcer {
+        async fn handle(&self, _req: Request) -> Response {
+            let mut r = Response::simple(Outcome::Applied, "status");
+            r.status = Some(crate::ipc::StatusInfo {
+                backend: "nftables".into(),
+                dry_run_active: true,
+                recent_cases: vec![crate::ipc::CaseInfo {
+                    kind: crate::ipc::CaseKind::Cut as i32,
+                    ip: vec![192, 0, 2, 0],
+                    prefix_len: 24,
+                    decision_id: vec![5; 16],
+                    time_ms: 1_700_000_000_000,
+                }],
+                ..Default::default()
+            });
+            r.counters = Some(crate::ipc::Counters {
+                immediate_blocked: 2,
+                ..Default::default()
+            });
+            r
+        }
+    }
+
+    #[tokio::test]
+    async fn heartbeat_attaches_the_enforcer_report() {
+        let dir = TempDir::new();
+        let sock = dir.path().join("run").join("enforcer.sock");
+        let server = Server::bind(server_cfg(&dir)).unwrap();
+        tokio::spawn(server.run(Arc::new(StatusEnforcer)));
+        let status = DaemonStatus::default();
+        let req = heartbeat_request(&sock, &status).await;
+        assert!(!req.enforcer_unreachable);
+        assert!(!status.enforcer_unreachable());
+        let report = req.report.expect("report attached");
+        let state = report.state.expect("state");
+        assert_eq!(state.backend, "nftables");
+        assert!(state.dry_run_active);
+        assert_eq!(report.counters.expect("counters").immediate_blocked, 2);
+        assert_eq!(report.cases.len(), 1);
+        assert_eq!(report.cases[0].target.as_ref().unwrap().prefix_len, 24);
+    }
+
+    #[tokio::test]
+    async fn heartbeat_without_enforcer_sends_no_report_and_sets_the_flag() {
+        let dir = TempDir::new();
+        let sock = dir.path().join("run").join("enforcer.sock");
+        let status = DaemonStatus::default();
+        let req = heartbeat_request(&sock, &status).await;
+        assert!(req.report.is_none());
+        assert!(req.enforcer_unreachable);
+        assert!(status.enforcer_unreachable());
+        // Once the enforcer answers again, the flag is cleared with the next heartbeat.
+        let server = Server::bind(server_cfg(&dir)).unwrap();
+        tokio::spawn(server.run(Arc::new(StatusEnforcer)));
+        let req = heartbeat_request(&sock, &status).await;
+        assert!(req.report.is_some());
+        assert!(!status.enforcer_unreachable());
+    }
 
     /// Fake enforcer: accepts every request and counts them.
     struct FakeEnforcer(Arc<AtomicUsize>);

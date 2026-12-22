@@ -92,22 +92,53 @@ Nicht gegen einen echten Forgejo-17-Server geprüft: die Download-Route der `.rp
 
 ### Geheimnis und Berechtigungen
 
-Dieses Geheimnis in Woodpecker für das Repository anlegen und das Ereignis `tag` dafür erlauben:
+Dieses Geheimnis in Woodpecker für das Repository anlegen und die Ereignisse `tag` und `push` dafür erlauben (das Ereignis `push` braucht der Image-Push nach `dev`, siehe „Container-Images“ unten):
 
-- Name: `forgejo_token`. Wird nur im Schritt `publish` als `FORGEJO_TOKEN` genutzt, als Header `Authorization: token`, aus einer curl-Konfiguration auf stdin gelesen. Es wird nie ausgegeben und nie auf einer Kommandozeile übergeben.
-- Forgejo: ein persönliches Zugriffstoken eines Benutzers mit Schreibrecht auf das Repository. Nötige Rechte: Paket-Schreibzugriff (Registries) und Repository-Schreibzugriff (Releases). Ein eigenes Konto oder ein widerrufbares Token verwenden und das persönliche Login-Token nicht wiederverwenden.
+- Name: `forgejo_token`. Wird im Schritt `publish` als `FORGEJO_TOKEN` genutzt, als Header `Authorization: token`, aus einer curl-Konfiguration auf stdin gelesen. Es wird nie ausgegeben und nie auf einer Kommandozeile übergeben. Die Push-Schritte der Images nutzen es als Registry-Passwort.
+- Forgejo: ein persönliches Zugriffstoken eines Benutzers mit Schreibrecht auf das Repository. Nötige Rechte: `write:package` (Container- und Paket-Registries) und Repository-Schreibzugriff (Releases). Ein eigenes Konto oder ein widerrufbares Token verwenden und das persönliche Login-Token nicht wiederverwenden.
 
 Der Schritt `publish` führt `publish.sh` aus dem getaggten Commit aus. Wer einen Tag `v*` pushen darf, kann
 deshalb beliebige Skripte aus dem Repository in diesem Schritt ausführen lassen und das Token nutzen. Deshalb:
 
 - Forgejo: das Tag-Muster `v*` schützen (Repository-Einstellungen, geschützte Tags), damit nur vertrauenswürdige
   Benutzer solche Tags anlegen oder ändern können.
-- Woodpecker: das Geheimnis `forgejo_token` auf das Ereignis `tag` beschränken und, wenn die Woodpecker-Version
-  es unterstützt, nur für das Publish-Image (`alpine:3.22`) freigeben.
+- Woodpecker: das Geheimnis `forgejo_token` auf die Ereignisse `tag` und `push` beschränken und, wenn die
+  Woodpecker-Version es unterstützt, nur für die Images `alpine:3.22` (Schritt publish) und
+  `woodpeckerci/plugin-docker-buildx` (Push-Schritte der Images) freigeben.
 - Ein Token eines eigenen Benutzers verwenden, der nur Paket-Schreibzugriff und Repository-Schreibzugriff hat,
   ohne weitere oder Admin-Rechte; das Token erneuern, wenn Personen das Team verlassen.
 
-Woodpecker-Einstellungen: x86_64-Runner mit Docker-Backend (der Build kreuzkompiliert aarch64 mit zig). Die Pipeline braucht weder den privilegierten Modus noch den Docker-Socket: die Container-Installationstests (`test-install.sh`) laufen nicht in der CI und werden lokal mit `make client-packages-install-test` ausgeführt.
+Woodpecker-Einstellungen: x86_64-Runner mit Docker-Backend (der Build kreuzkompiliert aarch64 mit zig). Die Client-Paket-Pipeline braucht weder den privilegierten Modus noch den Docker-Socket: die Container-Installationstests (`test-install.sh`) laufen nicht in der CI und werden lokal mit `make client-packages-install-test` ausgeführt. (Die Image-Pipeline braucht den privilegierten Modus, siehe „Container-Images“.)
+
+### Container-Images (Woodpecker)
+
+Datei: `.woodpecker/docker-images.yml`. Sie baut die vier Images aus `docker/` (Build-Kontext: Wurzel des Workspace) und lädt sie in die Forgejo-Container-Registry `git.ar21.de/sebleh/` hoch:
+
+| Image | Dockerfile, Target | Tags bei Push auf `dev` | Tags bei Tag `v<Version>` |
+|---|---|---|---|
+| `swarmblock-master` | `docker/master.Dockerfile`, `master` | `dev` | `<Version>`, `latest` |
+| `swarmblock-master` | `docker/master.Dockerfile`, `master-panel` | `dev-panel` | `<Version>-panel`, `panel` |
+| `swarmblock-panel` | `docker/master.Dockerfile`, `panel` (nginx) | `dev` | `<Version>`, `latest` |
+| `swarmblock-bouncer` | `docker/bouncer.Dockerfile` | `dev` | `<Version>`, `latest` |
+
+`<Version>` ist der Tag ohne das `v`. Der Tag muss `v<MAJOR>.<MINOR>.<PATCH>` sein (kein Pre-Release, wie bei den Client-Paketen). Der Schritt `prepare-tags` prüft ihn vor allem anderen; die Push-Schritte lesen die geprüften Tags aus Dateien (Plugin-Einstellung `tags_file`), der Tag landet also nie in einer Einstellung.
+
+Auslöser:
+
+- Ein Tag `v*` lädt die Release-Tags hoch (und die `-panel`-Varianten des Masters).
+- Ein Push auf den Branch `dev` lädt die `dev`-Tags hoch.
+- Pushes auf andere Branches bauen nur (`dry_run`). Pull Requests starten diese Pipeline nie (kein `pull_request`-Ereignis in der `when`-Bedingung des Workflows), damit kein privilegierter Schritt für fremden Code läuft. Diese Schritte haben keine Registry-Anmeldung und kein Geheimnis.
+
+Plattform: `linux/amd64` (die Woodpecker-Runner sind x86_64). Sie steht einmal im Block `variables` der Datei, damit arm64 später ergänzt werden kann.
+
+Builder: das offizielle Plugin `woodpeckerci/plugin-docker-buildx`, auf Version 6.1.2 und den Digest seines Multi-Arch-Index festgelegt (aus der Registry-API gelesen).
+
+Was der Betreiber einstellen muss:
+
+- Das Geheimnis `forgejo_token` muss auch für das Ereignis `push` erlaubt sein, weil Dev-Pushes es brauchen (siehe „Geheimnis und Berechtigungen“ oben).
+- Das Token braucht `write:package`.
+- In Forgejo den Branch `dev` und die Tags `v*` schützen. Wer dorthin pushen darf, kann Images unter dem Konto des Besitzers veröffentlichen.
+- Das Plugin läuft im privilegierten Modus (es startet `dockerd`). Woodpecker erlaubt den privilegierten Modus nur für vertrauenswürdige Repositories; das Repository muss daher in den Woodpecker-Projekteinstellungen als vertrauenswürdig markiert sein. Auch Build-only-Läufe laufen privilegiert; deshalb sollten nur vertrauenswürdige Benutzer Branches pushen dürfen. Hat der Admin die Liste der privilegierten Plugins (`WOODPECKER_PLUGINS_PRIVILEGED`) geändert, `woodpeckerci/plugin-docker-buildx:6.1.2` eintragen; der Eintrag muss die Image-Referenz einschließlich Tag treffen. Die Woodpecker-Dokumentation nennt für diese Einstellung keinen Standardwert; hier ließ sich deshalb nicht prüfen, ob das Plugin auf einer Standardliste steht.
 
 ### Hinweise und Grenzen
 

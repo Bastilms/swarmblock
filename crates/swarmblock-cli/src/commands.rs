@@ -225,6 +225,90 @@ fn print_json(v: &Value) {
     println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
 }
 
+/// Text of `client show`: the client and, if present, the latest enforcer report.
+fn client_show(v: &Value) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    let _ = writeln!(out, "client:      {}", field(v, "client_id"));
+    let _ = writeln!(
+        out,
+        "kind:        {}   status: {}   trust: {}",
+        field(v, "kind"),
+        field(v, "status"),
+        v["trust"]
+            .as_f64()
+            .map_or("-".into(), |t| format!("{t:.2}"))
+    );
+    let _ = writeln!(
+        out,
+        "dry-run:     {}   last-seen: {}   addr: {}",
+        field(v, "dry_run"),
+        time_field(v, "last_seen"),
+        field(v, "last_addr")
+    );
+    let report = &v["enforcer_report"];
+    if !report.is_object() {
+        let _ = writeln!(
+            out,
+            "enforcer:    no report (none received yet, or role operator required)"
+        );
+        if v["enforcer_unreachable"] == true {
+            let _ = writeln!(out, "enforcer:    unreachable at the last heartbeat");
+        }
+        return out;
+    }
+    let _ = writeln!(
+        out,
+        "enforcer:    unreachable at last heartbeat: {}",
+        if v["enforcer_unreachable"] == true {
+            "yes"
+        } else {
+            "no"
+        }
+    );
+    let _ = writeln!(
+        out,
+        "report:      sent {}   received {}",
+        time_field(report, "report_time_ms"),
+        time_field(report, "received_at_ms")
+    );
+    let st = &report["state"];
+    let _ = writeln!(
+        out,
+        "state:       backend {}   dry-run {}   list-version {}   fallback {}   list-expired {}",
+        field(st, "backend"),
+        field(st, "dry_run_active"),
+        field(st, "list_version"),
+        field(st, "fallback_active"),
+        field(st, "list_expired")
+    );
+    if let Some(counters) = report["counters"].as_object() {
+        let _ = writeln!(out, "counters:");
+        for (key, value) in counters {
+            let _ = writeln!(out, "  {key:<28} {value}");
+        }
+    }
+    let cases = report["cases"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let _ = writeln!(out, "cases ({}, oldest first):", cases.len());
+    if !cases.is_empty() {
+        out.push_str(&table(
+            &["KIND", "TARGET", "DECISION", "TIME"],
+            &rows(&report["cases"], |c| {
+                vec![
+                    field(c, "kind"),
+                    field(c, "target"),
+                    field(c, "decision_id"),
+                    time_field(c, "time_ms"),
+                ]
+            }),
+        ));
+    }
+    out
+}
+
 fn decisions_table(v: &Value) -> String {
     table(
         &[
@@ -324,6 +408,18 @@ pub async fn execute(api: &ApiClient, command: &Command, json_out: bool) -> anyh
             ClientCmd::List { zone } => {
                 api.call(Method::GET, &format!("/zones/{zone}/clients"), None)
                     .await?
+            }
+            ClientCmd::Show { zone, id } => {
+                // There is no single-client endpoint: the list carries the report.
+                let list = api
+                    .call(Method::GET, &format!("/zones/{zone}/clients"), None)
+                    .await?;
+                list.as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|c| c["client_id"].as_str() == Some(id.as_str()))
+                    .cloned()
+                    .with_context(|| format!("client '{id}' not found in zone '{zone}'"))?
             }
             ClientCmd::Approve {
                 zone,
@@ -956,6 +1052,9 @@ fn print_table(command: &Command, v: &mut Value) -> anyhow::Result<()> {
                 ])
             )
         ),
+        Command::Client {
+            command: ClientCmd::Show { .. },
+        } => print!("{}", client_show(v)),
         Command::Decision {
             command: DecisionCmd::List { .. },
         } => {
@@ -1304,5 +1403,76 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod client_show_tests {
+    use super::*;
+
+    fn client_with_report() -> Value {
+        json!({
+            "client_id": "c1",
+            "kind": "client",
+            "status": "active",
+            "trust": 1.5,
+            "dry_run": false,
+            "last_seen": null,
+            "last_addr": "192.0.2.7",
+            "enforcer_unreachable": false,
+            "enforcer_report": {
+                "report_time_ms": 1_700_000_000_000i64,
+                "received_at_ms": 1_700_000_001_000i64,
+                "counters": { "immediate_blocked": 4, "rejected_entries": 2 },
+                "state": {
+                    "backend": "nftables",
+                    "dry_run_active": true,
+                    "list_version": 9,
+                    "fallback_active": false,
+                    "list_expired": true
+                },
+                "cases": [{
+                    "kind": "rejected_budget",
+                    "target": "198.51.100.0/24",
+                    "decision_id": "0909090909090909090909090909090909",
+                    "time_ms": 1_700_000_000_000i64
+                }]
+            }
+        })
+    }
+
+    #[test]
+    fn client_show_prints_the_report_counters_state_and_cases() {
+        let text = client_show(&client_with_report());
+        assert!(text.contains("client:      c1"), "{text}");
+        assert!(text.contains("unreachable at last heartbeat: no"), "{text}");
+        assert!(text.contains("backend nftables"), "{text}");
+        assert!(text.contains("dry-run true"), "{text}");
+        assert!(text.contains("list-version 9"), "{text}");
+        assert!(text.contains("list-expired true"), "{text}");
+        assert!(text.contains("immediate_blocked"), "{text}");
+        assert!(text.contains("rejected_entries"), "{text}");
+        assert!(text.contains("cases (1, oldest first):"), "{text}");
+        assert!(text.contains("rejected_budget"), "{text}");
+        assert!(text.contains("198.51.100.0/24"), "{text}");
+    }
+
+    #[test]
+    fn client_show_without_report_says_why() {
+        let v = json!({
+            "client_id": "c2",
+            "kind": "client",
+            "status": "active",
+            "trust": 1.0,
+            "dry_run": false,
+            "last_seen": null,
+            "last_addr": null,
+            "enforcer_report": null,
+            "enforcer_unreachable": true
+        });
+        let text = client_show(&v);
+        assert!(text.contains("no report"), "{text}");
+        assert!(text.contains("unreachable at the last heartbeat"), "{text}");
+        assert!(!text.contains("cases ("), "{text}");
     }
 }

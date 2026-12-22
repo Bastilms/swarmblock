@@ -7,10 +7,10 @@ Alle Befehle und Konfigurationsschlüssel sind aus dem Code und den Beispielkonf
 `crates/swarmblock-cli/src/cli.rs`). Was nicht implementiert ist, steht in [STATUS.md](STATUS.md).
 Die Funktionsweise erklärt [ARCHITECTURE.md](ARCHITECTURE.md).
 
-**Wichtiger Hinweis vorab (Lücke):** Der Client-Daemon startet nur mit einem **vom Master-Schlüssel
-signierten Szenario-Paket** (`scenario_package`, siehe [Schritt 8.5](#85-szenario-paket)). Im Repository
-gibt es bisher **kein Werkzeug**, das ein solches Paket erzeugt und signiert, und der Master verteilt
-keine Szenarien. Ohne dieses Paket läuft die Erkennung auf Clients nicht.
+**Wichtiger Hinweis vorab:** Der Client-Daemon startet nur mit einem **vom Master-Schlüssel signierten
+Szenario-Paket** (`scenario_package`, siehe [Schritt 8.5](#85-szenario-paket)). Der Master erzeugt und
+signiert es mit `swarmblock-master scenario sign`. Die Verteilung an die Clients erfolgt manuell: Der Master
+schiebt keine Szenarien. Ohne dieses Paket läuft die Erkennung auf Clients nicht.
 
 Inhalt:
 
@@ -24,8 +24,37 @@ Inhalt:
 8. [Client einrichten](#8-client-einrichten)
 9. [Remote-Bouncer](#9-remote-bouncer)
 10. [Peering zweier Master](#10-peering-zweier-master)
+    - [10a. Community-Master aufsetzen](#10a-community-master-aufsetzen)
 11. [Betrieb](#11-betrieb)
 12. [Troubleshooting](#12-troubleshooting)
+
+## Überblick: Reihenfolge der Einrichtung
+
+```text
+ MASTER        3.1 Verzeichnisse und Konfiguration -> 3.3 Init (einmalig) -> 3.4 Start (systemd) oder 3.5 (Compose)
+   |
+ ADMIN         4.1 API-Token -> 4.2 swarmblockctl + CA-Export -> 4.3 Panel-Benutzer (optional)
+   |
+ ZONE          5 Zone, Policy, Enrollment-Token            (6 Webpanel, 7 Dry-Run: optional)
+   |
+ CLIENT        8.0 Paket installieren -> 8.1 Benutzer -> 8.2 client.toml -> 8.5 Szenario-Paket
+   |           -> 8.3 Enrollment mit Token -> Freigabe (client approve [--expect-address <ip>])
+   |           -> 8.4 enforcer.toml -> 8.6 Start und Statusprüfung
+   |
+ OPTIONAL      9 Remote-Bouncer -> 10 Peering zweier Master -> 10a Community-Master
+               11 Betrieb (11a OIDC) -> 12 Troubleshooting
+```
+
+Checkliste (Abschnittsnummern wie im Inhalt oben):
+
+- [ ] Voraussetzungen (1) und Bauen oder Installieren der Pakete (2)
+- [ ] Master konfiguriert, initialisiert und gestartet (3)
+- [ ] Admin-Token, `swarmblockctl` an die CA gepinnt (4)
+- [ ] Zone, Policy und Enrollment-Token (5)
+- [ ] Client-Paket installiert, Benutzer und `client.toml` gesetzt, Szenario-Paket vorhanden (8.0 bis 8.2, 8.5)
+- [ ] Client enrolled (8.3), Client auf dem Master freigegeben (`--expect-address` optional)
+- [ ] Enforcer konfiguriert, Dienste gestartet, Status geprüft (8.4, 8.6)
+- [ ] Optional: Remote-Bouncer (9), Peering (10), Community-Master (10a); Betrieb (11)
 
 ---
 
@@ -69,8 +98,8 @@ make images       # Docker-Images (siehe 2.3)
 
 Die CI (`.github/workflows/release.yml`) baut bei einem Tag `vX.Y.Z` Archive für
 `x86_64-unknown-linux-gnu` und `aarch64-unknown-linux-gnu` (glibc ≥ 2.28) mit den Binaries
-`swarmblock-master`, `swarmblock-client`, `swarmblockctl`, `swarmblock-bouncer` sowie Images
-nach GHCR. Lokal ohne Host-Installation kann man im Dev-Image bauen (die Zielarchitektur ist die
+`swarmblock-master`, `swarmblock-client`, `swarmblockctl`, `swarmblock-bouncer`. Ihre Images werden
+nach GHCR (`ghcr.io`) gepusht; die Woodpecker-Registry ist in 2.3 beschrieben. Lokal ohne Host-Installation kann man im Dev-Image bauen (die Zielarchitektur ist die
 des Containers; unter Colima/Apple Silicon also aarch64, und die glibc des Images ist neuer als 2.28):
 
 ```sh
@@ -97,6 +126,16 @@ Die Binaries kopiert man nach `/usr/bin/` der Zielhosts (die systemd-Units erwar
 | `swarmblock-master:panel` | Master mit Panel unter `/usr/share/swarmblock/panel` |
 | `swarmblock-panel:latest` | statisches nginx-Panel (Port 8080) |
 | `swarmblock-bouncer:latest` | Remote-Bouncer |
+
+Zwei CI-Pipelines pushen Images in unterschiedliche Registries:
+
+- **Woodpecker** (`.woodpecker/docker-images.yml`, buildx) pusht `swarmblock-master`, `swarmblock-panel` und
+  `swarmblock-bouncer` in die Forgejo-Container-Registry `git.ar21.de/sebleh/`, zum Beispiel
+  `git.ar21.de/sebleh/swarmblock-master:dev`. Bei Pushes auf den Branch `dev` ist der Tag `dev` (Master mit
+  Panel: `dev-panel`). Bei `v*`-Tags sind die Tags `<version>` und `latest` (Master mit Panel: `<version>-panel`
+  und `panel`). Pushes auf andere Branches bauen nur; Pull Requests starten diese Pipeline nie.
+- **GitHub Actions** (`.github/workflows/release.yml`, bei `v*`-Tags) pusht weiterhin nach GHCR (`ghcr.io`);
+  dieses Ziel soll später nach GitHub verlagert werden.
 
 Für den Client gibt es kein Image (er braucht Zugriff auf die Host-Firewall und läuft als systemd-Dienst).
 
@@ -211,7 +250,8 @@ Serverzertifikat (nur `serverAuth`) auf `serverAuth` + `clientAuth` an (Audit
 
 Anleitung und Kommentare stehen in `packaging/docker-compose.yml` und `packaging/README.md`:
 
-1. Images bauen (`make images`) oder aus GHCR beziehen.
+1. Images bauen (`make images`) oder aus einer Registry beziehen (siehe 2.3) und `MASTER_IMAGE` setzen. Die
+   Compose-Datei verwendet standardmäßig die lokalen Namen `swarmblock-master:latest` und `swarmblock-panel:latest`.
 2. `./config/master.toml` anlegen (Vorlage: Beispiel) mit `data_dir = "/var/lib/swarmblock"` und im
    Abschnitt `[keystore]` `passphrase_file = "/run/secrets/keystore_passphrase"` (`passphrase_env`
    entfernen).
@@ -725,15 +765,30 @@ Szenarien ist und die hybrid (Ed25519 + ML-DSA-65, Kontext `swarmblock-scenario-
 Signatur, Inhalt und Versionsmonotonie und bricht beim Start ab, wenn die Datei fehlt oder ungültig
 ist.
 
-**Lücke:** Im Repository gibt es kein Werkzeug zum Erzeugen/Signieren eines Pakets (nur
-Testhilfen in `crates/swarmblock-client/src/testutil.rs`), und der Master verteilt keine Szenarien.
+Erzeugen und signieren Sie das Paket auf dem Master-Host. Die Standardszenarien liegen in
+`scenarios/default.toml` (die Eingabe enthält nur `[[scenario]]`-Tabellen; `version` und `issued_at`
+setzt das Werkzeug):
+
+```sh
+# Prüfen mit den Client-Regeln, mit dem Master-Schlüssel signieren, atomar schreiben
+swarmblock-master scenario sign --config /etc/swarmblock/master.toml \
+    --input scenarios/default.toml --output scenarios.pkg [--version N]
+
+# Paket prüfen, wie es der Client tut
+swarmblock-master scenario verify --config /etc/swarmblock/master.toml --input scenarios.pkg
+```
+
+`--version` ist standardmäßig die aktuelle Unix-Zeit; Clients lehnen Versionen unterhalb der zuletzt
+akzeptierten ab. Kopieren Sie das Paket manuell auf den Client-Host, an den Pfad, der in `client.toml` als
+`scenario_package` konfiguriert ist (etwa `/etc/swarmblock/scenarios.pkg`). Der Daemon lädt es bei `SIGHUP`
+oder wenn sich die Datei ändert neu.
+
 Das TOML-Format (Felder `version`, `issued_at`, `[[scenario]]` mit `name`, `description`, `sources`,
 `patterns`, `ip_field_trust`, `transport`, `requires_tcp_handshake`, `protocol`, `xff`, `threshold`,
 `window_secs`, `distinct_users`, `distinct_paths`, `severity`, `unambiguous`, `ipv6_scope`) ist im
-Kopf von `crates/swarmblock-client/src/scenario.rs` dokumentiert. Eine unsignierte lokale Datei wird
-nur über `allow_unsigned_local_scenarios` akzeptiert, das in der Client-Konfiguration **nicht**
-vorgesehen ist (nur als API-Parameter vorhanden). Klären Sie vor einem produktiven Einsatz, wie
-Pakete erzeugt werden.
+Kopf von `crates/swarmblock-client/src/scenario.rs` und in [scenarios/README.de.md](../../scenarios/README.de.md)
+dokumentiert. Eine unsignierte lokale Datei wird nur über `allow_unsigned_local_scenarios` akzeptiert, das in
+der Client-Konfiguration **nicht** vorgesehen ist (nur als API-Parameter vorhanden).
 
 ### 8.6 Dienste starten und prüfen
 
@@ -787,6 +842,43 @@ counters:
   ...
   peers_rejected: 0
 ```
+
+### 8.7 Enforcer-Bericht am Master und Alarme
+
+Bei jedem Heartbeat fragt der Daemon seinen Enforcer nach dem Status und sendet dem Master einen Bericht: Zähler,
+Zustand (Backend, Dry-Run, Listenversion, Fallback, Liste abgelaufen) und die letzten 20 Fälle. Der Bericht fährt im
+ohnehin gesendeten Heartbeat mit; es entstehen keine zusätzlichen Anfragen. Aufbau:
+[ARCHITECTURE 2.4](ARCHITECTURE.md#24-enforcer-bericht-im-heartbeat).
+
+Wo er zu sehen ist:
+
+* Panel, Seite **Clients**, Spalte „Enforcer“: einzeilige Zusammenfassung; aufklappen für Zähler, Zustand und Fälle.
+* CLI: `swarmblockctl client show --zone default <client-id>` (mit `--json` das Rohobjekt).
+* REST: `GET /api/v1/zones/{zone}/clients`, Felder `enforcer_report` und `enforcer_unreachable`.
+
+Nur die Rolle `operator` und höher sieht den Bericht, also dieselbe Rolle, die die Adresse des Clients sieht. Viewer
+erhalten keinen Bericht.
+
+Die Alarme sind Audit-Einträge (`alarm.<Bedingung>`, Akteur `system`) und zählen in
+`swarmblock_enforcer_alarms_total`. Ein Client löst einen bestimmten Alarm höchstens einmal pro Stunde aus.
+
+| Bedingung | Bedeutung | Was prüfen |
+|---|---|---|
+| `enforcer_unreachable` | Der Daemon hat vom Enforcer keinen Status erhalten; der Heartbeat kam ohne Bericht. | `systemctl status swarmblock-enforcer`, den Socket und das Log des Enforcers. |
+| `list_expired_or_fallback` | Die signierte Liste ist abgelaufen, oder der letzte gültige Zustand wird erzwungen, weil nach dem Dry-Run keine neue gültige Liste kam. | Die Verbindung zum Master und ob der Master Snapshots ausliefert. |
+| `rejected_entries` | Beim letzten Abgleich wurden Einträge nicht durchgesetzt (Teilbudget oder Limit breiter Blöcke). | Die Fälle im Panel oder in der CLI; `max_parts` oder `max_wide_blocks` erst nach Prüfung erhöhen. |
+| `dry_run_unrequested` | Dry-Run ist auf dem Client aktiv, der Master fordert ihn aber nicht (kein Master-, Zonen- oder Client-Schalter wirkt). Das Startwarten auf das erste Steuerungs-Frame (`awaiting-control`) zählt nicht. Häufig ein lokales `dry_run = true` in `enforcer.toml`. | `enforcer.toml`. Ist die scharfe Durchsetzung gewollt, den lokalen Schalter entfernen und den Enforcer neu starten. |
+| `enforcer_awaiting_control` | Der Client wartet seit mehr als 15 Minuten ohne Steuerungs-Frame (`awaiting-control`) im Fail-safe-Dry-Run; gezählt ab dem ersten Bericht, der dies zeigte. | Die Verbindung des Clients zum Master und sein Log. |
+| `enforcer_report_invalid` | Der Master hat fünf Berichte des Clients in Folge verworfen. | `swarmblock_enforcer_reports_dropped_total{reason}` und das Log des Clients. |
+
+Berichte, die die Prüfung nicht bestehen, werden verworfen und in `swarmblock_enforcer_reports_dropped_total{reason}`
+gezählt (Gründe: `missing`, `backend`, `dry_run_sources`, `too_many_cases`, `kind`, `prefix`, `decision_id`, `time`). Der
+Heartbeat gelingt trotzdem. Ein Fall mit unplausibler Zeit wird nur übersprungen und in
+`swarmblock_enforcer_cases_skipped_total` gezählt; der Rest des Berichts bleibt erhalten. Eine Heartbeat-Anfrage größer
+als 16 KiB wird vor dem Dekodieren abgewiesen, mit gRPC-Status `RESOURCE_EXHAUSTED`, und in
+`swarmblock_heartbeat_rejected_total{reason="too_large"}` gezählt. Der Master hält nur den letzten gültigen Bericht, im
+Speicher: Nach einem Neustart des Masters zeigt das Panel keinen Bericht bis zum nächsten Heartbeat mit Bericht. Das
+Sperren oder Entfernen eines Clients verwirft seinen Bericht und den Alarmzustand.
 
 ---
 
@@ -943,13 +1035,19 @@ Hinweise:
   würde das ermöglichen, gilt dann aber auch für alle gewöhnlichen Peers. Damit das Community-Quorum in einer Zone
   allein zählt, setzen Sie `"community_counts_as_quorum": true` im Abschnitt `peer` der Zonen-Policy (Standard
   `false`). Schalten Sie es nur ein, wenn diese Zone dem Quorum der Community-Betreiber vertrauen soll: Eine vom
-  Community-Master bestätigte Decision wird dann allein übernommen; Annahme-Policy, `min_score`, Allowlists und alle
-  übrigen Prüfungen bleiben in Kraft. Canary-Decisions (`observe`), Decisions, die der Community-Master von anderen
-  Mastern weiterreicht, und Decisions anderer Peers zählen nie allein. Der Grund der Übernahme steht im Audit-Eintrag
-  `peer.decision_applied` (Feld `adoption`: `peer_quorum` oder `community_counts_as_quorum`). Die Decision zählt nur dann
-  allein, wenn das Gewicht des Senders `peer.t_peer` der Zone erreicht (Standard `1.0`; das Gewicht ist der Trust-Score
-  des Senders, durch Strafen gesenkt, höchstens der des Origin). Darunter gilt der normale Quorum-Pfad; ein bestrafter
-  Community-Peer zählt so nie allein.
+  Community-Master bestätigte Decision wird dann allein übernommen. Eine Community-Decision zählt nur dann allein,
+  wenn alle folgenden Bedingungen erfüllt sind:
+  - der Sender hat die Rolle `upstream_community`;
+  - der Origin ist der Sender selbst (nicht weitergeleitet, keine Provenance-Hops);
+  - die Decision ist nicht `single_source`;
+  - Quelle Community und Aktion Block;
+  - das Gewicht des Senders (`base_weight`: sein Trust-Score, durch Strafen gesenkt, höchstens der des Origin) erreicht
+    mindestens `peer.t_peer` der Zone (Standard `1.0`).
+
+  Darunter gilt der normale Quorum-Pfad; ein bestrafter Community-Peer zählt so nie allein. Annahme-Policy,
+  `min_score`, Allowlists und Never-Block bleiben in Kraft. Canary-Decisions (`observe`) und Decisions anderer Peers
+  zählen nie allein. Der Grund der Übernahme steht im Audit-Eintrag `peer.decision_applied` (Feld `adoption`:
+  `peer_quorum` oder `community_counts_as_quorum`).
 - **Manuelle Blocks:** Schmale manuelle Blocks (bis /24 bzw. /64) gehen an Peers mit `send_enabled` und
   werden dort als `single_source` gewertet, also nie allein für eine Übernahme. Breite Admin-Blocks
   (`admin_wide`) verlassen den Master dagegen nie. Wird ein geteilter Block entfernt, wird die Rücknahme an die Peers gesendet.
@@ -957,6 +1055,134 @@ Hinweise:
 - **Vorläufig entfernen:** Mit `--keep-key` (API: `DELETE /api/v1/peers/{id}?keep_key=true`) wird der Peer entfernt, ohne seinen Schlüssel zu sperren; ein erneuter Import desselben Schlüssels ist danach möglich. Ohne die Option bleibt der Schlüssel gesperrt.
 - **Bestätigte Decisions prüfen:** Der Community-Admin sieht solche Prüffälle in `GET /api/v1/community` am Feld `review_needed: true` (im Panel als „Prüfung nötig“). Sie bleiben aktiv, bis der Admin sie zurückzieht. Das geht über `POST /api/v1/community/decisions/{id}/withdraw` mit optionalem Feld `reason` oder im Panel über „Zurückziehen“ (Begründung und Bestätigung). Der Rückzug ist nur dem Master-Admin erlaubt, gilt für bestätigte und unbestätigte Decisions und entfernt sie aus der Verteilung; Beitragende verlieren dabei keinen Trust. Die ID ist die `observe_id` aus `GET /api/v1/community`. Antworten: 204 bei Erfolg, 404 bei unbekannter oder abgelaufener Decision (auch wenn die Community-Rolle nicht aktiv ist), 409, wenn sie bereits zurückgezogen ist, 403 für Nicht-Admins.
 - **Nicht fertig:** Widerruf von Zertifikaten und Schlüsseln an Peers (siehe STATUS.md).
+
+---
+
+## 10a. Community-Master aufsetzen
+
+Ein Community-Master stellt ein signiertes Schlüsselverzeichnis seiner Sub-Master (`downstream_submaster`) aus und
+bestätigt eine Block-Decision erst, wenn mindestens `k_c` unabhängige Operatoren sie tragen. Sub-Master erhalten die
+bestätigten Decisions als Upstream-Peer (`upstream_community`). Jeder Sub-Master entscheidet selbst über seine
+Zonen-Policy, ob eine solche Decision allein zählt. Die Konsens-Logik steht in `crates/swarmblock-master/src/peer/consensus.rs`.
+
+**Vor jeder Community-Decision müssen mindestens `k_c` unabhängige Operatoren** (verschiedene `operator_id`-Werte)
+beteiligt sein. Ein einzelner Operator kann nie ein Quorum bilden.
+
+1. **Voraussetzungen**
+   - Eine eigene Master-Instanz für den Community-Master, mit eigenem `init` (eigene CA und Schlüssel; den
+     Schlüsselspeicher eines Sub-Masters nicht kopieren).
+   - `peer_listen` und `[peer] public_endpoint`, von allen Sub-Mastern erreichbar (siehe Abschnitt 10).
+   - Je teilnehmendem Operator eine vereinbarte `operator_id`. Eine ASN-Gewichtung gibt es nicht (noch keine
+     ASN-Datenbank); `operator_id` ist das einzige Unabhängigkeitskriterium.
+
+2. **`[community]` auf dem Community-Master aktivieren.** Die Tabelle ist in `crates/swarmblock-master/examples/master.toml`
+   beschrieben und in `crates/swarmblock-master/src/config.rs` (`CommunityConfig`) definiert. Nur `enabled = true` ist
+   Pflicht; die übrigen Schlüssel sind mit ihren Standardwerten gezeigt:
+
+   ```toml
+   [community]
+   enabled = true
+   directory_validity = "7d"            # ausgestelltes Schlüsselverzeichnis; nach der Hälfte neu ausgestellt (Standard "7d")
+   k_c = 3                              # unabhängige operator_id-Werte (Standard 3, Minimum 2)
+   t_c = 1.0                            # Schwelle für die Summe der gewichteten Stimmen (Standard 1.0)
+   max_weight_per_vote = 0.6            # Obergrenze je Stimme, muss < t_c sein (Standard 0.6)
+   window = "1h"                        # Zeitfenster der Kandidatensammlung (Standard "1h")
+   canary_period = "1h"                 # Beobachtung vor der Hochstufung, mindestens "10m" (Standard "1h")
+   canary_required = true               # Hochstufung erst nach Zustellung an einen Canary-Peer (Standard true)
+   k_dispute = 3                        # 2 <= k_dispute <= k_c (Standard 3)
+   t_dispute = 0.8                      # muss > max_weight_per_vote sein (Standard 0.8)
+   max_new_per_hour = 200               # neue Community-Decisions je Stunde (Standard 200)
+   max_new_per_operator_per_hour = 50   # je operator_id und Stunde (Standard 50)
+   max_covered_addresses = 20000        # abgedeckte Adresseinheiten aktiver Decisions (Standard 20000)
+   allowlist_file = "/etc/swarmblock/community-allowlist.txt"  # Suchmaschinen, CDNs, Root-Server, Resolver
+   ```
+
+   Weitere Schlüssel mit Standardwerten: `single_source_weight` (0.1; höchstes Gewicht eines `single_source`-Beitrags),
+   `max_candidates` und `max_decisions` (je 10000), `max_ttl` ("24h"), `dispute_pause` ("30m"), `dispute_pause_max`
+   ("24h"), `dispute_min_trust` (0.2), `dispute_max_per_hour` (10), `auto_dispute` (true; gilt auch auf Sub-Mastern),
+   `withdraw_cooldown` ("24h"), `penalize_contributors_on_withdraw` (true), `allowlist` (Liste von CIDR-Netzen).
+
+   Der Master lehnt die Konfiguration ab, wenn `k_c < 2`, `k_dispute < 2` oder `k_dispute > k_c`, `max_weight_per_vote >= t_c`,
+   `t_dispute <= max_weight_per_vote`, `canary_period < 10m` oder `dispute_pause_max < dispute_pause` gilt.
+   Die Community-Allowlist besteht aus den reservierten und privaten Netzen (eingebaut) plus `allowlist` und
+   `allowlist_file`. Suchmaschinen, CDNs, Root-Server und große Resolver sind nicht eingebaut: Pflegen Sie sie dort.
+   Ohne eines von beiden warnt der Master beim Start. Die Datei wird alle 5 Minuten neu eingelesen.
+
+3. **Peer-Angebote austauschen und den Community-Master pinnen.** Vergleichen Sie die Fingerprints außerhalb des
+   Systems, wie in Abschnitt 10.
+   - Auf dem Community-Master das Angebot exportieren:
+     ```sh
+     swarmblock-master peer export --config /etc/swarmblock/master.toml > offer-community.txt
+     ```
+   - Auf jedem Sub-Master mit der Rolle `upstream_community` importieren. Der Sub-Master muss an ihn senden (seine
+     Decisions gehen nach oben zum Community-Master) und startet mit dem Empfangsmodus `observe`:
+     ```sh
+     swarmblockctl peer add offer-community.txt \
+       --role upstream_community --send-enabled true --receive-mode observe
+     ```
+   - Auf dem Community-Master jeden Sub-Master mit der Rolle `downstream_submaster`, einer eigenen `--operator-id` und
+     aktivem Senden importieren. Beginnen Sie mit dem Empfangsmodus `observe`. Nur Sub-Master mit dem Empfangsmodus
+     `apply` zählen zum Quorum:
+     ```sh
+     swarmblockctl peer add offer-submaster-a.txt \
+       --role downstream_submaster --operator-id betreiber-a \
+       --send-enabled true --receive-mode observe
+     ```
+   - Setzen Sie `--canary true` auf mindestens einem Sub-Master (nur die Rolle `downstream_submaster` akzeptiert es).
+     Canary-Peers erhalten neue Decisions zuerst als `observe`; bei gesetztem `canary_required` wartet die Hochstufung auf sie.
+   - Nach der Beobachtung auf `apply` umstellen:
+     ```sh
+     swarmblockctl peer update <peer-id> --receive-mode apply
+     ```
+   - Der Community-Master stellt ein signiertes Schlüsselverzeichnis seiner Sub-Master aus (mit deren `operator_id`) und
+     sendet es über die Peer-Verbindung. Die Sub-Master brauchen dafür keinen manuellen Schritt.
+
+4. **Vertrauen und Annahme-Policy.** Ein Import beginnt mit dem Vertrauensniveau `untrusted` und dem Trust-Score `0.0`;
+   eine Stimme wiegt so viel wie der Trust-Score ihres Senders. Das Vertrauen setzen Sie von Hand:
+   ```sh
+   swarmblockctl peer update <peer-id> --trust-level trusted --trust-score 0.8
+   ```
+   - Auf dem Community-Master wiegt jede Stimme höchstens `max_weight_per_vote` (0.6). Die gewichteten Stimmen müssen
+     sich zu mindestens `t_c` (1.0) summieren und von mindestens `k_c` Operatoren stammen. Sub-Master mit Vertrauen 0
+     tragen nichts bei.
+   - Auf einem Sub-Master zählt eine Community-Decision nur dann allein, wenn das Vertrauen des Community-Masters
+     mindestens `peer.t_peer` (Standard `1.0`) beträgt und `community_counts_as_quorum` für die Zone gesetzt ist
+     (siehe den Punkt „Community-Mitgliedschaft“ in Abschnitt 10). Heben Sie das Vertrauen des Community-Peers nur an,
+     wenn Sie das wollen.
+   - Die Annahme-Policy eines Sub-Masters (`--accept-policy`, Abschnitt 10) bestimmt, was übernommen wird. Ohne Eintrag
+     wird nichts angenommen; eine leere Liste `scenarios` nimmt nichts an. Spätere Änderungen des Vertrauens kommen aus
+     der Vertrauensrückmeldung in `[peer]` (`trust_penalty`, `trust_gain`, `trust_floor`, `trust_cap`; Standard-Obergrenze 0.8).
+
+5. **Optional, auf Sub-Mastern:** Setzen Sie `"community_counts_as_quorum": true` im Abschnitt `peer` der Zonen-Policy,
+   nur wenn die Zone dem Quorum der Community-Betreiber vertrauen soll (siehe Abschnitt 10).
+
+6. **Prüfen, ob es funktioniert**
+   - `swarmblockctl community status` zeigt offene Kandidaten, Canary- und verteilte Decisions sowie Disputes. Dieselbe
+     Sicht liegt unter `GET /api/v1/community` und auf der Panel-Seite **Community** (Rolle `viewer` oder höher).
+   - `swarmblockctl peer list` und `swarmblockctl peer show <peer-id>` zeigen Verbindungszustand, Rolle, Empfangsmodus und Vertrauen.
+   - Audit-Einträge auf dem Community-Master: `community.key_directory_issued`, `community.decision_created`,
+     `community.decision_promoted`, `community.decision_confirmed`, `community.decision_withdrawn`, `community.dispute`.
+     Auf einem Sub-Master: `peer.key_directory_accepted`, `peer.decision_observed`, `peer.decision_applied` (Feld `adoption`:
+     `peer_quorum` oder `community_counts_as_quorum`), `peer.decision_dropped`.
+   - Metriken: Eine community-spezifische Metrik gibt es nicht. Verwenden Sie `swarmblock_peer_connected`,
+     `swarmblock_peer_decisions_received_total`, `swarmblock_peer_decisions_sent_total`,
+     `swarmblock_peer_decisions_applied_total` und `swarmblock_peer_messages_dropped_total`.
+
+7. **Häufige Probleme**
+
+   | Symptom | Ursache und Prüfung |
+   |---|---|
+   | Gar keine Community-Decision | Weniger als `k_c` verschiedene `operator_id`-Werte mit Gewicht. Prüfen Sie die `operator_id` jedes Downstream-Peers und dass sein Empfangsmodus `apply` ist. |
+   | Decision bleibt auf einem Sub-Master pending | Die Zone verlangt weiterhin `peer.k_peer`. Eine Community-Decision allein braucht `community_counts_as_quorum` und ein Community-Vertrauen von mindestens `t_peer`. `observe`-Decisions zählen nie allein. |
+   | Hochstufung findet nicht statt | Alarm `community_no_canary_peers`: kein verbundener Sub-Master mit `canary = true` oder keine verifizierte Zustellung an einen solchen. |
+   | Kandidaten abgelehnt | `community_limit` (stündliche oder Abdeckungs-Limits), `community_allowlisted` (Ziel steht in der Community-Allowlist), `cooldown` (Ziel wurde durch ein Dispute-Quorum zurückgezogen; warten Sie `withdraw_cooldown` ab), `scenario_disagreement` (kein Szenario, das allen Beiträgen gemeinsam ist). |
+   | Bestätigte Decision in Prüfung | Audit `community.dispute_review` und Alarm: Ein Administrator entscheidet mit `POST /api/v1/community/decisions/{id}/withdraw` (siehe den Absatz zur Prüfung in Abschnitt 10). |
+   | Decisions zurückgezogen | Grund `submaster_removed`: Ein Sub-Master wurde deaktiviert, entfernt oder ist nicht mehr im Empfangsmodus `apply`. |
+   | Warnung beim Import oder Update | `peer.warning`: Empfangsmodus `apply` ohne `operator_id`. |
+   | Peer verbindet sich nicht | Die Seite mit der lexikografisch kleineren `master_id` wählt die Verbindung. Beide Seiten müssen einander importiert haben. Ein geändertes Angebot oder ein Fingerprint-Konflikt heißt: Fingerprints erneut vergleichen. |
+
+Kleine Master, die einer Community über einen Access-Master beitreten (`swarmblockctl community join`), sind eine eigene
+Rolle und von diesem Ablauf nicht erfasst. Zum Access-Portal siehe Abschnitt 11a.
 
 ---
 

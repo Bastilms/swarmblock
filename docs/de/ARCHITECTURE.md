@@ -121,7 +121,7 @@ flowchart LR
 |---|---|---|---|
 | Signale | Client-Daemon → Master (`:7443`) | gRPC, mTLS, TLS 1.3 nur X25519MLKEM768, Kanalbindung | `SignalBatch` (hybrid signiert, mit `batch_id`; Replay-Schutz) |
 | Blockliste | Master → Client-Daemon → Enforcer | gRPC-Server-Stream `Subscribe`, dann IPC | signierter `BlocklistSnapshot`, `BlocklistDelta`, `ControlInfo`; der Daemon reicht sie **unverändert** an den Enforcer durch, der sie selbst prüft |
-| Heartbeat | Client/Bouncer → Master | gRPC | Lebenszeichen (`last_seen`) |
+| Heartbeat | Client/Bouncer → Master | gRPC | Lebenszeichen (`last_seen`); ein Client hängt den Enforcer-Bericht an (Abschnitt 2.4) |
 | Blockliste → extern | Master → Bouncer → Cloudflare/AWS WAF/OPNsense | gRPC, dann HTTPS-APIs der Ziele | Sollmenge aus der geprüften Blockliste |
 | Pull | Konsument → Bouncer (Pull-Endpunkt) | HTTPS, TLS 1.3 nur X25519MLKEM768, Bearer-Token | `/v1/snapshot` (signiert), `/v1/deltas?from=N` (signiert), `/v1/blocklist.txt` (Text, CIDR je Zeile, unsigniert) |
 | Verwaltung | `swarmblockctl` / Panel → Master (`:8443`) | HTTPS (REST, `/api/v1`), TLS 1.3 nur X25519MLKEM768 | Zonen, Policies, Clients, Decisions, Allowlists, Peers, API-Tokens, Benutzer, Audit |
@@ -131,6 +131,69 @@ flowchart LR
 Adressen sind die Werte der Beispielkonfiguration; alle Listener sind konfigurierbar.
 
 ---
+
+### 2.4 Enforcer-Bericht im Heartbeat
+
+Bei jedem Heartbeat fragt der Client-Daemon den Status seines Enforcers über den lokalen Socket ab (eine lokale
+Anfrage, Timeout 5 s) und hängt ein `EnforcerReport` an `HeartbeatRequest.report`. Die Nachricht enthält:
+
+* die Berichtszeit (Client-Uhr),
+* betriebsrelevante Zähler: die kumulativen Zähler des Enforcers und die aktuellen Werte beim letzten Abgleich
+  (`forwards_accepted` entfällt),
+* Zustand: Backend-Name, Dry-Run wirksam, Listenversion, Fallback aktiv, Liste abgelaufen,
+* höchstens 20 letzte Fälle, älteste zuerst: Art (`cut`, `rejected_budget`, `rejected_wide_limit`,
+  `immediate_rejected_protected`, `immediate_rejected_limit`, `would_block`), Zielpräfix, Decision-ID (falls der Fall
+  zu einer Decision gehört) und Zeit.
+
+Antwortet der Enforcer nicht rechtzeitig, wird der Heartbeat ohne Bericht mit `enforcer_unreachable = true` gesendet.
+Es entsteht kein zusätzlicher Verkehr: der Bericht fährt nur im ohnehin gesendeten Heartbeat mit. Eine leere Anfrage
+bleibt gültig, ältere Clients und Bouncer sind daher nicht betroffen.
+
+Der Enforcer hält seine Fälle in einem begrenzten Ringpuffer im Speicher mit 20 Einträgen (`CaseRing`). Ein Schnitt,
+eine Ablehnung beim Abgleich oder ein Würde-sperren-Eintrag wird einmal erfasst, wenn er erstmals auftritt; jede
+abgelehnte oder im Dry-Run gesetzte Sofortsperre wird bei ihrem Auftreten erfasst.
+
+Master-Seite:
+
+* **Validierung (streng):** Ein Bericht wird insgesamt verworfen, wenn ein Abschnitt fehlt, der Backend-Name leer, länger
+  als 32 Bytes oder nicht druckbares ASCII ist, mehr als 20 Fälle enthalten sind, eine Fallart unbekannt ist, ein
+  Präfix nicht parst, nicht kanonisch ist oder die falsche Länge hat, eine Decision-ID nicht 16 Bytes lang ist (oder
+  leer) oder eine Zeit unplausibel ist (Berichtszeit mehr als 24 h hinter oder 5 min vor der Master-Uhr; Fallzeit mehr
+  als 5 min vor dem Bericht oder mehr als 366 Tage davor). Jedes Verwerfen wird je Zone und Grund in
+  `swarmblock_enforcer_reports_dropped_total` gezählt. Der Heartbeat gelingt in jedem Fall.
+* **Fallzeit (nachsichtig):** ein Fall mit unplausibler Zeit (mehr als 5 min vor dem Bericht oder mehr als 366 Tage
+  davor) wird übersprungen; der Rest des Berichts bleibt erhalten. Übersprungene Fälle zählt
+  `swarmblock_enforcer_cases_skipped_total{zone, reason}`.
+* **Anfragegröße:** eine Heartbeat-Anfrage größer als 16 KiB wird vor dem Dekodieren der Nachricht abgewiesen, mit
+  gRPC-Status `RESOURCE_EXHAUSTED`, und in `swarmblock_heartbeat_rejected_total{reason="too_large"}` gezählt. Die
+  Grenze setzt eine Hülle um den Client-Dienst, nur für die Methode `Heartbeat`; ein üblicher Bericht bleibt deutlich
+  unter 2 KiB.
+* **Speicherung:** der letzte gültige Bericht je Client, nur im Speicher. Ein gültiger Bericht ersetzt den vorherigen;
+  das Flag „nicht erreichbar“ stammt aus dem letzten Heartbeat. Nach einem Neustart des Masters fehlt der Bericht bis
+  zum nächsten Heartbeat mit Bericht (Einschränkung: keine persistierte Zusammenfassung). Der Zustand eines gesperrten
+  oder entfernten Clients wird verworfen.
+* **Alarme:** sechs Bedingungen, als Audit-Einträge (`alarm.<Bedingung>`, Akteur `system`) und als Zähler
+  `swarmblock_enforcer_alarms_total{zone, condition}`; je Client und Bedingung höchstens einmal pro Stunde.
+  * `enforcer_unreachable`: der Heartbeat meldet, dass der Enforcer nicht antwortete.
+  * `list_expired_or_fallback`: die signierte Liste ist abgelaufen oder der Fallback-Zustand wird erzwungen.
+  * `rejected_entries`: beim letzten Abgleich wurden Einträge abgelehnt (Teilbudget oder Limit breiter Blöcke).
+  * `dry_run_unrequested`: Dry-Run ist auf dem Client aktiv, der Master fordert ihn aber nicht. Die Anforderung des
+    Masters ist das ODER aus Master-, Zonen- und Client-Schalter, jeweils nur solange die Ablaufzeit in der Zukunft
+    liegt. Ein lokales `dry_run = true` in `enforcer.toml` löst diesen Alarm daher aus. Ein Dry-Run allein durch das
+    Startwarten (`awaiting-control`) zählt nicht.
+  * `enforcer_awaiting_control`: der Client ist seit mehr als 15 Minuten in `awaiting-control`, gezählt ab dem ersten
+    Bericht, der dies zeigte. Ein Bericht ohne diese Quelle setzt den Beginn zurück.
+  * `enforcer_report_invalid`: fünf verworfene Berichte in Folge. Ein gültiger Bericht setzt den Zähler zurück;
+    Heartbeats ohne Bericht tun das nicht.
+* **Metriken:** je Zone (`swarmblock_enforcer_reports_total`, `swarmblock_enforcer_reports_dropped_total`,
+  `swarmblock_enforcer_cases_skipped_total`, `swarmblock_enforcer_alarms_total`) und `swarmblock_heartbeat_rejected_total`
+  ohne Zone, weil die Anfrage abgewiesen wird, bevor der Client bekannt ist. Keine Client-IDs oder Adressen als Labels.
+* **Sichtbarkeit:** die REST-API liefert `enforcer_report` und `enforcer_unreachable` in der Client-Liste nur ab Rolle
+  `operator`, also derselben Rolle, die die Adresse des Clients sieht. Viewer erhalten weder Bericht noch Fälle. Das
+  Panel (Seite Clients) und `swarmblockctl client show` nutzen dieselben Daten.
+
+Datenschutz (ADR-0013): Der Bericht enthält keine Hostnamen, keine Logs und keine Client-Adressen außer den Zielen der
+Fälle.
 
 ## 3. Enrollment
 
@@ -350,7 +413,7 @@ Details (aus `crates/swarmblock-master/src/peer/`):
 - **Quorum auf Peer-Ebene** (Zonen-Policy, Abschnitt `peer`): `k_peer` (Standard 2), `t_peer`,
   `single_source_weight`, `window_secs`, `max_ttl_secs`, `include_local_score`. Eine Stimme ist der
   Ursprung (`operator_id`, sonst Master-ID); Beiträge desselben Betreibers oder Absenders zählen
-  als **eine** Stimme. `single_source`-Beiträge zählen nie auf `k_peer`. Mit `community_counts_as_quorum = true` (boolesch, Standard `false`, im selben Abschnitt) zählt ein Block, den der gepinnte `upstream_community`-Master selbst erzeugt, allein als volles Quorum (siehe [SETUP Abschnitt 10](SETUP.md#10-peering-zweier-master)).
+  als **eine** Stimme. `single_source`-Beiträge zählen nie auf `k_peer`. Mit `community_counts_as_quorum = true` (boolesch, Standard `false`, im selben Abschnitt) zählt ein Community-Block allein als volles Quorum, wenn der Sender die Rolle `upstream_community` hat, der Origin gleich dem Sender ist (nicht weitergeleitet, keine Provenance-Hops), die Entscheidung nicht `single_source` ist, die Quelle Community und die Aktion Block ist und das `base_weight` des Senders mindestens `t_peer` beträgt. Accept-Policy und Never-Block gelten weiterhin (siehe [SETUP Abschnitt 10](SETUP.md#10-peering-zweier-master)).
 - **Quellen-Limits** je Peer: `source_max_new_per_hour`, `source_max_covered` (überschreibbar je
   Peer über `--rate-limits`).
 - **Trust-Rückkopplung**: Abzug bei lokal verworfenen/entfernten Peer-Decisions, Zuwachs nur bei
@@ -469,7 +532,7 @@ nur **keine neuen Sperren** durch.
   aktiver eigener Clients der Zone. Manuelle Blocks schneiden diese Bereiche aus; die Antwort nennt sie
   (`cut_out`). Eine Client-Adresse, die wegen voller Tabelle (100.000 Einträge) nicht gemerkt werden kann, ist
   ungeschützt; der Master meldet das als Alarm (höchstens einmal je Minute).
-- **Nachträgliches Never-Block** (`allowlist_apply.rs`): Ändert sich die geschützte Menge einer Zone, werden bestehende aktive Sperren wie bei einer Allowlist-Änderung angepasst: ganz geschützte Sperren werden zurückgezogen, teilweise geschützte durch die Restteile ersetzt (eine Store-Transaktion, Rücknahme an die Peers zuerst, fail-closed). `admin_wide`-Sperren werden nie zurückgezogen; würde das Schneiden keinen oder zu viele Teile ergeben, bleiben sie unverändert und erzeugen den Audit-Alarm `alarm.admin_wide_block_kept` (höchstens einmal je Sperre und Auslöser-Ursache). Die geschützte Menge für bestehende Sperren enthält nur die **bestätigten** Client-Adressen, und nur solange der Client dort ist; ein Client, der seine bestätigte Adresse verlassen hat, schützt dort nichts, bis er zurückkehrt (die Bestätigung bleibt gespeichert). Siehe nächster Punkt. Auslöser: Client-Freigabe (die Adresse, mit der der Client bekannt ist, in dieser Zone), Bestätigung einer Client-Adresse (`protect-address`), ein literaler IP-Peer-Endpoint, der hinzukommt oder sich ändert (sofort), per DNS aufgelöste Peer-Adressen (siehe unten) und der Start (Vollprüfung aller Zonen; die Admin-Netze werden nur beim Start gelesen). Auslöser, die bestimmte Netze hinzufügen, planen nur gegen diese Netze über die indizierte Store-Abfrage; Start und Wiederholungen prüfen die ganze Zone. Jeder Lauf schreibt `never_block.adjust_decisions` (Absicht: Auslöser, Ursache mit Client-ID und Adresse bzw. Peer-ID und hinzugekommenen Netzen, geplante Zählwerte) und einen Folgeeintrag `never_block.adjust_result` (Endzählwerte; `completed` oder `partial`). Rücknahmen eines solchen Laufs tragen den Grund `never_block_change` und kosten keinen Peer-Trust. Eine fehlgeschlagene Entscheidung wird als `never_block.adjust_decision_failed` auditiert, ein fehlgeschlagener Lauf als `alarm.never_block_adjust_failed`; der Bereich bleibt offen. Der Retry-Job prüft alle 10 Minuten und führt jeden offenen Bereich mit einer Vollprüfung aus, sobald sein eigener Backoff fällig ist: 10 Minuten nach dem ersten Fehlschlag, je weiterem Fehlschlag verdoppelt, höchstens 6 Stunden. Ein fehlgeschlagener Retry alarmiert beim ersten Fehlschlag und danach einmal am Tag, solange der Bereich weiter fehlschlägt (Never-Block: `alarm.never_block_adjust_failed`; Allowlist: `alarm.allowlist_adjust_failed`). Der Retry läuft in einer eigenen Task und blockiert die übrigen Jobs nicht. Eine Rückkehr zur bestätigten Adresse schneidet automatisch nach: kehrt ein Client, der sich entfernt hatte, zu seiner bestätigten Adresse zurück, werden die dort inzwischen entstandenen abdeckenden Sperren sofort in einer eigenen Task geschnitten, mit dem Auslöser `client_address_returned`, unter demselben Rate-Limit wie die Adressprüfungen. Der Allowlist-Retry prüft den globalen Bereich und die Zonen-Bereiche getrennt; der Never-Block-Retry führt eine globale Vollprüfung über alle Zonen aus. Eine neue Sperre und der Anpassungslauf laufen unter `allowlist_lock` (Lese- und Schreibseite), sodass keine Sperre gespeichert werden kann, die gegen die alte Menge berechnet wurde.
+- **Nachträgliches Never-Block** (`allowlist_apply.rs`): Ändert sich die geschützte Menge einer Zone, werden bestehende aktive Sperren wie bei einer Allowlist-Änderung angepasst: ganz geschützte Sperren werden zurückgezogen, teilweise geschützte durch die Restteile ersetzt (eine Store-Transaktion, Rücknahme an die Peers zuerst, fail-closed). `admin_wide`-Sperren werden nie zurückgezogen; würde das Schneiden keinen oder zu viele Teile ergeben, bleiben sie unverändert und erzeugen den Audit-Alarm `alarm.admin_wide_block_kept` (höchstens einmal je Sperre und Auslöser-Ursache). Die geschützte Menge für bestehende Sperren enthält nur die **bestätigten** Client-Adressen, und nur solange der Client dort ist; ein Client, der seine bestätigte Adresse verlassen hat, schützt dort nichts, bis er zurückkehrt (die Bestätigung bleibt gespeichert). Siehe nächster Punkt. Auslöser: Client-Freigabe (die Adresse, mit der der Client bekannt ist, in dieser Zone), Bestätigung einer Client-Adresse (`protect-address`), ein literaler IP-Peer-Endpoint, der hinzukommt oder sich ändert (sofort), per DNS aufgelöste Peer-Adressen (siehe unten) und der Start (Vollprüfung aller Zonen; die Admin-Netze werden nur beim Start gelesen). Auslöser, die bestimmte Netze hinzufügen, planen nur gegen diese Netze über die indizierte Store-Abfrage; Start und Wiederholungen prüfen die ganze Zone. Jeder Lauf schreibt `never_block.adjust_decisions` (Absicht: Auslöser, Ursache mit Client-ID und Adresse bzw. Peer-ID und hinzugekommenen Netzen, geplante Zählwerte) und einen Folgeeintrag `never_block.adjust_result` (Endzählwerte; `completed` oder `partial`). Rücknahmen eines solchen Laufs tragen den Grund `never_block_change` und kosten keinen Peer-Trust. Eine fehlgeschlagene Entscheidung wird als `never_block.adjust_decision_failed` auditiert, ein fehlgeschlagener Lauf als `alarm.never_block_adjust_failed`; der Bereich bleibt offen. Der Retry-Job prüft alle 10 Minuten und führt jeden offenen Bereich mit einer Vollprüfung aus, sobald sein eigener Backoff fällig ist: 10 Minuten nach dem ersten Fehlschlag, je weiterem Fehlschlag verdoppelt, höchstens 6 Stunden. Ein fehlgeschlagener Retry alarmiert beim ersten Fehlschlag und danach einmal am Tag, solange der Bereich weiter fehlschlägt (Never-Block: `alarm.never_block_adjust_failed`; Allowlist: `alarm.allowlist_adjust_failed`). Der Retry läuft in einer eigenen Task und blockiert die übrigen Jobs nicht. Eine Rückkehr zur bestätigten Adresse schneidet automatisch nach: kehrt ein Client, der sich entfernt hatte, zu seiner bestätigten Adresse zurück, werden die dort inzwischen entstandenen abdeckenden Sperren sofort in einer eigenen Task geschnitten, mit dem Auslöser `client_address_returned`, unter demselben Rate-Limit wie die Adressprüfungen. Die Rückkehr-Schnittung läuft nur, solange der Client an der bestätigten Adresse ist, und die Task prüft das vor dem Schneiden erneut unter `allowlist_lock`. Der Allowlist-Retry prüft den globalen Bereich und die Zonen-Bereiche getrennt; der Never-Block-Retry führt eine globale Vollprüfung über alle Zonen aus. Eine neue Sperre und der Anpassungslauf laufen unter `allowlist_lock` (Lese- und Schreibseite), sodass keine Sperre gespeichert werden kann, die gegen die alte Menge berechnet wurde.
 - **Änderung der Client-Adresse:** Eine geänderte Client-Adresse schützt nur NEUE Sperren; bestehende Sperren werden nicht automatisch geändert, sodass ein kompromittierter Schlüssel, der von wechselnden Adressen aus verbindet, keine Sperren aufheben kann. Decken aktive Sperren der Zone die neue Adresse ab, schreibt der Master eine Warnung und den Audit-Alarm `alarm.client_address_changed` (Zone, Client-ID, alte und neue Adresse, Anzahl betroffener Entscheidungen). Die Prüfung läuft je Client höchstens alle 10 Minuten; übersprungene Prüfungen werden gezählt, und der Audit-Eintrag wird je Client höchstens einmal pro Stunde geschrieben. Jeder Eintrag nennt die übersprungenen Prüfungen und die seit dem letzten Eintrag nicht auditierten Adressen. Der offene Alarm folgt der geprüften Adresse; eine übersprungene Adresse ändert ihn nicht; sie wird aber gemerkt (höchstens 16 je Client, die jüngsten) und bei der nächsten freien Prüfung geprüft, auch wenn der Client wieder bei der geprüften Adresse ist; ihr Alarm nennt diese Adresse. Mehr als 10 übersprungene Prüfungen innerhalb einer Stunde schreiben einen Eintrag `alarm.client_address_checks_skipped`, auch ohne Alarm. Der Schutz folgt der zuletzt gesehenen Quelladresse, sodass ein Client, der zwischen zwei Adressen wechselt (Dual-Stack, NAT), nur an der aktuellen geschützt ist. Nach einem Neustart werden Prüfungen für vor dem Neustart übersprungene Adressen nicht übernommen. Das Panel zeigt neben dem Bestätigen-Button die bisher bestätigte Adresse und die Anzahl der abdeckenden Sperren. Ein Administrator bestätigt die Adresse mit `POST /api/v1/zones/{zone}/clients/{client}/protect-address` (Rolle `operator`, also die Rolle, die Clients freigibt und Zonen-Allowlists ändert; beide brauchen sie, daher ist es die strengere Rolle), mit dem Panel-Button „Adresse bestätigen“ oder `swarmblockctl client protect-address`. Der Body nennt die geprüfte Adresse; weicht die aktuelle Adresse ab, antwortet der Master mit 409, sodass nie eine veraltete Adresse bestätigt wird. Die Absicht wird vor der Änderung auditiert; die bestätigte Adresse übersteht Neustarts. Eine Bestätigung schließt den offenen Alarm nur, wenn er zu dieser Adresse gehört. Das Entfernen eines Clients löscht seine bestätigte Adresse und seinen Alarmzustand; die Freigabe (`approve`) nimmt die geprüfte Adresse als `expected_address` entgegen: weicht die Adresse des Clients ab, bleibt er `pending` und die Anfrage schlägt mit 409 fehl.
 - **Per DNS aufgelöste Peer-Adressen:** Neue Sperren schützen sofort. Eine bestehende Sperre wird für eine aufgelöste Adresse nur angepasst, wenn die Adresse in zwei aufeinanderfolgenden Abfragen auftritt und seit ihrem ersten Auftreten mindestens 30 Minuten vergangen sind (Abfragen alle 10 Minuten und bei jeder Änderung der Peers), und höchstens 16 Adressen je Peer-Endpoint und Stunde werden angepasst. Darüber hinaus wird die Adresse nicht angepasst und der Alarm `alarm.peer_address_adjust_capped` geschrieben, höchstens einmal je Endpoint und Stunde. Ein Endpoint, der bei einer Abfrage fehlt, behält seinen letzten Cache. Vom Administrator gesetzte literale IP-Endpoints werden sofort angepasst.
 

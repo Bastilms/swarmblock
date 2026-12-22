@@ -169,6 +169,11 @@ pub struct ClientView {
     /// Active block decisions that cover the address of an open address alarm (only from role
     /// `operator`, and only if the alarm is open).
     pub covering_blocks: Option<u32>,
+    /// Latest report of the client's enforcer, from its heartbeat: counters, state and the most
+    /// recent cases (only from role `operator`; absent for viewers).
+    pub enforcer_report: Option<EnforcerReportView>,
+    /// The enforcer did not answer the client's last heartbeat (only from role `operator`).
+    pub enforcer_unreachable: Option<bool>,
 }
 
 impl ClientView {
@@ -195,6 +200,161 @@ impl ClientView {
             address_alarm_open: false,
             confirmed_address: None,
             covering_blocks: None,
+            enforcer_report: None,
+            enforcer_unreachable: None,
+        }
+    }
+}
+
+/// Latest enforcer report of a client, as the master stores it (from the heartbeat).
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct EnforcerReportView {
+    /// Time of the report on the client (Unix ms).
+    pub report_time_ms: i64,
+    /// Time the master received the report (Unix ms).
+    pub received_at_ms: i64,
+    /// Counters of the enforcer.
+    pub counters: EnforcerCountersView,
+    /// State of the enforcer.
+    pub state: EnforcerStateView,
+    /// Most recent cases, oldest first (at most 20).
+    pub cases: Vec<EnforcerCaseView>,
+}
+
+/// Counters of the enforcer. Cumulative unless the name says "current" or "set".
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct EnforcerCountersView {
+    /// Local immediate blocks set (cumulative).
+    pub immediate_blocked: u64,
+    /// Rejected immediate blocks, invalid or too broad (cumulative).
+    pub immediate_rejected_invalid: u64,
+    /// Rejected immediate blocks, address protected (cumulative).
+    pub immediate_rejected_protected: u64,
+    /// Rejected immediate blocks, rate or count limit (cumulative).
+    pub immediate_rejected_limit: u64,
+    /// Dry run: would-block decisions (cumulative).
+    pub would_block_total: u64,
+    /// Dry run: would-reject decisions (cumulative).
+    pub would_reject_total: u64,
+    /// Rejected signed messages from the master (cumulative).
+    pub forwards_rejected: u64,
+    /// Invalid entries discarded from signed lists (cumulative).
+    pub discarded_entries: u64,
+    /// Decisions evicted by the receiver because of its limit (cumulative).
+    pub receiver_evicted: u64,
+    /// Failed backend reconciliations (cumulative).
+    pub sync_errors: u64,
+    /// Peers rejected by the local IPC (cumulative).
+    pub peers_rejected: u64,
+    /// Dry run: entries that would be blocked now (current).
+    pub would_block_current: u64,
+    /// Entries cut out at the last reconciliation (current).
+    pub cut_entries: u64,
+    /// Entries rejected at the last reconciliation, sub-prefix budget (current).
+    pub rejected_entries: u64,
+    /// Entries rejected at the last reconciliation, limit for broad blocks (current).
+    pub rejected_wide_blocks: u64,
+    /// Entries evicted at the last reconciliation because of the set limit (current).
+    pub evicted_set_entries: u64,
+    /// Entries in the firewall set after the last reconciliation (current).
+    pub set_entries: u64,
+}
+
+/// State of the enforcer.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct EnforcerStateView {
+    /// Firewall backend, for example `nftables`.
+    pub backend: String,
+    /// Dry run is in effect (from any source).
+    pub dry_run_active: bool,
+    /// Version of the blocklist (0 = none).
+    pub list_version: u64,
+    /// The last valid state is enforced after a dry run.
+    pub fallback_active: bool,
+    /// The signed list has expired.
+    pub list_expired: bool,
+}
+
+/// One recent case of the enforcer.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct EnforcerCaseView {
+    /// `cut`, `rejected_budget`, `rejected_wide_limit`, `immediate_rejected_protected`,
+    /// `immediate_rejected_limit` or `would_block`.
+    pub kind: String,
+    /// Target prefix (CIDR).
+    pub target: String,
+    /// Decision ID (hex), absent for local immediate blocks.
+    pub decision_id: Option<String>,
+    /// Time of the case on the client (Unix ms).
+    pub time_ms: i64,
+}
+
+impl EnforcerReportView {
+    /// View of a validated report received at `received_at_ms`.
+    pub(crate) fn from_proto(
+        r: &swarmblock_proto::v1::EnforcerReport,
+        received_at_ms: i64,
+    ) -> Self {
+        // Validated reports carry both sections; the defaults only guard against a missing one.
+        let (default_counters, default_state) = (Default::default(), Default::default());
+        let c = r.counters.as_ref().unwrap_or(&default_counters);
+        let st = r.state.as_ref().unwrap_or(&default_state);
+        Self {
+            report_time_ms: r.report_time_ms,
+            received_at_ms,
+            counters: EnforcerCountersView {
+                immediate_blocked: c.immediate_blocked,
+                immediate_rejected_invalid: c.immediate_rejected_invalid,
+                immediate_rejected_protected: c.immediate_rejected_protected,
+                immediate_rejected_limit: c.immediate_rejected_limit,
+                would_block_total: c.would_block_total,
+                would_reject_total: c.would_reject_total,
+                forwards_rejected: c.forwards_rejected,
+                discarded_entries: c.discarded_entries,
+                receiver_evicted: c.receiver_evicted,
+                sync_errors: c.sync_errors,
+                peers_rejected: c.peers_rejected,
+                would_block_current: c.would_block_current,
+                cut_entries: c.cut_entries,
+                rejected_entries: c.rejected_entries,
+                rejected_wide_blocks: c.rejected_wide_blocks,
+                evicted_set_entries: c.evicted_set_entries,
+                set_entries: c.set_entries,
+            },
+            state: EnforcerStateView {
+                backend: st.backend.clone(),
+                dry_run_active: st.dry_run_active,
+                list_version: st.list_version,
+                fallback_active: st.fallback_active,
+                list_expired: st.list_expired,
+            },
+            cases: r
+                .cases
+                .iter()
+                .filter_map(|c| {
+                    let kind = match swarmblock_proto::v1::CaseKind::try_from(c.kind).ok()? {
+                        swarmblock_proto::v1::CaseKind::Unspecified => return None,
+                        swarmblock_proto::v1::CaseKind::Cut => "cut",
+                        swarmblock_proto::v1::CaseKind::RejectedBudget => "rejected_budget",
+                        swarmblock_proto::v1::CaseKind::RejectedWideLimit => "rejected_wide_limit",
+                        swarmblock_proto::v1::CaseKind::ImmediateRejectedProtected => {
+                            "immediate_rejected_protected"
+                        }
+                        swarmblock_proto::v1::CaseKind::ImmediateRejectedLimit => {
+                            "immediate_rejected_limit"
+                        }
+                        swarmblock_proto::v1::CaseKind::WouldBlock => "would_block",
+                    };
+                    let target = crate::enforcer_report::prefix_net(c.target.as_ref()?)?;
+                    Some(EnforcerCaseView {
+                        kind: kind.into(),
+                        target: target.to_string(),
+                        decision_id: (!c.decision_id.is_empty())
+                            .then(|| crate::util::hex(&c.decision_id)),
+                        time_ms: c.time_ms,
+                    })
+                })
+                .collect(),
         }
     }
 }

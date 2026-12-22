@@ -537,7 +537,7 @@ mod tests {
     // ---- Integration (only if ipset/iptables are present in the image) ----
 
     #[tokio::test]
-    #[ignore = "braucht root, CAP_NET_ADMIN sowie ipset/iptables/ip6tables"]
+    #[ignore = "needs root, CAP_NET_ADMIN and ipset/iptables/ip6tables"]
     async fn ipset_end_to_end() {
         let have = |p: &str| {
             std::process::Command::new("sh")

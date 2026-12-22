@@ -447,7 +447,7 @@ impl Runtime {
         min: Duration,
     ) -> Result<()> {
         let mut api = self.connect(creds, tls_cfg).await?;
-        api.heartbeat(HeartbeatRequest {})
+        api.heartbeat(HeartbeatRequest::default())
             .await
             .map_err(|s| net_err("heartbeat", s.code()))?;
         self.status.set_reachable(true);
@@ -572,7 +572,7 @@ impl Runtime {
         iv.tick().await;
         loop {
             iv.tick().await;
-            match api.heartbeat(HeartbeatRequest {}).await {
+            match api.heartbeat(HeartbeatRequest::default()).await {
                 Ok(_) => self.status.set_reachable(true),
                 Err(s) => return net_err("heartbeat", s.code()),
             }

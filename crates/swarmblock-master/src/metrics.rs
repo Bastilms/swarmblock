@@ -107,6 +107,37 @@ pub fn allowlist_over_cap(scope: &str) {
     counter!("swarmblock_allowlist_over_cap_total", "scope" => scope.to_owned()).increment(1);
 }
 
+/// Enforcer report of a client accepted with a heartbeat (per zone).
+pub fn enforcer_report(zone: &str) {
+    counter!("swarmblock_enforcer_reports_total", "zone" => zone.to_owned()).increment(1);
+}
+
+/// Enforcer report dropped as invalid (per zone and reason).
+pub fn enforcer_report_dropped(zone: &str, reason: &'static str) {
+    counter!("swarmblock_enforcer_reports_dropped_total", "zone" => zone.to_owned(), "reason" => reason)
+        .increment(1);
+}
+
+/// Cases skipped from a valid enforcer report because their time is implausible (per zone and
+/// reason).
+pub fn enforcer_cases_skipped(zone: &str, reason: &'static str, n: u64) {
+    counter!("swarmblock_enforcer_cases_skipped_total", "zone" => zone.to_owned(), "reason" => reason)
+        .increment(n);
+}
+
+/// Heartbeat rejected before its message is decoded, because the request is larger than the
+/// heartbeat limit (reason: `too_large`).
+pub fn heartbeat_rejected(reason: &'static str) {
+    counter!("swarmblock_heartbeat_rejected_total", "reason" => reason).increment(1);
+}
+
+/// Alarm raised from an enforcer report or from a missing enforcer answer (per zone and
+/// condition, after the one-hour dedupe per client).
+pub fn enforcer_alarm(zone: &str, condition: &'static str) {
+    counter!("swarmblock_enforcer_alarms_total", "zone" => zone.to_owned(), "condition" => condition)
+        .increment(1);
+}
+
 /// Trust deduction (reason: `false_positive`, `rate_limit_violation`, `invalid_signature`).
 pub fn trust_penalty(zone: &str, reason: &'static str) {
     counter!("swarmblock_trust_penalties_total", "zone" => zone.to_owned(), "reason" => reason)

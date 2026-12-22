@@ -23,6 +23,7 @@ pub mod enroll;
 pub mod error;
 pub(crate) mod fsutil;
 pub mod ipc;
+pub mod report;
 pub mod scenario;
 pub mod scenario_reload;
 pub mod source;

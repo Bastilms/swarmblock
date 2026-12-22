@@ -29,6 +29,10 @@ An Architectural Decision Record (ADR) captures an important architectural decis
 | [0017](0017-dry-run-mode-for-clients-bouncers-zones-and-master.md) | Dry-run mode for clients, bouncers, zones and master | accepted | 2026-12-21 |
 | [0018](0018-observability-and-optional-web-panel.md) | Observability and optional web panel | accepted | 2026-12-21 |
 | [0019](0019-deployment-artifacts-packaging-and-ci.md) | Deployment artifacts, packaging and CI | accepted | 2026-12-21 |
+| [0020](0020-applied-database-migrations-are-immutable.md) | Applied database migrations are immutable | accepted | 2026-12-22 |
+| [0021](0021-size-and-count-limits-before-decoding-and-expensive-work.md) | Size and count limits apply before decoding and before expensive work | accepted | 2026-12-22 |
+| [0022](0022-penalties-and-block-lifting-only-for-accountable-data.md) | Penalties and block lifting only for data the actor is accountable for | accepted | 2026-12-22 |
+| [0023](0023-revocation-before-removal-and-atomic-retried-state-changes.md) | Revocation before removal; multi-step state changes are atomic and retried | accepted | 2026-12-22 |
 
 ## Status Legend
 
@@ -108,7 +112,7 @@ The chosen option is a self-service access master with single-use enrollment tok
 
 ### ADR-0015: Admin authentication and role-based authorization
 
-The chosen option is local users with password and TOTP plus optional OIDC, API tokens for the CLI, and a scoped role model (viewer, operator, admin).
+The chosen option is local users with password and TOTP plus optional OIDC (admin panel OIDC not yet implemented), API tokens for the CLI, and a scoped role model (viewer, operator, admin).
 
 ### ADR-0016: Allowlists, never-block and limits for manual block overrides
 
@@ -124,4 +128,20 @@ The chosen option is an optional separate web panel alongside the CLI, REST API 
 
 ### ADR-0019: Deployment artifacts, packaging and CI
 
-The chosen option is Woodpecker for the client packages and GitHub Actions for the other pipelines, with statically linked musl binaries, `.deb`/`.rpm` packages and OCI images.
+The chosen option is Woodpecker for the client packages and GitHub Actions for the other pipelines, with glibc-linked Linux binaries (glibc ≥ 2.28; corrected from musl), `.deb`/`.rpm` packages and OCI images. Amended 2026-12-22: Woodpecker also builds the container images and pushes them to the Forgejo container registry.
+
+### ADR-0020: Applied database migrations are immutable
+
+The chosen option is that from v0.1.0 on, released migrations are never edited, not even their comments, and every change is a new migration, with a planned CI check against released tags.
+
+### ADR-0021: Size and count limits apply before decoding and before expensive work
+
+The chosen option is a byte limit per RPC and message type, checked before decoding (for example the heartbeat limit in `heartbeat_limit.rs`), with cheap checks ordered before expensive ones and counts bounded on the wire.
+
+### ADR-0022: Penalties and block lifting only for data the actor is accountable for
+
+The chosen option is to penalize a peer only for its own signature, origin or message format, and to change existing blocks only on operator-verified or authenticated data, so a changed client address raises an alarm until an operator confirms it.
+
+### ADR-0023: Revocation before removal; multi-step state changes are atomic and retried
+
+The chosen option is to store the revocation before any local removal (fail-closed), to apply a local multi-step change in one store transaction, and to record failed steps and retry them with backoff.

@@ -350,6 +350,7 @@ mod tests {
                 protected_entries: 40,
                 fallback_active: false,
                 extra_protected: vec!["203.0.113.5/32".into(), "bad\nline\u{7}".into()],
+                recent_cases: Vec::new(),
             },
             counters: Some(Counters {
                 immediate_blocked: 3,
