@@ -33,6 +33,9 @@ type resyncRun struct {
 	id    string
 	until int64
 	seen  int64
+	// com is the last community decision listed; comDone is set when all of them are listed.
+	com     int64
+	comDone bool
 }
 
 // resyncPage returns one page of a run after the position in st. An empty or unknown run starts a run that covers
@@ -53,11 +56,25 @@ func (m *Master) resyncPage(ctx context.Context, p store.Peer, pol peer.ForwardP
 		st.Run = id
 		run = resyncRun{peer: p.MasterID, until: head}
 	}
+	out := wire.PeerBatch{Next: after}
+	if !run.comDone {
+		// Community decisions come first, in pages of their own; zone decisions follow once they are all listed.
+		com, err := m.communityRunPage(ctx, p, &run)
+		if err != nil {
+			return wire.PeerBatch{}, err
+		}
+		if len(com) > 0 {
+			out.Messages = com
+			run.seen = now
+			m.fed.setRun(st.Run, run)
+			out.Resync = &wire.Resync{Run: st.Run}
+			return out, nil
+		}
+	}
 	rows, err := m.st.ShareableAfter(ctx, run.zone, run.id, now, resyncPageSize)
 	if err != nil {
 		return wire.PeerBatch{}, err
 	}
-	out := wire.PeerBatch{Next: after}
 	for _, r := range rows {
 		msg, ok, err := m.outboundMessage(ctx, p, pol, store.OutboxEntry{Kind: store.OutboxUpsert, Zone: r.Zone,
 			DecisionID: r.ID, Body: r.Body})

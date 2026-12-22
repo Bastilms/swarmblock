@@ -218,6 +218,9 @@ type Store interface {
 	// Access master accounts, tokens, bans and portal data (access.go).
 	AccessStore
 
+	// Community master decisions, disputes and deliveries (community.go).
+	CommunityStore
+
 	// Zones.
 	CreateZone(ctx context.Context, zone string, policy json.RawMessage, nowMs int64) error
 	Zone(ctx context.Context, zone string) (Zone, error)
@@ -337,6 +340,8 @@ type Store interface {
 	// entries created before beforeMs.
 	Outbox(ctx context.Context, after int64, limit int) ([]OutboxEntry, error)
 	PruneOutbox(ctx context.Context, beforeMs int64) (int64, error)
+	// AddOutboxDispute queues a signed dispute for the upstream community master (OutboxDispute, outbox.go).
+	AddOutboxDispute(ctx context.Context, zone, decisionID string, signed json.RawMessage, atMs int64) error
 
 	// Peers (ADR-0027). AdoptPeerDecision and WithdrawPeerDecision change a decision and its chain in one
 	// transaction; WithdrawPeerDecision queues the removal for the peers first when forward is set.

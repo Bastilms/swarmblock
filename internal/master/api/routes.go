@@ -116,6 +116,8 @@ func routes(s *Server) []route {
 		{http.MethodDelete, "/api/v1/access/accounts/{id}/keys/{key}", admin, true, 1 << 10, s.revokeAccessKey},
 		{http.MethodPost, "/api/v1/access/bans/unban", admin, true, 4 << 10, s.unbanAccess},
 
+		{http.MethodGet, "/api/v1/community", viewer, true, 0, s.communityStatus},
+		{http.MethodPost, "/api/v1/community/decisions/{id}/withdraw", admin, true, 2 << 10, s.withdrawCommunity},
 		{http.MethodGet, "/api/v1/peers", viewer, true, 0, s.listPeers},
 		{http.MethodPost, "/api/v1/peers/preview", viewer, true, maxPeerBody, s.previewPeer},
 		{http.MethodPost, "/api/v1/peers", admin, true, maxPeerBody, s.importPeer},

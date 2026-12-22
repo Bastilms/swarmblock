@@ -65,6 +65,7 @@ type federation struct {
 	rates        map[string]RateLimits       // per-peer limits; a peer without an entry has the defaults
 	lastOK       map[string]int64            // last successful exchange per peer
 	rejects      map[string]map[string]int64 // refused messages per peer and reason, since start
+	disputed     map[string]bool             // community decisions with an automatic dispute queued (federation_community.go)
 
 	retryMax time.Duration // longest wait after a failed exchange; tests shorten it
 
@@ -93,6 +94,7 @@ func newFederation(met *Metrics) *federation {
 		rates:     map[string]RateLimits{},
 		lastOK:    map[string]int64{},
 		rejects:   map[string]map[string]int64{},
+		disputed:  map[string]bool{},
 		seen:      map[string][]netip.Addr{},
 		confirm:   map[string][]netip.Addr{},
 		polling:   map[string]bool{},

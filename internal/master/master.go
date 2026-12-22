@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"git.ar21.de/sebleh/swarmblock/internal/community"
 	"git.ar21.de/sebleh/swarmblock/internal/netset"
 	"git.ar21.de/sebleh/swarmblock/internal/pki"
 	"git.ar21.de/sebleh/swarmblock/internal/scoring"
@@ -96,8 +97,9 @@ type Master struct {
 	resolve         func(context.Context, string) ([]netip.Addr, error) // host names of peers (tests replace it)
 	httpGet         func(context.Context, string) ([]byte, error)
 	knownHTTP       *http.Client
-	classicalLogged sync.Map    // host -> true once logged, see logClassicalOnce
-	fed             *federation // peering state, see federation.go
+	classicalLogged sync.Map             // host -> true once logged, see logClassicalOnce
+	fed             *federation          // peering state, see federation.go
+	com             *community.Consensus // community core, nil unless [community] enabled (community.go)
 }
 
 // retryState is the backoff of a failed adjustment of one zone.
@@ -177,6 +179,11 @@ func New(opt Options) (*Master, error) {
 		m.adminNet = append(m.adminNet, netset.Normalize(p))
 	}
 	m.lim = newLimiters(opt.Config.Limits)
+	com, err := m.newCommunity()
+	if err != nil {
+		return nil, err
+	}
+	m.com = com
 	// The stored state (allowlists, known services, scenario package) is loaded here, so that every way of
 	// building a master sees it. Its reads are bounded by the store; ctx is only needed for them.
 	if err := m.loadState(context.Background()); err != nil {

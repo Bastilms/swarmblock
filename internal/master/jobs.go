@@ -29,12 +29,13 @@ const (
 // next period. Known services run at once, at start. Own addresses were read by Open, so their second read comes
 // one period later.
 func (m *Master) RunJobs(ctx context.Context) {
-	jobs := []struct {
+	type job struct {
 		period  time.Duration
 		name    string
 		fn      func(context.Context) error
 		atStart bool
-	}{
+	}
+	jobs := []job{
 		{expiryPeriod, "expire", m.expireJob, false},
 		{m.cfg.listRefresh(), "list_refresh", m.refreshListsJob, false},
 		{flushPeriod, "trust_flush", m.flushTrust, false},
@@ -43,6 +44,9 @@ func (m *Master) RunJobs(ctx context.Context) {
 		{knownPeriod, "known_services", m.refreshKnownJob, true},
 		{prunePeriod, "prune", m.pruneJob, false},
 		{serverCertCheck, "server_cert", m.serverCertJob, false},
+	}
+	if m.com != nil {
+		jobs = append(jobs, job{communityPeriod, "community", m.communityJob, false})
 	}
 	done := make(chan struct{})
 	for _, j := range jobs {

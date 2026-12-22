@@ -335,6 +335,10 @@ func (m *Master) sendStep(ctx context.Context, p store.Peer) error {
 		if err := peer.Post(ctx, client, p.Endpoint, b); err != nil {
 			return err
 		}
+		// Only what the peer accepted counts as delivered (community.go).
+		if err := m.recordCommunityDeliveries(ctx, p, b.Messages); err != nil {
+			return err
+		}
 	}
 	m.fed.touch(p.MasterID, m.Now())
 	switch {

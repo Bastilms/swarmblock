@@ -11,7 +11,18 @@ import (
 const (
 	OutboxUpsert = "upsert"
 	OutboxRemove = "remove"
+	// OutboxDispute is a dispute of a decision of an upstream community master; only that master gets it.
+	OutboxDispute = "dispute"
 )
+
+// AddOutboxDispute queues a dispute for the upstream community master. The body is the signed dispute; the entry
+// belongs to the zone that refused the decision.
+func (s *sqliteStore) AddOutboxDispute(ctx context.Context, zone, decisionID string, signed json.RawMessage,
+	atMs int64) error {
+	_, err := s.w.ExecContext(ctx, `INSERT INTO outbox (kind, zone, decision_id, body, created_at_ms)
+		VALUES (?, ?, ?, ?, ?)`, OutboxDispute, zone, decisionID, string(signed), atMs)
+	return err
+}
 
 // OutboxEntry is one outgoing change for federation. Body is the decision for an upsert and "{}" for a removal.
 type OutboxEntry struct {

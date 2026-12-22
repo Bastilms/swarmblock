@@ -58,6 +58,11 @@ func (m *Master) peerBatch(ctx context.Context, p store.Peer, after int64, req *
 			break
 		}
 	}
+	com, err := m.communityMessages(ctx, p, wire.MaxPeerMessages-len(out.Messages))
+	if err != nil {
+		return out, err
+	}
+	out.Messages = append(out.Messages, com...)
 	if len(out.Messages) < wire.MaxPeerMessages {
 		agg, err := m.ownAggregates(ctx, p, pol)
 		if err != nil {
@@ -103,6 +108,16 @@ func (m *Master) outboundMessage(ctx context.Context, p store.Peer, pol peer.For
 		}
 		return wire.PeerMessage{Decision: &out}, true, nil
 
+	case store.OutboxDispute:
+		if p.Role != RoleUpstreamCommunity {
+			return wire.PeerMessage{}, false, nil
+		}
+		var sd wire.Signed
+		if err := json.Unmarshal(e.Body, &sd); err != nil {
+			return wire.PeerMessage{}, false, err
+		}
+		return wire.PeerMessage{Dispute: &sd}, true, nil
+
 	case store.OutboxRemove:
 		d, ok, err := m.st.DecisionAny(ctx, e.Zone, e.DecisionID)
 		if err != nil || !ok || d.Origin == p.MasterID {
@@ -142,7 +157,8 @@ func (m *Master) outboundMessage(ctx context.Context, p store.Peer, pol peer.For
 // revocation both pass this check, so the peer never learns of decisions that are not shared.
 func (m *Master) forwardRelay(ctx context.Context, p store.Peer, pol peer.ForwardPolicy, zone string,
 	d wire.Decision) (*wire.RelayedDecision, bool, error) {
-	if d.Action != wire.Block || d.AdminWide || !d.Shareable {
+	// Community versions are not relayed as peer decisions: they go back to no one but the community's own rules.
+	if d.Action != wire.Block || d.AdminWide || !d.Shareable || d.Source == wire.Community {
 		return nil, false, nil
 	}
 	chain, relayed, err := m.st.PeerChain(ctx, zone, d.ID)

@@ -481,6 +481,10 @@ func (m *Master) RemovePeer(ctx context.Context, actor Actor, masterID string, k
 		return err
 	}
 	m.fed.forget(masterID)
+	if m.com != nil {
+		// The votes of a removed sub-master no longer count (community.Consensus.PurgePeer).
+		m.com.PurgePeer(masterID)
+	}
 	m.refreshPeerAddrs(ctx)
 	return nil
 }

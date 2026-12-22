@@ -80,8 +80,8 @@ func (m *Master) ReceivePeerBatch(ctx context.Context, from string, b wire.PeerB
 	return nil
 }
 
-// receiveMessage checks one message. Directory and dispute messages are accepted and not used yet: the
-// community master, which reads them, is the next task (seam).
+// receiveMessage checks one message. On a community master, decisions and disputes of downstream sub-masters go to
+// the community core (federation_community.go). Directory messages are accepted and not used yet (seam).
 func (m *Master) receiveMessage(ctx context.Context, p store.Peer, msg wire.PeerMessage, budget *rate.Limiter) error {
 	n := 0
 	for _, set := range []bool{msg.Decision != nil, msg.Revocation != nil, msg.Directory != nil,
@@ -95,9 +95,16 @@ func (m *Master) receiveMessage(ctx context.Context, p store.Peer, msg wire.Peer
 	}
 	switch {
 	case msg.Decision != nil:
+		if m.com != nil && p.Role == RoleDownstreamSubmaster {
+			return m.receiveContribution(ctx, p, *msg.Decision, budget)
+		}
 		return m.receiveDecision(ctx, p, *msg.Decision, budget)
 	case msg.Revocation != nil:
 		return m.receiveRevocation(ctx, p, *msg.Revocation, budget)
+	case msg.Dispute != nil:
+		if m.com != nil && p.Role == RoleDownstreamSubmaster {
+			return m.receiveDispute(ctx, p, *msg.Dispute, budget)
+		}
 	case len(msg.Aggregates) > 0:
 		return m.receiveAggregates(ctx, p, msg.Aggregates)
 	}
@@ -116,7 +123,14 @@ func (m *Master) receiveDecision(ctx context.Context, p store.Peer, rd wire.Rela
 		return peer.Reject(peer.ReasonMalformed, "decision: %v", err)
 	}
 	now := m.Now()
-	if err := peer.CheckBody(u, now, clockSkewMs); err != nil {
+	// A version of the upstream community carries source community, and an observe version has action observe. Both
+	// are checked as a block body of a peer: the other fields are the same. The source is set from the role below.
+	body := u
+	fromCommunity := p.Role == RoleUpstreamCommunity
+	if fromCommunity {
+		body.Source, body.Action = wire.Local, wire.Block
+	}
+	if err := peer.CheckBody(body, now, clockSkewMs); err != nil {
 		return err
 	}
 	ap, err := peer.ParseAccept(string(p.AcceptPolicy))
@@ -150,7 +164,16 @@ func (m *Master) receiveDecision(ctx context.Context, p store.Peer, rd wire.Rela
 	if slices.Contains(chain, m.cfg.MasterID) {
 		return peer.Reject(peer.ReasonLoop, "our master is in the chain")
 	}
+	if fromCommunity {
+		// The small masters of an access master verify the community's signature themselves (ADR-0014).
+		if err := m.forwardToSmall(ctx, wire.PeerMessage{Decision: &rd}); err != nil {
+			return err
+		}
+	}
 	d.Source = wire.Peer
+	if fromCommunity {
+		d.Source = wire.Community
+	}
 	relay, err := peer.EncodeRelay(rd)
 	if err != nil {
 		return err
@@ -209,6 +232,11 @@ func (m *Master) receiveDecision(ctx context.Context, p store.Peer, rd wire.Rela
 					return err
 				}
 			}
+			if hint, hinted := disputeHint(reason); fromCommunity && hinted {
+				if err := m.queueAutoDispute(ctx, zone, d, hint); err != nil {
+					return err
+				}
+			}
 			rejected = peer.Reject(peer.ReasonProtected, "%s", reason)
 			continue
 		}
@@ -243,6 +271,21 @@ func (m *Master) receiveDecision(ctx context.Context, p store.Peer, rd wire.Rela
 			continue
 		}
 		handled = true
+		if fromCommunity {
+			// A community version is adopted as it is, without a local quorum. Observe versions and receive mode
+			// observe are never enforced: they are stored as observe.
+			adopt := d
+			if cur.Receive == "observe" {
+				adopt.Action = wire.Observe
+			}
+			if err := m.adoptLocked(ctx, zone, adopt, cur, relay); err != nil {
+				if !isRejected(err) {
+					return err
+				}
+				rejected = err
+			}
+			continue
+		}
 		if cur.Receive == "observe" {
 			obs := d
 			obs.Action = wire.Observe
@@ -402,6 +445,16 @@ func (m *Master) receiveRevocation(ctx context.Context, p store.Peer, rs wire.Si
 	}
 	if rev.Origin != pin.Master {
 		return peer.Reject(peer.ReasonKeyMismatch, "revocation of %s signed by %s", rev.Origin, pin.Master)
+	}
+	if m.com != nil && p.Role == RoleDownstreamSubmaster {
+		if err := m.communityRevoke(rev.Origin, rev.DecisionID); err != nil {
+			return err
+		}
+	}
+	if p.Role == RoleUpstreamCommunity {
+		if err := m.forwardToSmall(ctx, wire.PeerMessage{Revocation: &rs}); err != nil {
+			return err
+		}
 	}
 	// The decide lock covers the look-up, the tombstone and the withdrawal, so a decision of the origin cannot be
 	// adopted in between and survive the revocation.

@@ -75,6 +75,8 @@ type Config struct {
 	MetricsTokenFile string `toml:"metrics_token_file"`
 	// Access is the access master for small setups; off unless [access] enabled = true (access.go).
 	Access AccessConfig `toml:"access"`
+	// Community is the [community] section; enabled makes this master a community master (community.go).
+	Community CommunityConfig `toml:"community"`
 
 	CertValidity    Duration `toml:"cert_validity"`  // client certificates
 	ListValidity    Duration `toml:"list_validity"`  // valid_until of lists and control frames
@@ -143,6 +145,7 @@ func DefaultConfig() Config {
 		MaxStreamsPerClient:     2,
 		MaxStreamsTotal:         20_000,
 		AuditRetention:          Duration(365 * 24 * time.Hour),
+		Community:               defaultCommunityConfig(),
 		Limits: Limits{
 			SignalsPerMinute: 120, SignalsBurst: 30,
 			HeartbeatPerMinute: 12, HeartbeatBurst: 4,
@@ -192,6 +195,9 @@ func (c Config) Validate() error {
 	}
 	if err := validateKnownServices(c.KnownServices); err != nil {
 		return err
+	}
+	if err := c.Community.Validate(); err != nil {
+		return fmt.Errorf("community: %w", err)
 	}
 	if err := c.validateEnrollEndpoint(); err != nil {
 		return err
