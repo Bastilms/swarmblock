@@ -166,6 +166,11 @@ func TestWithdrawAfterFailedFirstAttemptIsRepeated(t *testing.T) {
 	id := a.share("91.198.174.7/32")
 	fedWait(t, "beta holds the decision", func() bool { return b.active(id) })
 	b.stop()
+	// A handler of the stopped listener may still read b.m, so the store is replaced in a freshly opened master.
+	if err := b.m.Close(); err != nil {
+		t.Fatal(err)
+	}
+	b.open()
 
 	real := b.m.st
 	b.m.st = &failFirstWithdraw{Store: real}
@@ -200,6 +205,11 @@ func TestRemovalAfterFailedFirstAttemptIsRepeated(t *testing.T) {
 	id := a.share("91.198.174.7/32")
 	fedWait(t, "beta holds the decision", func() bool { return b.active(id) })
 	b.stop()
+	// A handler of the stopped listener may still read b.m, so the store is replaced in a freshly opened master.
+	if err := b.m.Close(); err != nil {
+		t.Fatal(err)
+	}
+	b.open()
 
 	real := b.m.st
 	b.m.st = &failFirstWithdraw{Store: real}
