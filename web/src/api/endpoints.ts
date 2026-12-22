@@ -23,11 +23,11 @@ export function endpoints(c: ApiClient) {
 
     clients: (zone: string) => c.request<T.ClientView[]>('GET', `${z(zone)}/clients`),
     approveClient: (zone: string, id: string, trust?: number, expectedAddress?: string) =>
-      c.request('POST', `${z(zone)}/clients/${e(id)}/approve`, {
+      c.request<T.AdjustCounts>('POST', `${z(zone)}/clients/${e(id)}/approve`, {
         body: { trust, expected_address: expectedAddress } satisfies T.ApproveClientRequest,
       }),
     confirmClientAddress: (zone: string, id: string, address: string) =>
-      c.request<T.ConfirmClientAddressResponse>('POST', `${z(zone)}/clients/${e(id)}/protect-address`, {
+      c.request<T.AdjustCounts>('POST', `${z(zone)}/clients/${e(id)}/protect-address`, {
         body: { address } satisfies T.ConfirmClientAddressRequest,
       }),
     suspendClient: (zone: string, id: string) => c.request('POST', `${z(zone)}/clients/${e(id)}/suspend`),
@@ -43,14 +43,14 @@ export function endpoints(c: ApiClient) {
     block: (zone: string, target: string, ttl_secs: number, reason: string) =>
       c.request<T.BlockResponse>('POST', `${z(zone)}/decisions/block`, { body: { target, ttl_secs, reason } }),
     allow: (zone: string, target: string, ttl_secs: number, reason: string) =>
-      c.request<T.AllowResponse>('POST', `${z(zone)}/decisions/allow`, { body: { target, ttl_secs, reason } }),
+      c.request('POST', `${z(zone)}/decisions/allow`, { body: { target, ttl_secs, reason } }),
     removeDecision: (zone: string, id: string) => c.request('DELETE', `${z(zone)}/decisions/${e(id)}`),
 
     allowlist: (zone: string | null) =>
       c.request<T.AllowlistBody>('GET', zone ? `${z(zone)}/allowlist` : '/allowlist/global'),
     putAllowlist: (zone: string | null, entries: string[], reason?: string) =>
       c.request<T.AllowlistBody>('PUT', zone ? `${z(zone)}/allowlist` : '/allowlist/global', {
-        body: { entries, reason: reason || undefined },
+        body: { entries, reason: reason || undefined } satisfies T.AllowlistBody,
       }),
 
     knownServices: () => c.request<T.KnownServiceView[]>('GET', '/known-services'),
@@ -65,23 +65,28 @@ export function endpoints(c: ApiClient) {
     deleteUser: (name: string) => c.request('DELETE', `/users/${e(name)}`),
     setUserDisabled: (name: string, disabled: boolean) =>
       c.request('PUT', `/users/${e(name)}/disabled`, { body: { disabled } }),
+    resetTOTP: (name: string) => c.request<T.TOTPReset>('POST', `/users/${e(name)}/totp-reset`),
 
     apiTokens: () => c.request<T.ApiTokenView[]>('GET', '/api-tokens'),
     createApiToken: (b: T.CreateApiToken) => c.request<T.CreatedApiToken>('POST', '/api-tokens', { body: b }),
     revokeApiToken: (id: string) => c.request('DELETE', `/api-tokens/${e(id)}`),
 
     peers: () => c.request<T.PeerView[]>('GET', '/peers'),
+    peer: (id: string) => c.request<T.PeerView>('GET', `/peers/${e(id)}`),
+    previewPeer: (offer: T.SignedOffer) => c.request<T.PeerPreview>('POST', '/peers/preview', { body: { offer } }),
     importPeer: (b: T.ImportPeerRequest) => c.request<T.PeerView>('POST', '/peers', { body: b }),
     updatePeer: (id: string, b: T.UpdatePeerRequest) => c.request<T.PeerView>('PUT', `/peers/${e(id)}`, { body: b }),
     peerEnabled: (id: string, enabled: boolean) => c.request('PUT', `/peers/${e(id)}/enabled`, { body: { enabled } }),
     withdrawPeer: (id: string) => c.request<{ withdrawn: number }>('POST', `/peers/${e(id)}/withdraw`),
-    disputePeer: (id: string, b: T.DisputeRequest) => c.request('POST', `/peers/${e(id)}/dispute`, { body: b }),
+    removePeer: (id: string, keepKey: boolean) =>
+      c.request('DELETE', `/peers/${e(id)}`, { query: keepKey ? { keep_key: true } : undefined }),
+    ownPeerOffer: () => c.request<T.SignedOffer>('GET', '/master/peer-offer'),
     community: () => c.request<T.CommunityStatusView>('GET', '/community'),
     withdrawCommunityDecision: (id: string, b: T.CommunityWithdrawRequest) =>
       c.request('POST', `/community/decisions/${e(id)}/withdraw`, { body: b }),
-    removePeer: (id: string) => c.request('DELETE', `/peers/${e(id)}`),
 
-    accessAccounts: () => c.request<T.AccessAccountView[]>('GET', '/access/accounts'),
+    accessAccounts: (after?: string, limit = 100) =>
+      c.request<T.AccessAccountView[]>('GET', '/access/accounts', { query: { after, limit } }),
     createAccessAccount: (b: T.CreateAccessAccount) =>
       c.request<T.AccessAccountView>('POST', '/access/accounts', { body: b }),
     accessAccount: (id: string) => c.request<T.AccessAccountDetailView>('GET', `/access/accounts/${e(id)}`),

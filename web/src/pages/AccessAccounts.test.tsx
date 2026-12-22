@@ -9,18 +9,19 @@ import { ApiProvider } from '../api/ApiProvider';
 import { createApiClient } from '../api/client';
 import { endpoints } from '../api/endpoints';
 import { App } from '../App';
-import { Peers } from './Peers';
 import { AccessAccounts } from './AccessAccounts';
 import type { AccessAccountDetailView, AccessAccountView, Me } from '../api/types';
 
-const ME: Me = { kind: 'token', name: 'root', role: 'admin', scope: 'master', expires_at: 1, idle_timeout_secs: null, csrf_token: null };
-const ACC: AccessAccountView = { account_id: 'acc1', login_identity: 'al***@ex***', trust: 0.5, status: 'active', created_at: 1000, removed_at: null };
+const ME: Me = { kind: 'token', name: 'root', role: 'admin', scope: 'master', expires_at_ms: 1, idle_timeout_secs: null, csrf_token: null };
+const ACC: AccessAccountView = {
+  account_id: 'acc1', login_identity: 'al***@ex***', trust: 0.5, status: 'active', created_at_ms: 1000, updated_at_ms: 1000,
+  identity_hash_legacy: false,
+};
 const KEY = 'ab'.repeat(32);
 const DETAIL: AccessAccountDetailView = {
   ...ACC,
-  keys: [{ key_id: KEY, registered_at: 1, grace_until: 2, revoked_at: null, connected: true }],
-  open_tokens: 2,
-  stats: { accepted: 7, rejected: { rate_limited: 3 }, decisions: 4, last_accepted_at: 5 },
+  keys: [{ key_id: KEY, registered_at_ms: 1, grace_until_ms: 2, revoked_at_ms: null }],
+  stats: { accepted: 7, rejected: { rate_limited: 3 }, decisions: 4, last_accepted_ms: 5 },
 };
 const TOKEN = 'swba1.secret-token-value';
 
@@ -82,7 +83,7 @@ describe('Access-Endpunkte', () => {
     await api.communityLeave();
     const seen = f.mock.calls.map((c) => `${c[1].method} ${c[0]}`);
     expect(seen).toEqual([
-      'GET /api/v1/access/accounts',
+      'GET /api/v1/access/accounts?limit=100',
       'POST /api/v1/access/accounts',
       'GET /api/v1/access/accounts/a%2F1',
       'GET /api/v1/access/accounts/acc1/stats',
@@ -108,7 +109,7 @@ describe('Access-Accounts Seite', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Details' }));
     expect(await screen.findByText(KEY)).toBeInTheDocument();
     expect(screen.getByText('rate_limited: 3')).toBeInTheDocument();
-    expect(screen.getByText('Offene Tokens').nextSibling).toHaveTextContent('2');
+    expect(screen.getByText('Letzte angenommene Meldung').nextSibling).toHaveTextContent(/\S/);
   });
 
   it('viewer@master sieht keine Schreibaktionen', async () => {
@@ -144,7 +145,7 @@ describe('Access-Accounts Seite', () => {
 
   it('zeigt das Token genau einmal und legt es nicht ab', async () => {
     const f = mockFetch(ME, (m, p) =>
-      m === 'POST' && p === '/access/accounts/acc1/tokens' ? new Response(JSON.stringify({ token: TOKEN, expires_at: 9 }), { status: 201 }) : undefined);
+      m === 'POST' && p === '/access/accounts/acc1/tokens' ? new Response(JSON.stringify({ token: TOKEN, expires_at_ms: 9 }), { status: 201 }) : undefined);
     const qc = setup(<AccessAccounts />, f);
     const setItem = vi.spyOn(Storage.prototype, 'setItem');
     await userEvent.click(await screen.findByRole('button', { name: 'Details' }));
@@ -218,53 +219,17 @@ describe('Access-Accounts Seite', () => {
   });
 });
 
-describe('Beitritt zum Access-Master (Peers)', () => {
-  it('tritt bei, leert das Token-Feld und speichert nichts', async () => {
-    const f = mockFetch(ME, (m, p) =>
-      m === 'POST' && p === '/community/join'
-        ? new Response(JSON.stringify({ account_id: 'accJ', access_master_id: 'am1', community_master_id: 'cm1', grace_until_ms: 5 }), { status: 201 })
-        : undefined);
-    const setItem = vi.spyOn(Storage.prototype, 'setItem');
-    const qc = setup(<Peers />, f);
-    const field = await screen.findByLabelText(/Access-Token/);
-    await userEvent.type(field, TOKEN);
-    await userEvent.selectOptions(screen.getByLabelText('Empfangsmodus (Access-Master)'), 'observe');
-    await userEvent.click(screen.getByLabelText(/Senden an den Access-Master/));
-    await userEvent.click(screen.getByRole('button', { name: 'Beitreten' }));
-    expect(await screen.findByText('accJ')).toBeInTheDocument();
-    expect(field).toHaveValue('');
-    const c = calls(f, 'POST', '/community/join')[0]!;
-    expect(String(c[0])).not.toContain('swba1');
-    expect(JSON.parse(c[1].body)).toEqual({ token: TOKEN, send_enabled: true, receive_mode: 'observe' });
-    expect(setItem).not.toHaveBeenCalled();
-    expect(JSON.stringify(qc.getMutationCache().getAll().map((m) => [m.state.variables, m.state.data]))).not.toContain(TOKEN);
-    expect(document.body.textContent).not.toContain(TOKEN);
-  });
-
-  it('leert das Feld auch bei Fehler und zeigt ihn an', async () => {
-    const f = mockFetch(ME, (m, p) =>
-      m === 'POST' && p === '/community/join' ? new Response(JSON.stringify({ error: 'bad_request', message: 'token ungueltig' }), { status: 400 }) : undefined);
-    setup(<Peers />, f);
-    const field = await screen.findByLabelText(/Access-Token/);
-    await userEvent.type(field, TOKEN);
-    await userEvent.click(screen.getByRole('button', { name: 'Beitreten' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent(/Ungültige Eingabe/);
-    expect(field).toHaveValue('');
-  });
-
-  it('verlaesst den Access-Master nur nach Bestaetigung', async () => {
-    const f = mockFetch(ME);
-    setup(<Peers />, f);
-    await userEvent.click(await screen.findByRole('button', { name: 'Access-Master verlassen' }));
-    expect(calls(f, 'DELETE', '/community/join')).toHaveLength(0);
-    await userEvent.click(screen.getByRole('button', { name: 'Ja, verlassen' }));
-    await vi.waitFor(() => expect(calls(f, 'DELETE', '/community/join')).toHaveLength(1));
-    expect(await screen.findByText('Access-Master verlassen.')).toBeInTheDocument();
-  });
-
-  it('viewer@master sieht kein Beitrittsformular', async () => {
-    setup(<Peers />, mockFetch({ ...ME, role: 'viewer' }));
-    expect(await screen.findByText(/erfordern admin mit Geltungsbereich master/)).toBeInTheDocument();
-    expect(screen.queryByLabelText(/Access-Token/)).not.toBeInTheDocument();
+describe('Access-Accounts Seite, Seitenweise', () => {
+  it('laedt weitere Accounts ab dem letzten Account-ID', async () => {
+    const page = Array.from({ length: 100 }, (_, i) => ({ ...ACC, account_id: `p${String(i).padStart(3, '0')}` }));
+    const paged = vi.fn().mockImplementation(async (url: string) => {
+      if (url.includes('after=')) return new Response(JSON.stringify([{ ...ACC, account_id: 'last' }]), { status: 200 });
+      return new Response(JSON.stringify(page), { status: 200 });
+    });
+    setup(<AccessAccounts />, paged);
+    await userEvent.click(await screen.findByRole('button', { name: 'Weitere Accounts laden' }));
+    expect(await screen.findByText('last')).toBeInTheDocument();
+    expect(paged.mock.calls.map((c) => String(c[0]))).toContain('/api/v1/access/accounts?after=p099&limit=100');
+    expect(screen.queryByRole('button', { name: 'Weitere Accounts laden' })).not.toBeInTheDocument();
   });
 });

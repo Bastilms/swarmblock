@@ -34,7 +34,7 @@ export function Dashboard() {
       <Loading q={zones} />
       {dry.length > 0 && (
         <Notice kind="warn">
-          Dry-Run aktiv in: {dry.map((z) => `${z.zone_id}${z.dry_run_until ? ` (bis ${fmtTime(z.dry_run_until)})` : ''}`).join(', ')}.
+          Dry-Run aktiv in: {dry.map((z) => `${z.zone_id}${z.dry_run_until_ms ? ` (bis ${fmtTime(z.dry_run_until_ms)})` : ''}`).join(', ')}.
           Decisions werden dort nicht durchgesetzt.
         </Notice>
       )}

@@ -9,7 +9,7 @@ import { ApiProvider } from '../api/ApiProvider';
 import { Users } from './Users';
 import type { Me } from '../api/types';
 
-const ME: Me = { kind: 'token', name: 'root', role: 'admin', scope: 'master', expires_at: 1, idle_timeout_secs: null, csrf_token: null };
+const ME: Me = { kind: 'token', name: 'root', role: 'admin', scope: 'master', expires_at_ms: 1, idle_timeout_secs: null, csrf_token: null };
 const PASSWORD = 'initial-password-123';
 const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status });
 
@@ -57,3 +57,38 @@ describe('Benutzer anlegen', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 });
+
+describe('Zwei-Faktor zurücksetzen', () => {
+  it('fragt zweimal nach und zeigt das neue Geheimnis einmalig an', async () => {
+    const other = { name: 'bob', role: 'viewer', scope: 'master', disabled: false, created_at_ms: 1, last_login_ms: null };
+    const fetchImpl = vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+      const path = url.split('?')[0]!.replace('/api/v1', '');
+      const method = init?.method ?? 'GET';
+      if (path === '/me') return json(ME);
+      if (path === '/zones') return json([]);
+      if (method === 'GET' && path === '/users') return json([other]);
+      if (method === 'POST' && path === '/users/bob/totp-reset') return json({ totp_uri: 'otpauth://y', totp_secret: 'NEWSECRET' });
+      return json([]);
+    });
+    const a = new MemoryTokenAdapter();
+    a.login('swbt1.ok');
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <AuthProvider adapter={a}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <ApiProvider options={{ fetchImpl: fetchImpl as unknown as typeof fetch }}>
+              <Users />
+            </ApiProvider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </AuthProvider>,
+    );
+    await userEvent.click(await screen.findByRole('button', { name: 'Zwei-Faktor zurücksetzen' }));
+    expect(fetchImpl.mock.calls.some(([u, i]) => String(u).endsWith('/totp-reset') && i?.method === 'POST')).toBe(false);
+    await userEvent.click(screen.getByRole('button', { name: 'Ja, zurücksetzen' }));
+    expect(await screen.findByLabelText(/TOTP-Geheimnis/)).toHaveValue('NEWSECRET');
+    expect(fetchImpl.mock.calls.some(([u, i]) => String(u).endsWith('/totp-reset') && i?.method === 'POST')).toBe(true);
+  });
+});
+

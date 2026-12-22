@@ -80,11 +80,11 @@ export function ApiTokens() {
                 <td>{t.name}</td>
                 <td>{t.role}</td>
                 <td>{t.scope}</td>
-                <td><TimeLeft createdMs={t.created_at} expiresMs={t.expires_at} now={now} /></td>
-                <td><Time ms={t.last_used_at} /></td>
-                <td>{t.revoked_at ? <>widerrufen <Time ms={t.revoked_at} /></> : <span className="badge active">aktiv</span>}</td>
+                <td><TimeLeft createdMs={t.created_at_ms} expiresMs={t.expires_at_ms} now={now} /></td>
+                <td><Time ms={t.last_used_at_ms} /></td>
+                <td>{t.revoked_at_ms ? <>widerrufen <Time ms={t.revoked_at_ms} /></> : <span className="badge active">aktiv</span>}</td>
                 <td>
-                  {!t.revoked_at && (
+                  {!t.revoked_at_ms && (
                     <ConfirmButton label="Widerrufen" confirmLabel="Ja, widerrufen" danger onConfirm={() => revoke.mutate(t.token_id)} />
                   )}
                 </td>

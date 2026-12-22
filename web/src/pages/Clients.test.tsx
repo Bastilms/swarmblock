@@ -8,19 +8,20 @@ import { ApiProvider } from '../api/ApiProvider';
 import { Clients } from './Clients';
 import type { ClientView, Me } from '../api/types';
 
-const ME: Me = { kind: 'token', name: 'root', role: 'admin', scope: 'master', expires_at: 1, idle_timeout_secs: null, csrf_token: null };
+const ME: Me = { kind: 'token', name: 'root', role: 'admin', scope: 'master', expires_at_ms: 1, idle_timeout_secs: null, csrf_token: null };
 const client = (id: string, status: ClientView['status']): ClientView => ({
   client_id: id,
   kind: 'client',
   status,
   trust: 1,
   dry_run: false,
-  dry_run_until: null,
-  enrolled_at: 1,
-  last_seen: 1,
+  dry_run_until_ms: null,
+  enrolled_at_ms: 1,
+  last_seen_ms: 1,
   last_addr: '203.0.113.7',
   address_alarm_open: false,
   confirmed_address: null,
+  scenario_version: null,
   covering_blocks: null,
   enforcer_report: null,
   enforcer_unreachable: null,
@@ -34,7 +35,7 @@ describe('Clients', () => {
         path === '/me'
           ? ME
           : path === '/zones'
-            ? [{ zone_id: 'z1', dry_run: false, dry_run_until: null, created_at: 1, version: 1 }]
+            ? [{ zone_id: 'z1', dry_run: false, dry_run_until_ms: null, created_at_ms: 1, version: 1 }]
             : path === '/zones/z1/clients'
               ? [client('pending1', 'pending'), client('susp1', 'suspended'), client('act1', 'active')]
               : [];

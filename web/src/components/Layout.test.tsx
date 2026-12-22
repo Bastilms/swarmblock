@@ -32,7 +32,7 @@ export function renderApp(me: Me) {
 
 describe('Navigation groups', () => {
   it('hides a group whose entries are all hidden by permissions', async () => {
-    renderApp({ kind: 'token', name: 'v', role: 'viewer', scope: 'zone:z1', expires_at: 1, idle_timeout_secs: null, csrf_token: null });
+    renderApp({ kind: 'token', name: 'v', role: 'viewer', scope: 'zone:z1', expires_at_ms: 1, idle_timeout_secs: null, csrf_token: null });
     expect(await screen.findByTestId('who')).toHaveTextContent('v (viewer@zone:z1)');
     expect(screen.getByRole('link', { name: 'Übersicht' })).toBeInTheDocument();
     expect(screen.getByText('Betrieb')).toBeInTheDocument();

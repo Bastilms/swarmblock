@@ -2,11 +2,16 @@ English | [Deutsch](README.de.md)
 
 # swarmblock web panel
 
-React + TypeScript (strict) + Vite, React Router, TanStack Query, custom CSS (no external resources).
-The panel communicates exclusively with the master using relative `/api/v1/...` paths (TECH_STACK 1.3, 2.11, 5.9).
-It is a pure static SPA; authorization lies entirely in the master. The panel queries `GET /api/v1/me` and shows or hides navigation and actions according to role and scope (`src/lib/permissions.ts`); this is display only, the master checks every request authoritatively (403/404).
+React 19, TypeScript (strict), Vite, React Router, TanStack Query and plain CSS, with no external resources. The panel
+is a static single-page application. It talks only to the admin API of the master, with relative `/api/v1/...` paths.
+Authorization lies entirely in the master: the panel reads `GET /api/v1/me` and shows or hides navigation and buttons by
+role and scope (`src/lib/permissions.ts`). That is display only; the master checks every request (403 or 404).
 
-## Development (only in the container, install nothing on the host)
+Design rules for every visual change: [ADR-0024](../docs/adr/0024-design-rules-for-the-web-panel.md).
+
+## Development
+
+Install nothing on the host; all commands run in the Node container:
 
 ```sh
 cd web
@@ -14,66 +19,118 @@ RUN='docker run --rm -v "$PWD":/web -v swarmblock-npm:/root/.npm -w /web node:22
 eval $RUN npm ci
 eval $RUN npm run typecheck
 eval $RUN npm run lint
-eval $RUN npm test
-eval $RUN npm run build          # Result: web/dist
+eval $RUN npm test               # Vitest with jsdom
+eval $RUN npm run build          # result: web/dist
 eval $RUN npm audit --omit=dev
-# Dev server (port 5173), /api/v1 is forwarded to the master:
+
+# Dev server on port 5173; /api/v1 is forwarded to the master
 docker run --rm -p 5173:5173 -e SWARMBLOCK_API=http://host.docker.internal:8443 \
   -v "$PWD":/web -v swarmblock-npm:/root/.npm -w /web node:22-bookworm npm run dev
 ```
 
-Note on the dev server: `changeOrigin` is off, i.e. the `Origin` stays `http://localhost:5173`; for development this value must be entered in `admin_allowed_origins`.
+`make web` in the repository root runs the same checks (typecheck, lint, test, build and audit).
+
+`vite.config.ts` forwards `/api/v1` to `SWARMBLOCK_API`; the default is `http://127.0.0.1:8443`. The proxy does not
+change the `Origin` header (`changeOrigin: false`), so for development the origin `http://localhost:5173` must be listed
+in `admin_allowed_origins` of the master.
 
 ## Authentication
 
-`src/auth/adapter.ts` defines the interface `AuthAdapter` (`headers(method)`, `credentials`, `login`, `restore`,
-`logout`, `subscribe`) with three implementations:
+`src/auth/adapter.ts` defines the interface `AuthAdapter` (`headers`, `credentials`, `login`, `restore`, `logout`,
+`subscribe`) with three implementations:
 
-- `MemoryTokenAdapter`: API token (`swbt1.…`) only in memory, never in localStorage/cookies; `credentials = 'omit'`.
-- `CookieSessionAdapter`: login with user name + password + TOTP (`POST /api/v1/session/login`). The session cookie
-  (`__Host-swb_session`, `HttpOnly; Secure; SameSite=Strict`) is set by the master and is invisible to JavaScript;
-  only the CSRF token is kept in memory and sent as `X-CSRF-Token` on write requests
-  (`credentials = 'same-origin'`). After a reload, `restore()` resumes the session via `GET /api/v1/me`.
-  Session end: 30 minutes of inactivity or 8 hours absolute.
-- `MultiAuthAdapter` (in `main.tsx`): the login page offers both paths; a token and a cookie are never sent at the same time (the master rejects that with 400).
+- `MemoryTokenAdapter`: an API token (`swbt1...`) kept in memory only, never in `localStorage` or cookies;
+  `credentials = 'omit'`.
+- `CookieSessionAdapter`: login with user name, password and TOTP (`POST /api/v1/session/login`). The master sets the
+  session cookie `__Host-swb_session` (`HttpOnly; Secure; SameSite=Strict`), which JavaScript cannot read. Only the CSRF
+  token is kept in memory and sent as `X-CSRF-Token` on writes (`credentials = 'same-origin'`). After a reload, `restore()`
+  resumes the session through `GET /api/v1/me`. A session ends after 30 minutes without activity or after 8 hours.
+- `MultiAuthAdapter` (`src/auth/adapter.ts`, used by `src/main.tsx`): the login page offers both paths. A token and a
+  cookie are never sent together; the master refuses that with 400.
 
-A user such as `admin@master` is created on the page „Benutzer“, with `swarmblockctl user create` or with `swarmblock-master user create`; OIDC is not yet implemented.
+The first administrator is created on the command line: `swarmblock-master api-token create -name NAME -ttl DURATION`
+prints an API token once; with it, `swarmblockctl user create` (`--name`, `--role`, `--scope`, `--password-file`) creates
+panel users. `swarmblockctl` also takes the token from a file (`--token-file`) or stdin (`--token-stdin`). The page
+"Benutzer" (Users) manages the same users. OIDC login for the panel is not built.
 
 ## Pages
 
-Übersicht (Dashboard), Zonen (policy as a validated form + JSON, zone dry run, create), Clients, Enrollment-Tokens,
-Decisions (filter, paging, block/allow, remove), Allowlists (global/zone), Community (candidates, community decisions, disputes), Peers (import with fingerprint display and a mandatory checkbox, edit, enable/disable, withdraw, remove, objection/dispute to community peers; `admin@master` on the small master: join an access master with a token field (password field, cleared after submission, never stored), send/receive mode, and leave with confirmation), Access-Accounts (only master-wide roles; list, detail with keys/open tokens/statistics; `admin@master`: create, issue a token once, invalidate open tokens, block/unblock, revoke keys, remove optionally with a block entry; if the access role is inactive, a notice appears), API-Tokens, Benutzer (admin@master), Audit-Log (server-side filters), Master-Dry-Run (current state with deadline).
+Routes and the minimum role each page needs (`src/App.tsx`, `src/components/Layout.tsx`). The master checks the role
+and the scope again for every request.
 
-The labels „Zonen“ and „Benutzer“ are kept as they appear in the panel's user interface (`web/src/components/Layout.tsx`), which is still in German.
+| Page | Route | Minimum role | Content |
+|---|---|---|---|
+| Übersicht (dashboard) | `/` | any signed-in user | status of zones, clients and decisions |
+| Zonen | `/zones` | scope of the zone | zones, zone dry run, creation; policy editor as a form and JSON (`src/pages/PolicyEditor.tsx`) |
+| Clients | `/clients` | scope of the zone | approve (`pending` to `active`), protect address, suspend, unsuspend, remove, client dry run |
+| Enrollment | `/enrollment` | operator | enrollment tokens for clients and bouncers |
+| Decisions | `/decisions` | any signed-in user | filter, paging, manual block and allow, remove |
+| Allowlists | `/allowlists` | operator | global and zone allowlists; known services with confirmation of pending changes (admin) |
+| Peers | `/peers` | viewer (master-wide) | import with a fingerprint check, edit, enable, disable, withdraw, remove |
+| Community | `/community` | viewer (master-wide) | community candidates, community decisions, disputes |
+| Access-Accounts | `/access` | viewer (master-wide) | accounts, keys, open tokens, statistics; actions for admins |
+| API-Tokens | `/api-tokens` | admin (master-wide) | create (shown once) and revoke |
+| Benutzer (users) | `/users` | admin (master-wide) | users, roles, scopes, disable, TOTP reset |
+| Audit | `/audit` | admin | audit log with server-side filters |
+| Master-Dry-Run | `/dry-run` | viewer (master-wide) | master dry run with its current state and deadline |
+
+The Peers, Community and Access-Accounts pages call `/api/v1/peers`, `/api/v1/community/...` and `/api/v1/access/...`.
+The admin API does not serve these routes yet (see [STATUS](../docs/en/STATUS.md)), so the pages show an error with a
+running master.
 
 ## Design tokens and shared components
 
-`src/styles.css` holds every token as a custom property: `--c-*` colors (light by default, dark through `prefers-color-scheme`), `--s-*` spacing on a 4px grid, `--r-*` radius, `--ease` and `--dur` for motion. The accent `--c-accent` is reserved for the primary action, the focus ring, the selection mark and the time lines.
+`src/styles.css` holds every token as a custom property:
 
-Shared pieces: `PageHeader`, `Time` (date without seconds, exact value in `title`), `ConfirmButton`, `Notice` and `ErrorView` in `src/components/common.tsx`; `TimeLeft` (remaining time with a 2 px share line) in `src/components/TimeLeft.tsx`. The timeline and signal data are pure functions in `src/lib/dashboard.ts`.
+- `--c-*`: colors. The light palette is the default; `prefers-color-scheme: dark` switches to the dark palette.
+- `--s-*`: spacing on a 4 px grid. `--r-*`: radius. `--ease` and `--dur`: motion.
+- `--c-accent` (teal) is reserved for the primary action, the focus ring, the selection mark and the time lines.
 
-The panel is served under a strict CSP (`style-src 'self'`): do not add inline `<style>` or `style` attributes. Dynamic lengths use SVG attributes or `<progress>`.
+Shared components:
 
-## Delivery directly by the master
+- `src/components/common.tsx`: `PageHeader`, `Time` (date without seconds, exact value in `title`), `ConfirmButton`,
+  `Notice`, `ErrorView`, `Loading`, `Pager`, `SecretOnce` (shows a one-time secret), `DryRunForm`, `Field`, `RequirePerm`.
+- `src/components/TimeLeft.tsx`: remaining time with a 2 px share line, for blocks and tokens.
+- `src/lib/dashboard.ts`: timeline and signal data as pure functions.
 
-With `admin_panel_dir = "/pfad/zu/web/dist"` in the master configuration, the admin listener serves the panel under `/`
-(SPA fallback to `index.html` for paths outside `/api/`), with CSP, `nosniff`, `Referrer-Policy: no-referrer`,
-HSTS and COOP. The origin of the panel (`https://host:port` of the admin listener) must be listed in `admin_allowed_origins`,
-otherwise the master rejects login and write requests with 403.
+The panel is served under a strict content security policy with `style-src 'self'`. Do not add inline `<style>` elements
+or `style` attributes; dynamic lengths use SVG attributes or `<progress>`.
+
+## Field names of the API
+
+The JSON of the admin API uses snake_case, as the typed client in `src/api/types.ts` shows. Times are Unix milliseconds
+with the suffix `_ms` (for example `expires_at_ms`, `until_ms`, `dry_run_until_ms`); durations are seconds with the
+suffix `_secs` (for example `ttl_secs`, `idle_timeout_secs`). Identifiers are strings. Requests for dry-run switches send
+`enabled` and `until_ms` (optional). The request routes and bodies are in `src/api/endpoints.ts` and in the route table
+`internal/master/api/routes.go`.
+
+## Delivery by the master
+
+With `admin_panel_dir = "/path/to/web/dist"` in `master.toml`, the admin listener serves the panel under `/`. Only `GET`
+and `HEAD` are served; dotfiles are never served. A path without extension that does not exist returns `index.html`, the
+single-page fallback. Assets are cached for a year; `index.html` and the API are not cached. The listener sends the
+security headers: content security policy, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
+`Strict-Transport-Security` and `Cross-Origin-Opener-Policy: same-origin`.
+
+The origin of the panel (`https://host:port` of the admin listener) must be listed in `admin_allowed_origins`; otherwise
+the master refuses login and write requests with 403.
 
 ## Delivery behind a reverse proxy
 
-The panel and the API must have **the same origin** (write requests check `Origin` against
-`admin_allowed_origins`; there are no CORS grants). The proxy serves `dist/` and forwards `/api/v1` to the
-admin listener of the master (TLS, certificate verified against the master CA). In the master:
+The panel and the API must have **the same origin**: write requests check the `Origin` header against
+`admin_allowed_origins`, and there are no CORS grants. The proxy serves `dist/` and forwards `/api/v1` to the admin
+listener of the master (TLS 1.3 with X25519MLKEM768, certificate from `admin_cert_file`, checked against the CA that issued it). In the master:
 
 ```toml
-admin_trusted_proxies  = ["10.0.0.5/32"]               # IP of the proxy (for the real client IP)
+admin_trusted_proxies  = ["10.0.0.5/32"]               # address of the proxy; used for the real client IP
 admin_allowed_origins  = ["https://panel.example.org"] # exactly the origin of the panel
 ```
 
-CSP of the panel: `default-src 'self'; script-src 'self'; style-src 'self'` (no inline script/style, no
-external resources, no `dangerouslySetInnerHTML`; enforced by ESLint).
+The client IP comes from `X-Forwarded-For` only if the connection comes from an address in `admin_trusted_proxies`; the
+header is read from right to left (`internal/master/api/source.go`).
+
+The content security policy of the panel is `default-src 'self'; script-src 'self'; style-src 'self'` (no inline script or
+style, no external resources). ESLint forbids `dangerouslySetInnerHTML`. The proxy adds the other headers.
 
 ### Caddy
 
@@ -132,7 +189,7 @@ server {
         add_header Cache-Control "no-store" always;
 
         proxy_pass https://master.internal:8443;
-        proxy_ssl_trusted_certificate /etc/nginx/master-ca.pem;
+        proxy_ssl_trusted_certificate /etc/nginx/admin-ca.pem;  # CA of admin_cert_file
         proxy_ssl_verify on;
         proxy_ssl_name master.internal;
         proxy_set_header Host $host;
@@ -142,14 +199,13 @@ server {
 }
 ```
 
-On API responses the master additionally sets `X-Content-Type-Options: nosniff` and
-`Referrer-Policy: no-referrer` itself; the other headers (CSP, HSTS, frame options) are provided by the
-reverse proxy.
-
-Match the `X-Forwarded-For` handling and header names to the master configuration (see
-`crates/swarmblock-master/src/api/source.rs`).
+The master adds `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer` to API responses itself. The other
+headers (content security policy, HSTS, frame options) come from the proxy.
 
 ## Known gaps
 
-- No OIDC login.
-- The zone policy is only visible in the panel to the `admin` of the zone (editing and reading use the same editor).
+- No OIDC login for the panel (ADR-0015).
+- The Peers, Community and Access-Accounts pages need admin routes that are not served yet (see above).
+- The charts for the statistics are not built: there is no chart library in `package.json`; the planned library is
+  `recharts`.
+- The end-to-end tests with Playwright are planned; the tests are unit tests with Vitest.

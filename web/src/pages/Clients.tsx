@@ -1,13 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Fragment, useState } from 'react';
 import { useApi } from '../api/ApiProvider';
-import { ConfirmButton, DryRunForm, ErrorView, Loading, PageHeader, Time } from '../components/common';
+import { ConfirmButton, DryRunForm, ErrorView, Loading, Notice, PageHeader, Time } from '../components/common';
 import { ZoneSelect } from '../components/ZoneSelect';
 import { EnforcerCell } from '../components/EnforcerReport';
 import { useMe, useZoneSelection } from '../lib/queries';
 import { canZone } from '../lib/permissions';
 import { fmtTime, STATUS_LABEL } from '../lib/format';
 import { maxTrustOf, parseStartTrust } from '../lib/trust';
+import { adjustWarning } from '../lib/adjust';
 
 /**
  * Approval for admins: same confirmation as `ConfirmButton`, plus an optional starting trust.
@@ -107,6 +108,7 @@ export function Clients() {
       </PageHeader>
       {zone && <Loading q={list} />}
       <ErrorView error={act.error ?? dry.error} />
+      {act.isSuccess && adjustWarning(act.data) && <Notice kind="warn">{adjustWarning(act.data)}</Notice>}
       {list.data && (
         <div className="table-wrap">
           <table>
@@ -142,9 +144,9 @@ export function Clients() {
                       <span className={`badge ${c.status}`}>{STATUS_LABEL[c.status] ?? c.status}</span>
                     </td>
                     <td className="num">{c.trust.toFixed(2)}</td>
-                    <td>{c.dry_run ? `an${c.dry_run_until ? ` bis ${fmtTime(c.dry_run_until)}` : ''}` : 'aus'}</td>
+                    <td>{c.dry_run ? `an${c.dry_run_until_ms ? ` bis ${fmtTime(c.dry_run_until_ms)}` : ''}` : 'aus'}</td>
                     <td className="nowrap">
-                      <Time ms={c.last_seen} />
+                      <Time ms={c.last_seen_ms} />
                     </td>
                     <td>
                       {c.last_addr ? <code>{c.last_addr}</code> : '–'}

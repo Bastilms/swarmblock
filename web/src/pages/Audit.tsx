@@ -67,7 +67,7 @@ export function Audit() {
             {q.data.events.map((e) => (
               <tr key={e.id}>
                 <td>{e.id}</td>
-                <td>{fmtTimeFull(e.at)}</td>
+                <td>{fmtTimeFull(e.at_ms)}</td>
                 <td>{e.actor}</td>
                 <td><code>{e.action}</code></td>
                 <td>{e.target ?? '–'}</td>

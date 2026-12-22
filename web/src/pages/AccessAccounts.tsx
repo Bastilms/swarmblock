@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useApi } from '../api/ApiProvider';
 import { ApiError } from '../api/client';
 import { ConfirmButton, ErrorView, Field, Loading, Notice, PageHeader, SecretOnce, Time } from '../components/common';
@@ -7,6 +7,9 @@ import { canMaster } from '../lib/permissions';
 import { STATUS_LABEL } from '../lib/format';
 import { useMe } from '../lib/queries';
 import type { AccessTokenResponse } from '../api/types';
+
+/** Accounts per page of the list; a full page means that more accounts may follow. */
+const PAGE = 100;
 
 /** 409 from the master: the access role is not active. */
 function RoleInactive({ error }: { error: unknown }) {
@@ -93,7 +96,7 @@ function Detail({ id, canWrite, onGone }: { id: string; canWrite: boolean; onGon
       {secret && (
         <>
           <SecretOnce label="Access-Token" value={secret.token} onDismiss={() => setSecret(null)} />
-          <p className="muted">Läuft ab: <Time ms={secret.expires_at} /></p>
+          <p className="muted">Läuft ab: <Time ms={secret.expires_at_ms} /></p>
         </>
       )}
       {info && <Notice kind="ok">{info}</Notice>}
@@ -102,27 +105,25 @@ function Detail({ id, canWrite, onGone }: { id: string; canWrite: boolean; onGon
           <dl>
             <dt>Identität (maskiert)</dt><dd>{a.login_identity ?? '–'}</dd>
             <dt>Trust / Status</dt><dd>{a.trust} / <span className={`badge ${a.status === 'active' ? 'active' : 'suspended'}`}>{STATUS_LABEL[a.status] ?? a.status}</span></dd>
-            <dt>Erstellt</dt><dd><Time ms={a.created_at} /></dd>
-            {a.removed_at !== null && <><dt>Entfernt</dt><dd><Time ms={a.removed_at} /></dd></>}
-            <dt>Offene Tokens</dt><dd>{a.open_tokens}</dd>
+            <dt>Erstellt</dt><dd><Time ms={a.created_at_ms} /></dd>
+            <dt>Geändert</dt><dd><Time ms={a.updated_at_ms} /></dd>
           </dl>
           <h4>Schlüssel</h4>
           {a.keys.length === 0 ? (
             <p className="muted">Keine Schlüssel registriert.</p>
           ) : (
             <div className="table-wrap"><table>
-              <thead><tr><th>Fingerprint</th><th>Registriert</th><th>Karenz bis</th><th>Widerrufen</th><th>Verbunden</th>{canWrite && <th />}</tr></thead>
+              <thead><tr><th>Fingerprint</th><th>Registriert</th><th>Karenz bis</th><th>Widerrufen</th>{canWrite && <th />}</tr></thead>
               <tbody>
                 {a.keys.map((k) => (
                   <tr key={k.key_id}>
                     <td><code>{k.key_id}</code></td>
-                    <td><Time ms={k.registered_at} /></td>
-                    <td><Time ms={k.grace_until} /></td>
-                    <td><Time ms={k.revoked_at} /></td>
-                    <td>{k.connected ? 'ja' : 'nein'}</td>
+                    <td><Time ms={k.registered_at_ms} /></td>
+                    <td><Time ms={k.grace_until_ms} /></td>
+                    <td><Time ms={k.revoked_at_ms} /></td>
                     {canWrite && (
                       <td>
-                        {k.revoked_at === null && (
+                        {k.revoked_at_ms === null && (
                           <ConfirmButton label="Widerrufen" confirmLabel="Ja, Schlüssel widerrufen" danger onConfirm={() => revoke.mutate(k.key_id)} />
                         )}
                       </td>
@@ -136,7 +137,7 @@ function Detail({ id, canWrite, onGone }: { id: string; canWrite: boolean; onGon
           <dl>
             <dt>Angenommene Meldungen</dt><dd>{a.stats.accepted}</dd>
             <dt>Decisions</dt><dd>{a.stats.decisions}</dd>
-            <dt>Letzte angenommene Meldung</dt><dd><Time ms={a.stats.last_accepted_at} /></dd>
+            <dt>Letzte angenommene Meldung</dt><dd><Time ms={a.stats.last_accepted_ms || null} /></dd>
             <dt>Verworfen (nach Grund)</dt>
             <dd>
               {Object.keys(a.stats.rejected).length === 0
@@ -175,7 +176,15 @@ export function AccessAccounts() {
   const api = useApi();
   const qc = useQueryClient();
   const canWrite = canMaster(useMe().data, 'admin');
-  const list = useQuery({ queryKey: ['access-accounts'], queryFn: () => api.accessAccounts(), refetchInterval: 15_000, retry: false });
+  const list = useInfiniteQuery({
+    queryKey: ['access-accounts'],
+    queryFn: ({ pageParam }) => api.accessAccounts(pageParam, PAGE),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (last) => (last.length === PAGE ? last[last.length - 1]!.account_id : undefined),
+    refetchInterval: 15_000,
+    retry: false,
+  });
+  const accounts = list.data?.pages.flat() ?? [];
   const [sel, setSel] = useState<string | null>(null);
   return (
     <>
@@ -184,25 +193,28 @@ export function AccessAccounts() {
       {list.isLoading ? <Loading q={list} /> : <RoleInactive error={list.error} />}
       {canWrite && !list.error && <CreateForm onDone={() => qc.invalidateQueries({ queryKey: ['access-accounts'] })} />}
       {list.data && (
-        list.data.length === 0 ? (
+        accounts.length === 0 ? (
           <Notice>Keine Accounts.</Notice>
         ) : (
           <div className="table-wrap"><table>
             <thead><tr><th>Account-ID</th><th>Identität</th><th>Trust</th><th>Status</th><th>Erstellt</th><th /></tr></thead>
             <tbody>
-              {list.data.map((a) => (
+              {accounts.map((a) => (
                 <tr key={a.account_id}>
                   <td><code>{a.account_id}</code></td>
-                  <td>{a.login_identity ?? '–'}</td>
+                  <td>{a.login_identity ?? (a.identity_hash_legacy ? 'ohne Identität' : '–')}</td>
                   <td>{a.trust}</td>
                   <td><span className={`badge ${a.status === 'active' ? 'active' : 'suspended'}`}>{STATUS_LABEL[a.status] ?? a.status}</span></td>
-                  <td><Time ms={a.created_at} /></td>
+                  <td><Time ms={a.created_at_ms} /></td>
                   <td><button type="button" onClick={() => setSel(sel === a.account_id ? null : a.account_id)}>Details</button></td>
                 </tr>
               ))}
             </tbody>
           </table></div>
         )
+      )}
+      {list.hasNextPage && (
+        <button type="button" disabled={list.isFetchingNextPage} onClick={() => list.fetchNextPage()}>Weitere Accounts laden</button>
       )}
       {sel && <Detail key={sel} id={sel} canWrite={canWrite} onGone={() => setSel(null)} />}
     </>

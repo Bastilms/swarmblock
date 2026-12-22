@@ -46,9 +46,9 @@ export function Zones() {
       {zones.data?.map((z) => (
         <section key={z.zone_id} className="card stack-tight">
           <h3>
-            {z.zone_id} {z.dry_run && <span className="badge warn">Dry-Run{z.dry_run_until ? ` bis ${fmtTime(z.dry_run_until)}` : ''}</span>}
+            {z.zone_id} {z.dry_run && <span className="badge warn">Dry-Run{z.dry_run_until_ms ? ` bis ${fmtTime(z.dry_run_until_ms)}` : ''}</span>}
           </h3>
-          <p className="meta">Angelegt <Time ms={z.created_at} /> · Version {z.version}</p>
+          <p className="meta">Angelegt <Time ms={z.created_at_ms} /> · Version {z.version}</p>
           {canZone(me, z.zone_id, 'admin') && (
             <>
               <h4>Zonen-Dry-Run</h4>

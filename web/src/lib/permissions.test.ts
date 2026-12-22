@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Me, Role } from '../api/types';
 import { atLeast, canMaster, canZone, describeMe, scopeZone } from './permissions';
 
-const me = (role: Role, scope: string): Me => ({ kind: 'session', name: 'u', role, scope, expires_at: 0, idle_timeout_secs: 1800, csrf_token: 'c' });
+const me = (role: Role, scope: string): Me => ({ kind: 'session', name: 'u', role, scope, expires_at_ms: 0, idle_timeout_secs: 1800, csrf_token: 'c' });
 
 describe('permissions', () => {
   it('Rollenreihenfolge', () => {

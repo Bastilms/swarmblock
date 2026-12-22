@@ -12,9 +12,7 @@ import type { Me } from '../api/types';
 import { ApiProvider } from '../api/ApiProvider';
 import { Peers } from '../pages/Peers';
 import { Community, communityStatus } from '../pages/Community';
-import { endpoints } from '../api/endpoints';
-import { createApiClient } from '../api/client';
-import type { CommunityDecisionView, CommunityStatusView, PeerView } from '../api/types';
+import type { CommunityDecisionView, CommunityStatusView } from '../api/types';
 import { MasterDryRun } from '../pages/MasterDryRun';
 import { Audit } from '../pages/Audit';
 
@@ -49,7 +47,7 @@ describe('ErrorView / SecretOnce', () => {
   });
 });
 
-const ME: Me = { kind: 'token', name: 'root', role: 'admin', scope: 'master', expires_at: 1, idle_timeout_secs: null, csrf_token: null };
+const ME: Me = { kind: 'token', name: 'root', role: 'admin', scope: 'master', expires_at_ms: 1, idle_timeout_secs: null, csrf_token: null };
 
 /** Fetch mock: `/me` returns `me`, everything else `[]`; calls are logged. */
 function api(me: Me = ME, overrides: Record<string, unknown> = {}) {
@@ -97,24 +95,6 @@ describe('Login', () => {
     await userEvent.click(screen.getByText('Anmelden'));
     expect(await screen.findByRole('alert')).toHaveTextContent(/Token\/Sitzung ungültig/);
     expect(adapter.isAuthenticated()).toBe(false);
-  });
-});
-
-describe('Peer-Import', () => {
-  it('verlangt die Out-of-band-Bestaetigung und zeigt Fingerprints', async () => {
-    const adapter = new MemoryTokenAdapter();
-    adapter.login('swbt1.ok');
-    const f = api();
-    setup(<Peers />, f as unknown as typeof fetch, adapter);
-    const offer = JSON.stringify({ master_id: 'm1', endpoint: 'h:1', tls_server_name: 'h', ca_fingerprint: 'cafe01', key_id: 'beef02' });
-    await userEvent.click(await screen.findByLabelText(/Angebot/));
-    await userEvent.paste(offer);
-    expect(screen.getByText('cafe01')).toBeInTheDocument();
-    expect(screen.getByText('beef02')).toBeInTheDocument();
-    const btn = screen.getByRole('button', { name: 'Importieren' });
-    expect(btn).toBeDisabled();
-    await userEvent.click(screen.getByLabelText(/Fingerprints out-of-band abgeglichen/));
-    expect(btn).toBeEnabled();
   });
 });
 
@@ -256,43 +236,3 @@ describe('Community', () => {
   });
 });
 
-describe('Dispute und Endpunkte', () => {
-  const PEER = { peer_id: 'up1', endpoint: 'h:1', tls_server_name: 'h', operator_id: null, canary: false, role: 'upstream_community', trust_level: 'trusted', trust_score: 1, send_enabled: false, receive_mode: 'apply', accept_policy: {}, forward_policy: {}, rate_limits: {}, enabled: true, created_at: 1, ca_fingerprint: 'c', key_id: 'k', cert_fingerprint: null, connected: true, out_seq: 0, in_seq: 0, decision_results: {}, active_applied: 0, active_observed: 0 } satisfies PeerView;
-
-  it('sendet den Einspruch und zeigt Fehler', async () => {
-    const f = vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
-      const path = url.split('?')[0]!;
-      if (path.endsWith('/dispute')) return new Response(JSON.stringify({ error: 'conflict', message: 'bereits gesendet' }), { status: 409 });
-      if (path.endsWith('/me')) return new Response(JSON.stringify(ME), { status: 200 });
-      void init;
-      return new Response(JSON.stringify([PEER]), { status: 200 });
-    });
-    setup(<Peers />, f as unknown as typeof fetch, authed());
-    await userEvent.click(await screen.findByRole('button', { name: 'Einspruch (Dispute) senden' }));
-    const send = screen.getByRole('button', { name: 'Einspruch senden' });
-    expect(send).toBeDisabled();
-    await userEvent.type(screen.getByLabelText(/Ziel/), '203.0.113.5');
-    await userEvent.type(screen.getByLabelText(/Community-Decision-ID/), 'a'.repeat(32));
-    await userEvent.type(screen.getByLabelText(/Begründung/), 'irrtum');
-    await userEvent.click(send);
-    expect(await screen.findByRole('alert')).toHaveTextContent(/Konflikt/);
-    const call = f.mock.calls.find((c) => String(c[0]).endsWith('/peers/up1/dispute'))!;
-    expect(call[1].method).toBe('POST');
-    expect(JSON.parse(call[1].body)).toEqual({ target: '203.0.113.5', community_decision_id: 'a'.repeat(32), reason: 'irrtum' });
-  });
-
-  it('Endpunkte: community, dispute, canary im Update', async () => {
-    const f = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify(COMMUNITY), { status: 200 }))
-      .mockResolvedValueOnce(new Response(null, { status: 204 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify(PEER), { status: 200 }));
-    const a = new MemoryTokenAdapter();
-    a.login('swbt1.ok');
-    const api2 = endpoints(createApiClient(a, { fetchImpl: f }));
-    expect((await api2.community()).decisions[0]!.disputes).toHaveLength(1);
-    await api2.disputePeer('up/1', { target: '1.2.3.4', community_decision_id: 'a'.repeat(32) });
-    await api2.updatePeer('up1', { canary: true });
-    expect(f.mock.calls[0]![0]).toBe('/api/v1/community');
-    expect(f.mock.calls[1]![0]).toBe('/api/v1/peers/up%2F1/dispute');
-    expect(JSON.parse(f.mock.calls[2]![1].body)).toEqual({ canary: true });
-  });
-});

@@ -8,6 +8,7 @@ import { Time } from './common';
  */
 export function EnforcerCell({ client }: { client: ClientView }) {
   const r = client.enforcer_report;
+  const scenarioVersion = client.scenario_version;
   return (
     <details>
       <summary>{reportSummary(r, client.enforcer_unreachable)}</summary>
@@ -15,13 +16,13 @@ export function EnforcerCell({ client }: { client: ClientView }) {
       {r && (
         <div>
           <div className="muted">
-            Bericht vom Client <Time ms={r.report_time_ms} />, beim Master empfangen <Time ms={r.received_at_ms} />
+            Bericht vom Client <Time ms={r.time_ms} />, beim Master empfangen <Time ms={r.received_at_ms} />
           </div>
           <div>
-            Backend <code>{r.state.backend}</code> · Dry-Run {r.state.dry_run_active ? 'an' : 'aus'} · Listenversion{' '}
-            {r.state.list_version} · Fallback {r.state.fallback_active ? 'ja' : 'nein'} · Liste abgelaufen{' '}
-            {r.state.list_expired ? 'ja' : 'nein'}
+            Backend <code>{r.backend}</code> · Dry-Run {r.dry_run ? 'an' : 'aus'} · Listenversion {r.list_version} · Fallback{' '}
+            {r.fallback ? 'ja' : 'nein'} · Liste abgelaufen {r.list_expired ? 'ja' : 'nein'}
           </div>
+          {scenarioVersion != null && <div className="muted">Szenario-Paket Version {scenarioVersion}</div>}
           <div className="table-wrap"><table>
             <tbody>
               {counterRows(r.counters).map((row) => (
@@ -33,7 +34,7 @@ export function EnforcerCell({ client }: { client: ClientView }) {
             </tbody>
           </table></div>
           <h4>Letzte Fälle (älteste zuerst)</h4>
-          {r.cases.length === 0 ? (
+          {(r.cases ?? []).length === 0 ? (
             <div className="muted">Keine Fälle.</div>
           ) : (
             <div className="table-wrap"><table>
@@ -46,7 +47,7 @@ export function EnforcerCell({ client }: { client: ClientView }) {
                 </tr>
               </thead>
               <tbody>
-                {r.cases.map((cs, i) => (
+                {(r.cases ?? []).map((cs, i) => (
                   <tr key={`${cs.time_ms}-${cs.target}-${i}`}>
                     <td>{caseKindLabel(cs.kind)}</td>
                     <td><code>{cs.target}</code></td>

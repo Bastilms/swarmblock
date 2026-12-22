@@ -7,7 +7,7 @@ import { ZoneSelect } from '../components/ZoneSelect';
 import { useMe, useNow, useZoneSelection } from '../lib/queries';
 import { canZone } from '../lib/permissions';
 import { ttlSecs, type TtlUnit } from '../lib/format';
-import type { AllowResponse, BlockResponse, DecisionFilter } from '../api/types';
+import type { BlockResponse, DecisionFilter } from '../api/types';
 
 export function Decisions() {
   const api = useApi();
@@ -18,15 +18,11 @@ export function Decisions() {
   const me = useMe().data;
   const canOperate = canZone(me, zone, 'operator');
   const [source, setSource] = useState('');
-  const [enforced, setEnforced] = useState('');
   const [cursors, setCursors] = useState<(number | undefined)[]>([undefined]);
-  const filter: DecisionFilter = {
-    source: source || undefined,
-    enforced: enforced === '' ? undefined : enforced === 'true',
-  };
+  const filter: DecisionFilter = { source: source || undefined };
   const cur = cursors[cursors.length - 1];
   const q = useQuery({
-    queryKey: ['decisions', zone, source, enforced, cur],
+    queryKey: ['decisions', zone, source, cur],
     queryFn: () => api.decisions(zone!, filter, cur),
     enabled: !!zone,
   });
@@ -42,14 +38,12 @@ export function Decisions() {
   const [unit, setUnit] = useState<TtlUnit>('h');
   const [reason, setReason] = useState('');
   const secs = ttlSecs(ttl, unit);
-  const create = useMutation<BlockResponse | AllowResponse>({
+  const create = useMutation<BlockResponse | void>({
     mutationFn: () =>
       kind === 'block' ? api.block(zone!, target.trim(), secs!, reason.trim()) : api.allow(zone!, target.trim(), secs!, reason.trim()),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['decisions', zone] }),
   });
-  const result = create.data;
-  const cutOut = result && 'cut_out' in result ? result.cut_out : [];
-  const removed = result && 'removed_blocks' in result ? result.removed_blocks : [];
+  const blocked = create.data ? create.data.blocked : [];
 
   return (
     <>
@@ -85,10 +79,10 @@ export function Decisions() {
               <option value="d">Tage</option>
             </select>
           </Field>
-          <Field label="Begründung (Pflicht bei breiten Netzen)">
-            <input value={reason} onChange={(e) => setReason(e.target.value)} />
+          <Field label="Begründung (Pflicht)">
+            <input value={reason} onChange={(e) => setReason(e.target.value)} required />
           </Field>
-          <button type="submit" className="primary" disabled={!zone || !target.trim() || secs === null || create.isPending}>
+          <button type="submit" className="primary" disabled={!zone || !target.trim() || !reason.trim() || secs === null || create.isPending}>
             {kind === 'block' ? 'Sperren' : 'Freigeben'}
           </button>
         </form>
@@ -96,8 +90,7 @@ export function Decisions() {
         {create.isSuccess && (
           <Notice kind="ok">
             Gespeichert.
-            {cutOut.length > 0 && <> Geschützte Bereiche ausgeschnitten: <code>{cutOut.join(', ')}</code>.</>}
-            {removed.length > 0 && <> Entfernte Blocks: {removed.length}.</>}
+            {blocked.length > 0 && <> Gesperrt: <code>{blocked.join(', ')}</code>.</>}
           </Notice>
         )}
       </section>
@@ -114,13 +107,6 @@ export function Decisions() {
               <option>manual</option>
             </select>
           </Field>
-          <Field label="Durchgesetzt">
-            <select value={enforced} onChange={(e) => { setEnforced(e.target.value); reset(); }}>
-              <option value="">alle</option>
-              <option value="true">ja</option>
-              <option value="false">nur beobachtet</option>
-            </select>
-          </Field>
         </div>
         {zone && <Loading q={q} />}
         <ErrorView error={remove.error} />
@@ -128,19 +114,18 @@ export function Decisions() {
           <div className="table-wrap">
           <table>
             <thead>
-              <tr><th>Ziel</th><th>Aktion</th><th>Quelle</th><th>Score</th><th>Szenarien</th><th>Ablauf</th><th>Durchgesetzt</th><th className="num">Version</th>{canOperate && <th />}</tr>
+              <tr><th>Ziel</th><th>Aktion</th><th>Quelle</th><th>Score</th><th>Szenarien</th><th>Ablauf</th><th className="num">Version</th>{canOperate && <th />}</tr>
             </thead>
             <tbody>
-              {q.data.decisions.length === 0 && <tr><td colSpan={canOperate ? 9 : 8} className="muted">Keine Decisions.</td></tr>}
+              {q.data.decisions.length === 0 && <tr><td colSpan={canOperate ? 8 : 7} className="muted">Keine Decisions.</td></tr>}
               {q.data.decisions.map((d) => (
                 <tr key={d.decision_id}>
                   <td><code>{d.target}</code></td>
-                  <td>{d.action}{d.override_class === 'admin_wide' ? ' (breit)' : ''}</td>
+                  <td>{d.action}{d.admin_wide ? ' (breit)' : ''}</td>
                   <td>{d.source}</td>
                   <td className="num">{d.score.toFixed(2)}</td>
                   <td>{d.scenarios.join(', ')}</td>
                   <td><TimeLeft createdMs={d.created_at_ms} expiresMs={d.expires_at_ms} now={now} /></td>
-                  <td>{d.enforced ? 'ja' : 'nein'}</td>
                   <td className="num">{d.version}</td>
                   {canOperate && (
                     <td><ConfirmButton label="Entfernen" confirmLabel="Ja, entfernen" danger onConfirm={() => remove.mutate(d.decision_id)} /></td>

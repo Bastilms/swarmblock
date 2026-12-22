@@ -6,6 +6,7 @@ import { ZoneSelect } from '../components/ZoneSelect';
 import { useMe, useZoneSelection } from '../lib/queries';
 import { canMaster, canZone } from '../lib/permissions';
 import { fmtInt, splitLines } from '../lib/format';
+import { adjustWarning } from '../lib/adjust';
 
 export function Allowlists() {
   const api = useApi();
@@ -64,7 +65,11 @@ export function Allowlists() {
         </form>
       )}
       <ErrorView error={save.error} />
-      {save.isSuccess && <Notice kind="ok">Gespeichert.</Notice>}
+      {save.isSuccess && (adjustWarning(save.data?.adjust) ? (
+        <Notice kind="warn">{adjustWarning(save.data?.adjust)}</Notice>
+      ) : (
+        <Notice kind="ok">Gespeichert.</Notice>
+      ))}
       {canMaster(me, 'viewer') && <KnownServices canConfirm={canMaster(me, 'admin')} />}
     </>
   );
@@ -105,14 +110,14 @@ function KnownServices({ canConfirm }: { canConfirm: boolean }) {
                   <td>{s.scope === 'global' ? 'alle Zonen' : 'Community'}</td>
                   <td className="num">{s.entries}</td>
                   <td>
-                    <Time ms={s.last_success_at} />
+                    <Time ms={s.last_success_ms} />
                   </td>
                   <td>{s.last_error ?? '–'}</td>
                   <td>
                     {s.pending && (
                       <details>
                         <summary>
-                          Ausstehend: {s.pending.entries} Einträge, +{s.pending.added_count} / −{s.pending.removed_count}
+                          Ausstehend: {s.pending.entries} Einträge, +{s.pending.added.length} / −{s.pending.removed.length}
                         </summary>
                         <p className="muted">
                           Prüfsumme <code>{s.pending.hash.slice(0, 12)}</code>

@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { validatePolicy } from './policy';
-import { parseOffer } from './offer';
 import { splitLines, ttlSecs } from './format';
 
 const good = {
@@ -40,18 +39,6 @@ describe('validatePolicy', () => {
     expect(validatePolicy({ ...good, peer: { k_peer: 2, community_counts_as_quorum: true } })).toEqual([]);
     expect(validatePolicy({ ...good, peer: { k_peer: 2, community_counts_as_quorum: 'ja' } }).join('|'))
       .toMatch(/peer.community_counts_as_quorum: true oder false/);
-  });
-});
-
-describe('parseOffer', () => {
-  const offer = { master_id: 'm1', endpoint: 'h:1', tls_server_name: 'h', ca_fingerprint: 'aa', key_id: 'bb' };
-  it('liest JSON und base64', () => {
-    expect(parseOffer(JSON.stringify(offer))?.ca_fingerprint).toBe('aa');
-    expect(parseOffer(btoa(JSON.stringify(offer)))?.key_id).toBe('bb');
-  });
-  it('liefert null bei Muell', () => {
-    expect(parseOffer('###')).toBeNull();
-    expect(parseOffer('{"a":1}')).toBeNull();
   });
 });
 

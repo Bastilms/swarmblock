@@ -5,8 +5,8 @@ export interface Health { status: string; master_id: string }
 export interface ZoneView {
   zone_id: string;
   dry_run: boolean;
-  dry_run_until: number | null;
-  created_at: number;
+  dry_run_until_ms: number | null;
+  created_at_ms: number;
   version: number;
 }
 
@@ -16,69 +16,48 @@ export interface ClientView {
   status: 'pending' | 'active' | 'suspended';
   trust: number;
   dry_run: boolean;
-  dry_run_until: number | null;
-  enrolled_at: number;
-  last_seen: number | null;
+  dry_run_until_ms: number | null;
+  enrolled_at_ms: number;
+  last_seen_ms: number | null;
   last_addr: string | null;
-  /** Address alarm open for the current address (role operator only): confirm it. */
+  /** Address alarm open for the current address: confirm it. False for viewers. */
   address_alarm_open: boolean;
   /** Address the client is confirmed with, if any (role operator only). */
   confirmed_address: string | null;
-  /** Active blocks that cover the address of an open alarm (role operator only). */
+  /** Active blocks that cover the address of an open alarm (role operator only; null for viewers). */
   covering_blocks: number | null;
   /** Latest report of the client's enforcer (role operator only; null for viewers). */
   enforcer_report: EnforcerReportView | null;
-  /** The enforcer did not answer the last heartbeat (role operator only; null if unknown). */
+  /** Version of the scenario package the client has, as the master sends it (role operator only). */
+  scenario_version: number | null;
+  /** The enforcer did not answer the last heartbeat (role operator only; null for viewers). */
   enforcer_unreachable: boolean | null;
 }
 
-/** Latest enforcer report of a client, as the master stores it. */
+/** Latest report of a client's enforcer, as the master received it (operator and above). */
 export interface EnforcerReportView {
-  report_time_ms: number;
+  time_ms: number;
+  /** When the master received the report (Unix ms). */
   received_at_ms: number;
-  counters: EnforcerCountersView;
-  state: EnforcerStateView;
-  /** Most recent cases, oldest first (at most 20). */
-  cases: EnforcerCaseView[];
-}
-
-/** Counters of the enforcer; cumulative unless the name says current or set. */
-export interface EnforcerCountersView {
-  immediate_blocked: number;
-  immediate_rejected_invalid: number;
-  immediate_rejected_protected: number;
-  immediate_rejected_limit: number;
-  would_block_total: number;
-  would_reject_total: number;
-  forwards_rejected: number;
-  discarded_entries: number;
-  receiver_evicted: number;
-  sync_errors: number;
-  peers_rejected: number;
-  would_block_current: number;
-  cut_entries: number;
-  rejected_entries: number;
-  rejected_wide_blocks: number;
-  evicted_set_entries: number;
-  set_entries: number;
-}
-
-/** State of the enforcer. */
-export interface EnforcerStateView {
   backend: string;
-  dry_run_active: boolean;
+  dry_run: boolean;
+  dry_sources?: string[];
   list_version: number;
-  fallback_active: boolean;
-  list_expired: boolean;
+  list_expired?: boolean;
+  fallback?: boolean;
+  /** Counters by name (cumulative unless the label says current); see COUNTER_LABELS. */
+  counters: Record<string, number>;
+  /** Most recent cases, oldest first. */
+  cases?: EnforcerCaseView[];
 }
 
 /** One recent case of the enforcer. */
 export interface EnforcerCaseView {
-  kind: 'cut' | 'rejected_budget' | 'rejected_wide_limit' | 'immediate_rejected_protected' | 'immediate_rejected_limit' | 'would_block';
+  kind: string;
   /** Target prefix (CIDR). */
   target: string;
-  /** Decision ID (hex); null for local immediate blocks. */
-  decision_id: string | null;
+  /** Decision ID (hex); absent for local immediate blocks. */
+  decision_id?: string;
   time_ms: number;
 }
 
@@ -91,12 +70,12 @@ export interface ApproveClientRequest { trust?: number; expected_address?: strin
 /** Body of POST .../clients/{client}/protect-address: the address the reviewer saw. */
 export interface ConfirmClientAddressRequest { address: string }
 
-/** Result of POST .../clients/{client}/protect-address (adjustment counts). */
-export interface ConfirmClientAddressResponse {
-  revoked: number;
+/** What a change did to the existing blocks of its zone (approve, protect-address, allowlist). */
+export interface AdjustCounts {
   cut: number;
-  decisions_failed: number;
-  kept_admin_wide: number;
+  lifted: number;
+  kept: number;
+  failed: number;
 }
 
 export interface EnrollmentTokenResponse { token: string; expires_at_ms: number }
@@ -107,32 +86,30 @@ export interface DecisionView {
   target: string;
   action: string;
   source: string;
-  override_class: string;
+  admin_wide: boolean;
   score: number;
   confidence: number;
   scenarios: string[];
   created_at_ms: number;
   expires_at_ms: number;
   strike: number;
-  audit_id: string;
-  origin_master_id: string;
-  enforced: boolean;
+  audit_id: number;
+  origin: string;
 }
 
 export interface DecisionPage { decisions: DecisionView[]; next_after_version: number | null }
-export interface DecisionFilter { action?: string; source?: string; target?: string; enforced?: boolean }
-export interface BlockResponse { decisions: DecisionView[]; cut_out: string[]; audit_id: number }
-export interface AllowResponse { decision: DecisionView; removed_blocks: string[]; audit_id: number }
-export interface AllowlistBody { entries: string[]; reason?: string; decisions_revoked?: number; decisions_cut?: number }
+export interface DecisionFilter { action?: string; source?: string; target?: string }
+/** Response of POST .../decisions/block: the prefixes that are now blocked (protected parts are cut out). */
+export interface BlockResponse { blocked: string[] }
+/** Body and state of an allowlist: the complete list of entries of a scope. */
+export interface AllowlistBody { entries: string[]; reason?: string; adjust?: AdjustCounts }
 
 /** Downloaded state of a known service that waits for confirmation. */
 export interface KnownServicePending {
   /** Fingerprint of the pending state; the confirmation sends it back. */
   hash: string;
-  found_at: number | null;
+  found_at_ms: number | null;
   entries: number;
-  added_count: number;
-  removed_count: number;
   /** All networks that the pending state adds. */
   added: string[];
   /** All networks that the pending state removes. */
@@ -148,17 +125,19 @@ export interface KnownServiceView {
   /** `global` (all zones) or `community`. */
   scope: string;
   entries: number;
-  adopted_at: number | null;
-  last_success_at: number | null;
+  adopted_at_ms: number | null;
+  last_success_ms: number | null;
   last_error: string | null;
-  last_error_at: number | null;
+  last_error_ms: number | null;
   pending: KnownServicePending | null;
 }
 
+/** Statistics of a zone; top_targets is for operator and above only (empty for viewers). */
 export interface StatsView {
   zone_id: string;
   generated_at_ms: number;
   since_ms: number;
+  version: number;
   clients: { pending: number; active: number; suspended: number };
   decisions: { total: number; block: number; allow: number; admin_wide: number };
   top_targets: { target: string; score: number; expires_at_ms: number; scenarios: string[] }[];
@@ -168,7 +147,7 @@ export interface StatsView {
 
 export interface AuditView {
   id: number;
-  at: number;
+  at_ms: number;
   actor: string;
   action: string;
   target: string | null;
@@ -181,57 +160,83 @@ export interface ApiTokenView {
   name: string;
   role: 'viewer' | 'operator' | 'admin';
   scope: string;
-  expires_at: number;
-  created_at: number;
-  last_used_at: number | null;
-  revoked_at: number | null;
+  expires_at_ms: number;
+  created_at_ms: number;
+  last_used_at_ms: number | null;
+  revoked_at_ms: number | null;
 }
 export interface CreateApiToken { name: string; role: string; scope: string; ttl_secs: number }
 export interface CreatedApiToken { token: string; info: ApiTokenView }
 
-export interface PeerView {
-  peer_id: string;
+/** A signed offer as the other master exports it (wire.Signed; the payload is base64 of the offer JSON). */
+export interface SignedOffer { key_id: string; payload: string; ed25519: string; mldsa65: string }
+
+/** What the operator compares before an import: identity and both fingerprints. Nothing is stored. */
+export interface PeerPreview {
+  master_id: string;
+  operator_id: string;
   endpoint: string;
   tls_server_name: string;
-  operator_id: string | null;
-  canary: boolean;
-  role: string;
-  trust_level: string;
-  trust_score: number;
-  send_enabled: boolean;
-  receive_mode: string;
-  accept_policy: unknown;
-  forward_policy: unknown;
-  rate_limits: unknown;
-  enabled: boolean;
-  created_at: number;
   ca_fingerprint: string;
   key_id: string;
-  cert_fingerprint: string | null;
-  connected: boolean;
-  out_seq: number;
+}
+
+/** The fingerprints the operator confirmed; the import is refused when they differ from the offer. */
+export interface PeerConfirm { ca_fingerprint: string; key_id: string }
+
+/** A policy or rate-limit object; the master checks its fields. */
+export type PolicyObject = Record<string, unknown>;
+
+/** A peer as the admin API shows it: no keys, only fingerprints. */
+export interface PeerView {
+  peer_id: string;
+  operator_id: string;
+  endpoint: string;
+  tls_server_name: string;
+  enabled: boolean;
+  send_enabled: boolean;
+  receive_mode: string;
+  role: string;
+  canary: boolean;
+  trust_score: number;
+  trust_level: string;
+  accept_policy: PolicyObject | null;
+  forward_policy: PolicyObject | null;
+  rate_limits: PolicyObject | null;
   in_seq: number;
-  decision_results: Record<string, number>;
+  out_seq: number;
+  created_at_ms: number;
+  connected: boolean;
+  /** Unix ms of the last exchange; 0 if there was none since the start. */
+  last_exchange_ms: number;
   active_applied: number;
   active_observed: number;
-  warnings?: string[];
+  /** Rejections per reason since the start. */
+  decision_results: Record<string, number>;
+  ca_fingerprint: string;
+  key_id: string;
 }
 
+/** Body of POST /peers. Policies are JSON objects; an absent field takes the default. */
 export interface ImportPeerRequest {
-  offer: string;
+  offer: SignedOffer;
+  confirm: PeerConfirm;
   role?: string;
+  canary?: boolean;
+  enabled?: boolean;
+  receive_mode?: string;
+  send_enabled?: boolean;
   trust_level?: string;
   trust_score?: number;
-  send_enabled?: boolean;
-  receive_mode?: string;
   operator_id?: string;
-  canary?: boolean;
-  accept_policy?: unknown;
-  forward_policy?: unknown;
-  rate_limits?: unknown;
-  enabled?: boolean;
+  endpoint?: string;
+  tls_server_name?: string;
+  accept_policy?: PolicyObject;
+  forward_policy?: PolicyObject;
+  rate_limits?: PolicyObject;
 }
 
+/** Body of PUT /peers/{id}: only the given fields change. */
 export interface UpdatePeerRequest {
   endpoint?: string;
   tls_server_name?: string;
@@ -242,18 +247,9 @@ export interface UpdatePeerRequest {
   trust_score?: number;
   send_enabled?: boolean;
   receive_mode?: string;
-  accept_policy?: unknown;
-  forward_policy?: unknown;
-  rate_limits?: unknown;
-}
-
-/** Body of POST /peers/{id}/dispute (response 204). */
-export interface DisputeRequest {
-  target: string;
-  /** decision_id of the community decision (32 hex characters). */
-  community_decision_id: string;
-  /** höchstens 256 Zeichen */
-  reason?: string;
+  accept_policy?: PolicyObject;
+  forward_policy?: PolicyObject;
+  rate_limits?: PolicyObject;
 }
 
 export interface CommunityCandidateView { target: string; voters: number; weight: number }
@@ -317,7 +313,7 @@ export interface Me {
   role: Role;
   /** `master` or `zone:<id>` */
   scope: string;
-  expires_at: number;
+  expires_at_ms: number;
   idle_timeout_secs: number | null;
   csrf_token: string | null;
 }
@@ -331,49 +327,52 @@ export interface UserView {
   role: Role;
   scope: string;
   disabled: boolean;
-  created_at: number;
-  last_login: number | null;
+  created_at_ms: number;
+  last_login_ms: number | null;
 }
 export interface CreateUser { name: string; password: string; role: string; scope: string }
 export interface CreatedUser { user: UserView; totp_uri: string; totp_secret: string }
+/** Response of POST /users/{name}/totp-reset: the new secret, shown once. */
+export interface TOTPReset { totp_uri: string; totp_secret: string }
 
-/** Account in lists (GET /access/accounts); the identity is only masked. */
+/** Account (GET /access/accounts, POST /access/accounts); the identity is only masked. */
 export interface AccessAccountView {
   account_id: string;
+  /** Masked address, null without identity. */
   login_identity: string | null;
   trust: number;
   status: 'active' | 'suspended' | 'removed';
-  created_at: number;
-  removed_at: number | null;
+  created_at_ms: number;
+  updated_at_ms: number;
+  /** Account without identity: set-identity can add one. */
+  identity_hash_legacy: boolean;
 }
 
 export interface AccessKeyView {
   /** Fingerprint (hex, 64 characters). */
   key_id: string;
-  registered_at: number;
-  grace_until: number;
-  revoked_at: number | null;
-  connected: boolean;
+  registered_at_ms: number;
+  grace_until_ms: number;
+  revoked_at_ms: number | null;
 }
 
 export interface AccountStats {
   accepted: number;
   rejected: Record<string, number>;
   decisions: number;
-  last_accepted_at: number | null;
+  last_accepted_ms: number;
 }
 
 /** GET /access/accounts/{id}: account (flat) with keys and counters. */
 export interface AccessAccountDetailView extends AccessAccountView {
   keys: AccessKeyView[];
-  open_tokens: number;
   stats: AccountStats;
 }
 
 export interface CreateAccessAccount { login_identity?: string; approve_banned?: boolean }
 
 /** Response of POST /access/accounts/{id}/tokens (plaintext token only here). */
-export interface AccessTokenResponse { token: string; expires_at: number }
+export interface AccessTokenResponse { token: string; expires_at_ms: number }
 
 export interface JoinRequest {
   token: string;

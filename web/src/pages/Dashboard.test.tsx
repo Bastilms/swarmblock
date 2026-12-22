@@ -8,11 +8,12 @@ import { ApiProvider } from '../api/ApiProvider';
 import { Dashboard } from './Dashboard';
 import type { Me, StatsView } from '../api/types';
 
-const ME: Me = { kind: 'token', name: 'root', role: 'admin', scope: 'master', expires_at: 1, idle_timeout_secs: null, csrf_token: null };
+const ME: Me = { kind: 'token', name: 'root', role: 'admin', scope: 'master', expires_at_ms: 1, idle_timeout_secs: null, csrf_token: null };
 const STATS: StatsView = {
   zone_id: 'z1',
   generated_at_ms: 0,
   since_ms: 0,
+  version: 3,
   clients: { pending: 2, active: 1234, suspended: 0 },
   decisions: { total: 9, block: 7, allow: 1, admin_wide: 0 },
   top_targets: [],
@@ -24,7 +25,7 @@ describe('Dashboard zones table', () => {
   it('formats values with thousands separators and links waiting clients to the clients page', async () => {
     const f = vi.fn().mockImplementation(async (url: string) => {
       const path = url.split('?')[0]!;
-      const body = path.endsWith('/me') ? ME : path.endsWith('/stats') ? STATS : path.endsWith('/zones') ? [{ zone_id: 'z1', dry_run: false, dry_run_until: null, created_at: 1, version: 3 }] : [];
+      const body = path.endsWith('/me') ? ME : path.endsWith('/stats') ? STATS : path.endsWith('/zones') ? [{ zone_id: 'z1', dry_run: false, dry_run_until_ms: null, created_at_ms: 1, version: 3 }] : [];
       return new Response(JSON.stringify(body), { status: 200 });
     });
     const adapter = new MultiAuthAdapter();

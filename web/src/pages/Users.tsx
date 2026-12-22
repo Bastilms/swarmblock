@@ -33,6 +33,16 @@ export function Users() {
     onSettled: refresh,
   });
   const remove = useMutation({ mutationFn: (n: string) => api.deleteUser(n), onSettled: refresh });
+  // The new TOTP secret is shown once, like at creation; the mutation cache does not keep it.
+  const resetTotp = useMutation({
+    mutationFn: (n: string) => api.resetTOTP(n),
+    gcTime: 0,
+    onSuccess: (r) => {
+      setSecret({ uri: r.totp_uri, secret: r.totp_secret });
+      resetTotp.reset();
+    },
+    onSettled: refresh,
+  });
   return (
     <>
       <PageHeader title="Benutzer" />
@@ -80,7 +90,7 @@ export function Users() {
         <button type="submit" className="primary" disabled={!valid || create.isPending}>Benutzer anlegen</button>
         {name && !NAME_RE.test(name) && <span className="field-error">Name: [a-z0-9._-]{'{1,64}'}</span>}
       </form>
-      <ErrorView error={createError ?? disable.error ?? remove.error} />
+      <ErrorView error={createError ?? disable.error ?? remove.error ?? resetTotp.error} />
       {secret && (
         <>
           <SecretOnce label="TOTP-URI (QR-Code/Authenticator-App)" value={secret.uri} onDismiss={() => setSecret(null)} />
@@ -98,7 +108,7 @@ export function Users() {
                 <td>{u.name}</td>
                 <td>{u.role}</td>
                 <td>{u.scope}</td>
-                <td><Time ms={u.last_login} /></td>
+                <td><Time ms={u.last_login_ms} /></td>
                 <td>{u.disabled ? 'gesperrt' : 'aktiv'}</td>
                 <td>
                   <div className="row-actions">
@@ -108,6 +118,15 @@ export function Users() {
                     danger={!u.disabled}
                     disabled={u.name === me.data?.name}
                     onConfirm={() => disable.mutate({ name: u.name, disabled: !u.disabled })}
+                  />
+                  <ConfirmButton
+                    label="Zwei-Faktor zurücksetzen"
+                    confirmLabel="Ja, zurücksetzen"
+                    disabled={u.name === me.data?.name}
+                    onConfirm={() => {
+                      setSecret(null);
+                      resetTotp.mutate(u.name);
+                    }}
                   />
                   <ConfirmButton
                     label="Löschen"
