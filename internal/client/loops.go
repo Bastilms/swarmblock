@@ -1,0 +1,193 @@
+package client
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"git.ar21.de/sebleh/swarmblock/internal/enforce/ipc"
+	"git.ar21.de/sebleh/swarmblock/internal/session"
+	"git.ar21.de/sebleh/swarmblock/internal/wire"
+)
+
+// heartbeat reports the enforcer status; if the enforcer does not answer in time, the heartbeat says so.
+func (d *daemon) heartbeat(ctx context.Context) wire.Heartbeat {
+	ver, _ := d.st.pinnedU64(ctx, pinScenarioVersion)
+	hb := wire.Heartbeat{ScenarioVersion: ver}
+	d.logClassical()
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	resp, err := ipc.Call(cctx, d.cfg.EnforcerSocket, ipc.Request{Kind: ipc.KindStatus}, maxFrame)
+	if err != nil || resp.Status == nil {
+		hb.EnforcerUnreachable = true
+		return hb
+	}
+	rep := resp.Status.EnforcerReport
+	hb.Report = &rep
+	return hb
+}
+
+// logClassical logs the classical syslog connections when their count has changed since the last heartbeat.
+// Each sender is logged once when it connects (source.Syslog); this line keeps the total visible.
+func (d *daemon) logClassical() {
+	if d.syslog == nil {
+		return
+	}
+	n := d.syslog.Classical.Load()
+	if prev := d.classicalSeen.Swap(n); n != prev {
+		slog.Warn("syslog connections with classical key exchange so far", "total", n)
+	}
+}
+
+// pushLoop sends the outbox in batches, at the interval or when a full batch is queued.
+func (d *daemon) pushLoop(ctx context.Context, cl *http.Client) error {
+	t := time.NewTicker(time.Duration(d.cfg.BatchSecs) * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-t.C:
+		case <-d.flush:
+		}
+		for {
+			n, err := d.pushOnce(ctx, cl)
+			if err != nil {
+				return err
+			}
+			if n < d.cfg.BatchMax {
+				break
+			}
+		}
+	}
+}
+
+// pushOnce sends one section of the outbox. A replayed batch (409) and an invalid batch (400) are acknowledged,
+// so that the queue does not stop; everything else is retried with the same batch ID.
+func (d *daemon) pushOnce(ctx context.Context, cl *http.Client) (int, error) {
+	id, err := newBatchID()
+	if err != nil {
+		return 0, err
+	}
+	batchID, rows, err := d.st.NextBatch(ctx, d.cfg.BatchMax, id)
+	if err != nil || len(rows) == 0 {
+		return 0, err
+	}
+	seqs := make([]int64, len(rows))
+	sigs := make([]wire.Signal, len(rows))
+	for i, r := range rows {
+		seqs[i], sigs[i] = r.Seq, r.Signal
+	}
+	var ack wire.PushAck
+	status, err := session.PostJSON(ctx, cl, d.cfg.Master.URL+wire.PathSignals, wire.SignalBatch{ID: batchID, SentAtMs: time.Now().UnixMilli(), Signals: sigs}, &ack)
+	switch {
+	case err != nil && status == 0:
+		_ = d.st.MarkAttempt(ctx, seqs)
+		return 0, fmt.Errorf("push: %w", err)
+	case status == http.StatusOK:
+		if ack.Rejected > 0 {
+			slog.Warn("master rejected signals", "rejected", ack.Rejected, "accepted", ack.Accepted)
+		}
+	case status == http.StatusConflict:
+		slog.Debug("master already has this batch", "signals", len(rows))
+	case status == http.StatusBadRequest:
+		total := d.droppedInvalid.Add(int64(len(rows)))
+		slog.Warn("master rejected a batch as invalid; dropping its signals", "signals", len(rows), "dropped_total", total)
+	default:
+		_ = d.st.MarkAttempt(ctx, seqs)
+		return 0, fmt.Errorf("push: HTTP %d", status)
+	}
+	if err := d.st.Ack(ctx, seqs); err != nil {
+		return 0, err
+	}
+	return len(rows), nil
+}
+
+// streamSync is the stream hook: it forwards each list, control frame or scenario package.
+func (d *daemon) streamSync(ctx context.Context, cl *http.Client) error {
+	return session.StreamLoop(ctx, cl, d.cfg.Master.URL, func(ctx context.Context) (uint64, error) {
+		return d.st.pinnedU64(ctx, pinCursor)
+	}, d.handleSync)
+}
+
+// handleSync takes one message of the stream. Lists and controls go to the enforcer unchanged.
+func (d *daemon) handleSync(ctx context.Context, sm wire.SyncMessage) (bool, error) {
+	switch {
+	case sm.Scenarios != nil:
+		if d.cfg.ScenarioPackage != "" {
+			return false, nil // a configured local package takes precedence
+		}
+		if err := d.acceptStreamPackage(d.root, *sm.Scenarios); err != nil {
+			slog.Warn("scenario package from the master rejected", "err", err)
+		}
+		return false, nil
+	case sm.Snapshot != nil, sm.Delta != nil, sm.Control != nil:
+		return d.forwardSync(ctx, sm)
+	}
+	slog.Warn("empty sync message ignored")
+	return false, nil
+}
+
+// retryWait spaces the retries towards the enforcer, so that a refusing enforcer is not polled in a tight loop.
+const retryWait = time.Second
+
+// sleep waits for d or until ctx ends.
+func sleep(ctx context.Context, d time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+		return nil
+	}
+}
+
+// forwardSync passes one signed list or control frame to the enforcer. The cursor moves only after the enforcer
+// has applied the list. A snapshot request or an enforcer error waits retryWait; an error ends the stream, and the
+// reconnect resumes from the cursor, so the master sends the list again.
+func (d *daemon) forwardSync(ctx context.Context, sm wire.SyncMessage) (bool, error) {
+	var msg string
+	var s wire.Signed
+	switch {
+	case sm.Snapshot != nil:
+		msg, s = ipc.MsgSnapshot, *sm.Snapshot
+	case sm.Delta != nil:
+		msg, s = ipc.MsgDelta, *sm.Delta
+	default:
+		msg, s = ipc.MsgControl, *sm.Control
+	}
+	resp, err := ipc.Call(ctx, d.cfg.EnforcerSocket, ipc.Request{Kind: ipc.KindForward, Message: msg, Signed: &s}, maxFrame)
+	if err != nil {
+		return false, fmt.Errorf("enforcer: %w", err)
+	}
+	switch resp.Outcome {
+	case ipc.Applied:
+		if msg == ipc.MsgControl {
+			return false, nil
+		}
+		var l wire.List // the enforcer has verified the payload; its version only moves the cursor
+		if err := json.Unmarshal(s.Payload, &l); err != nil {
+			return false, nil
+		}
+		cur, err := d.st.pinnedU64(ctx, pinCursor)
+		if err != nil {
+			return false, err
+		}
+		if l.Version > cur {
+			return false, d.st.setPinnedU64(ctx, pinCursor, l.Version)
+		}
+		return false, nil
+	case ipc.NeedSnapshot:
+		return true, sleep(ctx, retryWait)
+	case ipc.Error:
+		if err := sleep(ctx, retryWait); err != nil {
+			return false, err
+		}
+		return false, fmt.Errorf("enforcer error on %s: %s", msg, resp.Detail)
+	default:
+		slog.Warn("enforcer rejected a message", "kind", msg, "outcome", resp.Outcome, "detail", resp.Detail)
+		return false, nil
+	}
+}

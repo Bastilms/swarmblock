@@ -519,7 +519,7 @@ func (fo *followState) readTTY(ctx context.Context, body io.Reader, asm *frameAs
 
 // emit sends one line as a frame; false if ctx ends.
 func (fo *followState) emit(ctx context.Context, stderr bool, l timedLine) bool {
-	if l.ts < fo.threshold {
+	if l.ts <= fo.threshold { // the threshold is the newest line already sent: a restart must not repeat it
 		return true
 	}
 	for {

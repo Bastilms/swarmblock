@@ -8,12 +8,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
 // memStore is an in-memory OffsetStore for tests.
 type memStore struct {
+	mu      sync.Mutex
 	offsets map[string]Offset
 	times   map[string]time.Time
 }
@@ -23,17 +25,23 @@ func newMemStore() *memStore {
 }
 
 func (m *memStore) LoadOffset(_ context.Context, key string) (Offset, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	o, ok := m.offsets[key]
 	return o, ok, nil
 }
 
 func (m *memStore) SaveOffset(_ context.Context, key string, o Offset) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.offsets[key] = o
 	m.times[key] = time.Now()
 	return nil
 }
 
 func (m *memStore) ListOffsets(_ context.Context, prefix string) (map[string]time.Time, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	out := map[string]time.Time{}
 	for k, t := range m.times {
 		if strings.HasPrefix(k, prefix) {
@@ -44,6 +52,8 @@ func (m *memStore) ListOffsets(_ context.Context, prefix string) (map[string]tim
 }
 
 func (m *memStore) DeleteOffset(_ context.Context, key string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	delete(m.offsets, key)
 	delete(m.times, key)
 	return nil

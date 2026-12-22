@@ -223,8 +223,8 @@ func runJournalctl(ctx context.Context, program string, args []string, key strin
 			unsaved = 0
 		}
 	}
-	if unsaved > 0 {
-		saveCursor(ctx, store, key, lastCursor)
+	if unsaved > 0 { // ctx may be done here: the cursor must still be stored
+		saveCursor(context.WithoutCancel(ctx), store, key, lastCursor)
 	}
 	cancel()
 	_ = cmd.Wait()
