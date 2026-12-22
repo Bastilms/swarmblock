@@ -96,6 +96,12 @@ func (l *Ledger) SetTrust(id string, trust float64, now int64) {
 	s.trust = trust
 }
 
+// Forget drops everything the ledger holds about a client: its trust, its lockout and its period counters. The
+// client starts again with the initial trust if it is seen later. Suspension keeps the trust, removal does not.
+func (l *Ledger) Forget(id string) {
+	delete(l.clients, id)
+}
+
 // LastPenalty returns the reason and time of the last penalty of a client.
 func (l *Ledger) LastPenalty(id string) (PenaltyReason, int64, bool) {
 	s, ok := l.clients[id]

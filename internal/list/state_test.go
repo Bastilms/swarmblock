@@ -20,11 +20,10 @@ func TestRestoreKeepsFloorAndNeedsSnapshot(t *testing.T) {
 	if err := r.Apply(wire.List{Zone: "z", From: 5, Version: 6, ValidUntilMs: now + 100}, now); !errors.Is(err, ErrNeedSnap) {
 		t.Fatalf("delta after restore: %v, want ErrNeedSnap", err)
 	}
+	if st := r.Export(now); st.Version != 5 || st.ValidUntilMs != now+100 || len(st.Allowlist) != 1 {
+		t.Fatalf("export after restore = %+v", st)
+	}
 	if err := r.Apply(wire.List{Zone: "z", Version: 5, ValidUntilMs: now + 100}, now); err != nil {
 		t.Fatalf("snapshot at the floor: %v", err)
-	}
-	st := r.Export(now)
-	if st.Version != 5 || st.ValidUntilMs != now+100 || len(st.Allowlist) != 1 {
-		t.Fatalf("export = %+v", st)
 	}
 }

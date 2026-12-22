@@ -128,12 +128,18 @@ func storeTx(ctx context.Context, tx *sql.Tx, zone string, p prepared) (wire.Dec
 	if err := logChange(ctx, tx, zone, v, "upsert", p.id); err != nil {
 		return wire.Decision{}, err
 	}
+	if d.Shareable {
+		if err := addOutboxUpsert(ctx, tx, zone, hex.EncodeToString(p.id), body, d.CreatedAtMs); err != nil {
+			return wire.Decision{}, err
+		}
+	}
 	return d, nil
 }
 
 // retire removes an active decision as the next version of the zone. With unexpiredOnly, a decision
-// whose expiry is not after nowMs counts as inactive. ErrNotFound if nothing was active.
-func retire(ctx context.Context, tx *sql.Tx, zone string, id []byte, nowMs int64, unexpiredOnly bool) (uint64, error) {
+// whose expiry is not after nowMs counts as inactive. With share, a shareable decision gets an outbox entry;
+// expiry does not share, every peer expires its own copy. ErrNotFound if nothing was active.
+func retire(ctx context.Context, tx *sql.Tx, zone string, id []byte, nowMs int64, unexpiredOnly, share bool) (uint64, error) {
 	if nowMs <= 0 {
 		return 0, fmt.Errorf("time must be positive: %w", ErrInvalid)
 	}
@@ -151,7 +157,15 @@ func retire(ctx context.Context, tx *sql.Tx, zone string, id []byte, nowMs int64
 		int64(v), zone, id); err != nil {
 		return 0, err
 	}
-	return v, logChange(ctx, tx, zone, v, "remove", id)
+	if err := logChange(ctx, tx, zone, v, "remove", id); err != nil {
+		return 0, err
+	}
+	if share {
+		if err := addOutboxRemove(ctx, tx, zone, id, nowMs); err != nil {
+			return 0, err
+		}
+	}
+	return v, nil
 }
 
 func (s *sqliteStore) PutDecision(ctx context.Context, zone string, d wire.Decision, strike *Strike,
@@ -189,7 +203,7 @@ func (s *sqliteStore) RemoveDecision(ctx context.Context, zone, id string, nowMs
 	}
 	var v uint64
 	err = s.write(ctx, func(tx *sql.Tx) error {
-		v, err = retire(ctx, tx, zone, raw, nowMs, false)
+		v, err = retire(ctx, tx, zone, raw, nowMs, false, true)
 		if err != nil {
 			return err
 		}
@@ -220,7 +234,7 @@ func (s *sqliteStore) ReplaceDecision(ctx context.Context, zone, id string, part
 	}
 	var out Replacement
 	err = s.write(ctx, func(tx *sql.Tx) error {
-		out.RemovedVersion, err = retire(ctx, tx, zone, raw, nowMs, true)
+		out.RemovedVersion, err = retire(ctx, tx, zone, raw, nowMs, true, true)
 		if err != nil {
 			return err
 		}
@@ -476,7 +490,7 @@ func (s *sqliteStore) Expire(ctx context.Context, nowMs int64) ([]Expired, error
 			return bytes.Compare(items[i].id, items[j].id) < 0
 		})
 		for _, it := range items {
-			v, err := retire(ctx, tx, it.zone, it.id, nowMs, false)
+			v, err := retire(ctx, tx, it.zone, it.id, nowMs, false, false)
 			if err != nil {
 				return err
 			}

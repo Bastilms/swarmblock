@@ -131,7 +131,7 @@ func (ca *CA) issue(csrDER []byte, id Identity, notBefore, notAfter time.Time) (
 // IssueServer issues the server certificate of a master with the given names and addresses, with a new key.
 // It returns the DER certificate and the key.
 func (ca *CA) IssueServer(id Identity, dnsNames []string, ips []netip.Addr, validity time.Duration) ([]byte, *mldsa.PrivateKey, error) {
-	if id.Role != RoleMaster {
+	if id.Role != RoleMaster && id.Role != RoleBouncer {
 		return nil, nil, ErrRoleNotIssue
 	}
 	key, err := mldsa.GenerateKey(mldsa.MLDSA65())

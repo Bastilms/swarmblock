@@ -22,6 +22,7 @@ func TestIdentityURIRoundTrip(t *testing.T) {
 	ids := []Identity{
 		client("zone-1", "c1"),
 		{Master: "m1", Role: RoleBouncer, Zone: "z", ID: "b-2"},
+		{Master: "m1", Role: RoleAgent, Zone: "z", ID: "a-3"},
 		{Master: "m1", Role: RoleMaster, Zone: "-", ID: "m1"},
 		{Master: "m1", Role: RolePeer, Zone: "-", ID: "m2"},
 		{Master: "m1", Role: RoleSmallMaster, Zone: "-", ID: "acc9"},
@@ -161,6 +162,12 @@ func TestIssueLeafRefusals(t *testing.T) {
 		if _, err := ca.IssueLeaf(csr, client("z", "c1"), time.Hour); !errors.Is(err, ErrCSR) {
 			t.Errorf("%s: got %v", name, err)
 		}
+	}
+	if _, _, err := ca.IssueServer(Identity{Master: "m1", Role: RoleAgent, Zone: "z", ID: "a1"}, nil, nil, time.Hour); !errors.Is(err, ErrRoleNotIssue) {
+		t.Fatalf("agent server certificate: err = %v, want ErrRoleNotIssue", err)
+	}
+	if _, _, err := ca.IssueServer(Identity{Master: "m1", Role: RoleBouncer, Zone: "-", ID: "b1"}, nil, nil, time.Hour); err != nil {
+		t.Fatalf("bouncer server certificate: %v", err)
 	}
 	if _, _, err := ca.IssueServer(client("z", "c1"), nil, nil, time.Hour); !errors.Is(err, ErrRoleNotIssue) {
 		t.Errorf("server cert for a client identity: %v", err)

@@ -90,12 +90,25 @@ type Client struct {
 	ConfirmedAddr  string
 }
 
-// NewClient is built by the caller of EnrollWithToken once the token is redeemed.
+// NewClient is built by the caller of EnrollWithToken once the token is redeemed. LastAddr is the source
+// address of the enrollment request.
 type NewClient struct {
 	ID         string
 	PublicKey  []byte
 	CertSerial []byte
+	LastAddr   string
 }
+
+// ClientChange is an administrative change of one client, written with its audit event. Nil fields stay as
+// they are. ForgetAddrs clears the last seen and the confirmed address.
+type ClientChange struct {
+	Status        *ClientStatus
+	Trust         *float64
+	ConfirmedAddr *string
+	ForgetAddrs   bool
+}
+
+// OutboxEntry is defined in outbox.go.
 
 // RedeemedToken is what EnrollWithToken hands to its builder: zone and kind come from the token.
 type RedeemedToken struct {
@@ -202,11 +215,16 @@ type AuditFilter struct {
 type Store interface {
 	Close() error
 
+	// Access master accounts, tokens, bans and portal data (access.go).
+	AccessStore
+
 	// Zones.
 	CreateZone(ctx context.Context, zone string, policy json.RawMessage, nowMs int64) error
 	Zone(ctx context.Context, zone string) (Zone, error)
 	Zones(ctx context.Context) ([]Zone, error)
-	SetZoneDryRun(ctx context.Context, zone string, dry wire.DryRun) error
+	// SetZoneDryRun and SetClientDryRun take the next zone version and write the audit event in the same
+	// transaction: a replayed control frame with the old state is then refused.
+	SetZoneDryRun(ctx context.Context, zone string, dry wire.DryRun, audit AuditEvent) error
 	SetZonePolicy(ctx context.Context, zone string, policy json.RawMessage) error
 
 	// Clients and enrollment.
@@ -217,11 +235,11 @@ type Store interface {
 	Client(ctx context.Context, zone, id string) (Client, error)
 	ClientByKeyID(ctx context.Context, keyID string) (Client, error)
 	Clients(ctx context.Context, zone string) ([]Client, error)
-	SetClientStatus(ctx context.Context, zone, id string, status ClientStatus) error
-	SetClientDryRun(ctx context.Context, zone, id string, dry wire.DryRun) error
+	// UpdateClient applies an administrative change and writes its audit event in one transaction.
+	UpdateClient(ctx context.Context, zone, id string, ch ClientChange, audit AuditEvent) error
+	SetClientDryRun(ctx context.Context, zone, id string, dry wire.DryRun, audit AuditEvent) error
 	SetClientTrust(ctx context.Context, zone, id string, trust float64) error
 	SetClientLastAddr(ctx context.Context, zone, id, addr string) error
-	SetClientConfirmedAddr(ctx context.Context, zone, id, addr string) error
 	TouchClient(ctx context.Context, zone, id string, nowMs int64) error
 	RenewClientCert(ctx context.Context, zone, id string, expected, next []byte, nowMs, minIntervalMs int64) (CertRenewal, error)
 	ClearPrevCertSerial(ctx context.Context, zone, id string, current []byte) (bool, error)
@@ -236,6 +254,8 @@ type Store interface {
 	// Decisions. Every change takes the next version of the zone and writes a log entry. A non-nil
 	// audit or strike is written in the same transaction.
 	PutDecision(ctx context.Context, zone string, d wire.Decision, strike *Strike, audit *AuditEvent) (wire.Decision, error)
+	// PutDecisions stores several decisions in one transaction, all or none, with the audit event (put_many.go).
+	PutDecisions(ctx context.Context, zone string, ds []wire.Decision, audit *AuditEvent) ([]wire.Decision, error)
 	// RemoveDecision returns ErrNotFound if the decision is not active.
 	RemoveDecision(ctx context.Context, zone, id string, nowMs int64, audit *AuditEvent) (uint64, error)
 	// ReplaceDecision removes an active, unexpired decision and stores parts; ErrNotFound and no change otherwise.
@@ -302,8 +322,61 @@ type Store interface {
 	DeleteSession(ctx context.Context, hash [32]byte) (bool, error)
 	PruneSessions(ctx context.Context, nowMs, idleBeforeMs int64) (int64, error)
 
-	// Allowlists by scope ("global" or "zone:<id>"), replaced as a whole.
+	// Allowlists by scope ("global" or "zone:<id>"), replaced as a whole. The write takes the next version of
+	// each zone in zones and writes the audit event in the same transaction, so streams see the change.
 	Allowlist(ctx context.Context, scope string) ([]string, error)
-	SetAllowlist(ctx context.Context, scope string, entries []string, nowMs int64, updatedBy string) error
+	SetAllowlist(ctx context.Context, scope string, entries []string, nowMs int64, updatedBy string,
+		zones []string, audit AuditEvent) error
 	Allowlists(ctx context.Context) (map[string][]string, error)
+
+	// SetStatesAndBump sets several state keys, takes the next version of each zone and writes the optional
+	// audit event in one transaction.
+	SetStatesAndBump(ctx context.Context, states map[string]string, zones []string, audit *AuditEvent) error
+
+	// Outbox returns up to limit entries after the ID after, oldest first (1..1000). PruneOutbox deletes
+	// entries created before beforeMs.
+	Outbox(ctx context.Context, after int64, limit int) ([]OutboxEntry, error)
+	PruneOutbox(ctx context.Context, beforeMs int64) (int64, error)
+
+	// Peers (ADR-0027). AdoptPeerDecision and WithdrawPeerDecision change a decision and its chain in one
+	// transaction; WithdrawPeerDecision queues the removal for the peers first when forward is set.
+	Peers(ctx context.Context) ([]Peer, error)
+	Peer(ctx context.Context, masterID string) (Peer, error)
+	PeerByKeyID(ctx context.Context, keyID string) (Peer, error)
+	PutPeer(ctx context.Context, p Peer, audit AuditEvent) error
+	UpdatePeer(ctx context.Context, p Peer, audit AuditEvent) error
+	DeletePeer(ctx context.Context, masterID string, audit AuditEvent) error
+	SetPeerInCursor(ctx context.Context, masterID string, cursor int64) error
+	SetPeerOutCursor(ctx context.Context, masterID string, cursor int64) error
+	AdoptPeerDecision(ctx context.Context, zone string, d wire.Decision, from string, relay []byte,
+		audit AuditEvent) (bool, error)
+	WithdrawPeerDecision(ctx context.Context, zone, id string, forward bool, nowMs int64, audit AuditEvent) (bool, error)
+	PeerChain(ctx context.Context, zone, id string) (Chain, bool, error)
+	ActiveFrom(ctx context.Context, from string) ([]DecisionRef, error)
+	ActiveByID(ctx context.Context, id string) ([]wire.Decision, error)
+	DecisionAny(ctx context.Context, zone, id string) (wire.Decision, bool, error)
+	AddReport(ctx context.Context, r Report, windowStartMs int64, lim ReportLimits) error
+	DeleteReports(ctx context.Context, origin, id string) (int64, error)
+	ClearReports(ctx context.Context, zone string, target netip.Prefix) error
+	Reports(ctx context.Context, zone string, target netip.Prefix, nowMs, windowStartMs int64) ([]Report, error)
+	PruneReports(ctx context.Context, nowMs int64) (int64, error)
+	PruneConfirmations(ctx context.Context, nowMs int64) (int64, error)
+	PutTombstone(ctx context.Context, id string, t Tombstone) error
+	Tombstone(ctx context.Context, id string) (Tombstone, bool, error)
+	PruneTombstones(ctx context.Context, beforeMs int64) (int64, error)
+	// Full resync and its receiver side (federation_send.go, federation_resync.go). ShareableAfter pages the active
+	// shareable decisions; OutboxGap reports entries pruned after a position.
+	SetPeerOutResync(ctx context.Context, masterID string, state []byte, due bool) error
+	SetPeerInResync(ctx context.Context, masterID string, state []byte, due bool) error
+	StartRxRun(ctx context.Context, masterID, run string) error
+	StageResync(ctx context.Context, masterID string, ids []string) error
+	ActiveFromUnlisted(ctx context.Context, from string) ([]DecisionRef, error)
+	ShareableAfter(ctx context.Context, zone, id string, nowMs int64, limit int) ([]SharedDecision, error)
+	OutboxHead(ctx context.Context) (int64, error)
+	OutboxGap(ctx context.Context, after int64) (bool, error)
+	PeerDecisionCounts(ctx context.Context, from string) (adopted, observed int, err error)
+	// AdjustPeerTrust and ConfirmPeerDecision change peer trust and write their audit event in the same transaction.
+	AdjustPeerTrust(ctx context.Context, masterID string, delta, floor, ceil float64, audit AuditEvent) (float64, bool, error)
+	ConfirmPeerDecision(ctx context.Context, zone, id string, peers []string, gain, ceil float64, nowMs int64,
+		audit AuditEvent) (bool, error)
 }

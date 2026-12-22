@@ -102,6 +102,15 @@ func DefaultPolicy() Policy {
 		Scenarios: map[string]Scenario{
 			"ssh-bruteforce": {Weight: 1.0, HalfLifeSecs: 3_600, BlockScope: "single"},
 			"http-exploit":   {Weight: 2.0, HalfLifeSecs: 7_200, BlockScope: "slash64"},
+			// The scenarios of the shipped package (scenarios/default.toml): the master refuses signals of unknown ones.
+			"ssh-failed-password":  {Weight: 1.0, HalfLifeSecs: 3_600, BlockScope: "single"},
+			"ssh-invalid-user":     {Weight: 1.0, HalfLifeSecs: 3_600, BlockScope: "single"},
+			"ssh-preauth-scan":     {Weight: 1.0, HalfLifeSecs: 3_600, BlockScope: "single"},
+			"http-auth-failure":    {Weight: 1.0, HalfLifeSecs: 3_600, BlockScope: "single"},
+			"http-auth-flood":      {Weight: 1.0, HalfLifeSecs: 3_600, BlockScope: "single"},
+			"http-scanner":         {Weight: 1.0, HalfLifeSecs: 3_600, BlockScope: "single"},
+			"postfix-sasl-failure": {Weight: 1.0, HalfLifeSecs: 3_600, BlockScope: "single"},
+			"dovecot-auth-failure": {Weight: 1.0, HalfLifeSecs: 3_600, BlockScope: "single"},
 		},
 		TTLBaseSecs:             3_600,
 		TTLMaxSecs:              7 * 86_400,

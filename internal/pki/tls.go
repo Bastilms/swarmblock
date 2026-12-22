@@ -79,6 +79,20 @@ func EnrollServerConfig(cert *ServerCert) *tls.Config {
 	return c
 }
 
+// PullServerConfig is the TLS config of the bouncer's pull endpoint. It is the documented exception to the rules
+// for own paths: the consumers are foreign programs (curl, nginx, Traefik, providers) that cannot verify ML-DSA-65
+// certificates. So the certificate is an ordinary PEM certificate from files, and clients authenticate with a
+// bearer token. The key exchange stays post-quantum only, and TLS 1.3 is the only version.
+func PullServerConfig(cert tls.Certificate) *tls.Config {
+	return &tls.Config{
+		MinVersion:             tls.VersionTLS13,
+		CurvePreferences:       strictCurves,
+		SessionTicketsDisabled: true,
+		NextProtos:             []string{"h2", "http/1.1"},
+		Certificates:           []tls.Certificate{cert},
+	}
+}
+
 func serverBase(cert *ServerCert) *tls.Config {
 	return &tls.Config{
 		MinVersion:             tls.VersionTLS13,

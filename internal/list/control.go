@@ -29,6 +29,7 @@ type Control struct {
 	version      uint64
 	validUntil   int64
 	masterTime   int64
+	floor        bool      // version and master time were restored from the state file (RestoreFloor)
 	received     time.Time // monotonic receipt time, the base of the switch deadlines
 	masterSw     wire.DryRun
 	zoneSw       wire.DryRun
@@ -43,13 +44,17 @@ func NewControl(zone, target string) *Control {
 // ApplyControl accepts a verified control frame. nowMs is the wall clock, used for
 // valid_until on receipt; mono is the monotonic clock (time.Now) and starts the
 // deadlines of the switches. A frame made for another target still counts for the master and zone
-// switches; its target switch is ignored. On error the state is unchanged.
+// switches; its target switch is ignored. A stale frame (see Stale) is ignored without error. On error the state
+// is unchanged.
 func (c *Control) ApplyControl(f wire.Control, nowMs int64, mono time.Time) error {
 	if f.Zone != c.zone {
 		return fmt.Errorf("%w: %q", ErrZone, f.Zone)
 	}
-	if c.have && f.Version < c.version {
+	if (c.have || c.floor) && f.Version < c.version {
 		return fmt.Errorf("%w: %d < %d", ErrRollback, f.Version, c.version)
+	}
+	if c.Stale(f) {
+		return nil
 	}
 	if f.ValidUntilMs <= nowMs {
 		return fmt.Errorf("%w: %d at %d", ErrExpired, f.ValidUntilMs, nowMs)
@@ -65,6 +70,24 @@ func (c *Control) ApplyControl(f wire.Control, nowMs int64, mono time.Time) erro
 	}
 	return nil
 }
+
+// Stale reports whether f is a replay: neither its version nor its master time is newer than the last accepted
+// frame. A stale frame has no effect, so it must not restart the dry-run deadlines or the master reachability.
+// A frame of the same version with a newer master time is a refresh and is not stale.
+func (c *Control) Stale(f wire.Control) bool {
+	return (c.have || c.floor) && f.Version <= c.version && f.MasterTimeMs <= c.masterTime
+}
+
+// RestoreFloor sets the replay floor of control frames from the state file, so that a frame that was already
+// accepted before a restart is still a replay. It is no accepted frame: the fail-safe dry run still applies.
+func (c *Control) RestoreFloor(version uint64, masterTimeMs int64) {
+	c.floor = true
+	c.version = version
+	c.masterTime = masterTimeMs
+}
+
+// MasterTime is the master time of the last accepted or restored frame (0 without one), for the state file.
+func (c *Control) MasterTime() int64 { return c.masterTime }
 
 // Effective computes the dry-run state at monotonic time mono. Without any accepted frame the fail-safe
 // applies: dry run until the first control frame arrives. The master's deadline runs on its signed time

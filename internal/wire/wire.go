@@ -223,6 +223,18 @@ type EnforcerCase struct {
 type PeerBatch struct {
 	Messages []PeerMessage `json:"messages"`
 	Next     int64         `json:"next"`
+	Resync   *Resync       `json:"resync,omitempty"`
+}
+
+// Resync is one page of a full resync: the active shareable decisions of the sender in (zone, ID) order, after
+// Zone/ID. At End the receiver withdraws what it holds from the sender and the sender no longer lists. Until is
+// the outbox position the run covers; the cursor moves to it at End.
+type Resync struct {
+	Run   string `json:"run"`
+	Zone  string `json:"zone,omitempty"`
+	ID    string `json:"id,omitempty"`
+	Until int64  `json:"until"`
+	End   bool   `json:"end,omitempty"`
 }
 
 // PeerMessage has exactly one field set. The signed parts carry the signature of the origin master.

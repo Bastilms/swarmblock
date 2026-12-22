@@ -24,7 +24,8 @@ func testPolicy() Policy {
 // newBoard skips Validate: many cases need one client above t_local, which the zone coupling forbids.
 func newBoard(t *testing.T, p Policy) *ScoreBoard {
 	t.Helper()
-	return &ScoreBoard{p: p, keys: map[netip.Prefix]*keyState{}, strikes: map[netip.Prefix]strike{}}
+	return &ScoreBoard{p: p, keys: map[netip.Prefix]*keyState{}, clientKeys: map[string]int{},
+		strikes: map[netip.Prefix]strike{}}
 }
 
 // obs reports from client i (subnet 10.0.i.0/24) about addr.
@@ -224,8 +225,8 @@ func TestEvictionAtMaxKeysDropsLowestScore(t *testing.T) {
 	b := newBoard(t, p)
 	mustObserve(t, b, obs(1, 0.9, "ssh", "192.0.2.1", 0))
 	mustObserve(t, b, obs(2, 0.9, "ssh", "192.0.2.1", 0))
-	mustObserve(t, b, obs(1, 0.9, "ssh", "192.0.2.2", 0))
-	_, evicted, err := b.Observe(obs(1, 0.9, "ssh", "192.0.2.3", 0))
+	mustObserve(t, b, obs(3, 0.9, "ssh", "192.0.2.2", 0))
+	_, evicted, err := b.Observe(obs(4, 0.9, "ssh", "192.0.2.3", 0))
 	if err != nil {
 		t.Fatal(err)
 	}

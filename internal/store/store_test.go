@@ -455,7 +455,8 @@ func TestRemoveClientRevokesAndAudits(t *testing.T) {
 	if r, _ := s.RenewClientCert(ctx, "z1", "c1", []byte("serial-1"), []byte("serial-2"), now, 1000); r != Conflict {
 		t.Fatalf("renew of pending client = %v, want Conflict", r)
 	}
-	if err := s.SetClientStatus(ctx, "z1", "c1", StatusActive); err != nil {
+	active := StatusActive
+	if err := s.UpdateClient(ctx, "z1", "c1", ClientChange{Status: &active}, AuditEvent{AtMs: now, Actor: "t", Action: "client.approve"}); err != nil {
 		t.Fatal(err)
 	}
 	if r, _ := s.RenewClientCert(ctx, "z1", "c1", []byte("serial-1"), []byte("serial-2"), now, 1000); r != Renewed {
@@ -652,7 +653,8 @@ func TestConfirmedAddressIsStoredOnTheClient(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetClientConfirmedAddr(ctx, "z1", "c1", "192.0.2.7"); err != nil {
+	addr := "192.0.2.7"
+	if err := s.UpdateClient(ctx, "z1", "c1", ClientChange{ConfirmedAddr: &addr}, AuditEvent{AtMs: now, Actor: "t", Action: "client.address_confirmed"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SetClientLastAddr(ctx, "z1", "c1", "192.0.2.8"); err != nil {
@@ -661,5 +663,116 @@ func TestConfirmedAddressIsStoredOnTheClient(t *testing.T) {
 	c, err := s.Client(ctx, "z1", "c1")
 	if err != nil || c.ConfirmedAddr != "192.0.2.7" || c.LastAddr != "192.0.2.8" {
 		t.Fatalf("client addresses = %q / %q, %v", c.ConfirmedAddr, c.LastAddr, err)
+	}
+}
+
+func TestUpdateClientWritesAuditWithTheChange(t *testing.T) {
+	s := openStore(t)
+	ctx := context.Background()
+	newZone(t, s, "z1")
+	var tok [32]byte
+	tok[0] = 2
+	_ = s.CreateEnrollmentToken(ctx, tok, "z1", KindClient, 1<<40, "admin")
+	now := int64(1000)
+	if _, err := s.EnrollWithToken(ctx, tok, now, func(RedeemedToken) (NewClient, AuditEvent, error) {
+		return NewClient{ID: "c1", PublicKey: []byte("pk"), CertSerial: []byte("s"), LastAddr: "192.0.2.5"},
+			AuditEvent{AtMs: now, Actor: "enrollment", Action: "client.enroll"}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	c, _ := s.Client(ctx, "z1", "c1")
+	if c.LastAddr != "192.0.2.5" {
+		t.Fatalf("enrollment stored last addr %q, want the source address", c.LastAddr)
+	}
+	// A missing client changes nothing and writes no audit event.
+	before, _ := s.AuditEvents(ctx, AuditFilter{}, 1000, 0)
+	active := StatusActive
+	if err := s.UpdateClient(ctx, "z1", "nope", ClientChange{Status: &active}, AuditEvent{AtMs: now, Actor: "t", Action: "client.approve"}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("update of missing client = %v, want ErrNotFound", err)
+	}
+	after, _ := s.AuditEvents(ctx, AuditFilter{}, 1000, 0)
+	if len(after) != len(before) {
+		t.Fatalf("audit events %d -> %d for a refused change", len(before), len(after))
+	}
+	// Unsuspend-style change: pending again, addresses forgotten, trust kept.
+	trust := 2.5
+	if err := s.UpdateClient(ctx, "z1", "c1", ClientChange{Trust: &trust}, AuditEvent{AtMs: now, Actor: "t", Action: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	pending := StatusPending
+	if err := s.UpdateClient(ctx, "z1", "c1", ClientChange{Status: &pending, ForgetAddrs: true}, AuditEvent{AtMs: now, Actor: "t", Action: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	c, _ = s.Client(ctx, "z1", "c1")
+	if c.Status != StatusPending || c.LastAddr != "" || c.ConfirmedAddr != "" || c.Trust != 2.5 {
+		t.Fatalf("after forget: status %q last %q confirmed %q trust %v", c.Status, c.LastAddr, c.ConfirmedAddr, c.Trust)
+	}
+}
+
+func TestSetAllowlistBumpsZonesInTheSameTransaction(t *testing.T) {
+	s := openStore(t)
+	ctx := context.Background()
+	newZone(t, s, "z1")
+	before, _ := s.Zone(ctx, "z1")
+	if err := s.SetAllowlist(ctx, "zone:z1", []string{"192.0.2.0/24"}, 5, "op", []string{"z1"},
+		AuditEvent{AtMs: 5, Actor: "op", Action: "allowlist.set"}); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := s.Zone(ctx, "z1")
+	if after.Version != before.Version+1 {
+		t.Fatalf("zone version %d -> %d, want one bump", before.Version, after.Version)
+	}
+	// An unknown zone in the list fails the whole write: the allowlist keeps its old value.
+	if err := s.SetAllowlist(ctx, "zone:z1", []string{"198.51.100.0/24"}, 6, "op", []string{"nope"},
+		AuditEvent{AtMs: 6, Actor: "op", Action: "allowlist.set"}); err == nil {
+		t.Fatal("bump of unknown zone accepted")
+	}
+	got, _ := s.Allowlist(ctx, "zone:z1")
+	if len(got) != 1 || got[0] != "192.0.2.0/24" {
+		t.Fatalf("allowlist after failed write = %v", got)
+	}
+}
+
+func TestOutboxHoldsSharedChangesOnly(t *testing.T) {
+	s := openStore(t)
+	ctx := context.Background()
+	newZone(t, s, "z1")
+	local := dec(1, "192.0.2.1/32", wire.Block, 1<<40)
+	shared := dec(2, "192.0.2.2/32", wire.Block, 1<<40)
+	shared.Shareable = true
+	put(t, s, "z1", local)
+	put(t, s, "z1", shared)
+	if _, err := s.RemoveDecision(ctx, "z1", local.ID, 10, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RemoveDecision(ctx, "z1", shared.ID, 10, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Expiry does not share.
+	third := dec(3, "192.0.2.3/32", wire.Block, 20)
+	third.Shareable = true
+	put(t, s, "z1", third)
+	if _, err := s.Expire(ctx, 30); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Outbox(ctx, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || got[0].Kind != OutboxUpsert || got[1].Kind != OutboxRemove || got[2].Kind != OutboxUpsert {
+		t.Fatalf("outbox = %+v, want upsert of shared, remove of shared, upsert of third", got)
+	}
+	if got[1].DecisionID != shared.ID || got[1].Zone != "z1" {
+		t.Fatalf("removal entry = %+v", got[1])
+	}
+	rest, _ := s.Outbox(ctx, got[1].ID, 100)
+	if len(rest) != 1 {
+		t.Fatalf("entries after cursor = %d, want 1", len(rest))
+	}
+	if n, err := s.PruneOutbox(ctx, 1); err != nil || n != 0 {
+		t.Fatalf("prune before 1 = %d, %v", n, err)
+	}
+	if n, _ := s.PruneOutbox(ctx, 1<<50); n != 3 {
+		t.Fatalf("prune all = %d, want 3", n)
 	}
 }

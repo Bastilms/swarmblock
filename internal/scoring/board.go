@@ -2,6 +2,7 @@ package scoring
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -80,7 +81,11 @@ func (e *entry) recordTarget(ip netip.Addr, max int) {
 
 type keyState struct {
 	entries map[entryKey]*entry
+	clients map[string]int // entries per client; a client with none left no longer holds this key
 }
+
+// ErrKeyShare is returned for a new key of a client that already holds its share of the board.
+var ErrKeyShare = errors.New("client key share exhausted")
 
 type strike struct {
 	strike  uint32
@@ -89,10 +94,11 @@ type strike struct {
 
 // ScoreBoard collects the observations of one zone and decides when a key is blocked.
 type ScoreBoard struct {
-	p       Policy
-	k       int // index of the current k tier
-	keys    map[netip.Prefix]*keyState
-	strikes map[netip.Prefix]strike
+	p          Policy
+	k          int // index of the current k tier
+	keys       map[netip.Prefix]*keyState
+	clientKeys map[string]int // keys each client holds, see keyShare
+	strikes    map[netip.Prefix]strike
 	// Evicted counts keys removed at MaxKeys since creation.
 	Evicted uint64
 }
@@ -102,11 +108,13 @@ func NewScoreBoard(p Policy) (*ScoreBoard, error) {
 	if err := p.Validate(); err != nil {
 		return nil, err
 	}
-	return &ScoreBoard{p: p, keys: map[netip.Prefix]*keyState{}, strikes: map[netip.Prefix]strike{}}, nil
+	return &ScoreBoard{p: p, keys: map[netip.Prefix]*keyState{}, clientKeys: map[string]int{},
+		strikes: map[netip.Prefix]strike{}}, nil
 }
 
 // Observe records one report. It returns false if the report did not count because of the dedup limit,
-// and the number of keys evicted to make room.
+// and the number of keys evicted to make room. A new key of a client beyond its share is refused with
+// ErrKeyShare, so that one client cannot push out the keys of the others.
 func (b *ScoreBoard) Observe(o Observation) (counted bool, evicted int, err error) {
 	if math.IsNaN(o.ClientTrust) || math.IsInf(o.ClientTrust, 0) {
 		return false, 0, fmt.Errorf("client trust: %w", ErrNonFinite)
@@ -117,12 +125,15 @@ func (b *ScoreBoard) Observe(o Observation) (counted bool, evicted int, err erro
 	trust := min(max(o.ClientTrust, 0), b.p.MaxTrust)
 	target := netset.NormalizeAddr(o.Target)
 	key := netset.Key(target)
-	if _, ok := b.keys[key]; !ok {
-		evicted = b.evictForInsert(o.ObservedAt)
-	}
 	ks := b.keys[key]
+	if ks == nil || ks.clients[o.ClientID] == 0 {
+		if b.clientKeys[o.ClientID] >= b.keyShare() {
+			return false, 0, ErrKeyShare
+		}
+	}
 	if ks == nil {
-		ks = &keyState{entries: map[entryKey]*entry{}}
+		evicted = b.evictForInsert(o.ObservedAt)
+		ks = &keyState{entries: map[entryKey]*entry{}, clients: map[string]int{}}
 		b.keys[key] = ks
 	}
 	ek := entryKey{client: o.ClientID, scenario: o.Scenario, bucket: floorDiv(o.ObservedAt, int64(b.p.DedupBucketSecs))}
@@ -132,6 +143,9 @@ func (b *ScoreBoard) Observe(o Observation) (counted bool, evicted int, err erro
 			targets: map[netip.Addr]uint32{}}
 		e.recordTarget(target, b.p.MaxTargetsPerKey)
 		ks.entries[ek] = e
+		if ks.clients[o.ClientID]++; ks.clients[o.ClientID] == 1 {
+			b.clientKeys[o.ClientID]++
+		}
 		return true, evicted, nil
 	}
 	// Addresses are recorded even when the count is full; only the count is limited.
@@ -154,7 +168,7 @@ func (b *ScoreBoard) Prune(now int64) (entries, keys int) {
 	for key, ks := range b.keys {
 		for ek, e := range ks.entries {
 			if max(0, now-e.last) >= window {
-				delete(ks.entries, ek)
+				b.untrack(ks, ek)
 				entries++
 			}
 		}
@@ -170,6 +184,22 @@ func (b *ScoreBoard) Prune(now int64) (entries, keys int) {
 		}
 	}
 	return entries, keys
+}
+
+// untrack removes one entry of a key and counts the key off for its client when no entry of the client is left.
+func (b *ScoreBoard) untrack(ks *keyState, ek entryKey) {
+	delete(ks.entries, ek)
+	if ks.clients[ek.client]--; ks.clients[ek.client] == 0 {
+		delete(ks.clients, ek.client)
+		if b.clientKeys[ek.client]--; b.clientKeys[ek.client] == 0 {
+			delete(b.clientKeys, ek.client)
+		}
+	}
+}
+
+// keyShare is the number of keys one client may hold: a tenth of MaxKeys, so that the board is shared.
+func (b *ScoreBoard) keyShare() int {
+	return max(b.p.MaxKeys/10, 1)
 }
 
 // CommitDecision records an issued decision, so that the next one for the same key backs off.
@@ -430,11 +460,20 @@ func (b *ScoreBoard) evictForInsert(now int64) int {
 	})
 	n := len(order) - target
 	for _, s := range order[:max(n, 0)] {
-		delete(b.keys, s.key)
+		b.dropKey(s.key)
 	}
 	n = max(n, 0)
 	b.Evicted += uint64(n)
 	return n
+}
+
+// dropKey removes a key with all its entries.
+func (b *ScoreBoard) dropKey(key netip.Prefix) {
+	ks := b.keys[key]
+	for ek := range ks.entries {
+		b.untrack(ks, ek)
+	}
+	delete(b.keys, key)
 }
 
 // AggregatePrefixes joins single-address decisions into their /24 (IPv4) or /64 (IPv6). A prefix comes out

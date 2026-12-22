@@ -237,7 +237,7 @@ func compile(d def) (Scenario, error) {
 		return fail("invalid protocol")
 	}
 	if len(d.Sources) == 0 || len(d.Sources) > maxSources {
-		return fail("sources: 1..=16 entries required")
+		return fail("sources: 1 to 16 entries required")
 	}
 	sources := make([]string, len(d.Sources))
 	for i, s := range d.Sources {
@@ -248,16 +248,16 @@ func compile(d def) (Scenario, error) {
 		sources[i] = id
 	}
 	if len(d.Patterns) == 0 || len(d.Patterns) > maxPatterns {
-		return fail("patterns: 1..=32 entries required")
+		return fail("patterns: 1 to 32 entries required")
 	}
 	if d.Threshold == nil || *d.Threshold < 1 || *d.Threshold > maxThreshold {
-		return fail("threshold out of range (1..=10000)")
+		return fail("threshold out of range (1 to 10000)")
 	}
 	if d.WindowSecs == nil || *d.WindowSecs < 1 || *d.WindowSecs > maxWindowSecs {
-		return fail("window_secs out of range (1..=86400)")
+		return fail("window_secs out of range (1 to 86400)")
 	}
 	if d.Severity == nil || *d.Severity < 0 || *d.Severity > maxSeverity {
-		return fail("severity out of range (0..=10)")
+		return fail("severity out of range (0 to 10)")
 	}
 	if d.RequiresTCPHandshake == nil {
 		return fail("requires_tcp_handshake missing")
@@ -273,7 +273,7 @@ func compile(d def) (Scenario, error) {
 	}
 	for _, n := range []int{d.DistinctUsers, d.DistinctPaths} {
 		if n != 0 && (n < 0 || n > *d.Threshold) {
-			return fail("distinct_* must be in 1..=threshold")
+			return fail("distinct_* must be in 1 to threshold")
 		}
 	}
 	patterns := make([]*regexp.Regexp, len(d.Patterns))

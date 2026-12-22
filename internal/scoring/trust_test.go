@@ -109,3 +109,24 @@ func TestTrustNeverExceedsMax(t *testing.T) {
 		t.Errorf("SetTrust clamp: x=%v y=%v", l.Trust("x"), l.Trust("y"))
 	}
 }
+
+// A forgotten client starts again: initial trust, no lockout, no penalty record.
+func TestForgetResetsClientTrustAndLockout(t *testing.T) {
+	p := DefaultPolicy()
+	l := newLedger(t, p)
+	a := info("a", "10.0.1.0/24", "op")
+	b := info("b", "10.0.2.0/24", "op")
+	l.SetTrust("a", p.MaxTrust, 0)
+	l.Penalize("a", FalsePositive, 1000)
+	l.Forget("a")
+	if tr := l.Trust("a"); !near(tr, p.Trust.InitialTrust) {
+		t.Errorf("trust after forget = %v, want initial %v", tr, p.Trust.InitialTrust)
+	}
+	if _, _, ok := l.LastPenalty("a"); ok {
+		t.Error("penalty record survived forget")
+	}
+	if _, o := l.Confirm(a, b, 2000); o != Gained {
+		t.Errorf("confirmation after forget: %v, want Gained (no lockout)", o)
+	}
+	l.Forget("unknown")
+}

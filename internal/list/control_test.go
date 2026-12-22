@@ -144,3 +144,34 @@ func TestControlLocalDeadline(t *testing.T) {
 		t.Error("local switch must be off at its deadline")
 	}
 }
+
+// A replayed frame (same version, same master time) has no effect: the master switch's deadline keeps running
+// from the first receipt. A refresh of the same version with a newer master time is accepted.
+func TestControlReplayHasNoEffect(t *testing.T) {
+	c := NewControl(zone, "client-1")
+	t0 := time.Now()
+	first := control(3)
+	first.Master = on(masterTime + 10_000)
+	if err := c.ApplyControl(first, masterTime, t0); err != nil {
+		t.Fatal(err)
+	}
+	later := t0.Add(8 * time.Second)
+	replay := first
+	replay.Master = on(masterTime + 30_000)
+	if err := c.ApplyControl(replay, masterTime, later); err != nil {
+		t.Fatalf("replay: %v", err)
+	}
+	// The replay carries a later deadline, but it is not newer: the first deadline (10 s after receipt) holds.
+	if s := c.Effective(LocalDryRun{}, t0.Add(11*time.Second), true); s.Active {
+		t.Fatalf("replay restarted the master deadline: %+v", s)
+	}
+	refresh := control(3)
+	refresh.MasterTimeMs = masterTime + 1_000
+	refresh.Master = on(masterTime + 40_000)
+	if err := c.ApplyControl(refresh, masterTime+1_000, t0.Add(12*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if s := c.Effective(LocalDryRun{}, t0.Add(13*time.Second), true); !s.Active {
+		t.Fatalf("refresh with a newer master time was not applied: %+v", s)
+	}
+}

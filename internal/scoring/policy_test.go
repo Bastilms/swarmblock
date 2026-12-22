@@ -14,7 +14,7 @@ func TestDefaultPolicyValidAndParsesFromEmptyObject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.TLocal != 3 || len(p.Scenarios) != 2 || p.Trust.InitialTrust != 0.1 {
+	if p.TLocal != 3 || len(p.Scenarios) != len(DefaultPolicy().Scenarios) || p.Trust.InitialTrust != 0.1 {
 		t.Errorf("empty object must give the defaults: %+v", p)
 	}
 }

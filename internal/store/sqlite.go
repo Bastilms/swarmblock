@@ -366,10 +366,21 @@ func (s *sqliteStore) Zones(ctx context.Context) ([]Zone, error) {
 	return out, rows.Err()
 }
 
-func (s *sqliteStore) SetZoneDryRun(ctx context.Context, zone string, dry wire.DryRun) error {
-	return updateOne(ctx, s.w,
-		`UPDATE zones SET dry_run = ?, dry_run_until_ms = ? WHERE zone = ?`,
-		b2i(dry.Enabled), dry.UntilMs, zone)
+// SetZoneDryRun sets the dry run of a zone and takes its next version, so a replayed frame of the old state is
+// refused by the enforcer. The audit event is written in the same transaction.
+func (s *sqliteStore) SetZoneDryRun(ctx context.Context, zone string, dry wire.DryRun, audit AuditEvent) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		if err := updateOne(ctx, tx,
+			`UPDATE zones SET dry_run = ?, dry_run_until_ms = ? WHERE zone = ?`,
+			b2i(dry.Enabled), dry.UntilMs, zone); err != nil {
+			return err
+		}
+		if _, err := nextVersion(ctx, tx, zone); err != nil {
+			return err
+		}
+		_, err := appendAudit(ctx, tx, audit)
+		return err
+	})
 }
 
 func (s *sqliteStore) SetZonePolicy(ctx context.Context, zone string, policy json.RawMessage) error {
@@ -430,8 +441,8 @@ func (s *sqliteStore) EnrollWithToken(ctx context.Context, tokenHash [32]byte, n
 		}
 		keyID := sha256.Sum256(nc.PublicKey)
 		_, err = tx.ExecContext(ctx, `INSERT INTO clients (zone, id, kind, public_key, key_id, cert_serial,
-			status, enrolled_at_ms) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`,
-			tok.Zone, nc.ID, string(tok.Kind), nc.PublicKey, keyID[:], nc.CertSerial, nowMs)
+			status, enrolled_at_ms, last_addr) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+			tok.Zone, nc.ID, string(tok.Kind), nc.PublicKey, keyID[:], nc.CertSerial, nowMs, nc.LastAddr)
 		if unique(err) {
 			return ErrExists
 		}
@@ -442,7 +453,8 @@ func (s *sqliteStore) EnrollWithToken(ctx context.Context, tokenHash [32]byte, n
 			return err
 		}
 		out = Client{Zone: tok.Zone, ID: nc.ID, Kind: tok.Kind, PublicKey: nc.PublicKey,
-			KeyID: hex.EncodeToString(keyID[:]), CertSerial: nc.CertSerial, Status: StatusPending, EnrolledAtMs: nowMs}
+			KeyID: hex.EncodeToString(keyID[:]), CertSerial: nc.CertSerial, Status: StatusPending, EnrolledAtMs: nowMs,
+			LastAddr: nc.LastAddr}
 		return nil
 	})
 	return out, err
@@ -496,18 +508,51 @@ func (s *sqliteStore) Clients(ctx context.Context, zone string) ([]Client, error
 	return out, rows.Err()
 }
 
-func (s *sqliteStore) SetClientStatus(ctx context.Context, zone, id string, status ClientStatus) error {
-	switch status {
-	case StatusPending, StatusActive, StatusSuspended:
-	default:
-		return fmt.Errorf("status %q: %w", status, ErrInvalid)
+// UpdateClient applies ch and appends audit in one transaction. The client is updated by its primary key, so a
+// missing client leaves no audit event behind.
+func (s *sqliteStore) UpdateClient(ctx context.Context, zone, id string, ch ClientChange, audit AuditEvent) error {
+	var status *string
+	if ch.Status != nil {
+		switch *ch.Status {
+		case StatusPending, StatusActive, StatusSuspended:
+		default:
+			return fmt.Errorf("status %q: %w", *ch.Status, ErrInvalid)
+		}
+		v := string(*ch.Status)
+		status = &v
 	}
-	return updateOne(ctx, s.w, `UPDATE clients SET status = ? WHERE zone = ? AND id = ?`, string(status), zone, id)
+	if ch.Trust != nil && (math.IsNaN(*ch.Trust) || math.IsInf(*ch.Trust, 0) || *ch.Trust < 0) {
+		return fmt.Errorf("trust must be finite and >= 0: %w", ErrInvalid)
+	}
+	return s.write(ctx, func(tx *sql.Tx) error {
+		if err := updateOne(ctx, tx, `UPDATE clients SET
+			status = COALESCE(?1, status),
+			trust = COALESCE(?2, trust),
+			confirmed_addr = CASE WHEN ?3 THEN '' ELSE COALESCE(?4, confirmed_addr) END,
+			last_addr = CASE WHEN ?3 THEN '' ELSE last_addr END
+			WHERE zone = ?5 AND id = ?6`,
+			status, ch.Trust, b2i(ch.ForgetAddrs), ch.ConfirmedAddr, zone, id); err != nil {
+			return err
+		}
+		_, err := appendAudit(ctx, tx, audit)
+		return err
+	})
 }
 
-func (s *sqliteStore) SetClientDryRun(ctx context.Context, zone, id string, dry wire.DryRun) error {
-	return updateOne(ctx, s.w, `UPDATE clients SET dry_run = ?, dry_run_until_ms = ? WHERE zone = ? AND id = ?`,
-		b2i(dry.Enabled), dry.UntilMs, zone, id)
+// SetClientDryRun sets the dry run of a client and takes the next version of its zone, in one transaction with
+// the audit event.
+func (s *sqliteStore) SetClientDryRun(ctx context.Context, zone, id string, dry wire.DryRun, audit AuditEvent) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		if err := updateOne(ctx, tx, `UPDATE clients SET dry_run = ?, dry_run_until_ms = ? WHERE zone = ? AND id = ?`,
+			b2i(dry.Enabled), dry.UntilMs, zone, id); err != nil {
+			return err
+		}
+		if _, err := nextVersion(ctx, tx, zone); err != nil {
+			return err
+		}
+		_, err := appendAudit(ctx, tx, audit)
+		return err
+	})
 }
 
 func (s *sqliteStore) SetClientTrust(ctx context.Context, zone, id string, trust float64) error {
@@ -519,10 +564,6 @@ func (s *sqliteStore) SetClientTrust(ctx context.Context, zone, id string, trust
 
 func (s *sqliteStore) SetClientLastAddr(ctx context.Context, zone, id, addr string) error {
 	return updateOne(ctx, s.w, `UPDATE clients SET last_addr = ? WHERE zone = ? AND id = ?`, addr, zone, id)
-}
-
-func (s *sqliteStore) SetClientConfirmedAddr(ctx context.Context, zone, id, addr string) error {
-	return updateOne(ctx, s.w, `UPDATE clients SET confirmed_addr = ? WHERE zone = ? AND id = ?`, addr, zone, id)
 }
 
 func (s *sqliteStore) TouchClient(ctx context.Context, zone, id string, nowMs int64) error {
@@ -1047,15 +1088,55 @@ func (s *sqliteStore) Allowlist(ctx context.Context, scope string) ([]string, er
 	return entries, json.Unmarshal([]byte(raw), &entries)
 }
 
-func (s *sqliteStore) SetAllowlist(ctx context.Context, scope string, entries []string, nowMs int64, updatedBy string) error {
+func (s *sqliteStore) SetAllowlist(ctx context.Context, scope string, entries []string, nowMs int64, updatedBy string,
+	zones []string, audit AuditEvent) error {
 	raw, err := json.Marshal(entries)
 	if err != nil {
 		return err
 	}
-	_, err = s.w.ExecContext(ctx, `INSERT INTO allowlists (scope, entries, updated_at_ms, updated_by) VALUES (?, ?, ?, ?)
-		ON CONFLICT (scope) DO UPDATE SET entries = excluded.entries, updated_at_ms = excluded.updated_at_ms,
-		updated_by = excluded.updated_by`, scope, string(raw), nowMs, updatedBy)
-	return err
+	return s.write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO allowlists (scope, entries, updated_at_ms, updated_by) VALUES (?, ?, ?, ?)
+			ON CONFLICT (scope) DO UPDATE SET entries = excluded.entries, updated_at_ms = excluded.updated_at_ms,
+			updated_by = excluded.updated_by`, scope, string(raw), nowMs, updatedBy); err != nil {
+			return err
+		}
+		if err := bumpZones(ctx, tx, zones); err != nil {
+			return err
+		}
+		_, err := appendAudit(ctx, tx, audit)
+		return err
+	})
+}
+
+// SetStatesAndBump sets the state keys, takes the next version of each zone and appends the audit event, all in
+// one transaction.
+func (s *sqliteStore) SetStatesAndBump(ctx context.Context, states map[string]string, zones []string,
+	audit *AuditEvent) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		for k, v := range states {
+			if err := setState(ctx, tx, k, v); err != nil {
+				return err
+			}
+		}
+		if err := bumpZones(ctx, tx, zones); err != nil {
+			return err
+		}
+		if audit != nil {
+			_, err := appendAudit(ctx, tx, *audit)
+			return err
+		}
+		return nil
+	})
+}
+
+// bumpZones takes the next version of each zone without a log entry: the streams then send the new state.
+func bumpZones(ctx context.Context, tx *sql.Tx, zones []string) error {
+	for _, z := range zones {
+		if _, err := nextVersion(ctx, tx, z); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *sqliteStore) Allowlists(ctx context.Context) (map[string][]string, error) {

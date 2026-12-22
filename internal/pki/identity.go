@@ -17,6 +17,7 @@ const (
 	RoleMaster      Role = "master"
 	RoleClient      Role = "client"
 	RoleBouncer     Role = "bouncer"
+	RoleAgent       Role = "agent"
 	RolePeer        Role = "peer"
 	RoleSmallMaster Role = "small-master"
 )
@@ -80,7 +81,7 @@ func IdentityOf(cert *x509.Certificate) (Identity, error) {
 
 func (id Identity) validate() error {
 	switch id.Role {
-	case RoleClient, RoleBouncer:
+	case RoleClient, RoleBouncer, RoleAgent:
 		if !validID(id.Zone) {
 			return ErrIdentity
 		}
