@@ -420,7 +420,8 @@ impl<S: MasterStore> Admin<S> {
     }
 
     /// Lifts a suspension: the client returns to `pending` and must be approved again (with the
-    /// address check). Its key and trust are kept; only from `suspended`.
+    /// address check). Its key and trust are kept; only from `suspended`. The remembered and the
+    /// confirmed address are forgotten.
     pub async fn unsuspend_client(
         &self,
         zone_id: &str,
@@ -444,6 +445,10 @@ impl<S: MasterStore> Admin<S> {
             serde_json::json!({}),
         )
         .await?;
+        // The address seen before the suspension and any confirmed address are forgotten, so an
+        // approval confirms only an address seen since then, as for a newly enrolled client.
+        st.forget_client_address_state(zone_id, client_id).await?;
+        st.forget_client_ip(zone_id, client_id);
         st.store
             .set_client_status(zone_id, client_id, ClientStatus::Pending)
             .await?;
@@ -940,6 +945,35 @@ mod approval_race_tests {
             .await
             .unwrap();
         (tmp, state, store)
+    }
+
+    #[tokio::test]
+    async fn unsuspended_client_forgets_its_address_before_the_next_approval() {
+        let (_tmp, state, _store) = master_with_pending_client().await;
+        let admin = Admin::new(state.clone());
+        let ip: IpAddr = "45.67.89.9".parse().unwrap();
+        state.note_client_ip("z", "c1", ip);
+        admin
+            .approve_client("z", "c1", &Actor::admin("root"))
+            .await
+            .unwrap();
+        assert_eq!(state.confirmed_address("z", "c1"), Some(ip));
+        admin
+            .suspend_client("z", "c1", &Actor::admin("root"))
+            .await
+            .unwrap();
+        admin
+            .unsuspend_client("z", "c1", &Actor::admin("root"))
+            .await
+            .unwrap();
+        assert_eq!(state.client_ip("z", "c1"), None);
+        assert_eq!(state.confirmed_address("z", "c1"), None);
+        // The approval after the suspension confirms no address: none was seen since.
+        admin
+            .approve_client("z", "c1", &Actor::admin("root"))
+            .await
+            .unwrap();
+        assert_eq!(state.confirmed_address("z", "c1"), None);
     }
 
     #[tokio::test]

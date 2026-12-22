@@ -1801,3 +1801,88 @@ async fn dry_run_immediate_block_is_recorded_as_would_block() {
     assert_eq!(r.outcome(), Outcome::WouldBlock);
     assert_eq!(recent_kinds(&mut f).await, vec![CaseKind::WouldBlock]);
 }
+
+#[tokio::test]
+async fn clock_behind_the_last_write_removes_protected_entries_and_adds_nothing() {
+    use crate::testutil::TempDir;
+    let dir = TempDir::new();
+    let state = dir.path().join("blocklist-state");
+    let key = HybridKeyPair::generate().unwrap();
+    let now = Now::current();
+    write_entries_file(
+        dir.path(),
+        Some(false),
+        now.wall_ms - 1_000,
+        &[
+            ("192.0.2.10/32", now.wall_ms + 600_000),
+            ("192.0.2.20/32", now.wall_ms + 600_000),
+        ],
+    );
+    let mut core = restarted(&key, &state);
+    core.tick(now).await;
+    assert_eq!(backend_nets(&core).len(), 2);
+    core.set_derived_protected(vec![net("192.0.2.10/32")], now)
+        .await;
+    // The clock is behind the last write: the entries are held, but the protected one leaves.
+    let behind = Now {
+        wall_ms: now.wall_ms - 60_000,
+        ..now
+    };
+    core.tick(behind).await;
+    assert_eq!(backend_nets(&core), vec!["192.0.2.20/32"]);
+}
+
+#[tokio::test]
+async fn master_dry_run_change_is_written_while_the_clock_is_behind() {
+    use crate::testutil::TempDir;
+    let dir = TempDir::new();
+    let state = dir.path().join("blocklist-state");
+    let key = HybridKeyPair::generate().unwrap();
+    let now = Now::current();
+    let stored_at = now.wall_ms + 3_600_000;
+    write_entries_file(
+        dir.path(),
+        Some(false),
+        stored_at,
+        &[("192.0.2.10/32", now.wall_ms + 7_200_000)],
+    );
+    let path = dir.path().join(ENTRIES_FILE);
+    let mut core = restarted(&key, &state);
+    // The master switches dry run on while the clock is behind the last write.
+    let signed = sign_control(&key, &control(1, true, now)).unwrap();
+    let r = core
+        .handle(Request::forward(ForwardKind::Control, signed), now)
+        .await;
+    assert_eq!(r.outcome(), Outcome::Applied, "{}", r.detail);
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("\"master_dry_run\":true"), "{text}");
+    // The time of the last write is kept: the hold lasts until the clock has caught up.
+    assert!(
+        text.contains(&format!("\"stored_at_ms\":{stored_at}")),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn restored_blocks_are_enforced_and_not_reported_as_dry_run() {
+    use crate::testutil::TempDir;
+    let dir = TempDir::new();
+    let state = dir.path().join("blocklist-state");
+    let key = HybridKeyPair::generate().unwrap();
+    let now = Now::current();
+    write_entries_file(
+        dir.path(),
+        Some(false),
+        now.wall_ms,
+        &[("192.0.2.10/32", now.wall_ms + 600_000)],
+    );
+    let mut core = restarted(&key, &state);
+    core.tick(now).await;
+    assert_eq!(backend_nets(&core), vec!["192.0.2.10/32"]);
+    let st = core.status(now);
+    assert!(!st.dry_run_active);
+    // The source stays visible: the control frame is still awaited.
+    assert!(st
+        .dry_run_sources
+        .contains(&(DryRunSourceKind::AwaitingControl as i32)));
+}

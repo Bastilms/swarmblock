@@ -761,7 +761,7 @@ Schaden an, bis er erkannt und gesperrt wird. Die API-Entsprechung ist das optio
 
 Weitere Befehle: `client suspend`, `client unsuspend`, `client remove`, `client dry-run` (je `--zone <zone> <client-id>`).
 
-`client unsuspend` hebt eine Sperrung auf (409, wenn der Client nicht gesperrt ist). Der Client wird wieder `wartend`, behält Schlüssel und Vertrauen und muss mit `client approve` neu freigegeben werden, einschließlich der Adressprüfung. Die API ist `POST /api/v1/zones/{zone}/clients/{client}/unsuspend`; das Panel zeigt für gesperrte Clients den Knopf *Entsperren* mit der üblichen zweistufigen Bestätigung.
+`client unsuspend` hebt eine Sperrung auf (409, wenn der Client nicht gesperrt ist). Der Client wird wieder `wartend`, behält Schlüssel und Vertrauen und muss mit `client approve` neu freigegeben werden, einschließlich der Adressprüfung. Die vor der Sperrung gemerkte Adresse wird vergessen: Eine Freigabe bestätigt nur eine seit dem Entsperren gesehene Adresse. Solange sich der Client nicht erneut meldet, wird `--expect-address` abgelehnt und eine einfache Freigabe bestätigt keine Adresse; `protect-address` bestätigt sie später. Die API ist `POST /api/v1/zones/{zone}/clients/{client}/unsuspend`; das Panel zeigt für gesperrte Clients den Knopf *Entsperren* mit der üblichen zweistufigen Bestätigung.
 
 #### Bestätigung einer geänderten Client-Adresse
 

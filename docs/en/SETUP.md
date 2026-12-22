@@ -759,7 +759,7 @@ the optional `trust` field in the body of `POST /api/v1/zones/{zone}/clients/{cl
 
 Further commands: `client suspend`, `client unsuspend`, `client remove`, `client dry-run` (each with `--zone <zone> <client-id>`).
 
-`client unsuspend` lifts a suspension (409 if the client is not suspended). The client returns to `pending`, keeps its key and trust, and must be approved again with `client approve`, including the address check. The API is `POST /api/v1/zones/{zone}/clients/{client}/unsuspend`; the panel shows the button *Entsperren* for suspended clients, with the usual two-step confirmation.
+`client unsuspend` lifts a suspension (409 if the client is not suspended). The client returns to `pending`, keeps its key and trust, and must be approved again with `client approve`, including the address check. The address remembered before the suspension is forgotten: an approval confirms only an address seen since then. Until the client connects again, `--expect-address` is refused and a plain approval confirms no address; `protect-address` confirms it later. The API is `POST /api/v1/zones/{zone}/clients/{client}/unsuspend`; the panel shows the button *Entsperren* for suspended clients, with the usual two-step confirmation.
 
 #### Confirming a changed client address
 

@@ -489,9 +489,11 @@ impl<B: Enforcer> EnforcerCore<B> {
                 .then(b.expires_ms.cmp(&a.expires_ms))
         });
         keep.truncate(self.cfg.max_set_entries);
+        // While the clock is behind the last write, that time stays (see `reconcile`).
+        let written_at = now.wall_ms.max(self.stored_at_ms);
         let stored = StoredValid {
             zone: self.cfg.zone_id.clone(),
-            stored_at_ms: now.wall_ms,
+            stored_at_ms: written_at,
             master_dry_run: self.master_dry_run,
             entries: keep
                 .iter()
@@ -509,7 +511,7 @@ impl<B: Enforcer> EnforcerCore<B> {
             Ok(()) => {
                 self.store_pending = false;
                 self.master_dry_changed = false;
-                self.stored_at_ms = now.wall_ms;
+                self.stored_at_ms = written_at;
             }
             Err(e) => {
                 tracing::error!("cannot persist the blocks of the last valid list: {e}");
@@ -693,7 +695,10 @@ impl<B: Enforcer> EnforcerCore<B> {
             .collect();
         StatusInfo {
             backend: self.backend.name().to_owned(),
-            dry_run_active: self.dry.raw && !self.dry.latched,
+            // Restored blocks are enforced without a control frame (see `reconcile`).
+            dry_run_active: self.dry.raw
+                && !self.dry.latched
+                && !(self.fallback && self.boot_restored),
             dry_run_sources: sources,
             dry_run_control_expired: self.dry.control_expired,
             dry_run_max_duration_reached: self.dry.latched,
@@ -1089,6 +1094,25 @@ impl<B: Enforcer> EnforcerCore<B> {
                 tracing::warn!(
                     "the clock is behind the last write of the blocklist entries; holding them until it has caught up"
                 );
+                // A changed master dry run is still written; the time of the last write stays.
+                self.store_last_valid(now);
+                // Entries that overlap the protected set leave the backend; nothing is added.
+                let protected = self.receiver.protected_with_allowlist(&self.protected);
+                match self.backend.list().await {
+                    Ok(current) => {
+                        for (net, _) in current.iter().filter(|(n, _)| protected.overlaps(n)) {
+                            if let Err(e) = self.backend.remove(*net).await {
+                                self.counters.sync_errors += 1;
+                                tracing::error!("backend remove failed: {e}");
+                            }
+                        }
+                        self.applied = None;
+                    }
+                    Err(e) => {
+                        self.counters.sync_errors += 1;
+                        tracing::error!("backend list failed: {e}");
+                    }
+                }
                 return;
             }
             // Expired entries are only left out of the target, not out of `last_valid`.

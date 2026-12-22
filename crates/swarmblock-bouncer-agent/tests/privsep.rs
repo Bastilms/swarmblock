@@ -1219,3 +1219,24 @@ async fn the_privileged_process_accepts_only_typed_values() {
     assert!(ipc.backend.entries().is_empty());
     assert_eq!(ipc.core.status(now_ms()).await.current_version, 0);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clock_behind_the_save_leaves_the_entries_in_place() {
+    let env = Env::new();
+    let now = now_ms();
+    let apply = env.dir.0.join("apply");
+    let backend = MockBackend::new(1000);
+    drop(env.core(&env.config(), &backend).await);
+    let json = format!(
+        "{{\"version\":1,\"list_version\":1,\"saved_at_ms\":{},\"entries\":[{{\"net\":\"45.33.32.1/32\",\"expires_ms\":{}}}]}}",
+        now,
+        now + 7_200_000
+    );
+    write(&apply.join("entries.json"), json.as_bytes(), 0o600);
+    let core = env.core(&env.config(), &backend).await;
+    core.reconcile(now).await.unwrap();
+    assert_eq!(backend.entries(), set(&["45.33.32.1/32"]));
+    // The clock is behind the save: the persisted set is held, and nothing is removed.
+    core.reconcile(now - 60_000).await.unwrap();
+    assert_eq!(backend.entries(), set(&["45.33.32.1/32"]));
+}

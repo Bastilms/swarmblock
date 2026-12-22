@@ -105,28 +105,30 @@ impl EntryStore {
     }
 
     /// The persisted entries that have not expired (`valid_until` of the list does not
-    /// count, ADR-0025). A clock behind the time of the save (no NTP after boot) yields
-    /// nothing until it has caught up, so the entries cannot outlive their expiry by the
-    /// clock error; the file keeps them.
+    /// count, ADR-0025). `None` while the clock is behind the time of the save (no NTP after
+    /// boot): the entries are held until the clock has caught up, so they cannot outlive their
+    /// expiry by the clock error; the file keeps them.
     #[must_use]
-    pub fn load_valid(&self, now_ms: i64) -> Vec<(IpNet, i64)> {
+    pub fn load_valid(&self, now_ms: i64) -> Option<Vec<(IpNet, i64)>> {
         let Some(s) = self.read() else {
-            return Vec::new();
+            return Some(Vec::new());
         };
         if now_ms < s.saved_at_ms {
             warn!("the clock is behind the last save of the entries; holding them until it has caught up");
-            return Vec::new();
+            return None;
         }
-        s.entries
-            .iter()
-            .filter(|e| e.expires_ms > now_ms)
-            .filter_map(|e| {
-                e.net
-                    .parse::<IpNet>()
-                    .ok()
-                    .map(|n| (swarmblock_core::net::normalize_net(n), e.expires_ms))
-            })
-            .collect()
+        Some(
+            s.entries
+                .iter()
+                .filter(|e| e.expires_ms > now_ms)
+                .filter_map(|e| {
+                    e.net
+                        .parse::<IpNet>()
+                        .ok()
+                        .map(|n| (swarmblock_core::net::normalize_net(n), e.expires_ms))
+                })
+                .collect(),
+        )
     }
 
     /// Persists the enforced set (only on change of the list version or the entries).
@@ -314,7 +316,18 @@ impl ApplyCore {
                 // The persisted set is not more trustworthy than a list:
                 // prefix limits, never-block, `max_wide_blocks` and the cap of the
                 // target apply again.
-                let vetted = g.engine.vet_persisted(g.store.load_valid(now_ms));
+                // Held while the clock is behind the save: the target is unknown, so nothing is
+                // synced (an empty sync would remove what is already in place).
+                let Some(persisted) = g.store.load_valid(now_ms) else {
+                    return Ok(Reconciled {
+                        status: view.status,
+                        from_persisted,
+                        dry: g.dry_run,
+                        report: Report::default(),
+                        evicted: 0,
+                    });
+                };
+                let vetted = g.engine.vet_persisted(persisted);
                 let capped = cap_entries(&vetted, g.backend.max_entries());
                 evicted = vetted.len() - capped.len();
                 capped

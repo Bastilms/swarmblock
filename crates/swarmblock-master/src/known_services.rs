@@ -474,10 +474,13 @@ impl<S: MasterStore> MasterState<S> {
     /// alarmed at most once a day.
     pub async fn refresh_known_service(&self, fetcher: &Fetcher, svc: &KnownServiceConfig) {
         let outcome = match fetch_service(fetcher, svc).await {
-            Ok(nets) => match self.decide_known_service(svc, nets).await {
-                Ok(()) => Ok(()),
-                Err(e) => Err(e.to_string()),
-            },
+            Ok(nets) => {
+                let file = self.read_community_file().await;
+                match self.decide_known_service(svc, nets, file).await {
+                    Ok(()) => Ok(()),
+                    Err(e) => Err(e.to_string()),
+                }
+            }
             Err(reason) => Err(reason),
         };
         match outcome {
@@ -537,13 +540,14 @@ impl<S: MasterStore> MasterState<S> {
         &self,
         svc: &KnownServiceConfig,
         nets: Vec<IpNet>,
+        file: Result<Vec<IpNet>, MasterError>,
     ) -> Result<(), MasterError> {
         let _guard = self.allowlist_lock.write().await;
         let mut rec = self.known_record(&svc.name).await?;
         let now = self.now();
         let entries: Vec<String> = nets.iter().map(ToString::to_string).collect();
         if rec.adopted.as_deref() == Some(entries.as_slice()) {
-            self.sync_adopted(svc).await?;
+            self.sync_adopted(svc, file).await?;
             rec.pending = None;
             rec.pending_at = None;
             rec.last_success_at = Some(now);
@@ -559,8 +563,11 @@ impl<S: MasterStore> MasterState<S> {
             None => false,
         };
         if small {
+            // A newer small change replaces the pending list, adopted or refused alike.
+            rec.pending = None;
+            rec.pending_at = None;
             // Refusals are recorded and alarmed inside; nothing is changed then.
-            self.adopt_known_service(svc, &nets, &mut rec, "system", false)
+            self.adopt_known_service(svc, &nets, &mut rec, "system", false, file)
                 .await?;
             return Ok(());
         }
@@ -591,17 +598,18 @@ impl<S: MasterStore> MasterState<S> {
 
     /// Brings memory and blocks in line with the stored adoption of `svc` (lock held). A write
     /// that failed after the adoption was stored leaves them behind; the next run finds them so.
-    async fn sync_adopted(&self, svc: &KnownServiceConfig) -> Result<(), MasterError> {
+    async fn sync_adopted(
+        &self,
+        svc: &KnownServiceConfig,
+        file: Result<Vec<IpNet>, MasterError>,
+    ) -> Result<(), MasterError> {
         match svc.scope {
             KnownServiceScope::Global => {
                 let union = self
                     .known_service_nets(KnownServiceScope::Global, "", &[])
                     .await?;
-                let want: BTreeSet<IpNet> = union.iter().copied().collect();
-                let have: BTreeSet<IpNet> = self.allow().service_nets().into_iter().collect();
-                if want == have {
-                    return Ok(());
-                }
+                // Every run, not only on a difference: a failed apply or bump of an earlier run
+                // leaves no difference to see. Both are cheap when nothing has changed.
                 self.replace_services(union);
                 // Same path as `adopt_known_service`: blocks adjusted, versions bumped, streams signaled.
                 let adjusted = self.apply_allowlist_change(None, "system").await;
@@ -611,8 +619,7 @@ impl<S: MasterStore> MasterState<S> {
                 bumped?;
             }
             KnownServiceScope::Community => {
-                self.apply_community_locked(self.read_community_file().await)
-                    .await?;
+                self.apply_community_locked(file).await?;
             }
         }
         Ok(())
@@ -622,6 +629,7 @@ impl<S: MasterStore> MasterState<S> {
     /// before anything is written. Returns `Ok(true)` if it was adopted, `Ok(false)` if it was
     /// refused (recorded and alarmed as `alarm.known_service_refused`; nothing changed).
     /// `confirmed`: an operator confirmed this list; it becomes the baseline of the 20 % rule.
+    /// `file`: the community allowlist file, read before the lock was taken (community scope).
     ///
     /// # Errors
     /// Store, audit or apply failure.
@@ -632,6 +640,7 @@ impl<S: MasterStore> MasterState<S> {
         rec: &mut Record,
         actor: &str,
         confirmed: bool,
+        file: Result<Vec<IpNet>, MasterError>,
     ) -> Result<bool, MasterError> {
         let entries: Vec<String> = nets.iter().map(ToString::to_string).collect();
         match svc.scope {
@@ -674,8 +683,7 @@ impl<S: MasterStore> MasterState<S> {
             KnownServiceScope::Community => {
                 self.store_adoption(svc, &entries, rec, actor, confirmed)
                     .await?;
-                self.apply_community_locked(self.read_community_file().await)
-                    .await?;
+                self.apply_community_locked(file).await?;
             }
         }
         Ok(true)
@@ -881,5 +889,71 @@ A.ROOT-SERVERS.NET.      3600000      AAAA  2001:503:ba3e::2:30\n";
         assert_eq!(removed, vec!["1.0.0.0/8".to_owned()]);
         assert_eq!(hash_entries(&a), hash_entries(&a));
         assert_ne!(hash_entries(&a), hash_entries(&b));
+    }
+}
+
+#[cfg(test)]
+mod sync_tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::clock::SystemClock;
+    use crate::config::MasterConfig;
+    use crate::identity::MasterIdentity;
+    use crate::init::{init, open_initialized_store, open_keystore};
+    use crate::store::{AllowlistStore, ZoneStore};
+
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_run_repeats_apply_and_bump_after_memory_already_changed() {
+        let mut r = [0u8; 8];
+        aws_lc_rs::rand::fill(&mut r).unwrap();
+        let hex: String = r.iter().map(|b| format!("{b:02x}")).collect();
+        let dir = Cleanup(std::env::temp_dir().join(format!("swb-known-sync-{hex}")));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let svc = KnownServiceConfig {
+            name: "edge".into(),
+            // Never fetched in this test; the config only needs one URL.
+            urls: vec!["https://edge.example.invalid/list".into()],
+            scope: KnownServiceScope::Global,
+        };
+        let mut cfg = MasterConfig::for_tests("m1", dir.0.join("data"));
+        cfg.known_services = vec![svc.clone()];
+        init(&cfg).await.unwrap();
+        let store = Arc::new(open_initialized_store(&cfg).await.unwrap());
+        let identity = Arc::new(
+            MasterIdentity::load(&open_keystore(&cfg), store.as_ref())
+                .await
+                .unwrap(),
+        );
+        let now = crate::util::now_millis();
+        let state = MasterState::new(store.clone(), identity, &cfg, Arc::new(SystemClock)).unwrap();
+        store.create_zone("z", "{}", now).await.unwrap();
+
+        // First run: the stored adoption reaches memory and the zone gets its fingerprint.
+        let first: Vec<String> = vec!["45.0.200.0/24".into()];
+        store
+            .set_allowlist("known:edge", &first, now, "system")
+            .await
+            .unwrap();
+        state.sync_adopted(&svc, Ok(Vec::new())).await.unwrap();
+        let before = store.get_zone("z").await.unwrap().unwrap().version;
+
+        // A later change is stored and reaches memory, but its apply and bump failed: the next
+        // run must still repeat both, although memory and store already agree.
+        let second: Vec<String> = vec!["45.0.201.0/24".into()];
+        store
+            .set_allowlist("known:edge", &second, now, "system")
+            .await
+            .unwrap();
+        state.replace_services(vec!["45.0.201.0/24".parse().unwrap()]);
+        state.sync_adopted(&svc, Ok(Vec::new())).await.unwrap();
+        assert!(store.get_zone("z").await.unwrap().unwrap().version > before);
     }
 }

@@ -952,3 +952,60 @@ async fn a_url_without_entries_fails_the_whole_service() {
         .is_some_and(|e| e.contains("no addresses")));
     assert_eq!(view[0]["pending"], Value::Null);
 }
+
+#[tokio::test]
+async fn a_refused_small_change_makes_an_older_pending_list_unconfirmable() {
+    let vendor = Vendor::start().await;
+    let base: Vec<String> = spaced_24s(0x2D00_0000, 1000);
+    let node = Node::start(vec![service(&vendor, "big", KnownServiceScope::Global)]).await;
+    let fetcher = vendor.fetcher();
+    // 1000 API networks: with 1000 service networks exactly at the signed limit of 2000.
+    let api_global: Vec<IpNet> = spaced_24s(0x3C00_0000, 1000)
+        .iter()
+        .map(|s| net(s))
+        .collect();
+    node.state.replace_allowlist(None, api_global);
+    let http = node.http().await;
+    let admin = http.token("admin", ApiRole::Admin, "master").await;
+
+    // Confirmed baseline.
+    let refs: Vec<&str> = base.iter().map(String::as_str).collect();
+    vendor.set("/big", 200, lines(&refs));
+    node.state
+        .refresh_known_service(&fetcher, &node.cfg.known_services[0])
+        .await;
+    let hash = list_view(&http, &admin).await[0]["pending"]["hash"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(confirm(&http, &admin, "big", &hash).await.0, StatusCode::OK);
+
+    // A large change (400 of 1000 entries) waits for confirmation.
+    let mut large: Vec<String> = spaced_24s(0x4600_0000, 400);
+    large.extend(base[400..].iter().cloned());
+    let refs: Vec<&str> = large.iter().map(String::as_str).collect();
+    vendor.set("/big", 200, lines(&refs));
+    node.state
+        .refresh_known_service(&fetcher, &node.cfg.known_services[0])
+        .await;
+    let stale = list_view(&http, &admin).await[0]["pending"]["hash"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // A small change against the confirmed list (one more network) is refused by the limit
+    // (1001 + 1000 > 2000). The older pending list must no longer be confirmable.
+    let mut small = base.clone();
+    small.push("46.99.0.0/24".to_owned());
+    let refs: Vec<&str> = small.iter().map(String::as_str).collect();
+    vendor.set("/big", 200, lines(&refs));
+    node.state
+        .refresh_known_service(&fetcher, &node.cfg.known_services[0])
+        .await;
+    let view = list_view(&http, &admin).await;
+    assert!(view[0]["pending"].is_null(), "{view}");
+    assert_eq!(
+        confirm(&http, &admin, "big", &stale).await.0,
+        StatusCode::CONFLICT
+    );
+}

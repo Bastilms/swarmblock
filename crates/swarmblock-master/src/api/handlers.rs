@@ -957,7 +957,8 @@ pub async fn confirm_known_service(
         .find(|s| s.name == name)
         .cloned()
         .ok_or_else(ApiError::not_found)?;
-    // Read, check, audit and adopt under the write side of `allowlist_lock`.
+    // The community file is read before the lock; read, check, audit and adopt under its write side.
+    let file = st.master.read_community_file().await;
     let _guard = st.master.allowlist_lock.write().await;
     let mut rec = st.master.known_record(&name).await?;
     let pending = match &rec.pending {
@@ -979,7 +980,7 @@ pub async fn confirm_known_service(
     let nets = parse_entries_uncapped(&pending).map_err(ApiError::bad_request)?;
     if !st
         .master
-        .adopt_known_service(&svc, &nets, &mut rec, &p.name, true)
+        .adopt_known_service(&svc, &nets, &mut rec, &p.name, true, file)
         .await?
     {
         let reason = st
