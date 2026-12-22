@@ -1,0 +1,69 @@
+#!/bin/sh
+# swarmblock-client post-installation script.
+#
+# Used as Debian postinst (arguments: "configure [previous-version]") and as RPM %post
+# (argument: number of installed instances after this one, 1 = install, 2 = upgrade).
+#
+# Creates the users and directories (systemd-sysusers / systemd-tmpfiles) and reloads systemd.
+# It does NOT enable or start any service: they need a configuration and an enrollment first.
+# Idempotent; it does not fail where systemd is not running (containers, chroots).
+set -eu
+
+SYSUSERS_CONF=/usr/lib/sysusers.d/swarmblock.conf
+TMPFILES_CONF=/usr/lib/tmpfiles.d/swarmblock.conf
+DOC_DIR=/usr/share/doc/swarmblock-client
+
+upgrade=0
+case "${1:-}" in
+    configure)
+        if [ -n "${2:-}" ]; then upgrade=1; fi
+        ;;
+    [0-9]*)
+        if [ "$1" -ge 2 ]; then upgrade=1; fi
+        ;;
+esac
+
+warn() {
+    echo "swarmblock-client: warning: $*" >&2
+}
+
+if command -v systemd-sysusers >/dev/null 2>&1; then
+    if ! systemd-sysusers "$SYSUSERS_CONF"; then
+        warn "systemd-sysusers reported errors; run: systemd-sysusers $SYSUSERS_CONF"
+    fi
+else
+    warn "systemd-sysusers not found: the users swarmblock, swarmblock-enforcer and swarmblock-docker are not created."
+fi
+
+# The docker reader gets the group docker at runtime (SupplementaryGroups=docker in its unit), not by a
+# permanent membership here: the Docker socket is root-equivalent, so only the running reader holds it.
+
+if command -v systemd-tmpfiles >/dev/null 2>&1; then
+    if ! systemd-tmpfiles --create "$TMPFILES_CONF"; then
+        warn "systemd-tmpfiles reported errors; run: systemd-tmpfiles --create $TMPFILES_CONF"
+    fi
+fi
+
+# systemd is the running init only if this directory exists.
+if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+    if ! systemctl daemon-reload; then
+        warn "systemctl daemon-reload failed"
+    fi
+    if [ "$upgrade" -eq 1 ]; then
+        # Restart only the services that are already running; never start a stopped one.
+        if ! systemctl try-restart swarmblock-enforcer.service swarmblock-docker-reader.service swarmblock-client.service; then
+            warn "restarting running swarmblock services failed; check: systemctl status swarmblock-enforcer swarmblock-client"
+        fi
+    fi
+fi
+
+if [ "$upgrade" -eq 0 ]; then
+    cat <<EOF
+swarmblock-client is installed. The services are NOT enabled yet.
+Next steps (see the client setup in docs/en/SETUP.md, chapter 6, of the swarmblock repository):
+  1. Create /etc/swarmblock/client.toml and /etc/swarmblock/enforcer.toml
+     (examples: $DOC_DIR/examples/).
+  2. Enroll the client as root: swarmblock-client enroll (see the setup guide).
+  3. Enable and start: systemctl enable --now swarmblock-enforcer swarmblock-client
+EOF
+fi

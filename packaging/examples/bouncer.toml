@@ -1,0 +1,65 @@
+# swarmblock-bouncer: example configuration. Secrets are never stored here, only paths to files that no other
+# user may read (mode 0600). Enroll first: swarmblock-bouncer enroll --config <this file> --token-file <file>.
+state_dir = "/var/lib/swarmblock-bouncer"
+dry_run = false                        # local dry run: no new blocks, removals continue
+allowlist = ["203.0.114.0/24"]         # never blocked (public networks you own)
+never_block = ["198.51.100.7"]         # admin networks, own egress addresses
+sync_interval_secs = 30
+max_parts = 1000                       # partial prefixes from cutting, in total
+max_wide_blocks = 4                    # admin_wide blocks that may be enforced
+
+[master]
+url = "https://master.example.org:7443"
+addr = "master.example.org:7443"
+
+[[targets]]
+type = "cloudflare"
+name = "cf"
+account_id = "0123456789abcdef0123456789abcdef"
+list_id = "fedcba9876543210fedcba9876543210"
+api_token_file = "/etc/swarmblock/cloudflare.token"
+
+[[targets]]
+type = "aws_waf"
+name = "waf"
+region = "eu-central-1"
+scope = "REGIONAL"
+ipset_v4 = { name = "swarmblock-v4", id = "11111111-1111-1111-1111-111111111111" }
+ipset_v6 = { name = "swarmblock-v6", id = "22222222-2222-2222-2222-222222222222" }
+credentials_file = "/etc/swarmblock/aws.credentials"
+# The IP sets are replaced as a whole. If they hold entries this bouncer did not write, the target stops
+# until this is confirmed:
+# take_ownership = true
+
+[[targets]]
+type = "opnsense"
+name = "fw"
+base_url = "https://fw.example.org"
+alias = "swarmblock"
+api_credentials_file = "/etc/swarmblock/opnsense.credentials"
+# ca_file = "/etc/swarmblock/opnsense-ca.pem"
+
+# Pull endpoint for reverse proxies (bearer tokens). Manage tokens with:
+#   swarmblock-bouncer pull-token create --config <this file> --name proxy-1 --networks 10.0.0.0/8 --ttl 720h
+[pull]
+listen = "0.0.0.0:8443"
+cert_file = "/etc/swarmblock/pull.crt.pem"   # ordinary PEM certificate: consumers (curl, nginx, Traefik) cannot verify ML-DSA-65
+key_file = "/etc/swarmblock/pull.key.pem"    # PEM private key of cert_file. Key exchange is X25519MLKEM768 only.
+allowed_networks = ["10.0.0.0/8"]
+rate_limit_per_min = 60
+max_connections_per_ip = 16
+
+# Endpoints for bouncer agents. Mutual TLS with agent certificates from the bouncer's own CA; enrollment on a
+# second listener. Token: swarmblock-bouncer agent-token --config <this file> --name web-1 --ttl 1h
+[agent_pull]
+listen = "0.0.0.0:8444"
+enroll_listen = "0.0.0.0:8445"
+ca_passphrase_file = "/etc/swarmblock/agent-ca.passphrase"   # at least 16 characters
+server_names = ["bouncer.example.org"]
+endpoint = "bouncer.example.org:8445"
+cert_validity_secs = 604800
+allowed_networks = ["10.0.0.0/8"]
+
+# Loopback only (plain HTTP, see the operator notes).
+[metrics]
+listen = "127.0.0.1:9199"

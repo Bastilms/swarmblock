@@ -1,0 +1,38 @@
+[Unit]
+Description=swarmblock bouncer agent, fetch process (unprivileged, talks to the bouncer)
+After=network-online.target swarmblock-bouncer-agent-apply.service
+Wants=network-online.target
+Requires=swarmblock-bouncer-agent-apply.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/swarmblock-bouncer agent fetch --config /etc/swarmblock/bouncer-agent.toml
+Restart=on-failure
+RestartSec=5s
+
+# Unprivileged, no capabilities; AF_UNIX to the apply process, AF_INET for the bouncer.
+User=swarmblock-bouncer-agent
+Group=swarmblock-bouncer-agent
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+StateDirectory=swarmblock-bouncer-agent
+StateDirectoryMode=0700
+UMask=0077
+
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

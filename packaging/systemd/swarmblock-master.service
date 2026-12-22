@@ -1,6 +1,5 @@
 [Unit]
 Description=swarmblock master
-Documentation=https://github.com/swarmblock/swarmblock
 After=network-online.target
 Wants=network-online.target
 
@@ -12,16 +11,19 @@ ExecStart=/usr/bin/swarmblock-master run --config /etc/swarmblock/master.toml
 Restart=on-failure
 RestartSec=5s
 
-# Dynamic user; state under /var/lib/swarmblock (data_dir), keystore inside it.
-DynamicUser=yes
-StateDirectory=swarmblock
+# Own user (created by sysusers.d/swarmblock.conf), never the one of the client daemon: on a shared host the log
+# parser could otherwise read the keys of the master. No DynamicUser: it makes the state directory a symlink into
+# /var/lib/private, and the master refuses symlinked directories. data_dir is /var/lib/swarmblock-master.
+User=swarmblock-master
+Group=swarmblock-master
+StateDirectory=swarmblock-master
 StateDirectoryMode=0700
 ConfigurationDirectory=swarmblock
 UMask=0077
 
-# Keystore passphrase as a credential (file, e.g. /etc/swarmblock/passphrase, readable only by root).
-# In master.toml:  [keystore]  passphrase_file = "/run/credentials/swarmblock-master.service/keystore_passphrase"
-# (corresponds to ${CREDENTIALS_DIRECTORY}/keystore_passphrase; the configuration does not expand variables).
+# Keystore passphrase as a credential: a root-owned file, mode 0400 or 0600, e.g. /etc/swarmblock/passphrase.
+# systemd copies it to ${CREDENTIALS_DIRECTORY}/keystore_passphrase, which the master reads when master.toml sets
+# no passphrase_file. The name must match the one in internal/master/config.go.
 LoadCredential=keystore_passphrase:/etc/swarmblock/passphrase
 
 # No capabilities needed (all ports > 1024).

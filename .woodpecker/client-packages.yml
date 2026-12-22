@@ -1,0 +1,53 @@
+# Woodpecker 3.x pipeline: builds and tests the swarmblock-client .deb and .rpm packages (x86_64 and
+# aarch64). Tags v* also publish them. Pushes to branches go and dev build and test only.
+#
+# Images are pinned by tag and by digest (multi-arch index digest, read from the registry).
+# The logic lives in packaging/client/*.sh (CI-neutral); this file only wires the steps together.
+# Pipelines never run for pull requests. Secrets: forgejo_token (see packaging/README.md) is used only by
+# the publish step.
+
+when:
+  - event: push
+    branch: [go, dev]
+  - event: tag
+    ref: refs/tags/v*
+
+steps:
+  build-x86_64:
+    image: &golang golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50
+    environment:
+      RELEASE_TAG: ${CI_COMMIT_TAG}
+    commands:
+      - sh packaging/client/build.sh x86_64 dist/client-packages
+
+  build-aarch64:
+    image: *golang
+    depends_on: [build-x86_64]
+    environment:
+      RELEASE_TAG: ${CI_COMMIT_TAG}
+    commands:
+      - sh packaging/client/build.sh aarch64 dist/client-packages
+
+  test-packages:
+    image: *golang
+    depends_on: [build-aarch64]
+    commands:
+      - sh packaging/client/install-tools.sh
+      - sh packaging/client/test-packages.sh dist/client-packages x86_64
+      - sh packaging/client/test-packages.sh dist/client-packages aarch64
+
+  # Container install tests (packaging/client/test-install.sh) need Docker access and are not run here.
+  publish:
+    image: alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+    depends_on: [test-packages]
+    when:
+      - event: tag
+        ref: refs/tags/v*
+    environment:
+      FORGEJO_TOKEN:
+        from_secret: forgejo_token
+    commands:
+      # No exact versions: Alpine removes old ones from its stable branch, which would break a later tag.
+      # apk checks the signatures against the keys in the image, which is pinned by digest.
+      - apk add --no-cache curl coreutils jq
+      - sh packaging/client/publish.sh dist/client-packages

@@ -1,0 +1,52 @@
+# nfpm configuration of the swarmblock-client packages (.deb and .rpm). build.sh fills the placeholders
+# @VERSION@ (packaging/VERSION), @ARCH@ (amd64 or arm64) and @BINARY@ (the static binary); nfpm does not
+# expand environment variables. Paths are relative to the repository root. Both formats get the same content.
+name: swarmblock-client
+arch: @ARCH@
+platform: linux
+version: @VERSION@
+release: "1"
+section: net
+priority: optional
+maintainer: "swarmblock project"
+description: |
+  swarmblock client daemon, enforcer and docker log reader for Linux hosts
+homepage: https://git.ar21.de/sebleh/swarmblock
+license: "Apache-2.0 OR MIT"
+# systemd provides systemd-sysusers, systemd-tmpfiles and systemctl, which the scripts call.
+depends:
+  - systemd
+# The default enforcer backend. Not required: the package must work without it.
+recommends:
+  - nftables
+
+contents:
+  - src: @BINARY@
+    dst: /usr/bin/swarmblock-client
+    file_info:
+      mode: 0755
+      owner: root
+      group: root
+  - src: packaging/systemd/swarmblock-client.service
+    dst: /usr/lib/systemd/system/swarmblock-client.service
+  - src: packaging/systemd/swarmblock-enforcer.service
+    dst: /usr/lib/systemd/system/swarmblock-enforcer.service
+  - src: packaging/systemd/swarmblock-docker-reader.service
+    dst: /usr/lib/systemd/system/swarmblock-docker-reader.service
+  - src: packaging/client/sysusers.conf
+    dst: /usr/lib/sysusers.d/swarmblock.conf
+  - src: packaging/client/tmpfiles.conf
+    dst: /usr/lib/tmpfiles.d/swarmblock.conf
+  - src: LICENSE-APACHE
+    dst: /usr/share/doc/swarmblock-client/LICENSE-APACHE
+  - src: LICENSE-MIT
+    dst: /usr/share/doc/swarmblock-client/LICENSE-MIT
+  - src: packaging/examples/client.toml
+    dst: /usr/share/doc/swarmblock-client/examples/client.toml
+  - src: packaging/examples/enforcer.toml
+    dst: /usr/share/doc/swarmblock-client/examples/enforcer.toml
+
+scripts:
+  postinstall: packaging/client/scripts/postinst
+  preremove: packaging/client/scripts/prerm
+  postremove: packaging/client/scripts/postrm

@@ -1,13 +1,13 @@
 # Example: swarmblock master with web panel. Before starting:
 #   1. Build the images (see packaging/README.md) or pull them from the container registry.
-#   2. Create ./config/master.toml (template: crates/swarmblock-master/examples/master.toml)
-#      with data_dir = "/var/lib/swarmblock" and in the [keystore] section
-#      passphrase_file = "/run/secrets/keystore_passphrase" (remove passphrase_env).
+#   2. Create ./config/master.toml (template: docs/en/SETUP.md, section 3.2)
+#      with data_dir = "/var/lib/swarmblock" and passphrase_file = "/run/secrets/keystore_passphrase".
 #   3. Create ./secrets/keystore_passphrase (at least 16 characters), mode 0600, owner UID 65532:
 #        install -d -m 0700 -o 65532 secrets
 #        install -m 0600 -o 65532 /dev/null secrets/keystore_passphrase   # then enter the passphrase
 #      Web panel (variant A, recommended): MASTER_IMAGE=swarmblock-master:panel (target master-panel) and in
 #      master.toml admin_panel_dir = "/usr/share/swarmblock/panel", admin_listen = "0.0.0.0:8443",
+#      admin_cert_file / admin_key_file (HTTPS is required outside loopback),
 #      admin_allowed_networks = ["<Docker network, e.g. 172.18.0.0/16>"] (ports stay mapped to 127.0.0.1),
 #      admin_allowed_origins = ["https://<Host>:8443"] (origin of the panel = the admin API itself).
 #      Web panel (variant B): service "panel" (nginx) via `--profile nginx-panel`; origin then e.g.

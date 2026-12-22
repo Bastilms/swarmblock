@@ -1,148 +1,311 @@
 [English](README.md) | Deutsch
 
-# Paketierung
+# Packaging
 
-- `docker-compose.yml`: Master (Passphrase des Keystores über ein Docker-Secret, `passphrase_file`); Admin-API nur auf Loopback. Web-Panel in zwei Varianten:
-  - A (empfohlen): Der Master liefert das Panel selbst aus. Image `swarmblock-master:panel` (Target `master-panel`, Panel unter `/usr/share/swarmblock/panel`), `MASTER_IMAGE=swarmblock-master:panel docker compose up`. In `master.toml`: `admin_panel_dir = "/usr/share/swarmblock/panel"`, `admin_listen = "0.0.0.0:8443"` mit passendem `admin_allowed_networks` (Docker-Netz; im Container ist der Peer nicht Loopback), und `admin_allowed_origins = ["https://<Host>:8443"]` (der Ursprung des Panels ist die Admin-API selbst; ohne passenden Eintrag werden Schreibzugriffe abgelehnt). Panel-Benutzer: `docker compose run --rm master user create ... --config /etc/swarmblock/master.toml`.
-  - B: statisches nginx-Panel als Dienst `panel` (Profil `nginx-panel`, Port 8080 nur auf Loopback); davor einen TLS-Reverse-Proxy setzen und dessen Ursprung in `admin_allowed_origins` eintragen.
-- `systemd/swarmblock-master.service`: gehärtete Unit (DynamicUser, `StateDirectory`, `ProtectSystem=strict`, leere Capability-Bounding-Menge, `SystemCallFilter=@system-service`). Die Passphrase kommt über `LoadCredential`. **Wichtig:** Die Konfiguration löst `$CREDENTIALS_DIRECTORY` bzw. `${CREDENTIALS_DIRECTORY}` nicht auf; deshalb muss `master.toml` den festen Pfad enthalten: `[keystore] passphrase_file = "/run/credentials/swarmblock-master.service/keystore_passphrase"`. Er muss zum Unit-Namen passen (bei einer Umbenennung der Unit anpassen).
-- Units für Client und Bouncer: `crates/swarmblock-client/packaging/systemd/`, `crates/swarmblock-bouncer/packaging/systemd/`.
-- Images: `docker/` (Build-Kontext: Wurzel des Workspace), lokal gebaut mit `make images`; Entwicklungs-Image mit `make dev-image`.
-- `sysusers.d/swarmblock.conf`, `tmpfiles.d/swarmblock.conf`: Benutzer und Verzeichnisse für Client, Enforcer und Bouncer (der Master nutzt `DynamicUser`). Installation:
+Die Version steht an einer Stelle: `packaging/VERSION` (MAJOR.MINOR.PATCH). Release-Tags sind `v<VERSION>`; Build,
+Pakete und Veröffentlichung lehnen einen Tag ab, der nicht dazu passt. Die Binaries haben noch kein Versions-Flag:
+`cmd/` bräuchte `var version string` und beim Bauen `-ldflags "-X main.version=<VERSION>"`.
+
+## Dateien
+
+- `docker-compose.yml`: Master, der die Keystore-Passphrase als Docker-Secret bekommt (`passphrase_file`); die
+  Admin-API nur auf dem Loopback. Web-Panel in zwei Varianten:
+  - A (empfohlen): der Master liefert das Panel selbst. Image `swarmblock-master:panel` (Target `master-panel`,
+    Panel unter `/usr/share/swarmblock/panel`), `MASTER_IMAGE=swarmblock-master:panel docker compose up`.
+  - B: statisches nginx-Panel als Dienst `panel` (Profil `nginx-panel`, Port 8080 nur auf dem Loopback); davor einen
+    TLS-Reverse-Proxy betreiben.
+- `systemd/swarmblock-master.service`: gehärtete Unit (eigener Benutzer `swarmblock-master`, `StateDirectory`, `ProtectSystem=strict`, leere
+  Capability-Bounding-Menge, `SystemCallFilter=@system-service`). Die Passphrase kommt über `LoadCredential`. Die
+  Konfiguration expandiert `$CREDENTIALS_DIRECTORY` nicht, daher muss `master.toml` den festen Pfad
+  `passphrase_file = "/run/credentials/swarmblock-master.service/keystore_passphrase"` enthalten. Bei Umbenennung der
+  Unit anpassen.
+- `systemd/swarmblock-client.service`, `swarmblock-enforcer.service`, `swarmblock-docker-reader.service`: Units des
+  Client-Pakets (siehe unten).
+- `examples/client.toml`, `examples/enforcer.toml`: Vorlagen für die Konfiguration. Die Pakete liefern sie nur als Dokumentation aus.
+- `sysusers.d/swarmblock.conf`, `tmpfiles.d/swarmblock.conf`: Benutzer und Verzeichnisse für Client, Enforcer und Bouncer
+  (auch `swarmblock-master` für den Master). Installation:
   ```sh
   sudo install -m 0644 packaging/sysusers.d/swarmblock.conf /usr/lib/sysusers.d/swarmblock.conf
   sudo install -m 0644 packaging/tmpfiles.d/swarmblock.conf /usr/lib/tmpfiles.d/swarmblock.conf
   sudo systemd-sysusers swarmblock.conf && sudo systemd-tmpfiles --create swarmblock.conf
   ```
-  Benutzer: `swarmblock` (Daemon, Gruppe `swarmblock`), `swarmblock-enforcer` (Mitglied der Gruppe `swarmblock`, Socket 0660 im Verzeichnis `/run/swarmblock` 0750), `swarmblock-bouncer`, `swarmblock-docker` (Docker-Reader, `swarmblock-docker-reader.service`; die Unit bekommt die Gruppe `docker` zur Laufzeit über `SupplementaryGroups=docker`, nur solange der Reader läuft; eine dauerhafte Mitgliedschaft gibt es nicht, und das Paket legt keine an). Docker muss vor dem Start des Readers installiert sein (die Gruppe `docker` existiert). tmpfiles legt `/etc/swarmblock` (root 0755), `master.pub` (root:root 0644), `/var/lib/swarmblock` und `/var/lib/swarmblock/keys` (Dienstbenutzer 0700), `/var/lib/swarmblock-enforcer` (Enforcer-Benutzer 0700; wird in der Unit `User=root` gesetzt, auf root:root ändern) und `/var/lib/swarmblock-bouncer` an. `swarmblock-client enroll`, als root ausgeführt, übergibt `state_dir` dann an `service_user` aus `client.toml` (Standard `swarmblock`, mit `--owner <user>` änderbar; Schlüssel 0600, Verzeichnisse 0700); `master.pub` bleibt root-eigen, sonst weist der Enforcer es ab. Ohne root warnt `enroll`, dass beides nicht stimmt.
+  Benutzer: `swarmblock` (Client-Daemon, Gruppe `swarmblock`), `swarmblock-enforcer` (Mitglied der Gruppe `swarmblock`,
+  Socket 0660 in `/run/swarmblock` 0750), `swarmblock-bouncer`, `swarmblock-docker` (Docker-Leser,
+  `swarmblock-docker-reader.service`). Der Leser bekommt die Gruppe `docker` zur Laufzeit über `SupplementaryGroups=docker`,
+  nur solange er läuft; das Paket legt keine dauerhafte Mitgliedschaft an. Docker muss installiert sein (die Gruppe
+  `docker` existiert), bevor der Leser startet. tmpfiles legt `/etc/swarmblock` (root 0755), `master.pub` (root:root 0644),
+  `/var/lib/swarmblock` und `/var/lib/swarmblock/keys` (Dienstbenutzer 0700), `/var/lib/swarmblock-enforcer` (Enforcer 0700)
+  und `/var/lib/swarmblock-bouncer` an. `swarmblock-client enroll` übergibt als root `state_dir` an `service_user` aus
+  `client.toml` (Standard `swarmblock`, mit `--owner` änderbar); Schlüssel bleiben 0600, Verzeichnisse 0700.
+  `master.pub` bleibt root-eigen, sonst lehnt der Enforcer die Datei ab.
+- `check-migrations.sh`: Prüfung nach ADR-0020. Jede Migration des neuesten Release-Tags muss unverändert im Arbeitsbaum
+  stehen; neue Dateien sind erlaubt. Ohne Release-Tag, der den Ordner `internal/store/migrations` enthält, besteht die
+  Prüfung. Läuft über `make migrations` und in der GitHub-Actions-CI.
+- `client/`: Client-Pakete (unten). `docker/` (im Wurzelverzeichnis des Repositorys): Container-Images.
 
 ## Client-Pakete (`.deb` und `.rpm`)
 
-Der Client-Daemon (`swarmblock-client`, Crate `crates/swarmblock-client`) wird für x86_64 und aarch64 als `swarmblock-client` in beiden Formaten paketiert. Das Paket installiert:
+Das Client-Daemon (`swarmblock-client`, aus `cmd/swarmblock-client`) wird für x86_64 und aarch64 als `swarmblock-client`
+in beiden Formaten paketiert. Das Binary ist statisch (`CGO_ENABLED=0`, Cross-Compile über `GOOS`/`GOARCH`); die Pakete
+brauchen daher keine C-Bibliothek und haben keine glibc-Untergrenze. Das Paket installiert:
 
 - `/usr/bin/swarmblock-client`,
-- die Units `swarmblockd.service`, `swarmblock-enforcer.service`, `swarmblock-docker-reader.service` nach `/usr/lib/systemd/system/`,
-- `/usr/lib/sysusers.d/swarmblock.conf` und `/usr/lib/tmpfiles.d/swarmblock.conf` (aus diesem Ordner),
-- Beispielkonfigurationen und die Lizenzdateien unter `/usr/share/doc/swarmblock-client/`.
+- die Units `swarmblock-client.service`, `swarmblock-enforcer.service` und `swarmblock-docker-reader.service` in
+  `/usr/lib/systemd/system/`,
+- `/usr/lib/sysusers.d/swarmblock.conf` und `/usr/lib/tmpfiles.d/swarmblock.conf` (aus `client/sysusers.conf` und
+  `client/tmpfiles.conf`: nur die Benutzer und Pfade des Clients, nicht die von Master oder Bouncer),
+- Beispielkonfigurationen und Lizenzdateien in `/usr/share/doc/swarmblock-client/`.
 
-Es installiert **keine** live verwendeten `/etc/swarmblock/client.toml` oder `enforcer.toml`. Das Installationsskript legt die Benutzer (`systemd-sysusers`) und Verzeichnisse (`systemd-tmpfiles`) an und führt `daemon-reload` aus. Es aktiviert oder startet keinen Dienst. Bei Upgrades werden nur Dienste neu gestartet, die schon laufen (`try-restart`). Beim Entfernen werden die Dienste gestoppt und deaktiviert; `/etc/swarmblock`, die Zustandsverzeichnisse `/var/lib/swarmblock*` und die Benutzer bleiben erhalten, weil sie die Schlüssel des Clients enthalten.
+Es installiert keine fertige `/etc/swarmblock/client.toml` oder `enforcer.toml`. Das Installationsskript legt die Benutzer
+(`systemd-sysusers`) und Verzeichnisse (`systemd-tmpfiles`) an und führt `daemon-reload` aus. Es aktiviert und startet keinen
+Dienst. Upgrades starten nur bereits laufende Dienste neu (`try-restart`). Die Entfernung stoppt und deaktiviert die Dienste
+und behält `/etc/swarmblock`, die Zustandsverzeichnisse `/var/lib/swarmblock*` und die Benutzer, weil dort die Schlüssel liegen.
 
-Abhängigkeiten (ausdrücklich in `crates/swarmblock-client/Cargo.toml` festgelegt, nicht automatisch erkannt, damit sie nicht vom Build-Host abhängen): `libc6 (>= 2.28)` im `.deb`, `glibc >= 2.28` im `.rpm`, und `systemd` (für `systemd-sysusers`, `systemd-tmpfiles`, `systemctl`) in beiden. Das Binary braucht nur `libc.so.6`, `libm.so.6`, `libpthread.so.0`, `libdl.so.2` und den dynamischen Lader, alles von glibc bereitgestellt. `nftables` ist ein empfohlenes Paket (Standard-Backend des Enforcers). Die Backends iptables/ipset und ufw brauchen weitere Werkzeuge und sind nicht deklariert; siehe `docs/de/SETUP.md`, Abschnitt 8.4.
+Abhängigkeiten, deklariert in `packaging/client/nfpm.yaml`: `systemd` (für `systemd-sysusers`, `systemd-tmpfiles`,
+`systemctl`) in beiden Formaten; `nftables` wird in beiden Formaten empfohlen (der Standard-Backend des Enforcers). Die
+Backends iptables/ipset und ufw brauchen weitere Werkzeuge und sind nicht deklariert; siehe `docs/de/SETUP.md`, Kapitel 6.4.
 
-### Dateien in diesem Ordner
+### Dateien in `client/`
 
-- `install-tools.sh`: installiert die festgelegten Werkzeuge (zig 0.15.2 mit Prüfsumme, cargo-zigbuild 0.25.1, cargo-deb 3.8.0, cargo-generate-rpm 0.21.1) und die Systempakete (protoc, cmake, clang, rpm, rpm2cpio, cpio, binutils). Installiert nur in `SWB_TOOLS_DIR`. `--system-only` installiert nur die Systempakete.
-- `build.sh <x86_64|aarch64> [output-dir]`: baut das Binary mit `cargo zigbuild --release --locked --target <triple>.2.28` (dieselbe glibc-Untergrenze und Flags wie `.github/workflows/release.yml`), danach `.deb` und `.rpm`. Standardausgabe: `dist/client-packages/` (von Git ignoriert). Ist `RELEASE_TAG` gesetzt, muss es `v<Crate-Version>` sein.
-- `test-packages.sh <dist-dir> <arch>`: statische Prüfungen: Control- und Header-Metadaten, exakte Dateiliste, nichts unterhalb von `/etc`, ELF-Maschinentyp, höchste GLIBC-Symbolversion (muss <= 2.28 sein) und dasselbe Binary (MD5) in `.deb` und `.rpm`.
-- `test-install.sh <dist-dir> <arch>`: Installationstests nur mit der Docker-CLI: `.deb` in `debian:12-slim`, `.rpm` in `rockylinux:9`, jeweils mit und ohne Gruppe `docker`. Installation, Benutzer, Verzeichnisse, `--version`, Neuinstallation, Entfernen. Konfigurations- und Zustandsmarker müssen das Entfernen überstehen. Nur Pakete der Host-Architektur laufen (aarch64 auf einem aarch64-Host; x86_64 wird dort übersprungen).
-- `publish.sh <dist-dir>`: lädt die Pakete hoch und hängt sie mit `SHA256SUMS` an das Release (siehe unten). Braucht die CI-Variablen und `FORGEJO_TOKEN`.
-- `scripts/postinst`, `scripts/prerm`, `scripts/postrm`: Maintainer-Skripte. Sie dienen als Debian-Maintainer-Skripte und als RPM-Scriptlets (beide Aufrufkonventionen werden behandelt).
+- `build.sh <x86_64|aarch64> [Ausgabeverzeichnis]`: baut das statische Binary (`go build -trimpath -ldflags "-s -w"`) und
+  danach `.deb` und `.rpm` mit nfpm. nfpm ist fest versioniert (`NFPM_VERSION` in `build.sh`) und läuft als
+  `go run github.com/goreleaser/nfpm/v2/cmd/nfpm@<Version>`, daher gelangt es nicht in `go.mod`. Die Platzhalter in
+  `nfpm.yaml` setzt das Skript, weil nfpm Umgebungsvariablen nicht expandiert. Standardausgabe:
+  `dist/client-packages/` (von Git ignoriert). Ist `RELEASE_TAG` gesetzt, muss es `v<packaging/VERSION>` sein.
+- `install-tools.sh`: installiert `rpm`, `rpm2cpio` und `cpio` für die statischen Prüfungen. Zum Bauen ist nichts weiter nötig.
+- `test-packages.sh <Paketverzeichnis> <Architektur>`: statische Prüfungen: Metadaten von Control-Datei und RPM-Header, genaue
+  Dateiliste, nichts unterhalb von `/etc` in den Paketen, das Binary ist statisch (kein Interpreter, keine `NEEDED`-Bibliothek),
+  ELF-Maschinentyp und dasselbe Binary (MD5) in `.deb` und `.rpm`. Das RPM darf weder `group(docker)` noch eine C-Bibliothek
+  als Abhängigkeit haben.
+- `test-install.sh <Paketverzeichnis> <Architektur>`: Installationstests nur mit der Docker-CLI: `.deb` in `debian:12-slim`,
+  `.rpm` in `rockylinux:9`, jeweils mit und ohne Gruppe `docker`. Geprüft werden Benutzer, Gruppen, Verzeichnisse und Modi,
+  die Units, die Beispiele, das Fehlen einer fertigen Konfiguration, der Exit-Status der Nutzungsausgabe (2, ohne Argumente),
+  Neuinstallation und Entfernung. Konfigurations- und Zustandsmarker müssen die Entfernung überstehen. Kein Test braucht
+  einen laufenden systemd.
+  Nur Pakete der Host-Architektur laufen (aarch64 auf einem aarch64-Host; x86_64 wird dort übersprungen).
+- `publish.sh <Paketverzeichnis>`: lädt die Pakete hoch und hängt sie mit `SHA256SUMS` an das Release (siehe unten).
+- `scripts/postinst`, `scripts/prerm`, `scripts/postrm`: Maintainer-Skripte. Sie dienen als Debian-Maintainer-Skripte und als
+  RPM-Scriptlets (beide Aufrufkonventionen werden behandelt).
+- `sysusers.conf`, `tmpfiles.conf`: die Benutzer, Gruppen und Verzeichnisse des Clients (unter den oben genannten Namen
+  installiert).
 - `tests/deb-install.sh`, `tests/rpm-install.sh`: laufen in den Testcontainern.
+- `tests/publish-mock-test.sh`, `tests/mock_forgejo.py`: Test von `publish.sh` gegen einen lokalen Mock (kein echter Server).
+- `tests/repo-test.sh`: der Repository-Test (unten). `tests/guest.sh` und `tests/repo-api.sh` sind seine Helfer; sie laufen
+  in den Gästen und im Publish-Container.
 
 ### Lokal bauen und testen (in Containern)
 
-Auf dem Host wird nichts installiert. Der Build läuft im Image `swarmblock-dev`, demselben wie bei den anderen Zielen, mit den Werkzeugen im Volume `swarmblock-tools` und der Build-Ausgabe im Volume `swarmblock-target`:
+Auf dem Host wird außer Docker nichts installiert. Das Makefile führt den Bau im Image `golang:1.27.5-trixie` aus (Tag in
+der Makefile-Variable `GO_IMAGE`):
 
 ```sh
-make dev-image                  # einmalig
-make client-packages            # baut x86_64- und aarch64-.deb/.rpm nach dist/client-packages/
-make client-packages-test       # statische Prüfungen für beide Architekturen
+make client-packages                # .deb und .rpm für x86_64 und aarch64 nach dist/client-packages/
+make client-packages-test           # statische Prüfungen für beide Architekturen
 make client-packages-install-test   # Installationstests in Containern (aarch64 auf einem aarch64-Host)
+make client-publish-test            # publish.sh gegen den lokalen Mock
+make client-packages-repo-test      # Repository-Test mit echter Forgejo und systemd-Gästen (mehrere Minuten)
 ```
 
-`make client-packages-*` führt pro Containerlauf eine Architektur aus. Das Ausgabeverzeichnis `dist/client-packages/` wird von Git ignoriert. Auf einem Docker-Volume mit wenig freiem Platz die Build-Ausgabe unter `/target/pkg` nach dem Lauf mit der Docker-CLI löschen (das Makefile tut das nicht).
+`dist/client-packages/` wird von Git ignoriert. Ältere Builds darin ignorieren die Tests, die nur die Dateien von
+`packaging/VERSION` auswählen.
 
 ### Woodpecker-Pipeline
 
-Datei: `.woodpecker/client-packages.yml` (Woodpecker-3.x-Syntax). Die Schritte rufen nur die oben genannten Skripte auf:
+Datei: `.woodpecker/client-packages.yml` (Woodpecker-3.x-Syntax). Die Schritte rufen nur die Skripte oben auf:
 
-| Schritt | Läuft auf | Zweck |
+| Schritt | Läuft in | Zweck |
 |---|---|---|
-| `build-x86_64` | `rust:1.100.1-trixie` | Werkzeuge installieren, x86_64-Binary und Pakete bauen |
-| `build-aarch64` | gleich | aarch64-Binary und Pakete (mit zig gecrosskompiliert) |
-| `test-packages` | gleich | statische Prüfungen für beide Architekturen |
-| `publish` | `alpine:3.22` | `publish.sh`; nur für `event: tag` mit `ref: refs/tags/v*` |
+| `build-x86_64` | `golang:1.27.5-trixie`, per Digest gepinnt | `build.sh x86_64`: Binary und Pakete |
+| `build-aarch64` | gleich | `build.sh aarch64` |
+| `test-packages` | gleich | `install-tools.sh`, statische Prüfungen für beide Architekturen |
+| `publish` | `alpine:3.22`, per Digest gepinnt | `publish.sh`; nur für `event: tag` mit `ref: refs/tags/v*` |
 
-Auslöser: Ein Push auf den Branch `dev` baut und testet nur. Ein Tag `v*` baut, testet und veröffentlicht. Pull Requests starten die Pipeline nie (kein `pull_request`-Ereignis in der `when`-Bedingung des Workflows).
+Auslöser: ein Push auf den Branch `go` oder `dev` baut und testet nur. Ein Tag `v*` baut, testet und veröffentlicht.
+Pull-Requests lösen die Pipeline nie aus (kein `pull_request`-Ereignis in der `when`-Bedingung der Workflow-Datei).
 
-Die Pipeline nutzt die eingebauten Woodpecker-Variablen `CI_FORGE_URL`, `CI_REPO_OWNER`, `CI_REPO_NAME` und `CI_COMMIT_TAG`. Kein Server, kein Besitzer und kein Repository ist fest eingetragen. Das Rust-Image ist auf die Version des Dev-Images festgelegt; zig und die cargo-Werkzeuge sind in `install-tools.sh` festgelegt.
+Die Pipeline nutzt die eingebauten Woodpecker-Variablen `CI_FORGE_URL`, `CI_REPO_OWNER`, `CI_REPO_NAME` und
+`CI_COMMIT_TAG`. Server, Eigentümer und Repository sind nirgends fest eingetragen.
 
 `publish.sh` arbeitet in zwei Phasen.
 
 Phase 1 prüft und lädt nichts hoch:
 
-1. Jedes `.deb` und `.rpm` wird in seiner Registry gesucht: `GET /api/packages/<owner>/debian/pool/stable/main/<file>` und `GET /api/packages/<owner>/rpm/package/swarmblock-client/<version>-1/<arch>` (Routen aus dem Forgejo-Quellcode, nicht aus der Benutzerdokumentation). Fehlende Dateien werden zum Hochladen vorgemerkt; vorhandene werden heruntergeladen und ihr SHA-256 mit dem lokalen verglichen.
-2. Das Release zum Tag wird gesucht (`GET /api/v1/repos/<owner>/<repo>/releases/tags/<tag>`). Seine Assets werden ebenso verglichen; jedes Asset wird von seiner `browser_download_url` geladen, und nur wenn diese URL mit `CI_FORGE_URL` beginnt.
+1. Jedes `.deb` und `.rpm` wird in seinem Register gesucht: `GET /api/packages/<Eigentümer>/debian/pool/stable/main/<Datei>`
+   und `GET /api/packages/<Eigentümer>/rpm/package/swarmblock-client/<Version>-1/<Architektur>` (Routen aus dem
+   Forgejo-Quelltext, nicht aus der Benutzerdokumentation). Fehlende Dateien werden zum Hochladen vorgemerkt; vorhandene
+   werden geladen und ihr SHA-256 wird mit der lokalen Datei verglichen.
+2. Das Release zum Tag wird abgefragt (`GET /api/v1/repos/<Eigentümer>/<Repository>/releases/tags/<Tag>`). Seine Assets
+   werden ebenso verglichen; jedes Asset wird über seine `browser_download_url` geladen, aber nur, wenn die URL mit
+   `CI_FORGE_URL` beginnt.
 
-Weicht eine vorhandene Datei vom lokalen Build ab, bricht das Skript ab, nennt die Datei und lädt nichts hoch. Builds sind nicht bitgleich, deshalb darf ein erneuter Lauf nach einem Teilfehler keine neuen Bytes neben alten anhängen.
+Weicht eine vorhandene Datei vom lokalen Bau ab, stoppt das Skript, nennt die Datei und lädt nichts hoch. Bauten sind nicht
+bitgleich. Ein erneuter Lauf nach einem Teilfehler darf deshalb keine neuen Bytes neben alte stellen.
 
 Phase 2 lädt hoch und hängt an, was fehlt:
 
-3. Die `.deb`-Dateien nach `PUT /api/packages/<owner>/debian/pool/stable/main/upload`.
-4. Die `.rpm`-Dateien nach `PUT /api/packages/<owner>/rpm/upload` (keine RPM-Gruppe).
-5. Das Release, falls es noch nicht existiert (`POST /api/v1/repos/<owner>/<repo>/releases`).
+3. Die `.deb`-Dateien nach `PUT /api/packages/<Eigentümer>/debian/pool/stable/main/upload`.
+4. Die `.rpm`-Dateien nach `PUT /api/packages/<Eigentümer>/rpm/upload` (keine RPM-Gruppe).
+5. Das Release, falls es noch nicht existiert (`POST /api/v1/repos/<Eigentümer>/<Repository>/releases`).
 6. Die vier Pakete und `SHA256SUMS` als Release-Assets (`POST .../releases/<id>/assets?name=...`).
 
-Erneute Läufe mit gleichen Dateien überspringen alles („identical SHA-256“) und erzeugen keine Duplikate. Eine fehlgeschlagene Anfrage (4xx oder 5xx) bricht das Skript mit dem HTTP-Status ab. Ein 409 beim Hochladen bedeutet, dass während des Laufs eine Datei erschienen ist und nicht verglichen wurde; das Skript bricht ab und sagt das.
+Erneute Läufe mit identischen Dateien überspringen alles („identischer SHA-256“) und erzeugen keine Duplikate. Ein
+fehlgeschlagener Aufruf (4xx oder 5xx) stoppt das Skript mit dem HTTP-Status. Ein 409 beim Hochladen bedeutet, dass während
+des Laufs eine Datei erschienen und nicht verglichen worden ist; das Skript stoppt und sagt das.
 
-Sicherheit: `CI_FORGE_URL` muss `https://` sein. `http://` ist nur für `127.0.0.1` und `localhost` erlaubt (für den Mock-Test). curl folgt nie Weiterleitungen, damit das Token nie an ein Weiterleitungsziel gesendet wird.
-Der Tag muss `v<MAJOR>.<MINOR>.<PATCH>` sein (nur Ziffern und Punkte; Pre-Releases werden abgelehnt), und das Token darf keine Steuerzeichen enthalten; beides wird vor jeder Anfrage geprüft.
+Sicherheit: `CI_FORGE_URL` muss `https://` sein. `http://` ist nur für `127.0.0.1` und `localhost` erlaubt (für den Mock-Test).
+curl folgt keinen Weiterleitungen, daher erreicht das Token nie ein Weiterleitungsziel. Der Tag muss
+`v<MAJOR>.<MINOR>.<PATCH>` sein (nur Ziffern und Punkte; Vorabversionen werden abgelehnt) und `packaging/VERSION` entsprechen;
+das Token darf keine Steuerzeichen enthalten. Beides wird vor jeder Anfrage geprüft.
 
-Nicht gegen einen echten Forgejo-17-Server geprüft: die Download-Route der `.rpm`-Versionszeichenkette (`<version>-1`) und ob ein vorhandenes Paket über diese Routen gefunden wird. Liefert die RPM-Suche für ein vorhandenes Paket 404, endet das Hochladen mit 409, und das Skript bricht ab; die Meldung sagt das.
+### Repository-Test
+
+`make client-packages-repo-test` (`tests/repo-test.sh`) prüft den Weg, auf dem Nutzer die Pakete bekommen, nur in Docker:
+
+1. Es baut `packaging/VERSION` (0.2.0) und ein nur für den Test gebautes 0.2.1 aus einer Kopie des Baums.
+2. Es startet Forgejo 15.0.14 (festes Image, SQLite) in einem internen Docker-Netz, hinter einem TLS-Front, das für
+   `git.ar21.de` antwortet, mit einer Test-CA. Es legt den Test-Besitzer `sebleh` und das Repository `swarmblock` nur in
+   dieser Forgejo an. Nichts geht an git.ar21.de oder an einen anderen externen Dienst.
+3. Es veröffentlicht 0.2.0 mit `publish.sh` im Alpine-Image der Pipeline.
+4. Es startet Gäste mit Debian 12, Ubuntu 24.04 und Rocky Linux 9 (systemd als PID 1). Jeder Gast vertraut der Test-CA und
+   bildet `git.ar21.de` auf das TLS-Front ab. Die Befehle stammen zur Laufzeit aus der englischen Anleitung
+   (`docs/en/SETUP.md`, Kapitel 2.1), der Test führt also aus, was die Anleitung ausgibt. Die deutsche Anleitung muss dieselben
+   Befehle ausgeben; der Test prüft das.
+5. Pro Gast: ein geänderter signierter Index (`InRelease`), ein geänderter `Packages`-Index und ein geändertes `.deb` (apt)
+   bzw. eine geänderte `repomd.xml` und ein geändertes `.rpm` (dnf) werden abgelehnt; die Installation liefert die erwarteten
+   Benutzer, Gruppen, Verzeichnisse und Units und keinen aktivierten Dienst; danach die Konfiguration aus den Beispielen und
+   ein laufender Dienst (siehe Hinweis unten); die Aktualisierung auf 0.2.1 mit den Befehlen der Anleitung startet nur den
+   laufenden Dienst neu; Entfernung und auf Debian und Ubuntu auch Purge behalten Konfiguration, Zustand und Benutzer.
+
+Nicht abgedeckt: die Private Registry mit Token und die eigene CA aus Kapitel 2.1 (die CA-Schritte sind die, die der Test für
+seine eigene CA nutzt; die Token-Schritte werden nicht ausgeführt), x86_64-Pakete zur Laufzeit und ein echter Master. Der
+Enforcer startet nicht ohne eingetragenen Client; der Test ersetzt nur seinen `ExecStart` durch ein Drop-in (`sleep infinity`),
+damit das `try-restart` des Pakets beobachtet werden kann. Der echte Start des Enforcers wird hier nicht getestet.
+
+Mit dem Test geprüft: die Suchrouten des Debian-Pools und die RPM-Paketroute liefern das Paket der Registry selbst (ein zweiter
+Lauf überspringt identische Dateien), Hochladen, Release-Anlage und das Anhängen der Assets funktionieren, und ein vorhandenes
+Release wird wiederverwendet. Nicht geprüft: der 409-Pfad, wenn während eines Laufs eine Datei auftaucht.
 
 ### Geheimnis und Berechtigungen
 
-Dieses Geheimnis in Woodpecker für das Repository anlegen und die Ereignisse `tag` und `push` dafür erlauben (das Ereignis `push` braucht der Image-Push nach `dev`, siehe „Container-Images“ unten):
+Dieses Geheimnis in Woodpecker für das Repository anlegen und für die Ereignisse `tag` und `push` freigeben (`push` ist für
+die Image-Pushes auf `dev` nötig, siehe „Container-Images“ unten):
 
-- Name: `forgejo_token`. Wird im Schritt `publish` als `FORGEJO_TOKEN` genutzt, als Header `Authorization: token`, aus einer curl-Konfiguration auf stdin gelesen. Es wird nie ausgegeben und nie auf einer Kommandozeile übergeben. Die Push-Schritte der Images nutzen es als Registry-Passwort.
-- Forgejo: ein persönliches Zugriffstoken eines Benutzers mit Schreibrecht auf das Repository. Nötige Rechte: `write:package` (Container- und Paket-Registries) und Repository-Schreibzugriff (Releases). Ein eigenes Konto oder ein widerrufbares Token verwenden und das persönliche Login-Token nicht wiederverwenden.
+- Name: `forgejo_token`. Verwendet im Schritt `publish` als `FORGEJO_TOKEN`, als Header `Authorization: token` aus einer
+  curl-Konfiguration auf stdin. Es wird nie ausgegeben und nie auf der Kommandozeile übergeben. Die Image-Push-Schritte nutzen
+  es als Registry-Passwort.
+- Forgejo: ein persönliches Zugriffstoken eines Benutzers mit Schreibrechten auf das Repository. Nötige Berechtigungen:
+  `write:package` und `read:package` (Paket-Register), `write:repository` und `read:repository` (Releases und Tags). Ein eigenes Konto oder ein
+  widerrufbares Token verwenden und kein persönliches Anmelde-Token wiederverwenden.
 
-Der Schritt `publish` führt `publish.sh` aus dem getaggten Commit aus. Wer einen Tag `v*` pushen darf, kann
-deshalb beliebige Skripte aus dem Repository in diesem Schritt ausführen lassen und das Token nutzen. Deshalb:
+Der Schritt `publish` führt `publish.sh` aus dem getaggten Commit aus. Wer einen Tag `v*` pushen darf, kann diesen Schritt also
+jedes Skript im Repository ausführen und das Token verwenden lassen. Dagegen:
 
-- Forgejo: das Tag-Muster `v*` schützen (Repository-Einstellungen, geschützte Tags), damit nur vertrauenswürdige
-  Benutzer solche Tags anlegen oder ändern können.
-- Woodpecker: das Geheimnis `forgejo_token` auf die Ereignisse `tag` und `push` beschränken und, wenn die
-  Woodpecker-Version es unterstützt, nur für die Images `alpine:3.22` (Schritt publish) und
-  `woodpeckerci/plugin-docker-buildx` (Push-Schritte der Images) freigeben.
-- Ein Token eines eigenen Benutzers verwenden, der nur Paket-Schreibzugriff und Repository-Schreibzugriff hat,
-  ohne weitere oder Admin-Rechte; das Token erneuern, wenn Personen das Team verlassen.
+- Forgejo: das Tag-Muster `v*` schützen (Repository-Einstellungen, geschützte Tags), damit nur vertrauenswürdige Benutzer solche
+  Tags anlegen oder ändern können.
+- Woodpecker: das Geheimnis `forgejo_token` auf die Ereignisse `tag` und `push` beschränken und, falls die Woodpecker-Version das
+  unterstützt, auf die Images `alpine:3.22` (Schritt `publish`) und `woodpeckerci/plugin-docker-buildx` (Image-Push-Schritte).
+- Ein Token eines eigenen Benutzers verwenden, der nur Paket- und Repository-Schreibrechte hat, keine weiteren und keine
+  Administratorrechte; das Token wechseln, wenn Personen das Team verlassen.
 
-Woodpecker-Einstellungen: x86_64-Runner mit Docker-Backend (der Build kreuzkompiliert aarch64 mit zig). Die Client-Paket-Pipeline braucht weder den privilegierten Modus noch den Docker-Socket: die Container-Installationstests (`test-install.sh`) laufen nicht in der CI und werden lokal mit `make client-packages-install-test` ausgeführt. (Die Image-Pipeline braucht den privilegierten Modus, siehe „Container-Images“.)
+Woodpecker-Einstellungen: x86_64-Runner mit Docker-Backend. Die Client-Pipeline braucht weder den privilegierten Modus noch den
+Docker-Socket: die Container-Installationstests (`test-install.sh`) laufen nicht in der CI, sondern lokal mit
+`make client-packages-install-test`. (Die Image-Pipeline braucht den privilegierten Modus, siehe „Container-Images“.)
 
-### Container-Images (Woodpecker)
+## Container-Images
 
-Datei: `.woodpecker/docker-images.yml`. Sie baut die vier Images aus `docker/` (Build-Kontext: Wurzel des Workspace) und lädt sie in die Forgejo-Container-Registry `git.ar21.de/sebleh/` hoch:
+Dockerfile: `docker/master.Dockerfile` (Build-Kontext: Wurzelverzeichnis des Repositorys). Stufen:
 
-| Image | Dockerfile, Target | Tags bei Push auf `dev` | Tags bei Tag `v<Version>` |
+- `build`: `golang:1.27.5-trixie` auf `$BUILDPLATFORM`, kreuzkompiliert `swarmblock-master` für `$TARGETOS`/`$TARGETARCH` mit
+  `CGO_ENABLED=0`. Das Zustandsverzeichnis `/var/lib/swarmblock` wird mit Modus 0700 angelegt.
+- `panel-build`: `node:22-bookworm` baut `web/` nach `web/dist`.
+- `master-base` (distroless `static-debian12:nonroot`, ohne Shell, UID 65532, mit Schreibschutz des Wurzeldateisystems lauffähig;
+  Zustand im Volume `/var/lib/swarmblock`), `master-panel` (ergänzt das Panel unter `/usr/share/swarmblock/panel`), `master`
+  (Standard-Target),
+- `panel`: `nginxinc/nginx-unprivileged:1.28-bookworm` liefert das Panel auf Port 8080.
+
+Bouncer-Image: `docker/bouncer.Dockerfile`, Target `bouncer`. Die Stufe `build` kreuzkompiliert `swarmblock-bouncer` genauso
+(`CGO_ENABLED=0`); das Zustandsverzeichnis `/var/lib/swarmblock-bouncer` wird mit Modus 0700 angelegt und gehört UID 65532.
+Die Konfiguration liegt nicht im Image: sie wird unter `/etc/swarmblock/bouncer.toml` eingebunden (siehe `packaging/examples/bouncer.toml`).
+Ports: 8443 Pull-Endpunkt, 8444 Agent-Endpunkt, 8445 Agent-Anmeldung; die Metriken bleiben auf Loopback.
+
+Lokal bauen: `make images` baut für die Docker-Host-Plattform (`IMAGE_PLATFORM`) mit `BUILDX` (Standard `docker buildx`) und lädt die
+Images als `swarmblock-master:latest`, `swarmblock-master:panel`, `swarmblock-panel:latest` und `swarmblock-bouncer:latest` (`IMAGE_NS` ändert das Präfix).
+Beide Architekturen baut Woodpecker.
+
+Datei: `.woodpecker/docker-images.yml`. Sie baut die Images und lädt sie in das Forgejo-Container-Register
+`git.ar21.de/sebleh/` hoch:
+
+| Image | Target | Tags beim Push auf `dev` | Tags beim Tag `v<Version>` |
 |---|---|---|---|
-| `swarmblock-master` | `docker/master.Dockerfile`, `master` | `dev` | `<Version>`, `latest` |
-| `swarmblock-master` | `docker/master.Dockerfile`, `master-panel` | `dev-panel` | `<Version>-panel`, `panel` |
-| `swarmblock-panel` | `docker/master.Dockerfile`, `panel` (nginx) | `dev` | `<Version>`, `latest` |
-| `swarmblock-bouncer` | `docker/bouncer.Dockerfile` | `dev` | `<Version>`, `latest` |
+| `swarmblock-master` | `master` | `dev` | `<Version>`, `latest` |
+| `swarmblock-master` | `master-panel` | `dev-panel` | `<Version>-panel`, `panel` |
+| `swarmblock-panel` | `panel` (nginx) | `dev` | `<Version>`, `latest` |
+| `swarmblock-bouncer` | `bouncer` | `dev` | `<Version>`, `latest` |
 
-`<Version>` ist der Tag ohne das `v`. Der Tag muss `v<MAJOR>.<MINOR>.<PATCH>` sein (kein Pre-Release, wie bei den Client-Paketen). Der Schritt `prepare-tags` prüft ihn vor allem anderen; die Push-Schritte lesen die geprüften Tags aus Dateien (Plugin-Einstellung `tags_file`), der Tag landet also nie in einer Einstellung.
+`<Version>` ist der Tag ohne `v`. Der Tag muss `v<MAJOR>.<MINOR>.<PATCH>` sein (keine Vorabversion, wie bei den Client-Paketen).
+Der Schritt `prepare-tags` prüft ihn zuerst; die Push-Schritte lesen die geprüften Tags aus Dateien (Plugin-Einstellung
+`tags_file`), der Tag wird also nie in eine Einstellung geschrieben.
 
 Auslöser:
 
-- Ein Tag `v*` lädt die Release-Tags hoch (und die `-panel`-Varianten des Masters).
-- Ein Push auf den Branch `dev` lädt die `dev`-Tags hoch.
-- Pushes auf andere Branches bauen nur (`dry_run`). Pull Requests starten diese Pipeline nie (kein `pull_request`-Ereignis in der `when`-Bedingung des Workflows), damit kein privilegierter Schritt für fremden Code läuft. Diese Schritte haben keine Registry-Anmeldung und kein Geheimnis.
+- Ein Tag `v*` schiebt die Release-Tags (und die `-panel`-Varianten des Masters).
+- Ein Push auf den Branch `dev` schiebt die `dev`-Tags.
+- Pushes auf andere Branches (darunter `go`) bauen nur (`dry_run`). Pull-Requests lösen diese Pipeline nie aus. Diese Schritte
+  haben keinen Registry-Login und kein Geheimnis.
 
-Plattform: `linux/amd64` (die Woodpecker-Runner sind x86_64). Sie steht einmal im Block `variables` der Datei, damit arm64 später ergänzt werden kann.
+Plattformen: `linux/amd64,linux/arm64` (ein Eintrag im Block `variables`, `&platform`). Die Bau-Stufen laufen auf der
+Build-Plattform und kreuzkompilieren, daher ist keine QEMU-Emulation nötig.
 
-Builder: das offizielle Plugin `woodpeckerci/plugin-docker-buildx`, auf Version 6.1.2 und den Digest seines Multi-Arch-Index festgelegt (aus der Registry-API gelesen).
+Builder: das offizielle Plugin `woodpeckerci/plugin-docker-buildx`, auf Version 6.1.2 und auf den Digest seines Multi-Arch-Index
+(aus der Registry-API gelesen) festgelegt.
 
-Was der Betreiber einstellen muss:
+Was der Betreiber einrichten muss:
 
-- Das Geheimnis `forgejo_token` muss auch für das Ereignis `push` erlaubt sein, weil Dev-Pushes es brauchen (siehe „Geheimnis und Berechtigungen“ oben).
+- Das Geheimnis `forgejo_token` muss auch für das Ereignis `push` freigegeben sein, weil die Dev-Pushes es brauchen (siehe
+  „Geheimnis und Berechtigungen“ oben).
 - Das Token braucht `write:package`.
-- In Forgejo den Branch `dev` und die Tags `v*` schützen. Wer dorthin pushen darf, kann Images unter dem Konto des Besitzers veröffentlichen.
-- Das Plugin läuft im privilegierten Modus (es startet `dockerd`). Woodpecker erlaubt den privilegierten Modus nur für vertrauenswürdige Repositories; das Repository muss daher in den Woodpecker-Projekteinstellungen als vertrauenswürdig markiert sein. Auch Build-only-Läufe laufen privilegiert; deshalb sollten nur vertrauenswürdige Benutzer Branches pushen dürfen. Hat der Admin die Liste der privilegierten Plugins (`WOODPECKER_PLUGINS_PRIVILEGED`) geändert, `woodpeckerci/plugin-docker-buildx:6.1.2` eintragen; der Eintrag muss die Image-Referenz einschließlich Tag treffen. Die Woodpecker-Dokumentation nennt für diese Einstellung keinen Standardwert; hier ließ sich deshalb nicht prüfen, ob das Plugin auf einer Standardliste steht.
+- In Forgejo den Branch `dev` und die Tags `v*` schützen. Wer dorthin pushen darf, kann Images unter dem Konto des Eigentümers
+  veröffentlichen.
+- Das Plugin läuft im privilegierten Modus (es startet `dockerd`). Woodpecker erlaubt den privilegierten Modus nur für vertrauens-
+  würdige Repositories, daher muss das Repository in den Woodpecker-Projekteinstellungen als vertrauenswürdig markiert sein.
+  Auch reine Bau-Läufe laufen privilegiert, daher sollten nur vertrauenswürdige Benutzer auf Branches pushen dürfen. Hat der
+  Administrator die Liste der privilegierten Plugins (`WOODPECKER_PLUGINS_PRIVILEGED`) geändert, `woodpeckerci/plugin-docker-buildx:6.1.2`
+  ergänzen; der Eintrag muss die Image-Referenz einschließlich Tag genau treffen.
 
-### Hinweise und Grenzen
+## Continuous Integration
 
-- Die Gruppe `docker` steht nicht in `sysusers.d`, und eine Mitgliedschaft von `swarmblock-docker` darin wird nicht dauerhaft angelegt. Der RPM-Builder macht jede `m`-Zeile zu einer harten `Requires` auf die Gruppe, was Installationen auf Hosts ohne Docker blockieren würde. Der Docker-Socket ist root-äquivalent, deshalb bekommt ihn nur der laufende Reader, über `SupplementaryGroups=docker` in seiner Unit. Docker muss vor dem Start des Readers installiert sein; fehlt die Gruppe, bricht systemd den Start der Unit ab (Status 216/GROUP). Das Post-Install-Skript legt keine Mitgliedschaft an und warnt auch nicht bei einer fehlenden Gruppe. Die Benutzer und Verzeichnisse werden in jedem Fall angelegt.
-- Die `.rpm`-Dateien sind nicht signiert (kein Schritt `rpmsign`). Die von Forgejo erzeugte Repo-Datei (`/api/packages/<owner>/rpm.repo`) setzt `gpgcheck=1`, wodurch dnf diese Pakete ablehnt. Die Schritte zu dnf in `docs/de/SETUP.md`, Abschnitt 8.0, setzen deshalb `gpgcheck=0` und `repo_gpgcheck=1` (signierte Repo-Metadaten, die die Prüfsumme jedes Pakets enthalten) und nutzen dieselben `baseurl` und `gpgkey` wie die erzeugte Datei. Auf einem echten Forgejo-17-Server geprüft: die Repo-Datei, ihre `baseurl` und `gpgkey` sowie die Schlüssel-URL. Nicht getestet: die Prüfung der Metadaten-Signatur mit einem veröffentlichten Paket. Beide Prüfungen niemals gleichzeitig ausschalten.
-- `build.sh` nutzt für die `.rpm` `--auto-req disabled`: Die Abhängigkeiten sind die ausdrücklichen aus `Cargo.toml`. Die automatische Erkennung hängt vom Build-Host ab (`ldd`, `find-requires`) und lieferte für eine andere Architektur falsche Ergebnisse.
-- `sysusers.d/swarmblock.conf` enthält auch die Benutzer des Remote-Bouncers (`swarmblock-bouncer`) und des Docker-Readers. Ein späteres eigenes Bouncer-Paket würde dieselbe Datei mitliefern, was zu einem Konflikt führt. Die Datei erst dann aufteilen.
+- `.github/workflows/ci.yml` (Branches `go` und `main` sowie Pull-Requests): `gofmt`, `go vet`, `go test`, der Race-Detector
+  (`CGO_ENABLED=1`, eigener Job), die Kerneltests mit `NET_ADMIN` (nftables mit `SWARMBLOCK_NFT_TEST=1`, iptables und ipset mit
+  `SWARMBLOCK_IPSET_TEST=1`), Cross-Builds von Master und Client für `linux/amd64` und `linux/arm64`, des Bouncers (mit Agent) und von `swarmblockctl`
+  für diese sowie für `freebsd/amd64` und `windows/amd64` (plus `go vet` der Bouncer-Pakete für FreeBSD und Windows), `govulncheck` (festgelegte Version), die Migrationsprüfung und die
+  Web-Prüfungen. Go-Jobs laufen im per Digest gepinnten Container `golang:1.27.5-trixie`.
+- `.github/workflows/release.yml` (Tags `v*.*.*`): statische Archive für `linux/amd64`, `linux/arm64`, `freebsd/amd64` und `windows/amd64` (Master und Client nur unter Linux;
+  Bouncer und `swarmblockctl` in jedem Archiv), eine Prüfung, dass der Tag
+  `packaging/VERSION` entspricht, `SHA256SUMS` und eine Sigstore-Signatur (`cosign sign-blob`) sowie das GitHub-Release. Keine
+  Container-Images dort (siehe ADR-0019).
+- Action-Versionen sind per Commit-Hash gepinnt.
+
+## Hinweise und Grenzen
+
+- Die Gruppe `docker` ist nicht in `sysusers.d` deklariert, und keine Mitgliedschaft von `swarmblock-docker` darin wird dauerhaft
+  angelegt. Der RPM-Builder macht jede `m`-Zeile zu einer harten `Requires` auf die Gruppe, was Installationen auf Hosts ohne Docker
+  verhindern würde. Der Docker-Socket ist root-äquivalent; daher bekommt nur der laufende Leser die Gruppe, über
+  `SupplementaryGroups=docker` in seiner Unit. Docker muss installiert sein, bevor der Leser startet; existiert die Gruppe nicht,
+  scheitert der Unit-Start in systemd (Status 216/GROUP). Das Skript nach der Installation legt keine Mitgliedschaft an und warnt
+  auch nicht bei fehlender Gruppe. Benutzer und Verzeichnisse werden in jedem Fall angelegt.
+- Die `.rpm`-Dateien sind nicht signiert (kein `rpmsign`-Schritt). Die von Forgejo erzeugte Repo-Datei (`/api/packages/<Eigentümer>/rpm.repo`)
+  setzt `gpgcheck=1`, wodurch dnf diese Pakete ablehnt. Die dnf-Schritte in `docs/de/SETUP.md`, Kapitel 2.1, setzen daher
+  `gpgcheck=0` und `repo_gpgcheck=1` und verwenden dieselbe `baseurl` und `gpgkey` wie die erzeugte Datei. Noch nicht getestet: die
+  Prüfung der Metadaten-Signatur mit einem veröffentlichten Paket. Nie beide Prüfungen zugleich abschalten.
+- nfpm schreibt nur die in `nfpm.yaml` deklarierten Abhängigkeiten; auf dem Build-Host läuft keine automatische Erkennung.
+- `sysusers.d/swarmblock.conf` enthält auch die Benutzer des Remote-Bouncers (`swarmblock-bouncer`) und des Docker-Lesers. Ein
+  späteres eigenes Bouncer-Paket würde dieselbe Datei ausliefern, was zu einem Konflikt führt. Die Datei erst dann aufteilen.
+- Die Compose-Datei und die Master-Beispiele verweisen auf Admin-Einstellungen (`admin_listen`, `admin_panel_dir`, ...), die die
+  Go-Master-Konfiguration noch nicht liest. Sie prüfen, sobald die Admin-Konfiguration des Go-Masters gebaut ist.
+- Der Pull-Endpunkt des Remote-Bouncers nutzt ein gewöhnliches PEM-Zertifikat (`cert_file`, `key_file`), weil Verbraucher wie
+  curl, nginx oder Traefik keine ML-DSA-65-Zertifikate prüfen können. Die Schlüsselvereinbarung ist nur `X25519MLKEM768`, und es
+  gibt nur TLS 1.3, ohne klassischen Rückfall. Das ist die dokumentierte Ausnahme von der ML-DSA-65-Regel für eigene Pfade (ADR-0028).
+- Der Bouncer-Agent ermittelt die Standard-Gateways selbst aus der Routing-Tabelle des Hosts; `never_block` braucht nur die
+  übrigen Adressen.
+- Unter Windows läuft der Bouncer-Agent in einem Prozess (Abruf und Anwenden gemeinsam), weil die Rechtetrennung
+  Peer-Anmeldedaten braucht, die Windows nicht liefert.

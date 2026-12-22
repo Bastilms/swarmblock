@@ -1,0 +1,46 @@
+[Unit]
+Description=swarmblock remote bouncer (blocklist to Cloudflare, AWS WAF, OPNsense)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/swarmblock-bouncer run --config /etc/swarmblock/bouncer.toml
+Restart=on-failure
+RestartSec=5s
+
+# Unprivileged, no capabilities, IP only (master, target APIs, pull and agent endpoints).
+User=swarmblock-bouncer
+Group=swarmblock-bouncer
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+StateDirectory=swarmblock-bouncer
+StateDirectoryMode=0700
+ConfigurationDirectory=swarmblock
+UMask=0077
+
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

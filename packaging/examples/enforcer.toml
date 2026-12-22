@@ -1,0 +1,29 @@
+# swarmblock-client enforcer: configuration of `swarmblock-client enforcer` (unit swarmblock-enforcer.service).
+# Copy to /etc/swarmblock/enforcer.toml (owner root, mode 0644) and adapt the values.
+
+zone_id = "default"                                   # required
+client_id = "<client-id from enroll>"                 # required
+master_public_key_file = "/etc/swarmblock/master.pub" # required (root-owned, written by enroll)
+master_endpoints = ["192.0.2.10"]                     # required, at least one IP literal (no hostname)
+allowlist = ["192.0.2.0/24"]
+backend = "nftables"          # nftables (default) | iptables | ufw (experimental)
+dry_run = true                # local switch; recommended during the introduction phase
+# dry_run_max_secs = 86400
+# state_dir = "/var/lib/swarmblock-enforcer"          # blocks and rollback protection (default)
+
+[ipc]
+peer_uid = 998                # UID of the user "swarmblock" (id -u swarmblock); required
+# socket_path = "/run/swarmblock/enforcer.sock"       # default
+
+[limits]                      # optional, defaults
+# max_set_entries = 100000
+# max_parts = 4096
+# max_wide_blocks = 16
+
+[immediate]                   # optional: upper bounds for immediate blocks
+# max_ttl_secs = 3600
+# rate_limit = 20
+# rate_period_secs = 60
+# max_active = 1000
+
+# [binaries]                  # absolute paths; default: /usr/sbin/nft, ipset, iptables, ip6tables, ufw

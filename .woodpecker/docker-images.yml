@@ -1,0 +1,237 @@
+# Woodpecker 3.x pipeline: builds the Docker images of swarmblock and pushes them to the Forgejo
+# container registry git.ar21.de/sebleh/<image>. Details: packaging/README.md (English and Deutsch).
+#
+# Images (build context: repository root "."):
+#   swarmblock-master           docker/master.Dockerfile, target master
+#   swarmblock-master (-panel)  docker/master.Dockerfile, target master-panel
+#   swarmblock-panel            docker/master.Dockerfile, target panel (nginx)
+#   swarmblock-bouncer          docker/bouncer.Dockerfile, target bouncer
+#
+# Platforms: linux/amd64 and linux/arm64, built with buildx. The build stages run on the build platform
+# and cross-compile, so no QEMU emulation is needed.
+#
+# Tags:
+#   tag v<MAJOR>.<MINOR>.<PATCH>:      <version> and latest; master-panel: <version>-panel and panel
+#   push to branch dev:                dev; master-panel: dev-panel
+#   other branches (go among them):    build only (no push, no credentials)
+#   pull requests:                     never (privileged steps must not run for foreign code)
+#
+# The tag is validated in step prepare-tags before any use. The push steps read the validated tags
+# from files (plugin setting tags_file), so the tag is never templated into a setting.
+# The plugin runs in privileged mode (it starts dockerd). Its image is pinned by tag and index digest.
+#
+# Secret: forgejo_token (needs write:package), only in the push steps, never in build-only steps.
+# YAML cannot concatenate strings, so the repository names below repeat the registry host and owner.
+# Change them together.
+
+when:
+  - event: push
+  - event: tag
+    ref: refs/tags/v*
+
+variables:
+  - &alpine alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+  # Multi-arch index digest of woodpeckerci/plugin-docker-buildx 6.1.2, read from the registry API.
+  - &buildx woodpeckerci/plugin-docker-buildx:6.1.2@sha256:d26b69cbe748b8a219c707e7889d5ffb3f9214bc3c480c30fe857ff85954267c
+  - &registry git.ar21.de
+  - &owner sebleh
+  - &platform linux/amd64,linux/arm64
+  - &repo_master git.ar21.de/sebleh/swarmblock-master
+  - &repo_panel git.ar21.de/sebleh/swarmblock-panel
+  - &repo_bouncer git.ar21.de/sebleh/swarmblock-bouncer
+
+steps:
+  # Validates the tag (or the dev branch) and writes the tags for each image into .swb-tags/.
+  # Runs without secrets. Only the push steps read these files.
+  prepare-tags:
+    image: *alpine
+    when:
+      - event: push
+        branch: dev
+      - event: tag
+        ref: refs/tags/v*
+    commands:
+      - |
+        set -eu
+        rm -rf .swb-tags
+        mkdir -p .swb-tags
+        case "$CI_PIPELINE_EVENT" in
+          tag)
+            tag="$CI_COMMIT_TAG"
+            # Same rule as packaging/client/publish.sh: only v, digits and dots, then the strict form.
+            case "$tag" in
+              ''|*[!0-9A-Za-z.v]*)
+                echo "prepare-tags: error: the tag contains characters other than v, digits and dots" >&2
+                exit 1 ;;
+            esac
+            if ! printf '%s\n' "$tag" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
+              echo "prepare-tags: error: the release tag must be vMAJOR.MINOR.PATCH without pre-release part" >&2
+              exit 1
+            fi
+            version=$(printf '%s' "$tag" | cut -c2-)
+            printf '%s\n' "$version" latest > .swb-tags/master
+            printf '%s\n' "$version-panel" panel > .swb-tags/master-panel
+            printf '%s\n' "$version" latest > .swb-tags/panel
+            printf '%s\n' "$version" latest > .swb-tags/bouncer
+            ;;
+          push)
+            if [ "$CI_COMMIT_BRANCH" != dev ]; then
+              echo "prepare-tags: error: push events are accepted for branch dev only" >&2
+              exit 1
+            fi
+            printf '%s\n' dev > .swb-tags/master
+            printf '%s\n' dev-panel > .swb-tags/master-panel
+            printf '%s\n' dev > .swb-tags/panel
+            printf '%s\n' dev > .swb-tags/bouncer
+            ;;
+          *)
+            echo "prepare-tags: error: unexpected pipeline event" >&2
+            exit 1
+            ;;
+        esac
+
+  # Build only: pushes to branches other than dev (go included). No registry login, no secret.
+  build-master:
+    image: *buildx
+    privileged: true
+    when:
+      - event: push
+        branch:
+          exclude: [dev]
+    settings:
+      dry_run: true
+      repo: *repo_master
+      registry: *registry
+      platforms: *platform
+      dockerfile: docker/master.Dockerfile
+      target: master
+      context: .
+
+  build-master-panel:
+    image: *buildx
+    privileged: true
+    when:
+      - event: push
+        branch:
+          exclude: [dev]
+    settings:
+      dry_run: true
+      repo: *repo_master
+      registry: *registry
+      platforms: *platform
+      dockerfile: docker/master.Dockerfile
+      target: master-panel
+      context: .
+
+  build-panel:
+    image: *buildx
+    privileged: true
+    when:
+      - event: push
+        branch:
+          exclude: [dev]
+    settings:
+      dry_run: true
+      repo: *repo_panel
+      registry: *registry
+      platforms: *platform
+      dockerfile: docker/master.Dockerfile
+      target: panel
+      context: .
+
+  # Push: dev branch (tags dev, dev-panel) and release tags v* (tags from prepare-tags).
+  push-master:
+    image: *buildx
+    privileged: true
+    when:
+      - event: push
+        branch: dev
+      - event: tag
+        ref: refs/tags/v*
+    settings:
+      repo: *repo_master
+      registry: *registry
+      username: *owner
+      password:
+        from_secret: forgejo_token
+      tags_file: .swb-tags/master
+      platforms: *platform
+      dockerfile: docker/master.Dockerfile
+      target: master
+      context: .
+
+  push-master-panel:
+    image: *buildx
+    privileged: true
+    when:
+      - event: push
+        branch: dev
+      - event: tag
+        ref: refs/tags/v*
+    settings:
+      repo: *repo_master
+      registry: *registry
+      username: *owner
+      password:
+        from_secret: forgejo_token
+      tags_file: .swb-tags/master-panel
+      platforms: *platform
+      dockerfile: docker/master.Dockerfile
+      target: master-panel
+      context: .
+
+  build-bouncer:
+    image: *buildx
+    privileged: true
+    when:
+      - event: push
+        branch:
+          exclude: [dev]
+    settings:
+      dry_run: true
+      repo: *repo_bouncer
+      registry: *registry
+      platforms: *platform
+      dockerfile: docker/bouncer.Dockerfile
+      target: bouncer
+      context: .
+
+  push-panel:
+    image: *buildx
+    privileged: true
+    when:
+      - event: push
+        branch: dev
+      - event: tag
+        ref: refs/tags/v*
+    settings:
+      repo: *repo_panel
+      registry: *registry
+      username: *owner
+      password:
+        from_secret: forgejo_token
+      tags_file: .swb-tags/panel
+      platforms: *platform
+      dockerfile: docker/master.Dockerfile
+      target: panel
+      context: .
+
+  push-bouncer:
+    image: *buildx
+    privileged: true
+    when:
+      - event: push
+        branch: dev
+      - event: tag
+        ref: refs/tags/v*
+    settings:
+      repo: *repo_bouncer
+      registry: *registry
+      username: *owner
+      password:
+        from_secret: forgejo_token
+      tags_file: .swb-tags/bouncer
+      platforms: *platform
+      dockerfile: docker/bouncer.Dockerfile
+      target: bouncer
+      context: .

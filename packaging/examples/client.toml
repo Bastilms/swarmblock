@@ -1,0 +1,60 @@
+# swarmblock-client daemon: configuration of `swarmblock-client daemon` and `enroll`.
+# Copy to /etc/swarmblock/client.toml (owner root, mode 0644) and adapt the values.
+
+state_dir = "/var/lib/swarmblock"               # SQLite state and keys (created by the unit)
+service_user = "swarmblock"                     # enroll started as root runs as this user
+
+allowlist = ["192.0.2.0/24"]                    # never blocked by detection
+# trusted_proxies = ["192.0.2.10/32"]           # X-Forwarded-For is read from these peers only
+# batch_interval_secs = 2                       # 1..5
+# batch_max = 100                               # 1..500
+
+[master]
+url = "https://master.example.org:7443"         # https://host[:port] only; the host is the TLS server name
+addr = "master.example.org:7443"                # host:port that is dialled
+# reconnect_min_secs = 1
+# reconnect_max_secs = 60
+# heartbeat_interval_secs = 30
+# renew_remaining_fraction = 0.3333
+
+# master_key_file = "/etc/swarmblock/master.pub"  # written by enroll as root, for the enforcer
+# enforcer_socket = "/run/swarmblock/enforcer.sock"
+# scenario_package = "/etc/swarmblock/scenarios.pkg"  # optional local package; otherwise the master sends one
+
+
+[sources]
+files = ["/var/log/auth.log"]
+journald_units = ["ssh.service"]
+# journalctl_path = "/usr/bin/journalctl"
+
+# [sources.syslog]
+# listen = "0.0.0.0:6514"
+# allowed_senders = ["198.51.100.10"]
+# tls_cert_file = "/etc/swarmblock/syslog.crt"   # both or none
+# tls_key_file = "/etc/swarmblock/syslog.key"
+# tls_client_ca_file = "/etc/swarmblock/senders-ca.pem"
+# tls_pq_only = false
+
+# [sources.docker]
+# docker_socket = "/var/run/docker.sock"
+# reader_socket = "/run/swarmblock-docker/reader.sock"
+# reader_user = "swarmblock-docker"
+# max_line_age_secs = 600
+# max_lines_per_sec_per_container = 500
+# [[sources.docker.containers]]
+# name = "nginx"                                  # exact name; or label = "app=api" with source_name
+# source_name = "nginx"
+
+# [sources.kubernetes]
+# base_path = "/var/log/pods"
+# max_files_per_selector = 64
+# max_line_age_secs = 600
+# [[sources.kubernetes.pods]]
+# namespace = "prod"
+# pod = "web-*"
+# container = "nginx"
+
+[immediate]
+ttl_secs = 3600
+limit = 3
+period_secs = 3600

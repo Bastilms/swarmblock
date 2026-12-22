@@ -1,0 +1,75 @@
+[Unit]
+Description=swarmblock docker reader (reads configured container logs, hands them to the daemon)
+After=docker.service
+Wants=docker.service
+# The daemon connects to the socket of this service (it retries
+# connection attempts, so the order is therefore not mandatory).
+Before=swarmblock-client.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/swarmblock-client docker-reader --config /etc/swarmblock/client.toml
+Restart=on-failure
+RestartSec=5s
+
+# Own user with its own primary group `swarmblock-docker` and
+# supplementary group `docker`: the Docker socket is effectively root access, therefore
+# ONLY this process has it; the daemon does not. The daemon reaches the socket
+# under /run/swarmblock-docker (directory 0750, socket 0660, group
+# `swarmblock-docker`) by being a member of this group (sysusers.d:
+# `m swarmblock swarmblock-docker`); additionally the reader checks the UID of the daemon
+# via SO_PEERCRED. Deliberately NOT the group `swarmblock`: it would
+# give the reader (which holds the Docker socket) group rights on files and
+# sockets of the daemon and the enforcer (e.g. /run/swarmblock).
+# The user is created by sysusers.d, which does not make it a member of `docker`. The group `docker` is
+# given to the process at start by SupplementaryGroups below, only while this service runs; no permanent
+# membership is made. The group `docker` must exist (Docker installed) before this service is started: if
+# it does not, systemd cannot resolve the supplementary group and the service fails to start (216/GROUP).
+User=swarmblock-docker
+Group=swarmblock-docker
+SupplementaryGroups=docker
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+
+# Filesystem: only the socket directory is writable; the
+# client configuration must be readable for this user.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RuntimeDirectory=swarmblock-docker
+RuntimeDirectoryMode=0750
+ReadWritePaths=/run/swarmblock-docker
+ConfigurationDirectory=swarmblock
+UMask=0077
+
+# Network: only local Unix sockets (Docker socket, daemon). No IP network.
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+# Resources: the reader buffers nothing noteworthy (bounded queue,
+# line limit, rate limit per container).
+MemoryMax=256M
+TasksMax=64
+LimitNOFILE=1024
+
+[Install]
+WantedBy=multi-user.target

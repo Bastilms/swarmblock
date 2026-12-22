@@ -1,0 +1,30 @@
+[Unit]
+Description=swarmblock bouncer agent, apply process (privileged, sets the firewall)
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/swarmblock-bouncer agent apply --config /etc/swarmblock/bouncer-agent.toml
+Restart=on-failure
+RestartSec=5s
+
+# Root is needed to change the firewall. Only the local socket and the firewall tool; no network.
+User=root
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RuntimeDirectory=swarmblock-bouncer-agent
+RuntimeDirectoryMode=0750
+StateDirectory=swarmblock-bouncer-agent-apply
+StateDirectoryMode=0700
+UMask=0077
+
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

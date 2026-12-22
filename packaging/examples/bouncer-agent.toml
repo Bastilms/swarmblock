@@ -1,0 +1,27 @@
+# swarmblock bouncer agent: example for FreeBSD (pf). Both processes read this file.
+# Enroll first: swarmblock-bouncer agent enroll --config <this file> --token-file <file>.
+zone = "zone-1"
+state_dir = "/var/db/swarmblock-bouncer-agent"            # fetch process: key, certificate, pinned CA
+apply_state_dir = "/var/db/swarmblock-bouncer-agent-apply" # apply process: rollback floor and blocks
+bouncer_url = "https://bouncer.example.org:8444"          # agent endpoint of the remote bouncer
+master_public_key_file = "/usr/local/etc/swarmblock/master.pub"  # hybrid public key of the master
+interval_secs = 30
+dry_run = false
+allowlist = ["203.0.114.0/24"]
+never_block = ["198.51.100.7"]   # admin networks and master; the default gateway is derived automatically
+socket_path = "/var/run/swarmblock-bouncer-agent/apply.sock"
+peer_uid = 1001                  # user of the fetch process
+max_entries = 100000
+max_parts = 1000
+max_wide_blocks = 16
+
+[backend]
+type = "pf"
+table = "swarmblock"
+pfctl = "/sbin/pfctl"
+
+# Windows firewall instead of pf (fetch and apply run in one process there):
+# [backend]
+# type = "windows_firewall"
+# powershell = 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
+# directions = ["inbound"]
