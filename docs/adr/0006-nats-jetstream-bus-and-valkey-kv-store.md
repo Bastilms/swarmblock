@@ -62,7 +62,7 @@ Dropped (§8 no. 6). Valkey serves exclusively as KV store (§2.5, §2.6).
 
 ## Amendment (2026-12-22)
 
-Amended 2026-12-22 for the Go version: NATS JetStream and Valkey stay the planned large-mode technologies. They are not built now, and their Go client packages need their own ADR, because they are not in the allowed list ([ADR-0029](0029-dependencies-and-storage-for-go.md)). The small mode keeps in-process fan-out and in-memory counters.
+Amended 2026-12-22 for the Go version: NATS JetStream and Valkey stay the planned large-mode technologies. They are part of the tech stack and are built as soon as the rest is finished; their Go client packages are added to the allowed list then ([ADR-0029](0029-dependencies-and-storage-for-go.md)). The small mode keeps in-process fan-out and in-memory counters.
 
 ## More Information
 

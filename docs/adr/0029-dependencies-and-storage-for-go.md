@@ -34,7 +34,7 @@ Chosen option: "Allowed list of packages; everything else needs a new ADR; inter
 * Allowed packages: `modernc.org/sqlite`, `github.com/BurntSushi/toml`, `golang.org/x/crypto` (argon2), `golang.org/x/time/rate`, `golang.org/x/net/idna`, `golang.org/x/text` (NFKC), `github.com/coreos/go-oidc/v3`, `golang.org/x/oauth2`. Any other package needs its own ADR.
 * `CGO_ENABLED=0` for all builds.
 * SQLite through `modernc.org/sqlite`, for master and client state. This replaces `sqlx` ([ADR-0005](0005-one-master-binary-with-storage-traits.md)). There is no ORM and no compile-time query check.
-* The interfaces `Store`, `Bus` and `KeyStore` stay, each with one implementation in the small version. The large mode (PostgreSQL for `Store`, NATS JetStream for `Bus`, Valkey for counters, an HSM or secret manager for `KeyStore`) is built later with its own ADRs and packages.
+* The interfaces `Store`, `Bus` and `KeyStore` stay, each with one implementation in the small version. The large mode (PostgreSQL for `Store`, NATS JetStream for `Bus`, Valkey for counters, an HSM or secret manager for `KeyStore`) is part of the tech stack. PostgreSQL, NATS and Valkey are built as soon as the rest of the Go version is finished (owner's decision, 2026-12-22). Their client packages are recorded in this ADR when they are added.
 * Replaced by the standard library or by our own code, not by a package:
 
 | Rust library | Go replacement |
@@ -80,7 +80,7 @@ Chosen option: "Allowed list of packages; everything else needs a new ADR; inter
 
 ## More Information
 
-* Amends [ADR-0005](0005-one-master-binary-with-storage-traits.md): the storage traits stay; `sqlx` is replaced by `modernc.org/sqlite`; the large-mode backends are built later. The statement that the mode is selected by Cargo features no longer applies: Go has no Cargo features, the mode is set by configuration.
-* Amends [ADR-0006](0006-nats-jetstream-bus-and-valkey-kv-store.md): NATS JetStream and Valkey stay the planned large-mode technologies. They are not built now, and their Go client packages need their own ADR, because they are not in the allowed list.
+* Amends [ADR-0005](0005-one-master-binary-with-storage-traits.md): the storage traits stay; `sqlx` is replaced by `modernc.org/sqlite`; the large-mode backends are built after the small mode. The statement that the mode is selected by Cargo features no longer applies: Go has no Cargo features, the mode is set by configuration.
+* Amends [ADR-0006](0006-nats-jetstream-bus-and-valkey-kv-store.md): NATS JetStream and Valkey stay the planned large-mode technologies. They are built after the small mode, and their Go client packages are added to the allowed list then.
 * Amends [ADR-0009](0009-internal-ca-per-master-and-abstract-key-store.md): the `KeyStore` interface stays, with the encrypted file as its one implementation for now. PKCS#11 (`cryptoki`) is not in the allowed list and comes with the HSM work. Certificates are ML-DSA-65 and no longer Ed25519 ([ADR-0028](0028-ml-dsa-65-certificates-and-signatures-for-relayed-data.md)); the hybrid channel binding of enrollment is dropped there too.
 * Related: [ADR-0026](0026-rewrite-in-go-as-a-fresh-start.md), [ADR-0027](0027-json-over-http2-instead-of-grpc.md)

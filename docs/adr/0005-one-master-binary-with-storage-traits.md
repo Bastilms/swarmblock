@@ -76,7 +76,7 @@ Deliberately not used (§2.5).
 
 ## Amendment (2026-12-22)
 
-Amended 2026-12-22 for the Go version ([ADR-0026](0026-rewrite-in-go-as-a-fresh-start.md)): the storage traits `Store`, `Bus` and `KeyStore` stay. The small mode uses `modernc.org/sqlite` instead of `sqlx`, with no ORM and no compile-time query check. Go has no Cargo features; the mode is selected by configuration. The large-mode backends (PostgreSQL, NATS JetStream, Valkey) are not built now and come with their own ADRs ([ADR-0029](0029-dependencies-and-storage-for-go.md)). The migration rule of [ADR-0020](0020-applied-database-migrations-are-immutable.md) counts from the first Go release.
+Amended 2026-12-22 for the Go version ([ADR-0026](0026-rewrite-in-go-as-a-fresh-start.md)): the storage traits `Store`, `Bus` and `KeyStore` stay. The small mode uses `modernc.org/sqlite` instead of `sqlx`, with no ORM and no compile-time query check. Go has no Cargo features; the mode is selected by configuration. The large-mode backends (PostgreSQL, NATS JetStream, Valkey) are part of the tech stack and are built as soon as the rest is finished ([ADR-0029](0029-dependencies-and-storage-for-go.md)). The migration rule of [ADR-0020](0020-applied-database-migrations-are-immutable.md) counts from the first Go release.
 
 ## More Information
 
