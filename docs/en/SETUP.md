@@ -98,8 +98,8 @@ make images       # Docker images (see 2.3)
 
 On a tag `vX.Y.Z`, the CI (`.github/workflows/release.yml`) builds archives for
 `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu` (glibc ≥ 2.28) with the binaries
-`swarmblock-master`, `swarmblock-client`, `swarmblockctl`, `swarmblock-bouncer`. Its images are pushed to
-GHCR (`ghcr.io`); the Woodpecker registry is described in 2.3. To build locally without installing anything on the host, use the dev image (the target
+`swarmblock-master`, `swarmblock-client`, `swarmblockctl`, `swarmblock-bouncer`. It builds no
+images (see 2.3). To build locally without installing anything on the host, use the dev image (the target
 architecture is that of the container; so under Colima/Apple Silicon it is aarch64, and the glibc of the
 image is newer than 2.28):
 
@@ -128,15 +128,13 @@ Copy the binaries to `/usr/bin/` on the target hosts (the systemd units expect `
 | `swarmblock-panel:latest` | Static nginx panel (port 8080) |
 | `swarmblock-bouncer:latest` | Remote bouncer |
 
-Two CI pipelines push images to different registries:
+The Woodpecker pipeline builds the images:
 
 - **Woodpecker** (`.woodpecker/docker-images.yml`, buildx) pushes `swarmblock-master`, `swarmblock-panel` and
   `swarmblock-bouncer` to the Forgejo container registry `git.ar21.de/sebleh/`, for example
   `git.ar21.de/sebleh/swarmblock-master:dev`. On pushes to branch `dev` the tag is `dev` (master with panel:
   `dev-panel`). On `v*` tags the tags are `<version>` and `latest` (master with panel: `<version>-panel` and
   `panel`). Pushes to other branches only build; pull requests never run this pipeline.
-- **GitHub Actions** (`.github/workflows/release.yml`, on `v*` tags) still pushes to GHCR (`ghcr.io`); this
-  target is to move to GitHub later.
 
 There is no image for the client (it needs access to the host firewall and runs as a systemd service).
 
@@ -272,6 +270,77 @@ The Compose file publishes `7443` and `7444` as well as the admin API, which is 
 to this directory.
 
 ---
+
+### 3.6 Known services (CDN, crawler and root server lists)
+
+Optional. Without `[[known_services]]` nothing is downloaded. Each entry names a list that the master downloads
+from the vendor over HTTPS. The addresses in such a list are never blocked (ADR-0016). The entries are set in
+`master.toml`; `examples/master.toml` has a commented example.
+
+```toml
+[[known_services]]
+name = "cloudflare"          # [a-z0-9-], at most 48 characters, unique
+urls = ["https://www.cloudflare.com/ips-v4", "https://www.cloudflare.com/ips-v6"]   # 1 to 4 https URLs
+scope = "global"             # "global": allowlist of all zones; "community": community allowlist
+```
+
+How it works:
+
+- The lists are downloaded at startup and then every 24 hours, in the background. Only `https` with certificate
+  verification, no redirects, no proxy, and only public addresses. At most 1 MiB per URL. All URLs of a service
+  must succeed. Otherwise the last adopted state stays in force, the failure is logged and counted, and at most one
+  alarm per day (`alarm.known_service_failed`) is written while it lasts.
+- Every network must be canonical, public and not wider than /8 (IPv4) or /19 (IPv6). One bad entry rejects the
+  whole download. Adjacent and contained networks are merged.
+- The first download of a service waits for confirmation (`alarm.known_service_pending`); nothing is in force
+  before. Later, a change is large if more than 20 % of the entries, or of the covered address space of one address
+  family, differ from the last list you confirmed. A large change waits for confirmation too. A smaller change is
+  adopted at once and audited (`known_service.adopt`). Because every change is measured against the confirmed list,
+  small changes cannot add up unnoticed: the total drift stays within 20 % until you confirm again (ADR-0016, amended
+  2026-12-22).
+- An adoption works like an allowlist change: existing blocks on the affected addresses are adjusted, and the
+  clients get a new version of the allowlist.
+- The entries stay apart from your own allowlist. `swarmblockctl allowlist get` and `GET /api/v1/allowlist/global`
+  show only the entries you maintain.
+- The global list of a zone (your entries plus the known-service entries) must stay within 2,000 entries, the limit
+  of the signed list. An adoption that would exceed it is refused with alarm `alarm.known_service_refused`. An
+  allowlist change through the API that would exceed it is refused with HTTP 422, and nothing is stored.
+- A service that is removed from `master.toml` leaves the allowlist at the next start.
+- Downgrade: once a list was stored, the master does not start with version 0.1.1 or older, because those versions
+  refuse the stored `known:` allowlist rows. To run the older version anyway, stop the master, back up the database,
+  and remove the known-service rows from the SQLite database: `DELETE FROM allowlists WHERE scope GLOB 'known:*';` and
+  `DELETE FROM master_state WHERE key GLOB 'known_service:*';`. The lists are then no longer in force; a later start
+  with this version downloads them again and waits for confirmation.
+- `scope = "community"` feeds the community allowlist of the community role (section 10a).
+
+Confirming a pending state:
+
+```sh
+swarmblockctl known-service list                              # state, pending difference, hash
+swarmblockctl known-service confirm cloudflare --hash <hash>  # needs admin with scope master
+```
+
+In the panel, page *Allowlists*, section *Bekannte Dienste*, button *Übernehmen*, then *Ja, übernehmen*. The
+confirmation is refused (HTTP 409) if the pending state changed since you reviewed it. Then review the list again.
+
+Verified sources (GET requests on 2026-12-22; the counts are after merging, computed with the rules above; they
+change with the vendors):
+
+| Name | Scope | URL | Format | Entries |
+|---|---|---|---|---|
+| `cloudflare` | global | `https://www.cloudflare.com/ips-v4`, `https://www.cloudflare.com/ips-v6` | text, one network per line | 22 (15 IPv4, 7 IPv6) |
+| `fastly` | global | `https://api.fastly.com/public-ip-list` | JSON | 24 (21 IPv4, 3 IPv6) |
+| `google-crawlers` | global | `https://developers.google.com/static/crawling/ipranges/common-crawlers.json`, `https://developers.google.com/static/crawling/ipranges/special-crawlers.json` | JSON | 95 (589 before merging) |
+| `bing` | global | `https://www.bing.com/toolbox/bingbot.json` | JSON | 29 (IPv4) |
+| `root-hints` | community | `https://www.internic.net/domain/named.root` (IANA root hints) | text; the addresses of the root servers are taken | 26 (13 IPv4, 13 IPv6) |
+
+Notes: the Google address `developers.google.com/search/apis/ipranges/...` redirects to the `static` path; the
+master does not follow redirects, so use the `static` URLs. The four global sources together have 170 entries.
+AWS and other large lists are not listed (not verified against the 1 MiB limit).
+
+Limits: there is no reverse/forward DNS check of crawlers (see STATUS, section 3). The 20 % threshold is fixed. The
+lists are not signed by the vendors; their integrity rests on HTTPS with certificate verification and on the checks
+above. The metric `swarmblock_known_service_fetches_total{service, result}` counts the downloads per service.
 
 ## 4. Admin access (API token, ctl, panel)
 
@@ -688,7 +757,9 @@ control and fully trust (for example your own server in a zone with one host): t
 the first signal on, so a compromised client does more harm until it is detected and suspended. The API equivalent is
 the optional `trust` field in the body of `POST /api/v1/zones/{zone}/clients/{client}/approve`. With `--expect-address 203.0.113.7` (API: `expected_address` in the same body) the approval is refused with 409 and the client stays pending if its current address is not the one reviewed. Without it, the approval confirms whatever address the client has at that moment.
 
-Further commands: `client suspend`, `client remove`, `client dry-run` (each with `--zone <zone> <client-id>`).
+Further commands: `client suspend`, `client unsuspend`, `client remove`, `client dry-run` (each with `--zone <zone> <client-id>`).
+
+`client unsuspend` lifts a suspension (409 if the client is not suspended). The client returns to `pending`, keeps its key and trust, and must be approved again with `client approve`, including the address check. The API is `POST /api/v1/zones/{zone}/clients/{client}/unsuspend`; the panel shows the button *Entsperren* for suspended clients, with the usual two-step confirmation.
 
 #### Confirming a changed client address
 
@@ -859,7 +930,7 @@ Each client raises a given alarm at most once per hour.
 | Condition | Meaning | What to check |
 |---|---|---|
 | `enforcer_unreachable` | The daemon got no status from the enforcer; the heartbeat came without report. | `systemctl status swarmblock-enforcer`, the socket, and the enforcer log. |
-| `list_expired_or_fallback` | The signed list has expired, or the last valid state is enforced because no new valid list arrived after dry run. | The connection to the master, and whether the master issues snapshots. |
+| `list_expired_or_fallback` | The signed list has expired, or no valid list has arrived since the start; the blocks of the last valid list are enforced until their own expiry. | The connection to the master, and whether the master issues snapshots. |
 | `rejected_entries` | Entries were not enforced at the last reconciliation (sub-prefix budget or limit for broad blocks). | The cases in the panel or CLI; raise `max_parts` or `max_wide_blocks` only after a review. |
 | `dry_run_unrequested` | Dry run is active on the client, but the master requests none (no master, zone or client switch is in effect). The start-up wait for the first control frame (`awaiting-control`) does not count. Often a local `dry_run = true` in `enforcer.toml`. | `enforcer.toml`. If live enforcement is intended, remove the local switch and restart the enforcer. |
 | `enforcer_awaiting_control` | The client has been in fail-safe dry run without a control frame (`awaiting-control`) for more than 15 minutes, counted from the first report that showed it. | The client's connection to the master and its log. |

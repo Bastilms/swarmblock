@@ -70,6 +70,10 @@ Clients, bouncer agents and proxy plugins check signature, zone, version monoton
 
 No further drawbacks are documented.
 
+## Amendment (2026-12-22)
+
+Amended 2026-12-22: the statement that receivers keep the last valid state until it expires no longer ends the enforcement of its blocks at `valid_until`. While the master is unreachable, a client, remote bouncer or bouncer agent keeps the blocks of the last valid list until each block's own expiry, also after `valid_until` and after a restart or reboot. New lists are still accepted only with a valid signature, version and `valid_until` (ADR-0025).
+
 ## More Information
 
 * [TECH_STACK.md §3](../en/TECH_STACK.md)

@@ -73,7 +73,7 @@ Sources:
 
 Decision table as of 2026-12-18 (TECH_STACK.md §8).
 
-Amended 2026-12-22: container images are built and pushed by Woodpecker to the Forgejo container registry (owner decision); `.github/workflows/release.yml` still describes a GHCR push for a later move to GitHub.
+Amended 2026-12-22: container images are built and pushed by Woodpecker to the Forgejo container registry (owner decision). The GHCR push in `.github/workflows/release.yml` was removed on the same day (owner decision). With it went the arm64 images, the SBOM and the keyless signature of the images; the Woodpecker images are amd64 only and not signed.
 
 Related ADRs:
 

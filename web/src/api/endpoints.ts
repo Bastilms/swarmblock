@@ -31,6 +31,7 @@ export function endpoints(c: ApiClient) {
         body: { address } satisfies T.ConfirmClientAddressRequest,
       }),
     suspendClient: (zone: string, id: string) => c.request('POST', `${z(zone)}/clients/${e(id)}/suspend`),
+    unsuspendClient: (zone: string, id: string) => c.request('POST', `${z(zone)}/clients/${e(id)}/unsuspend`),
     removeClient: (zone: string, id: string) => c.request('DELETE', `${z(zone)}/clients/${e(id)}`),
     clientDryRun: (zone: string, id: string, enabled: boolean, until_ms?: number) =>
       c.request('PUT', `${z(zone)}/clients/${e(id)}/dry-run`, { body: { enabled, until_ms } }),
@@ -51,6 +52,10 @@ export function endpoints(c: ApiClient) {
       c.request<T.AllowlistBody>('PUT', zone ? `${z(zone)}/allowlist` : '/allowlist/global', {
         body: { entries, reason: reason || undefined },
       }),
+
+    knownServices: () => c.request<T.KnownServiceView[]>('GET', '/known-services'),
+    confirmKnownService: (name: string, hash: string) =>
+      c.request<T.KnownServiceView>('POST', `/known-services/${e(name)}/confirm`, { body: { hash } }),
 
     audit: (f: T.AuditFilter = {}, before_id?: number, limit = 50) =>
       c.request<T.AuditPage>('GET', '/audit', { query: { ...f, before_id, limit } }),

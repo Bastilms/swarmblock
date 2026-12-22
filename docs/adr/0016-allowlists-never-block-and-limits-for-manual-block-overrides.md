@@ -54,6 +54,10 @@ Chosen option: "Layered allowlists, never-block sets and limits for manual overr
 
 The master checks manual blocks at creation against the global/zonal allowlist and the never-block entries. The enforcer or bouncer agent enforces the same checks itself before each write, without an IPC flag (TECH_STACK.md §8 no. 47, §2.10 "Validation"). Splits and rejections are reported to the master (metric and status). Audit alarm `alarm.admin_wide_block_kept` and audit entries are written as described (ARCHITECTURE.md §6.6).
 
+## Amendment (2026-12-22)
+
+Amended 2026-12-22: the lists of known services (`[[known_services]]`: CDNs, search-engine crawlers, root servers) may be wider than the /16 (IPv4) and /32 (IPv6) floor, down to /8 and /19, because an operator confirms the first list and every large change. A change is large when more than 20 % of its entries, or of the covered space of one address family, moves against the last list an operator confirmed. Measured against that baseline, the 20 % rule bounds the total drift (including rotation) until the next confirmation, so small automatic changes cannot add up unnoticed. Automatic small changes are adopted and audited, and they count as authenticated data in the sense of ADR-0022.
+
 ## Pros and Cons of the Options
 
 ### Layered allowlists, never-block sets and limits for manual overrides

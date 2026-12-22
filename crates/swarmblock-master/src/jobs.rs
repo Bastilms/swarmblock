@@ -212,6 +212,8 @@ pub fn spawn_jobs<S: MasterStore>(state: Arc<MasterState<S>>) -> JoinHandle<()> 
         let mut flush = mk(cfg.trust_flush_interval);
         let mut forward = mk(state.peers.cfg.forward_interval);
         let mut server_cert = mk(cfg.server_cert_check_interval);
+        // The first tick fires at startup: the known services are downloaded in the background.
+        let mut known = mk(crate::known_services::REFRESH_INTERVAL);
         // The first tick fires immediately: resolution happens at startup.
         let mut peer_addr = mk(PEER_ADDR_REFRESH);
         // The own addresses are read at startup (`restore_runtime`), so their first refresh
@@ -238,6 +240,7 @@ pub fn spawn_jobs<S: MasterStore>(state: Arc<MasterState<S>>) -> JoinHandle<()> 
                 _ = forward.tick() => timed("peer_forward", state.run_peer_forward()).await,
                 () = state.peers.forward_requested() => timed("peer_forward", state.run_peer_forward()).await,
                 _ = server_cert.tick() => timed("server_cert", state.run_server_cert_check()).await,
+                _ = known.tick() => spawn_known_services(&state),
                 _ = flush.tick() => timed("trust_flush", state.run_trust_flush()).await,
                 () = async { let _ = shutdown.wait_for(|s| *s).await; } => break,
             }
@@ -273,6 +276,16 @@ fn spawn_never_block_retry<S: MasterStore>(state: &Arc<MasterState<S>>) {
         let _guard = guard;
         timed("never_block_retry", st.retry_pending_adjustments()).await;
     });
+}
+
+/// Downloads the known services in their own task, so that a slow vendor does not block the job
+/// loop. Nothing runs when no service is configured.
+fn spawn_known_services<S: MasterStore>(state: &Arc<MasterState<S>>) {
+    if state.known_services.is_empty() {
+        return;
+    }
+    let st = Arc::clone(state);
+    tokio::spawn(async move { st.refresh_known_services().await });
 }
 
 /// Re-reads the own addresses (interfaces, default gateways) in its own task. Newly admitted

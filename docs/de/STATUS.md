@@ -64,11 +64,14 @@ Legende: **Implementiert** · **Teilweise** · **Teilweise gebaut** (Code vorhan
 | Sperrliste für entfernte Clients/Bouncer/Peers (Schlüssel-ID, Zertifikatsnummer) im Master | Teilweise (lokal; Widerruf von Zertifikaten und Schlüsseln an Peers ist geplant, siehe Abschnitt 3) | `swarmblock-master/src/admin.rs`, `peer/manage.rs`, `peer/resolver.rs` |
 | Metriken (Prometheus), `/healthz`, Audit-Log | Implementiert | `swarmblock-master/src/metrics.rs`, `store` (Audit) |
 | Bouncer-Metriken | Implementiert | `swarmblock-bouncer/src/metrics.rs` |
-| Container: Dockerfiles, Compose, nginx-Panel; `Makefile`; CI (fmt, clippy, Tests, nft-Tests, Web, cargo-deny/audit); Release-Workflow (Binaries, Images, SBOM, Prüfsummen/Signaturen) | Implementiert | `docker/`, `packaging/`, `Makefile`, `.github/workflows/` |
+| Container: Dockerfiles, Compose, nginx-Panel; `Makefile`; CI (fmt, clippy, Tests, nft-Tests, Web, cargo-deny); Release-Workflow (Binaries, SBOM, Prüfsummen/Signaturen) | Implementiert | `docker/`, `packaging/`, `Makefile`, `.github/workflows/` |
 | Meldung über den Heartbeat: Clients melden ihren Enforcer-Zustand an den Master (auf dem Master nur im Speicher); sichtbar in der API-Client-Liste, `swarmblockctl client show` und der Panel-Seite Clients | Implementiert | `swarmblock-proto/proto/swarmblock/v1/client.proto` (`EnforcerReport`), `swarmblock-client/src/report.rs`, `swarmblock-master/src/enforcer_report.rs`, `daemon.rs`, `enforce/cases.rs` |
 | Prüfung des Zustands der E-Mail-Kanonisierung: das Zugangs-Portal startet nicht, wenn der gespeicherte Zustand der Kanonisierungsregeln nicht zur Implementierung oder zu den konfigurierten Regeln passt; der Rest des Masters läuft weiter | Implementiert | `swarmblock-master/src/access/identity.rs` (`check_canonical_email_state`), `access/portal/mod.rs` (`portal_may_start`) |
 | Vom Operator bestätigte Client-Adressen: `protect-address` bestätigt die Adresse eines Clients und schützt die Sperren, die sie abdecken; `approve --expect-address` tut dasselbe bei der Freigabe. Eine spätere Adressänderung löst `alarm.client_address_changed` aus (höchstens einer je Client und Stunde) und passt bestehende Sperren nicht an | Implementiert | `swarmblock-master/src/state.rs` (`set_confirmed_address`, `alarm.client_address_changed`), `admin.rs`, `api/handlers.rs` (`protect-address`), `swarmblock-cli/src/commands.rs` (`--expect-address`) |
 | Selbstschutz des Masters (eigene Netzwerkadressen und Standard-Gateways werden nie gesperrt) | Implementiert | `swarmblock-master/src/own_addresses.rs`, `state.rs` (`never_block_reason`), `jobs.rs` |
+| Bekannte Dienste: Anbieterlisten (CDNs, Suchmaschinen-Crawler, Root-Server) über HTTPS mit Zertifikatsprüfung, Größenlimit (1 MiB), Plausibilitätsprüfungen, Übernahme kleiner Änderungen, Bestätigung der Erstladung und großer Änderungen (mehr als 20 % der Einträge oder des abgedeckten Raums, gegenüber der zuletzt bestätigten Liste), Einträge getrennt von der API-Allowlist, tägliche Aktualisierung, `scope = "community"` speist die Community-Allowlist | Implementiert (Rückwärts-/Vorwärts-DNS-Prüfung der Crawler ist nicht enthalten, siehe Abschnitt 3) | `swarmblock-master/src/known_services.rs`, `allowlist.rs`, `api/handlers.rs`, `swarmblockctl` (`known-service`) |
+| Entsperren eines gesperrten Clients: zurück auf „wartend“; die Freigabe mit Adressprüfung ist nötig; Schlüssel und Vertrauen bleiben | Implementiert | `swarmblock-master/src/admin.rs` (`unsuspend_client`), `api/handlers.rs`, `swarmblock-cli/src/commands.rs`, `web/src/pages/Clients.tsx` |
+| Quelle der Community-Allowlist (Root-Server, große Resolver): eine gepflegte Quelle über HTTPS mit Prüfungen, gespeist über `scope = "community"` der bekannten Dienste | Implementiert | `swarmblock-master/src/known_services.rs`, `peer/hub.rs` (`reload_community_allow`) |
 
 ## 2. Teilweise gebaut (Code vorhanden, ein Teil fehlt)
 
@@ -83,9 +86,8 @@ Legende: **Implementiert** · **Teilweise** · **Teilweise gebaut** (Code vorhan
 
 | Konzeptpunkt (TECH_STACK.md) | Stand | Fundstelle / Hinweis |
 |---|---|---|
-| Listen bekannter Dienste (zum Beispiel bekannter Anbieter) | Geplant | nicht vorhanden |
-| Download der Community-Allowlist (für Mitglieder) | Geplant | Die Master-Allowlist ist in der signierten Nutzlast, einen eigenen Download für Community-Mitglieder gibt es nicht. |
 | Widerruf von Zertifikaten und Schlüsseln an Peers | Geplant | siehe Abschnitt 2 |
+| Rückwärts-/Vorwärts-DNS-Prüfung der Suchmaschinen-Crawler (`hickory-resolver`, validierender Resolver) | Geplant | nicht Teil der Listen bekannter Dienste, die nur die vom Anbieter veröffentlichten Adressen abdecken |
 | OIDC-Login für das Admin-Panel | Geplant | Das Panel nutzt Passwort + TOTP (`users.rs`). OIDC gibt es nur für das Zugangsportal. |
 | Großer Modus: PostgreSQL (`sqlx` postgres) | Geplant | nur `store/sqlite.rs`; keine Postgres-Abhängigkeit |
 | Großer Modus: NATS JetStream als Bus | Geplant | nur der In-Process-Bus (`swarmblock-master/src/bus.rs`, Trait `DecisionBus`) |

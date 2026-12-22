@@ -730,6 +730,8 @@ pub struct MasterState<S> {
     /// Service configuration.
     pub cfg: ServiceConfig,
     allow_lists: RwLock<Allowlists>,
+    /// Configured known services (`[[known_services]]`); the adopted state is in the store.
+    pub(crate) known_services: Vec<crate::config::KnownServiceConfig>,
     /// Clock.
     pub clock: Arc<dyn Clock>,
     /// Decision bus.
@@ -861,8 +863,11 @@ impl<S: MasterStore> MasterState<S> {
                 .ok_or_else(|| MasterError::Invalid("abuse_report_interval is 0".into()))?,
         );
         let hub = PeerHub::new(cfg, identity.signing_key.clone(), clock.clone());
-        hub.reload_community_allow()
+        let file = cfg
+            .community
+            .allowlist_nets()
             .map_err(|e| MasterError::Invalid(e.to_string()))?;
+        hub.reload_community_allow(&file, &[]);
         if cfg.community.enabled && cfg.community.allowlist_unconfigured() {
             tracing::warn!(
                 "community is enabled but neither [community] allowlist nor allowlist_file is \
@@ -875,6 +880,7 @@ impl<S: MasterStore> MasterState<S> {
             master_id: cfg.master_id.clone(),
             cfg: svc,
             allow_lists: RwLock::new(allow),
+            known_services: cfg.known_services.clone(),
             peers: Arc::new(hub),
             access: crate::access::AccessRuntime::new(cfg)?,
             identity,
@@ -2055,10 +2061,23 @@ impl<S: MasterStore> MasterState<S> {
         }
     }
 
+    /// Replaces the entries of the known services with `scope = "global"`.
+    pub(crate) fn replace_services(&self, nets: Vec<IpNet>) {
+        let mut guard = self
+            .allow_lists
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.set_services(nets);
+    }
+
     /// Loads persisted runtime state: allowlists maintained via the API (replacing the
     /// configuration of their scope) and the last seen client addresses.
     pub async fn restore_runtime(&self) -> Result<(), MasterError> {
         for (scope, entries) in self.store.list_allowlists().await? {
+            // Known-service lists are loaded by `restore_known_services`.
+            if scope.starts_with("known:") {
+                continue;
+            }
             if entries.len() > swarmblock_core::blocklist::MAX_SIGNED_ALLOWLIST_ENTRIES {
                 // Alarm, not just a warning: state is loaded unchanged; only the first
                 // entries up to the signed limit are distributed.
@@ -2109,6 +2128,9 @@ impl<S: MasterStore> MasterState<S> {
         // Own addresses (interfaces, default gateways) are read before the startup passes. A
         // failed read keeps the empty set and logs a warning; the start does not fail.
         self.read_own_addresses();
+        // Known services: the adopted state of the configured services (a removed service is
+        // not in the configuration and leaves here). Before the startup passes below.
+        self.restore_known_services().await?;
         // A crash between saving and applying an allowlist change is repaired here:
         // check the existing decisions once, globally and per zone, against the loaded lists.
         let _allow_guard = self.allowlist_lock.write().await;

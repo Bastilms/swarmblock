@@ -464,8 +464,8 @@ impl Engine {
         }
     }
 
-    /// Computes the target set. Without a valid state (empty or expired)
-    /// it is empty.
+    /// Computes the target set. Without a list it is empty; an expired list keeps its
+    /// entries until their own expiry (ADR-0025).
     #[must_use]
     pub fn desired(&self, now_ms: i64) -> DesiredView {
         let status = self.status(now_ms);
@@ -477,7 +477,7 @@ impl Engine {
             wide_rejected: 0,
             version: self.receiver.current_version(),
         };
-        if status != ListStatus::Valid {
+        if status == ListStatus::Empty {
             return view;
         }
         let ds = self
@@ -485,7 +485,7 @@ impl Engine {
             .desired_blocks(now_ms, &self.protected, self.cfg.max_parts);
         view.cut = ds.cut.len() as u64;
         view.rejected = ds.rejected.len() as u64;
-        let current = self.receiver.current_entries(now_ms);
+        let current = self.receiver.current_entries();
         let meta: BTreeMap<&[u8], _> = current
             .iter()
             .map(|d| (d.decision_id.as_slice(), *d))
@@ -785,7 +785,7 @@ mod tests {
     }
 
     #[test]
-    fn expired_list_yields_an_empty_desired_set() {
+    fn expired_list_keeps_entries_until_their_own_expiry() {
         let key = HybridKeyPair::generate().unwrap();
         let mut e = engine(&key, None);
         assert_eq!(e.desired(NOW).status, ListStatus::Empty);
@@ -798,8 +798,16 @@ mod tests {
         );
         e.handle(MsgKind::Snapshot, &s, NOW);
         assert_eq!(e.desired(NOW + 59_999).entries.len(), 1);
+        // valid_until has passed: the entry still ends at its own expires_at (ADR-0025)
         let v = e.desired(NOW + 60_000);
         assert_eq!(v.status, ListStatus::Expired);
+        assert_eq!(v.entries.len(), 1);
+        assert!(e.desired(NOW + 100_000).entries.is_empty());
+        // a lifted block disappears as soon as a new valid list arrives
+        let s2 = snap(&key, ZONE, 2, NOW + 200_000, vec![]);
+        e.handle(MsgKind::Snapshot, &s2, NOW + 60_000);
+        let v = e.desired(NOW + 60_000);
+        assert_eq!(v.status, ListStatus::Valid);
         assert!(v.entries.is_empty());
     }
 

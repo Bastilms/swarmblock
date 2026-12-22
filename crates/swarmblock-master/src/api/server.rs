@@ -89,6 +89,10 @@ pub fn router(state: Arc<ApiState>) -> Router {
             post(h::suspend_client),
         )
         .route(
+            "/api/v1/zones/{zone}/clients/{client}/unsuspend",
+            post(h::unsuspend_client),
+        )
+        .route(
             "/api/v1/zones/{zone}/clients/{client}",
             delete(h::remove_client),
         )
@@ -114,6 +118,11 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route(
             "/api/v1/zones/{zone}/allowlist",
             get(h::get_zone_allowlist).put(h::put_zone_allowlist),
+        )
+        .route("/api/v1/known-services", get(h::list_known_services))
+        .route(
+            "/api/v1/known-services/{name}/confirm",
+            post(h::confirm_known_service),
         )
         .route("/api/v1/zones/{zone}/stats", get(h::zone_stats))
         .route("/api/v1/audit", get(h::list_audit))

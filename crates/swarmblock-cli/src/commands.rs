@@ -12,8 +12,8 @@ use zeroize::Zeroizing;
 
 use crate::cli::{
     AccessCmd, AccessTokenCmd, AllowlistCmd, ApiTokenCmd, Cli, ClientCmd, Command, CommunityCmd,
-    DecisionCmd, DryRunArgs, KindArg, MasterCmd, OnOff, PeerCmd, PeerOpts, PolicyCmd, RoleArg,
-    UserCmd, ZoneCmd,
+    DecisionCmd, DryRunArgs, KindArg, KnownServiceCmd, MasterCmd, OnOff, PeerCmd, PeerOpts,
+    PolicyCmd, RoleArg, UserCmd, ZoneCmd,
 };
 use crate::conn::ApiClient;
 use crate::output::{field, fmt_ms, table, time_field};
@@ -186,6 +186,18 @@ fn first_line(text: Zeroizing<String>) -> Zeroizing<String> {
 
 /// User name according to the master's rule (`[a-z0-9._-]{1,64}`); additionally not
 /// `.`/`..`, because the name serves as a path segment of the URL.
+fn checked_known_service_name(name: &str) -> anyhow::Result<&str> {
+    let ok = (1..=48).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if ok {
+        Ok(name)
+    } else {
+        bail!("known service name must match [a-z0-9-]{{1,48}}")
+    }
+}
+
 fn checked_user_name(name: &str) -> anyhow::Result<&str> {
     let ok = (1..=64).contains(&name.len())
         && name.bytes().all(|b| {
@@ -223,6 +235,32 @@ fn rows(v: &Value, f: impl Fn(&Value) -> Vec<String>) -> Vec<Vec<String>> {
 
 fn print_json(v: &Value) {
     println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
+}
+
+/// Text below the table of `known-service list`: per pending state the covered IPv4 addresses
+/// before and after, then every network it adds and removes.
+fn known_pending_text(v: &Value) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    for s in v.as_array().into_iter().flatten() {
+        let Some(p) = s["pending"].as_object() else {
+            continue;
+        };
+        let count = |key: &str| p.get(key).and_then(Value::as_u64).unwrap_or_default();
+        let _ = writeln!(
+            out,
+            "\n{}: IPv4 addresses {} -> {}",
+            s["name"].as_str().unwrap_or_default(),
+            count("ipv4_before"),
+            count("ipv4_after"),
+        );
+        for key in ["added", "removed"] {
+            for net in p.get(key).and_then(Value::as_array).into_iter().flatten() {
+                let _ = writeln!(out, "  {key} {}", net.as_str().unwrap_or_default());
+            }
+        }
+    }
+    out
 }
 
 /// Text of `client show`: the client and, if present, the latest enforcer report.
@@ -468,6 +506,16 @@ pub async fn execute(api: &ApiClient, command: &Command, json_out: bool) -> anyh
                 eprintln!("client '{id}' suspended");
                 return Ok(());
             }
+            ClientCmd::Unsuspend { zone, id } => {
+                api.call(
+                    Method::POST,
+                    &format!("/zones/{zone}/clients/{id}/unsuspend"),
+                    Some(json!({})),
+                )
+                .await?;
+                eprintln!("client '{id}' unsuspended (pending approval)");
+                return Ok(());
+            }
             ClientCmd::Remove { zone, id } => {
                 api.call(Method::DELETE, &format!("/zones/{zone}/clients/{id}"), None)
                     .await?;
@@ -585,6 +633,20 @@ pub async fn execute(api: &ApiClient, command: &Command, json_out: bool) -> anyh
                 let entries = read_entries(file)?;
                 api.call(Method::PUT, &path, Some(json!({ "entries": entries })))
                     .await?
+            }
+        },
+        Command::KnownService { command } => match command {
+            KnownServiceCmd::List => api.call(Method::GET, "/known-services", None).await?,
+            KnownServiceCmd::Confirm { name, hash } => {
+                checked_known_service_name(name)?;
+                api.call(
+                    Method::POST,
+                    &format!("/known-services/{name}/confirm"),
+                    Some(json!({ "hash": hash })),
+                )
+                .await?;
+                eprintln!("known service '{name}' confirmed");
+                return Ok(());
             }
         },
         Command::Stats { zone, since } => {
@@ -1083,6 +1145,42 @@ fn print_table(command: &Command, v: &mut Value) -> anyhow::Result<()> {
             print!("{}", decisions_table(&json!([v["decision"].clone()])));
             let n = v["removed_blocks"].as_array().map_or(0, Vec::len);
             println!("removed blocks: {n}");
+        }
+        Command::KnownService {
+            command: KnownServiceCmd::List,
+        } => {
+            print!(
+                "{}",
+                table(
+                    &[
+                        "NAME",
+                        "SCOPE",
+                        "ENTRIES",
+                        "LAST-SUCCESS",
+                        "LAST-ERROR",
+                        "PENDING"
+                    ],
+                    &rows(v, |s| vec![
+                        field(s, "name"),
+                        field(s, "scope"),
+                        field(s, "entries"),
+                        time_field(s, "last_success_at"),
+                        field(s, "last_error"),
+                        s["pending"].as_object().map_or("-".into(), |p| format!(
+                            "{} entries, +{} -{}, hash {}",
+                            p.get("entries").and_then(Value::as_u64).unwrap_or_default(),
+                            p.get("added_count")
+                                .and_then(Value::as_u64)
+                                .unwrap_or_default(),
+                            p.get("removed_count")
+                                .and_then(Value::as_u64)
+                                .unwrap_or_default(),
+                            p.get("hash").and_then(Value::as_str).unwrap_or_default(),
+                        )),
+                    ])
+                )
+            );
+            print!("{}", known_pending_text(v));
         }
         Command::Allowlist { .. } => {
             for e in v["entries"]

@@ -17,9 +17,9 @@ use super::types::{
     CreateZone, CreatedApiToken, CreatedUser, DecisionCounts, DecisionPage, DecisionView,
     DisabledRequest, DisputeRequest, DryRunRequest, EnforcerCaseView, EnforcerCountersView,
     EnforcerReportView, EnforcerStateView, EnrollmentTokenRequest, EnrollmentTokenResponse, Health,
-    ImportPeerRequest, LoginRequest, ManualDecisionRequest, MasterDryRun, Me, PeerEnabledRequest,
-    PeerView, SignalCount, StatsView, TopTarget, UpdatePeerRequest, UserView, WithdrawResponse,
-    ZoneView,
+    ImportPeerRequest, KnownServiceConfirm, KnownServicePending, KnownServiceView, LoginRequest,
+    ManualDecisionRequest, MasterDryRun, Me, PeerEnabledRequest, PeerView, SignalCount, StatsView,
+    TopTarget, UpdatePeerRequest, UserView, WithdrawResponse, ZoneView,
 };
 use super::{access, handlers, session, user_admin};
 
@@ -65,6 +65,7 @@ impl Modify for BearerAuth {
         handlers::approve_client,
         handlers::confirm_client_address,
         handlers::suspend_client,
+        handlers::unsuspend_client,
         handlers::remove_client,
         handlers::put_client_dry_run,
         handlers::create_enrollment_token,
@@ -76,6 +77,8 @@ impl Modify for BearerAuth {
         handlers::put_global_allowlist,
         handlers::get_zone_allowlist,
         handlers::put_zone_allowlist,
+        handlers::list_known_services,
+        handlers::confirm_known_service,
         handlers::zone_stats,
         handlers::list_audit,
         handlers::list_api_tokens,
@@ -117,7 +120,7 @@ impl Modify for BearerAuth {
         ErrorBody, Health, ZoneView, CreateZone, DryRunRequest, ApproveClientRequest, ConfirmClientAddressRequest, ConfirmClientAddressResponse, ClientView,
         EnforcerReportView, EnforcerCountersView, EnforcerStateView, EnforcerCaseView,
         EnrollmentTokenRequest, EnrollmentTokenResponse, DecisionView, DecisionPage,
-        ManualDecisionRequest, BlockResponse, AllowResponse, AllowlistBody, AllowlistChangeBody, ClientCounts,
+        ManualDecisionRequest, BlockResponse, AllowResponse, AllowlistBody, AllowlistChangeBody, KnownServiceView, KnownServicePending, KnownServiceConfirm, ClientCounts,
         DecisionCounts, TopTarget, SignalCount, StatsView, AuditView, AuditPage,
         ApiTokenView, CreateApiToken, CreatedApiToken, PeerView, ImportPeerRequest,
         UpdatePeerRequest, PeerEnabledRequest, WithdrawResponse, DisputeRequest,

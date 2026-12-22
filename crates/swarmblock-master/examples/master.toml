@@ -138,6 +138,20 @@ enroll_burst = 3
 # [allowlist.zones]
 # default = ["198.51.100.7"]
 
+# Known services: vendor lists (CDNs, crawlers, root servers), downloaded over HTTPS at startup
+# and every 24 hours; their addresses are never blocked. Off unless set. A first download and
+# large changes wait for `swarmblockctl known-service confirm <name> --hash <hash>`. Name: at
+# most 48 characters; 1 to 4 https URLs; scope "global" (all zones) or "community".
+# See docs/en/SETUP.md, "Known services".
+# [[known_services]]
+# name = "cloudflare"
+# urls = ["https://www.cloudflare.com/ips-v4", "https://www.cloudflare.com/ips-v6"]
+# scope = "global"
+# [[known_services]]
+# name = "root-hints"
+# urls = ["https://www.internic.net/domain/named.root"]
+# scope = "community"
+
 # Peering (master <-> master). Without `peer_listen`, peering is off. Peers are
 # imported via a peer offer (`swarmblock-master peer export`, `swarmblockctl peer add`).
 # [peer]

@@ -1226,6 +1226,32 @@ async fn last_addr_is_persisted_restored_and_signals_are_counted() {
 // ------------------------------------------------------------ Sessions
 
 #[tokio::test]
+async fn unsuspended_client_is_approved_again_and_its_session_works() {
+    let env = Env::start().await;
+    let c = env.active(ClientKind::Client).await;
+    env.admin
+        .suspend_client(&c.zone_id, &c.client_id, &op())
+        .await
+        .unwrap();
+    env.admin
+        .unsuspend_client(&c.zone_id, &c.client_id, &op())
+        .await
+        .unwrap();
+    // Pending again: unsuspending once more is refused, and the client has no session yet.
+    assert!(env
+        .admin
+        .unsuspend_client(&c.zone_id, &c.client_id, &op())
+        .await
+        .is_err());
+    env.admin
+        .approve_client(&c.zone_id, &c.client_id, &op())
+        .await
+        .unwrap();
+    let mut api = env.api(&c).await;
+    api.heartbeat(HeartbeatRequest::default()).await.unwrap();
+}
+
+#[tokio::test]
 async fn suspend_ends_running_subscribe_stream() {
     let env = Env::start().await;
     let c = env.active(ClientKind::Client).await;

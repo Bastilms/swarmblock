@@ -25,9 +25,9 @@
 //!   enforced. Entries with a foreign `zone_id` likewise count as invalid.
 //! * **Errors** leave the state unchanged (changes are computed on a copy and only
 //!   applied at the end).
-//! * **Expiry**: the last valid state stays stored, but is no longer delivered from
-//!   its own `valid_until` onwards ([`BlocklistReceiver::status`] = [`ListStatus::Expired`],
-//!   [`BlocklistReceiver::current_entries`] empty).
+//! * **Expiry**: after its `valid_until` the last valid state stays in force
+//!   ([`BlocklistReceiver::status`] = [`ListStatus::Expired`]); each entry then ends at
+//!   its own `expires_at` (ADR-0025). Callers decide whether an expired state is used.
 //! * **Eviction** at `max_entries`: first expired entries, then non-allow entries
 //!   before allow entries (an evicted allow would re-activate a block), then lowest
 //!   score, then shortest remaining TTL.
@@ -615,15 +615,15 @@ impl BlocklistReceiver {
         }
     }
 
-    /// Entries of the current state; empty if there is no state or it has expired
-    /// (`valid_until`). Entries with their own expired TTL are included and are only
-    /// filtered in [`Self::desired_blocks`].
+    /// Entries of the current state; empty if there is no state. Also delivered after
+    /// `valid_until` (see [`Self::status`]). Entries with an expired TTL are included and
+    /// are only filtered in [`Self::desired_blocks`].
     #[must_use]
-    pub fn current_entries(&self, now_ms: i64) -> Vec<&ValidDecision> {
-        match &self.state.current {
-            Some(c) if c.valid_until_ms > now_ms => c.entries.values().collect(),
-            _ => Vec::new(),
-        }
+    pub fn current_entries(&self) -> Vec<&ValidDecision> {
+        self.state
+            .current
+            .as_ref()
+            .map_or_else(Vec::new, |c| c.entries.values().collect())
     }
 
     /// Master allowlist of the zone from the last accepted state (without built-in
@@ -777,7 +777,7 @@ impl BlocklistReceiver {
 
     /// Effective block set at time `now_ms`.
     ///
-    /// Only `BLOCK` with `expires_at > now` (and a valid state); `ALLOW` takes
+    /// Only `BLOCK` with `expires_at > now`, also from an expired state; `ALLOW` takes
     /// precedence, `protected` (never-block/allowlist) is carved out,
     /// `OBSERVE` is never enforced. `max_parts` is the total budget for
     /// partial prefixes produced by carving out.
@@ -789,7 +789,7 @@ impl BlocklistReceiver {
         max_parts: usize,
     ) -> DesiredSet {
         let mut out = DesiredSet::default();
-        let entries = self.current_entries(now_ms);
+        let entries = self.current_entries();
         let mut shield = self.protected_with_allowlist(protected);
         for d in &entries {
             if d.action == Action::Allow && d.expires_at_ms > now_ms {
@@ -1144,7 +1144,7 @@ mod tests {
         r.apply_snapshot(&s, NOW).unwrap();
         assert_eq!(r.current_version(), Some(3));
         assert_eq!(r.status(NOW), ListStatus::Valid);
-        assert_eq!(r.current_entries(NOW).len(), 1);
+        assert_eq!(r.current_entries().len(), 1);
     }
 
     #[test]
@@ -1264,11 +1264,17 @@ mod tests {
             NOW,
         )
         .unwrap();
-        assert_eq!(r.current_entries(NOW + 59_999).len(), 1);
+        assert_eq!(r.current_entries().len(), 1);
         assert_eq!(r.status(NOW + 60_000), ListStatus::Expired);
-        assert!(r.current_entries(NOW + 60_000).is_empty());
+        // the expired state still delivers its entries until their own expiry (NOW + 100s)
+        assert_eq!(
+            r.desired_blocks(NOW + 60_000, &ProtectedSet::new(), 10)
+                .blocks
+                .len(),
+            1
+        );
         assert!(r
-            .desired_blocks(NOW + 60_000, &ProtectedSet::new(), 10)
+            .desired_blocks(NOW + 100_000, &ProtectedSet::new(), 10)
             .blocks
             .is_empty());
         assert_eq!(r.current_version(), Some(1));
@@ -1324,7 +1330,7 @@ mod tests {
         .unwrap();
         r.apply_delta(&ok, NOW).unwrap();
         assert_eq!(r.current_version(), Some(2));
-        let e = r.current_entries(NOW);
+        let e = r.current_entries();
         assert_eq!(e.len(), 1);
         assert_eq!(e[0].net, net("192.0.2.2/32"));
     }
@@ -1353,7 +1359,7 @@ mod tests {
         );
         r.apply_snapshot(&sign_snapshot(&key, &snap).unwrap(), NOW)
             .unwrap();
-        assert_eq!(r.current_entries(NOW).len(), 1);
+        assert_eq!(r.current_entries().len(), 1);
         assert_eq!(r.stats().discarded_entries, 5);
     }
 
@@ -1506,7 +1512,7 @@ mod tests {
         )
         .unwrap();
         let ids: Vec<u8> = r
-            .current_entries(NOW)
+            .current_entries()
             .iter()
             .map(|d| d.decision_id[0])
             .collect();

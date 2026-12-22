@@ -107,6 +107,12 @@ pub fn allowlist_over_cap(scope: &str) {
     counter!("swarmblock_allowlist_over_cap_total", "scope" => scope.to_owned()).increment(1);
 }
 
+/// Download of a known service (`service` is a configured name, so the label set is bounded).
+pub fn known_service_fetch(service: &str, ok: bool) {
+    counter!("swarmblock_known_service_fetches_total", "service" => service.to_owned(), "result" => if ok { "ok" } else { "error" })
+        .increment(1);
+}
+
 /// Enforcer report of a client accepted with a heartbeat (per zone).
 pub fn enforcer_report(zone: &str) {
     counter!("swarmblock_enforcer_reports_total", "zone" => zone.to_owned()).increment(1);

@@ -203,6 +203,85 @@ pub struct AllowlistConfig {
     pub zones: std::collections::BTreeMap<String, Vec<String>>,
 }
 
+/// Maximum number of `[[known_services]]` entries.
+pub const MAX_KNOWN_SERVICES: usize = 32;
+
+/// A list of known services (table `[[known_services]]`, TECH_STACK 5.5): downloaded over HTTPS
+/// from the vendor and adopted into the allowlist (see `crate::known_services`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KnownServiceConfig {
+    /// Unique name (`[a-z0-9-]{1,48}`), used in the API, the CLI and the metrics.
+    pub name: String,
+    /// HTTPS URLs of the list (1 to 4). All of them must succeed.
+    pub urls: Vec<String>,
+    /// `global`: allowlist of all zones; `community`: community allowlist.
+    pub scope: KnownServiceScope,
+}
+
+/// Scope of a known-service list (see [`KnownServiceConfig::scope`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KnownServiceScope {
+    /// Allowlist of all zones.
+    Global,
+    /// Community allowlist.
+    Community,
+}
+
+impl KnownServiceScope {
+    /// Name in the configuration and the API.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Global => "global",
+            Self::Community => "community",
+        }
+    }
+}
+
+/// Checks `[[known_services]]`: count, names, and HTTPS URLs without user info.
+fn validate_known_services(services: &[KnownServiceConfig]) -> Result<(), ConfigError> {
+    if services.len() > MAX_KNOWN_SERVICES {
+        return invalid(format!(
+            "at most {MAX_KNOWN_SERVICES} known_services are allowed"
+        ));
+    }
+    let mut names = std::collections::HashSet::new();
+    for s in services {
+        // At most 48 characters: the allowlist scope `known:<name>:pending` must fit the store.
+        let name_ok = (1..=48).contains(&s.name.len())
+            && s.name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        if !name_ok {
+            return invalid("known_services.name must match [a-z0-9-]{1,48}");
+        }
+        if !names.insert(s.name.as_str()) {
+            return invalid(format!("known_services.name '{}' is not unique", s.name));
+        }
+        if s.urls.is_empty() || s.urls.len() > 4 {
+            return invalid(format!("known_services '{}' needs 1 to 4 urls", s.name));
+        }
+        for u in &s.urls {
+            // The URL itself is not echoed: it could carry credentials.
+            let ok = reqwest::Url::parse(u).is_ok_and(|url| {
+                url.scheme() == "https"
+                    && url.host_str().is_some()
+                    && url.username().is_empty()
+                    && url.password().is_none()
+            });
+            if !ok {
+                return invalid(format!(
+                    "known_services '{}': urls must be https URLs without user info",
+                    s.name
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Configuration of the client service, evaluation, distribution and
 /// background jobs (table `[service]`).
 #[derive(Debug, Clone, Deserialize)]
@@ -1548,6 +1627,9 @@ pub struct MasterConfig {
     /// Access master role.
     #[serde(default)]
     pub access: AccessConfig,
+    /// Lists of known services (CDNs, crawlers, root servers), off unless configured.
+    #[serde(default)]
+    pub known_services: Vec<KnownServiceConfig>,
     /// Public `host:port` of the enrollment listener (goes into the token).
     pub enroll_public_endpoint: String,
     /// DNS names and IP addresses in the server certificate.
@@ -1630,6 +1712,7 @@ impl MasterConfig {
             peer: PeerConfig::default(),
             community: CommunityConfig::default(),
             access: AccessConfig::default(),
+            known_services: Vec::new(),
             enroll_public_endpoint: "localhost:7444".to_owned(),
             server_names: vec!["localhost".to_owned(), "127.0.0.1".to_owned()],
             keystore: KeystoreConfig {
@@ -1732,6 +1815,7 @@ impl MasterConfig {
         self.peer.validate()?;
         self.community.validate()?;
         self.access.validate()?;
+        validate_known_services(&self.known_services)?;
         if self.access.enabled && self.peer_listen.is_none() {
             return invalid("access.enabled requires peer_listen (the upstream community peer)");
         }
@@ -2371,5 +2455,45 @@ passphrase_file = "/tmp/pass"
         for bad in ["", "7", "d", "-1d", "1w", "1.5h", "99999999999999999999d"] {
             assert!(parse_duration(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn known_services_are_validated() {
+        let ok = format!(
+            "{BASE}[[known_services]]\nname = \"cloudflare\"\nurls = [\"https://www.cloudflare.com/ips-v4\"]\nscope = \"global\"\n"
+        );
+        let c = load(&ok).unwrap();
+        assert_eq!(c.known_services.len(), 1);
+        assert_eq!(c.known_services[0].scope, KnownServiceScope::Global);
+        assert_eq!(KnownServiceScope::Community.as_str(), "community");
+        let bad = [
+            "name = \"Bad_Name\"\nurls = [\"https://a.example/x\"]\nscope = \"global\"",
+            "name = \"ok\"\nurls = [\"http://a.example/x\"]\nscope = \"global\"",
+            "name = \"ok\"\nurls = [\"https://user:secret@a.example/x\"]\nscope = \"global\"",
+            "name = \"ok\"\nurls = []\nscope = \"global\"",
+            "name = \"ok\"\nurls = [\"https://a.example/1\",\"https://a.example/2\",\"https://a.example/3\",\"https://a.example/4\",\"https://a.example/5\"]\nscope = \"global\"",
+            "name = \"ok\"\nurls = [\"https://a.example/x\"]\nscope = \"zone\"",
+            "name = \"ok\"\nurls = [\"https://a.example/x\"]",
+            "name = \"ok\"\nurls = [\"https://a.example/x\"]\nscope = \"global\"\nextra = 1",
+        ];
+        for b in bad {
+            let r = load(&format!("{BASE}[[known_services]]\n{b}\n"));
+            assert!(r.is_err(), "{b}");
+            if let Err(e) = r {
+                assert!(
+                    !e.to_string().contains("secret"),
+                    "the URL must not be echoed"
+                );
+            }
+        }
+        let dup = format!(
+            "{BASE}[[known_services]]\nname = \"a\"\nurls = [\"https://x.example/a\"]\nscope = \"global\"\n\
+             [[known_services]]\nname = \"a\"\nurls = [\"https://x.example/b\"]\nscope = \"community\"\n"
+        );
+        assert!(load(&dup).is_err());
+        let many: String = (0..=MAX_KNOWN_SERVICES)
+            .map(|i| format!("[[known_services]]\nname = \"s{i}\"\nurls = [\"https://x.example/a\"]\nscope = \"global\"\n"))
+            .collect();
+        assert!(load(&format!("{BASE}{many}")).is_err());
     }
 }

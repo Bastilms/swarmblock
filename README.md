@@ -59,8 +59,7 @@ make images       # Docker images: swarmblock-master, swarmblock-panel, swarmblo
 make deny         # cargo-deny
 ```
 
-The GitHub workflow `.github/workflows/release.yml` builds the release binaries and pushes the images to GHCR
-(`ghcr.io`). Details on building release binaries locally are in [docs/en/SETUP.md](docs/en/SETUP.md).
+The GitHub workflow `.github/workflows/release.yml` builds the release binaries. Details on building release binaries locally are in [docs/en/SETUP.md](docs/en/SETUP.md).
 The Woodpecker pipeline `.woodpecker/client-packages.yml` builds the client packages (`.deb` and `.rpm`), and
 `.woodpecker/docker-images.yml` pushes the master, panel and bouncer images to the Forgejo container registry
 `git.ar21.de/sebleh/`.

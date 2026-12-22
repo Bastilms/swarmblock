@@ -16,7 +16,7 @@ use super::directory::{CompositeDirectory, DirectoryEntry, KeyDirectory, PeerTab
 use super::quorum::Quorum;
 use super::registry::PeerRegistry;
 use crate::clock::Clock;
-use crate::config::{CommunityConfig, ConfigError, MasterConfig, PeerConfig};
+use crate::config::{CommunityConfig, MasterConfig, PeerConfig};
 use crate::sessions::{SessionGuard, SessionRegistry};
 use crate::store::{AuditLog, Millis, NewAuditEvent};
 
@@ -302,24 +302,29 @@ impl PeerHub {
     }
 
     /// Rebuilds the community allowlist from the built-in list, `[community]
-    /// allowlist` and `allowlist_file`. On an error (e.g. unreadable file) the
-    /// previous state remains. Returns the number of entries.
+    /// allowlist`, `allowlist_file` and the adopted known services with `scope = "community"`
+    /// (`services`). On an error (e.g. unreadable file) the previous state remains. Returns the
+    /// number of entries.
     ///
     /// # Errors
     /// Invalid entry or unreadable file.
-    pub fn reload_community_allow(&self) -> Result<usize, ConfigError> {
+    pub fn reload_community_allow(
+        &self,
+        file: &[ipnet::IpNet],
+        services: &[ipnet::IpNet],
+    ) -> usize {
         self.community_allow_loaded
             .store(self.now(), Ordering::Relaxed);
         let mut set = crate::allowlist::builtin();
-        for net in self.community.allowlist_nets()? {
-            set.insert(net);
+        for net in file.iter().chain(services) {
+            set.insert(*net);
         }
         let count = set.nets().len();
         *self
             .community_allow
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = set;
-        Ok(count)
+        count
     }
 
     /// Is the reload of the community allowlist due (interval `interval_ms`)?

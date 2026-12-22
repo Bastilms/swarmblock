@@ -229,12 +229,13 @@ fn asymmetric_algs() -> [CoreJwsSigningAlgorithm; 10] {
 /// `extra` are additional trust anchors; only tests use them (see
 /// [`PortalState::new_with_oidc_roots`]). The resolver checks every target address
 /// ([`PolicyResolver`]).
-fn http_client(
+pub(crate) fn http_client(
+    what: &str,
     extra: &[CertificateDer<'static>],
     policy: Arc<HostPolicy>,
     use_proxy: bool,
 ) -> Result<reqwest::Client, MasterError> {
-    let bad = |m: &str| MasterError::Invalid(format!("access.portal.oidc: {m}"));
+    let bad = |m: &str| MasterError::Invalid(format!("{what}: {m}"));
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     for c in extra {
@@ -397,7 +398,7 @@ impl HostKey {
 
 /// Policy of a provider. Private targets are only allowed for its issuer host.
 #[derive(Debug)]
-struct HostPolicy {
+pub(crate) struct HostPolicy {
     provider: String,
     issuer_host: Option<HostKey>,
     /// Tests only (hook `new_with_oidc_roots`): loopback allowed. No configuration field.
@@ -405,7 +406,7 @@ struct HostPolicy {
 }
 
 impl HostPolicy {
-    fn new(provider: &str, issuer_url: &str, allow_loopback_for_tests: bool) -> Self {
+    pub(crate) fn new(provider: &str, issuer_url: &str, allow_loopback_for_tests: bool) -> Self {
         Self {
             provider: provider.to_owned(),
             issuer_host: reqwest::Url::parse(issuer_url)
@@ -466,7 +467,7 @@ impl reqwest::dns::Resolve for PolicyResolver {
 
 /// Error of a provider request. It deliberately contains neither address nor response content.
 #[derive(Debug, thiserror::Error)]
-enum ProviderHttpError {
+pub(crate) enum ProviderHttpError {
     #[error("the provider request failed")]
     Request,
     #[error("the provider response is too large")]
@@ -476,7 +477,10 @@ enum ProviderHttpError {
 }
 
 /// An IP literal in the target bypasses the resolver, so it is checked before sending.
-fn check_literal(policy: &HostPolicy, url: &reqwest::Url) -> Result<(), ProviderHttpError> {
+pub(crate) fn check_literal(
+    policy: &HostPolicy,
+    url: &reqwest::Url,
+) -> Result<(), ProviderHttpError> {
     let host = HostKey::of(url.host_str().unwrap_or_default());
     if let HostKey::Ip(ip) = &host {
         if !policy.allows(&host, *ip) {
@@ -587,7 +591,12 @@ impl OidcRuntime {
                     .collect(),
                 trust_unverified_email: p.trust_unverified_email,
                 redirect_uri: format!("{public_url}/oidc/{}/callback", p.name),
-                http: http_client(extra_roots, policy.clone(), p.use_proxy)?,
+                http: http_client(
+                    "access.portal.oidc",
+                    extra_roots,
+                    policy.clone(),
+                    p.use_proxy,
+                )?,
                 policy,
                 known: Mutex::new(Known::default()),
             });

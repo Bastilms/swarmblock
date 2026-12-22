@@ -125,6 +125,36 @@ export interface BlockResponse { decisions: DecisionView[]; cut_out: string[]; a
 export interface AllowResponse { decision: DecisionView; removed_blocks: string[]; audit_id: number }
 export interface AllowlistBody { entries: string[]; reason?: string; decisions_revoked?: number; decisions_cut?: number }
 
+/** Downloaded state of a known service that waits for confirmation. */
+export interface KnownServicePending {
+  /** Fingerprint of the pending state; the confirmation sends it back. */
+  hash: string;
+  found_at: number | null;
+  entries: number;
+  added_count: number;
+  removed_count: number;
+  /** All networks that the pending state adds. */
+  added: string[];
+  /** All networks that the pending state removes. */
+  removed: string[];
+  /** Covered IPv4 addresses of the entries in force. */
+  ipv4_before: number;
+  /** Covered IPv4 addresses of the pending state. */
+  ipv4_after: number;
+}
+
+export interface KnownServiceView {
+  name: string;
+  /** `global` (all zones) or `community`. */
+  scope: string;
+  entries: number;
+  adopted_at: number | null;
+  last_success_at: number | null;
+  last_error: string | null;
+  last_error_at: number | null;
+  pending: KnownServicePending | null;
+}
+
 export interface StatsView {
   zone_id: string;
   generated_at_ms: number;

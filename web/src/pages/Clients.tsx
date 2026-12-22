@@ -85,10 +85,11 @@ export function Clients() {
   const policy = useQuery({ queryKey: ['policy', zone], queryFn: () => api.policy(zone!), enabled: !!zone && canAdmin });
   const maxTrust = maxTrustOf(policy.data);
   const act = useMutation({
-    mutationFn: async (a: { op: 'approve' | 'suspend' | 'remove' | 'protect'; id: string; trust?: number; address?: string; expected?: string }) => {
+    mutationFn: async (a: { op: 'approve' | 'suspend' | 'unsuspend' | 'remove' | 'protect'; id: string; trust?: number; address?: string; expected?: string }) => {
       if (a.op === 'approve') return api.approveClient(zone!, a.id, a.trust, a.expected);
       if (a.op === 'protect') return api.confirmClientAddress(zone!, a.id, a.address ?? '');
       if (a.op === 'suspend') return api.suspendClient(zone!, a.id);
+      if (a.op === 'unsuspend') return api.unsuspendClient(zone!, a.id);
       return api.removeClient(zone!, a.id);
     },
     onSettled: () => qc.invalidateQueries({ queryKey: ['clients', zone] }),
@@ -166,6 +167,9 @@ export function Clients() {
                             ))}
                           {c.status !== 'suspended' && (
                             <ConfirmButton label="Sperren" confirmLabel="Ja, sperren" danger onConfirm={() => act.mutate({ op: 'suspend', id: c.client_id })} />
+                          )}
+                          {c.status === 'suspended' && (
+                            <ConfirmButton label="Entsperren" confirmLabel="Ja, entsperren" onConfirm={() => act.mutate({ op: 'unsuspend', id: c.client_id })} />
                           )}
                           <ConfirmButton label="Entfernen" confirmLabel="Ja, entfernen" danger onConfirm={() => act.mutate({ op: 'remove', id: c.client_id })} />
                           {canAdmin && (

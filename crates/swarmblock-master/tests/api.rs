@@ -954,6 +954,32 @@ async fn enrollment_token_via_api_then_enroll_and_approve() {
         )
         .await;
     assert_eq!(s, StatusCode::NO_CONTENT);
+    // Unsuspend: a viewer is refused, the operator returns the client to pending once, and a
+    // second call (now pending) is a conflict. The audit entry is written once.
+    let un = format!("/api/v1/zones/zone-a/clients/{id}/unsuspend");
+    let view = env.token("v2", ApiRole::Viewer, "zone:zone-a").await;
+    assert_eq!(
+        env.post(&un, &view, json!({})).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        env.post(&un, &op, json!({})).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(env.post(&un, &op, json!({})).await.0, StatusCode::CONFLICT);
+    let c = env.store.get_client("zone-a", &id).await.unwrap().unwrap();
+    assert_eq!(c.status, ClientStatus::Pending);
+    assert_eq!(audit_events(&env, &adm, "client.unsuspend").await.len(), 1);
+    assert_eq!(
+        env.post(
+            &format!("/api/v1/zones/zone-a/clients/{id}/suspend"),
+            &op,
+            json!({})
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
     let (s, _) = env
         .call(
             Method::DELETE,

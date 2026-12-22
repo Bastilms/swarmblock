@@ -717,7 +717,7 @@ impl Runtime {
             return;
         }
         if view.status == ListStatus::Expired {
-            warn!("blocklist valid_until expired: the desired set is empty");
+            warn!("blocklist valid_until expired: keeping the entries of the last valid list until their own expiry");
         }
         for t in &self.targets {
             self.sync_target(t.as_ref(), &view.entries, dry.active)

@@ -224,23 +224,43 @@ impl<S: MasterStore> MasterState<S> {
         None
     }
 
-    /// Rereads the community allowlist (configuration and file). On an error the
-    /// previous state remains; an alarm is raised (throttled).
+    /// Rereads the community allowlist (configuration, file, known services). The file is read
+    /// before `allowlist_lock` is taken; the store is read under it, so a fresh adoption is never
+    /// overwritten by an older list. On an error the previous state remains; an alarm is raised
+    /// (throttled).
     ///
     /// # Errors
     /// Invalid entry or unreadable file.
     pub async fn reload_community_allowlist(&self) -> Result<usize, MasterError> {
-        // Reading the file runs in the blocking pool, so that a hanging file system
-        // (e.g. NFS) does not block a runtime worker. A panic of the task counts like a
-        // load error: the previous state remains.
+        let file = self.read_community_file().await;
+        let _guard = self.allowlist_lock.write().await;
+        self.apply_community_locked(file).await
+    }
+
+    /// Reads `[community]` `allowlist` and `allowlist_file` in the blocking pool, so that a
+    /// hanging file system (e.g. NFS) does not block a runtime worker. A panic of the task counts
+    /// like a load error.
+    pub(crate) async fn read_community_file(&self) -> Result<Vec<ipnet::IpNet>, MasterError> {
         let peers = self.peers.clone();
-        let loaded = match tokio::task::spawn_blocking(move || peers.reload_community_allow()).await
-        {
-            Ok(r) => r,
-            Err(e) => Err(crate::config::ConfigError::Invalid(format!(
+        match tokio::task::spawn_blocking(move || peers.community.allowlist_nets()).await {
+            Ok(Ok(nets)) => Ok(nets),
+            Ok(Err(e)) => Err(MasterError::Invalid(e.to_string())),
+            Err(e) => Err(MasterError::Invalid(format!(
                 "community allowlist reload task failed: {e}"
             ))),
-        };
+        }
+    }
+
+    /// Installs the community allowlist from a file read (`file`) and the stored known services.
+    /// The caller holds `allowlist_lock` (write side).
+    pub(crate) async fn apply_community_locked(
+        &self,
+        file: Result<Vec<ipnet::IpNet>, MasterError>,
+    ) -> Result<usize, MasterError> {
+        let services = self
+            .known_service_nets(crate::config::KnownServiceScope::Community, "", &[])
+            .await?;
+        let loaded = file.map(|file| self.peers.reload_community_allow(&file, &services));
         match loaded {
             Ok(n) => Ok(n),
             Err(e) => {
@@ -252,7 +272,7 @@ impl<S: MasterStore> MasterState<S> {
                         serde_json::json!({ "error": e.to_string() }),
                     )
                     .await;
-                Err(MasterError::Invalid(e.to_string()))
+                Err(e)
             }
         }
     }

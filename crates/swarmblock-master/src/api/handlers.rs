@@ -23,11 +23,15 @@ use super::types::{
     ConfirmClientAddressResponse, CreateApiToken, CreateZone, CreatedApiToken, DecisionCounts,
     DecisionPage, DecisionQuery, DecisionView, DisputeRequest, DryRunRequest, EnforcerReportView,
     EnrollmentTokenRequest, EnrollmentTokenResponse, Health, ImportPeerRequest,
-    ManualDecisionRequest, MasterDryRun, PeerEnabledRequest, PeerView, RemovePeerQuery,
-    SignalCount, StatsQuery, StatsView, TopTarget, UpdatePeerRequest, WithdrawResponse, ZoneView,
+    KnownServiceConfirm, KnownServicePending, KnownServiceView, ManualDecisionRequest,
+    MasterDryRun, PeerEnabledRequest, PeerView, RemovePeerQuery, SignalCount, StatsQuery,
+    StatsView, TopTarget, UpdatePeerRequest, WithdrawResponse, ZoneView,
 };
 use crate::admin::{AdminError, DryRunScope};
-use crate::allowlist::{check_widths, parse_entries};
+use crate::allowlist::{check_widths, parse_entries, parse_entries_uncapped};
+use crate::config::KnownServiceConfig;
+use crate::error::MasterError;
+use crate::known_services::{diff, hash_entries, ipv4_addresses, Record};
 use crate::peer::{ImportParams, PeerUpdate};
 use crate::store::{
     AllowlistStore, ApiRole, ApiScope, ApiTokenStore, AuditFilter, AuditLog, ClientKind,
@@ -422,6 +426,23 @@ pub async fn suspend_client(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Lifts the suspension of a client (`operator`): it returns to `pending` and must be approved again.
+#[utoipa::path(post, path = "/api/v1/zones/{zone}/clients/{client}/unsuspend", tag = "clients",
+    params(("zone" = String, Path, description = "Zone-ID"), ("client" = String, Path, description = "Client-ID")),
+    responses((status = 204, description = "unsuspended, pending approval"), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "not found or outside scope"), (status = 409, body = ErrorBody, description = "client is not suspended"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn unsuspend_client(
+    State(st): St,
+    Auth(p): Auth,
+    Path((zone, client)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    p.require_zone(&zone, ApiRole::Operator)?;
+    st.admin
+        .unsuspend_client(&zone, &client, &p.actor())
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// Removes a client (`operator`).
 #[utoipa::path(delete, path = "/api/v1/zones/{zone}/clients/{client}", tag = "clients",
     params(("zone" = String, Path, description = "Zone-ID"), ("client" = String, Path, description = "Client-ID")),
@@ -767,6 +788,13 @@ async fn put_allowlist(
     if let Some(id) = st.master.admin_block_fragmented_by(zone, &next).await? {
         return Err(ApiError::admin_block_fragmented(&hex(&id)));
     }
+    let (len, current) = (next.max_signed_len(), st.master.allow().max_signed_len());
+    if crate::allowlist::refuses_signed_growth(current, len) {
+        return Err(ApiError::unprocessable(format!(
+            "the effective allowlist would exceed {} entries",
+            swarmblock_core::blocklist::MAX_SIGNED_ALLOWLIST_ENTRIES
+        )));
+    }
     let text: Vec<String> = nets.iter().map(ToString::to_string).collect();
     let before: Vec<String> = {
         let allow = st.master.allow();
@@ -855,6 +883,115 @@ pub async fn put_global_allowlist(
     Ok(Json(
         put_allowlist(&st, &p, None, &body.entries, body.reason.as_deref()).await?,
     ))
+}
+
+/// State of the known services (`viewer` of the master): entries in force, last download and
+/// the pending state with its difference.
+#[utoipa::path(get, path = "/api/v1/known-services", tag = "allowlist",
+    responses((status = 200, body = Vec<KnownServiceView>), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn list_known_services(State(st): St, Auth(p): Auth) -> Res<Vec<KnownServiceView>> {
+    p.require_master(ApiRole::Viewer)?;
+    let mut out = Vec::new();
+    for svc in &st.master.known_services {
+        let rec = st.master.known_record(&svc.name).await?;
+        out.push(known_service_view(svc, rec)?);
+    }
+    Ok(Json(out))
+}
+
+fn known_service_view(
+    svc: &KnownServiceConfig,
+    rec: Record,
+) -> Result<KnownServiceView, MasterError> {
+    let adopted = rec.adopted.unwrap_or_default();
+    let ipv4_before = ipv4_addresses(&adopted)?;
+    let pending = match rec.pending.as_ref() {
+        None => None,
+        Some(entries) => {
+            let (added, removed) = diff(&adopted, entries);
+            Some(KnownServicePending {
+                hash: hash_entries(entries),
+                found_at: rec.pending_at,
+                entries: entries.len() as u64,
+                added_count: added.len() as u64,
+                removed_count: removed.len() as u64,
+                added,
+                removed,
+                ipv4_before,
+                ipv4_after: ipv4_addresses(entries)?,
+            })
+        }
+    };
+    Ok(KnownServiceView {
+        name: svc.name.clone(),
+        scope: svc.scope.as_str().to_owned(),
+        entries: adopted.len() as u64,
+        adopted_at: rec.adopted_at,
+        last_success_at: rec.last_success_at,
+        last_error: rec.last_error,
+        last_error_at: rec.last_error_at,
+        pending,
+    })
+}
+
+/// Confirms the pending state of a known service (`admin@master`). `hash` names the state that
+/// was reviewed: if the pending state changed or does not exist, the request is refused (409).
+/// Adopted like any other change, with the audit entry written first.
+#[utoipa::path(post, path = "/api/v1/known-services/{name}/confirm", tag = "allowlist",
+    params(("name" = String, Path, description = "Name of the known service")),
+    request_body = KnownServiceConfirm,
+    responses((status = 200, body = KnownServiceView), (status = 401, body = ErrorBody, description = "unauthenticated"), (status = 403, body = ErrorBody, description = "forbidden"), (status = 404, body = ErrorBody, description = "unknown service"), (status = 409, body = ErrorBody, description = "pending state changed or does not exist"), (status = 422, body = ErrorBody, description = "adoption refused"), (status = 429, body = ErrorBody, description = "rate limited")),
+    security(("bearer" = [])))]
+pub async fn confirm_known_service(
+    State(st): St,
+    Auth(p): Auth,
+    Path(name): Path<String>,
+    ApiJson(body): ApiJson<KnownServiceConfirm>,
+) -> Res<KnownServiceView> {
+    p.require_master_admin()?;
+    let svc = st
+        .master
+        .known_services
+        .iter()
+        .find(|s| s.name == name)
+        .cloned()
+        .ok_or_else(ApiError::not_found)?;
+    // Read, check, audit and adopt under the write side of `allowlist_lock`.
+    let _guard = st.master.allowlist_lock.write().await;
+    let mut rec = st.master.known_record(&name).await?;
+    let pending = match &rec.pending {
+        Some(entries) if hash_entries(entries) == body.hash => entries.clone(),
+        _ => {
+            return Err(ApiError::conflict(
+                "the pending state changed or does not exist; review the list again",
+            ))
+        }
+    };
+    audit(
+        &st,
+        &p,
+        "known_service.confirm",
+        Some(name.clone()),
+        serde_json::json!({ "hash": body.hash, "entries": pending.len() }),
+    )
+    .await?;
+    let nets = parse_entries_uncapped(&pending).map_err(ApiError::bad_request)?;
+    if !st
+        .master
+        .adopt_known_service(&svc, &nets, &mut rec, &p.name, true)
+        .await?
+    {
+        let reason = st
+            .master
+            .known_record(&name)
+            .await?
+            .last_error
+            .unwrap_or_default();
+        return Err(ApiError::unprocessable(reason));
+    }
+    let rec = st.master.known_record(&name).await?;
+    Ok(Json(known_service_view(&svc, rec)?))
 }
 
 /// Reads the zone allowlist (`operator`).

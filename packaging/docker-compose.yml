@@ -1,5 +1,5 @@
 # Example: swarmblock master with web panel. Before starting:
-#   1. Build the images (see packaging/README.md) or pull them from GHCR.
+#   1. Build the images (see packaging/README.md) or pull them from the container registry.
 #   2. Create ./config/master.toml (template: crates/swarmblock-master/examples/master.toml)
 #      with data_dir = "/var/lib/swarmblock" and in the [keystore] section
 #      passphrase_file = "/run/secrets/keystore_passphrase" (remove passphrase_env).

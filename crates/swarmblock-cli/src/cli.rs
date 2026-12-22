@@ -165,6 +165,12 @@ pub enum Command {
         #[command(subcommand)]
         command: AllowlistCmd,
     },
+    /// Known services (allowlists downloaded from vendors, e.g. CDNs and crawlers).
+    KnownService {
+        /// Subcommand.
+        #[command(subcommand)]
+        command: KnownServiceCmd,
+    },
     /// Statistics of a zone.
     Stats {
         /// Zone.
@@ -621,6 +627,14 @@ pub enum ClientCmd {
         /// Client ID.
         id: String,
     },
+    /// Lifts the suspension of a client (it returns to pending and must be approved again).
+    Unsuspend {
+        /// Zone.
+        #[arg(long)]
+        zone: String,
+        /// Client ID.
+        id: String,
+    },
     /// Removes a client.
     Remove {
         /// Zone.
@@ -748,6 +762,21 @@ pub enum AllowlistCmd {
         zone: Option<String>,
         /// File with entries.
         file: PathBuf,
+    },
+}
+
+/// Known-service commands.
+#[derive(Debug, Subcommand)]
+pub enum KnownServiceCmd {
+    /// Shows the known services, their state and the pending difference.
+    List,
+    /// Confirms the pending state of a known service (admin).
+    Confirm {
+        /// Name of the known service.
+        name: String,
+        /// Fingerprint of the pending state that was reviewed (`hash` in `known-service list --json`).
+        #[arg(long)]
+        hash: String,
     },
 }
 

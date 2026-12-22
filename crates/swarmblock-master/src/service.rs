@@ -126,7 +126,7 @@ pub(crate) fn cap_allowlist(mut nets: Vec<IpNet>, max: usize) -> (Vec<IpNet>, us
 /// plus zonal networks, without the built-in protected networks (every receiver has those itself).
 /// Limited to [`MAX_SIGNED_ALLOWLIST_ENTRIES`], otherwise receivers reject every snapshot.
 pub(crate) fn zone_allowlist(allow: &Allowlists, zone_id: &str) -> Vec<IpPrefix> {
-    let mut nets = allow.global_nets();
+    let mut nets = allow.global_effective_nets();
     nets.extend(allow.zone_nets(zone_id));
     let (nets, omitted) = cap_allowlist(nets, MAX_SIGNED_ALLOWLIST_ENTRIES);
     if omitted > 0 {

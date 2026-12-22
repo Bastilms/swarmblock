@@ -14,11 +14,11 @@
 //!   default gateway, DNS resolvers, IP literal of the remote bouncer; re-derived
 //!   on every run.
 //! * **Expiry marking** ([`EntryStore`]): the last enforced set
-//!   with `expires_at` per entry and `valid_until` of the list is stored
-//!   in the privileged state directory. At startup (and without a new list) the
-//!   process reconciles the target with it: expired and
+//!   with `expires_at` per entry is stored in the privileged state directory. At startup
+//!   (and without a new list) the process reconciles the target with it: expired and
 //!   orphaned entries disappear, even if the remote bouncer is not
-//!   reachable.
+//!   reachable. Each entry ends at its own `expires_at`, also after `valid_until` of
+//!   the list has passed (ADR-0025).
 
 use std::collections::BTreeSet;
 use std::net::IpAddr;
@@ -61,8 +61,10 @@ struct StoredEntry {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 struct StoredSet {
     version: u32,
-    valid_until_ms: i64,
     list_version: u64,
+    /// Wall clock of the save; `0` in files of the older format.
+    #[serde(default)]
+    saved_at_ms: i64,
     entries: Vec<StoredEntry>,
 }
 
@@ -102,14 +104,17 @@ impl EntryStore {
         }
     }
 
-    /// The persisted set, as far as the list is still valid
-    /// (`valid_until`) and the entries have not expired.
+    /// The persisted entries that have not expired (`valid_until` of the list does not
+    /// count, ADR-0025). A clock behind the time of the save (no NTP after boot) yields
+    /// nothing until it has caught up, so the entries cannot outlive their expiry by the
+    /// clock error; the file keeps them.
     #[must_use]
     pub fn load_valid(&self, now_ms: i64) -> Vec<(IpNet, i64)> {
         let Some(s) = self.read() else {
             return Vec::new();
         };
-        if s.valid_until_ms <= now_ms {
+        if now_ms < s.saved_at_ms {
+            warn!("the clock is behind the last save of the entries; holding them until it has caught up");
             return Vec::new();
         }
         s.entries
@@ -124,17 +129,12 @@ impl EntryStore {
             .collect()
     }
 
-    /// Persists the enforced set (only on change).
-    pub fn save(
-        &mut self,
-        valid_until_ms: i64,
-        list_version: u64,
-        entries: &[Entry],
-    ) -> Result<()> {
+    /// Persists the enforced set (only on change of the list version or the entries).
+    pub fn save(&mut self, list_version: u64, entries: &[Entry], now_ms: i64) -> Result<()> {
         let set = StoredSet {
             version: 1,
-            valid_until_ms,
             list_version,
+            saved_at_ms: now_ms,
             entries: entries
                 .iter()
                 .map(|e| StoredEntry {
@@ -143,7 +143,11 @@ impl EntryStore {
                 })
                 .collect(),
         };
-        if self.last.as_ref() == Some(&set) {
+        if self
+            .last
+            .as_ref()
+            .is_some_and(|l| l.list_version == set.list_version && l.entries == set.entries)
+        {
             return Ok(());
         }
         let data = serde_json::to_vec(&set)
@@ -274,17 +278,21 @@ impl ApplyCore {
     ///
     /// * Valid list: target set of the list (cap, never-block,
     ///   cutting out gaps), then persisted.
-    /// * Expired list: empty (all own entries are removed).
+    /// * Expired list: the entries of the last valid list, each until its own
+    ///   `expires_at` (ADR-0025); not persisted again.
     /// * No list in memory (start, no retrieval yet): the persisted set, as far as
-    ///   `valid_until` and `expires_at` allow; everything else in the target counts
-    ///   as orphaned and is removed.
+    ///   `expires_at` allows; everything else in the target counts as orphaned and
+    ///   is removed.
     pub async fn reconcile(&self, now_ms: i64) -> Result<Reconciled> {
         let mut g = self.inner.lock().await;
         let view = g.engine.desired(now_ms);
-        let mut evicted = 0usize;
+        let evicted: usize;
         let mut from_persisted = false;
         let entries: Vec<Entry> = match view.status {
-            ListStatus::Valid => {
+            ListStatus::Valid | ListStatus::Expired => {
+                if view.status == ListStatus::Expired {
+                    warn!("blocklist valid_until expired: keeping the entries of the last valid list until their own expiry");
+                }
                 if view.cut > 0 || view.rejected > 0 || view.wide_rejected > 0 {
                     warn!(
                         "{} entries cut around protected addresses, {} rejected (parts budget), {} rejected (wide blocks)",
@@ -300,12 +308,6 @@ impl ApplyCore {
                     );
                 }
                 capped
-            }
-            ListStatus::Expired => {
-                warn!(
-                    "blocklist valid_until expired: the desired set is empty, removing our entries"
-                );
-                Vec::new()
             }
             ListStatus::Empty => {
                 from_persisted = true;
@@ -363,11 +365,8 @@ impl ApplyCore {
             );
         }
         if view.status == ListStatus::Valid {
-            let (vu, ver) = (
-                g.engine.valid_until_ms().unwrap_or(0),
-                g.engine.current_version().unwrap_or(0),
-            );
-            if let Err(e) = g.store.save(vu, ver, &entries) {
+            let ver = g.engine.current_version().unwrap_or(0);
+            if let Err(e) = g.store.save(ver, &entries, now_ms) {
                 warn!("cannot persist the applied entries: {e}");
             }
         }

@@ -34,6 +34,7 @@ An Architectural Decision Record (ADR) captures an important architectural decis
 | [0022](0022-penalties-and-block-lifting-only-for-accountable-data.md) | Penalties and block lifting only for data the actor is accountable for | accepted | 2026-12-22 |
 | [0023](0023-revocation-before-removal-and-atomic-retried-state-changes.md) | Revocation before removal; multi-step state changes are atomic and retried | accepted | 2026-12-22 |
 | [0024](0024-design-rules-for-the-web-panel.md) | Design rules for the web panel | accepted | 2026-12-22 |
+| [0025](0025-keep-blocks-until-their-own-expiry-without-the-master.md) | Keep blocks until their own expiry when the master is unreachable | accepted | 2026-12-22 |
 
 ## Status Legend
 
@@ -117,7 +118,7 @@ The chosen option is local users with password and TOTP plus optional OIDC (admi
 
 ### ADR-0016: Allowlists, never-block and limits for manual block overrides
 
-The chosen option is layered allowlists, never-block sets, and limits for manual block overrides, with wide overrides restricted to `admin`.
+The chosen option is layered allowlists, never-block sets, and limits for manual block overrides, with wide overrides restricted to `admin`. Amended 2026-12-22: known-service lists may be as wide as /8 (IPv4) and /19 (IPv6); the 20 % rule compares with the last list an operator confirmed, so small automatic changes cannot add up.
 
 ### ADR-0017: Dry-run mode for clients, bouncers, zones and master
 
@@ -150,3 +151,7 @@ The chosen option is to store the revocation before any local removal (fail-clos
 ### ADR-0024: Design rules for the web panel
 
 The chosen option is own design rules for every visual change of the web panel: one neutral graphite ramp, teal as the only accent for the primary action, focus and time lines, a thin time-left line for blocks, tokens in `web/src/styles.css`, no external resources, and no new component library.
+
+### ADR-0025: Keep blocks until their own expiry when the master is unreachable
+
+The chosen option is to keep the blocks of the last valid list, each until its own expiry, while the master is unreachable, also after `valid_until` has passed and after a restart or reboot; after a reboot they are set without a control frame only if the master was not in dry run when they were stored.

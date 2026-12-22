@@ -584,6 +584,10 @@ textarea {
   min-width: 0;
 }
 
+.stack-tight > button {
+  align-self: flex-start;
+}
+
 .card {
   min-width: 0;
   padding: var(--s-5);

@@ -419,6 +419,38 @@ impl<S: MasterStore> Admin<S> {
         Ok(())
     }
 
+    /// Lifts a suspension: the client returns to `pending` and must be approved again (with the
+    /// address check). Its key and trust are kept; only from `suspended`.
+    pub async fn unsuspend_client(
+        &self,
+        zone_id: &str,
+        client_id: &str,
+        actor: &Actor,
+    ) -> Result<(), AdminError> {
+        let st = &self.state;
+        let _allow_guard = st.allowlist_lock.write().await;
+        let rec = st
+            .store
+            .get_client(zone_id, client_id)
+            .await?
+            .ok_or(AdminError::NotFound)?;
+        if rec.status != ClientStatus::Suspended {
+            return Err(AdminError::InvalidState("client is not suspended"));
+        }
+        self.audit_intent(
+            actor,
+            "client.unsuspend",
+            format!("{zone_id}/{client_id}"),
+            serde_json::json!({}),
+        )
+        .await?;
+        st.store
+            .set_client_status(zone_id, client_id, ClientStatus::Pending)
+            .await?;
+        st.invalidate_active_clients(zone_id);
+        Ok(())
+    }
+
     /// Removes a participant: serial number and key ID go onto the revocation list,
     /// deletes the record, ends running streams.
     pub async fn remove_client(

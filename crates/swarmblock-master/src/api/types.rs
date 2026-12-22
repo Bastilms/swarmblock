@@ -522,6 +522,58 @@ pub struct AllowlistChangeBody {
     pub decisions_failed: u64,
 }
 
+/// A known service with its state (`GET /known-services`).
+#[derive(Debug, Serialize, ToSchema)]
+pub struct KnownServiceView {
+    /// Name from the configuration.
+    pub name: String,
+    /// `global` (allowlist of all zones) or `community`.
+    pub scope: String,
+    /// Entries in force (0 before the first adoption).
+    pub entries: u64,
+    /// Time of the adoption of the entries in force (milliseconds since the epoch).
+    pub adopted_at: Option<i64>,
+    /// Time of the last download that succeeded.
+    pub last_success_at: Option<i64>,
+    /// Reason of the last failure (download, check or refused adoption).
+    pub last_error: Option<String>,
+    /// Time of the last failure.
+    pub last_error_at: Option<i64>,
+    /// Downloaded state waiting for confirmation.
+    pub pending: Option<KnownServicePending>,
+}
+
+/// Downloaded state of a known service that waits for confirmation, with its difference to the
+/// entries in force.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct KnownServicePending {
+    /// Fingerprint (BLAKE3, hex) of the pending state. The confirmation must send it back.
+    pub hash: String,
+    /// Time the pending state was downloaded.
+    pub found_at: Option<i64>,
+    /// Entries of the pending state.
+    pub entries: u64,
+    /// Entries that the pending state adds.
+    pub added_count: u64,
+    /// Entries that the pending state removes.
+    pub removed_count: u64,
+    /// All added entries (bounded by the signed list limit).
+    pub added: Vec<String>,
+    /// All removed entries.
+    pub removed: Vec<String>,
+    /// Covered IPv4 addresses of the entries in force.
+    pub ipv4_before: u64,
+    /// Covered IPv4 addresses of the pending state.
+    pub ipv4_after: u64,
+}
+
+/// Body of `POST /known-services/{name}/confirm`.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct KnownServiceConfirm {
+    /// Fingerprint of the pending state that was reviewed (`pending.hash`).
+    pub hash: String,
+}
+
 /// Response to `POST .../decisions/allow`.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct AllowResponse {

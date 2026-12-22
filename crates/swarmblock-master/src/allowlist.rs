@@ -47,6 +47,13 @@ const BUILTIN: &[&str] = &[
     "ff00::/8",      // Multicast
 ];
 
+/// Is a change from `current` to `new` signed entries refused? Only growth past the signed limit
+/// is refused: a list that is already over it can still shrink.
+#[must_use]
+pub(crate) fn refuses_signed_growth(current: usize, new: usize) -> bool {
+    new > swarmblock_core::blocklist::MAX_SIGNED_ALLOWLIST_ENTRIES && new > current
+}
+
 /// Set of protected networks including the list (for displaying carved-out ranges).
 #[derive(Debug, Clone, Default)]
 pub struct AllowSet {
@@ -242,11 +249,13 @@ pub fn check_config_lists(cfg: &AllowlistConfig, limits: &PrefixLimits) -> Resul
     Ok(())
 }
 
-/// Built-in, global and zonal allowlist.
+/// Built-in, global and zonal allowlist, plus the entries of the known services with
+/// `scope = "global"` (kept apart from the API-maintained global list).
 #[derive(Debug, Clone)]
 pub struct Allowlists {
     builtin: AllowSet,
     global: AllowSet,
+    services: AllowSet,
     zones: HashMap<String, AllowSet>,
 }
 
@@ -255,6 +264,7 @@ impl Default for Allowlists {
         Self {
             builtin: builtin(),
             global: AllowSet::default(),
+            services: AllowSet::default(),
             zones: HashMap::new(),
         }
     }
@@ -279,6 +289,48 @@ impl Allowlists {
     /// Replaces the global list.
     pub fn set_global(&mut self, nets: Vec<IpNet>) {
         self.global = AllowSet::from_nets(nets);
+    }
+
+    /// Replaces the entries of the known services (global scope).
+    pub fn set_services(&mut self, nets: Vec<IpNet>) {
+        self.services = AllowSet::from_nets(nets);
+    }
+
+    /// The entries of the known services as they are in force.
+    #[must_use]
+    pub fn service_nets(&self) -> Vec<IpNet> {
+        self.services.nets().to_vec()
+    }
+
+    /// The global list as distributed to every zone: API-maintained global entries plus the
+    /// known-service entries, sorted and without duplicates.
+    #[must_use]
+    pub fn global_effective_nets(&self) -> Vec<IpNet> {
+        let mut nets = self.global.nets().to_vec();
+        nets.extend_from_slice(self.services.nets());
+        nets.sort();
+        nets.dedup();
+        nets
+    }
+
+    /// Largest number of entries that the signed list of any zone would carry (global effective
+    /// entries plus the zone's own entries, without duplicates). Checked against
+    /// `MAX_SIGNED_ALLOWLIST_ENTRIES` before an allowlist change is stored.
+    #[must_use]
+    pub fn max_signed_len(&self) -> usize {
+        let global = self.global_effective_nets();
+        self.zones
+            .values()
+            .map(|z| {
+                let mut nets = global.clone();
+                nets.extend_from_slice(z.nets());
+                nets.sort();
+                nets.dedup();
+                nets.len()
+            })
+            .max()
+            .unwrap_or(0)
+            .max(global.len())
     }
 
     /// Replaces the list of a zone.
@@ -310,7 +362,7 @@ impl Allowlists {
     /// Does the network overlap the (configured or API-maintained) global list?
     #[must_use]
     pub fn global_overlaps(&self, net: &IpNet) -> bool {
-        self.global.overlaps(net)
+        self.global.overlaps(net) || self.services.overlaps(net)
     }
 
     /// Does the network overlap any of the lists?
@@ -318,6 +370,7 @@ impl Allowlists {
     pub fn overlaps(&self, zone_id: &str, net: &IpNet) -> bool {
         self.builtin.overlaps(net)
             || self.global.overlaps(net)
+            || self.services.overlaps(net)
             || self.zones.get(zone_id).is_some_and(|z| z.overlaps(net))
     }
 
@@ -326,6 +379,7 @@ impl Allowlists {
     pub fn overlapping(&self, zone_id: &str, net: &IpNet) -> Vec<IpNet> {
         let mut out = self.builtin.overlapping(net);
         out.extend(self.global.overlapping(net));
+        out.extend(self.services.overlapping(net));
         if let Some(z) = self.zones.get(zone_id) {
             out.extend(z.overlapping(net));
         }
@@ -341,6 +395,7 @@ impl Allowlists {
     pub fn protected_nets(&self, zone_id: &str) -> Vec<IpNet> {
         let mut out = self.builtin.nets().to_vec();
         out.extend_from_slice(self.global.nets());
+        out.extend_from_slice(self.services.nets());
         if let Some(z) = self.zones.get(zone_id) {
             out.extend_from_slice(z.nets());
         }
@@ -355,6 +410,7 @@ impl Allowlists {
             .global
             .nets
             .iter()
+            .chain(self.services.nets.iter())
             .chain(self.zones.get(zone_id).map_or(&[][..], |z| &z.nets[..]))
         {
             set.insert(*n);
@@ -365,6 +421,15 @@ impl Allowlists {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_growth_past_the_signed_limit_is_refused() {
+        let max = swarmblock_core::blocklist::MAX_SIGNED_ALLOWLIST_ENTRIES;
+        assert!(super::refuses_signed_growth(max, max + 1));
+        // A list already over the limit may shrink.
+        assert!(!super::refuses_signed_growth(max + 5, max + 1));
+        assert!(!super::refuses_signed_growth(max, max));
+    }
+
     use super::*;
 
     fn ip(s: &str) -> IpAddr {

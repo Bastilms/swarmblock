@@ -64,11 +64,14 @@ Legend: **Implemented** · **Partial** · **Partly built** (code exists, a part 
 | Revocation list for removed clients/bouncers/peers (key ID, certificate serial number) in the master | Partial (local; certificate and key revocation to peers is planned, see section 3) | `swarmblock-master/src/admin.rs`, `peer/manage.rs`, `peer/resolver.rs` |
 | Metrics (Prometheus), `/healthz`, audit log | Implemented | `swarmblock-master/src/metrics.rs`, `store` (audit) |
 | Bouncer metrics | Implemented | `swarmblock-bouncer/src/metrics.rs` |
-| Containers: Dockerfiles, Compose, nginx panel; `Makefile`; CI (fmt, clippy, tests, nft tests, web, cargo-deny/audit); release workflow (binaries, images, SBOM, checksums/signatures) | Implemented | `docker/`, `packaging/`, `Makefile`, `.github/workflows/` |
+| Containers: Dockerfiles, Compose, nginx panel; `Makefile`; CI (fmt, clippy, tests, nft tests, web, cargo-deny); release workflow (binaries, SBOM, checksums/signatures) | Implemented | `docker/`, `packaging/`, `Makefile`, `.github/workflows/` |
 | Report through the heartbeat: clients report their enforcer state to the master (memory only on the master); shown in the API client list, `swarmblockctl client show` and the panel Clients page | Implemented | `swarmblock-proto/proto/swarmblock/v1/client.proto` (`EnforcerReport`), `swarmblock-client/src/report.rs`, `swarmblock-master/src/enforcer_report.rs`, `daemon.rs`, `enforce/cases.rs` |
 | E-mail canonicalization state check: the access portal refuses to start if the stored state of the canonicalization rules does not match the implementation or the configured rules; the rest of the master keeps running | Implemented | `swarmblock-master/src/access/identity.rs` (`check_canonical_email_state`), `access/portal/mod.rs` (`portal_may_start`) |
 | Operator-confirmed client addresses: `protect-address` confirms a client's address and protects the blocks that cover it; `approve --expect-address` does the same at approval. A later address change raises `alarm.client_address_changed` (at most one per client and hour) and does not adjust existing blocks | Implemented | `swarmblock-master/src/state.rs` (`set_confirmed_address`, `alarm.client_address_changed`), `admin.rs`, `api/handlers.rs` (`protect-address`), `swarmblock-cli/src/commands.rs` (`--expect-address`) |
 | Self-protection of the master (own interface addresses and default gateways are never blocked) | Implemented | `swarmblock-master/src/own_addresses.rs`, `state.rs` (`never_block_reason`), `jobs.rs` |
+| Known services: vendor lists (CDNs, search-engine crawlers, root servers) over HTTPS with certificate verification, size limit (1 MiB), plausibility checks, adoption of small changes, confirmation of first downloads and of large changes (more than 20 % of entries or covered space, against the last confirmed list), entries kept apart from the API allowlist, daily refresh, `scope = "community"` feeds the community allowlist | Implemented (reverse/forward DNS verification of crawlers is not part of it, see section 3) | `swarmblock-master/src/known_services.rs`, `allowlist.rs`, `api/handlers.rs`, `swarmblockctl` (`known-service`) |
+| Unsuspending a suspended client: back to `pending`; approval with the address check is required again; key and trust are kept | Implemented | `swarmblock-master/src/admin.rs` (`unsuspend_client`), `api/handlers.rs`, `swarmblock-cli/src/commands.rs`, `web/src/pages/Clients.tsx` |
+| Source of the community allowlist (root servers, large resolvers): a maintained source over HTTPS with checks, fed through `scope = "community"` of the known services | Implemented | `swarmblock-master/src/known_services.rs`, `peer/hub.rs` (`reload_community_allow`) |
 
 ## 2. Partly built (code exists, a part is missing)
 
@@ -83,9 +86,8 @@ Legend: **Implemented** · **Partial** · **Partly built** (code exists, a part 
 
 | Concept item (TECH_STACK.md) | Status | Location / note |
 |---|---|---|
-| Lists of known services (for example of well-known providers) | Planned | not present |
-| Download of the community allowlist (for members) | Planned | The master allowlist is in the signed payload, but there is no separate download for community members. |
 | Revocation of certificates and keys to peers | Planned | see section 2 |
+| Reverse/forward DNS verification of search-engine crawlers (`hickory-resolver`, validating resolver) | Planned | not part of the known-service lists, which cover only the addresses the vendor publishes |
 | OIDC login for the admin panel | Planned | The panel uses password + TOTP (`users.rs`). OIDC exists only for the access portal. |
 | Large mode: PostgreSQL (`sqlx` postgres) | Planned | only `store/sqlite.rs`; no Postgres dependency |
 | Large mode: NATS JetStream as bus | Planned | only the in-process bus (`swarmblock-master/src/bus.rs`, trait `DecisionBus`) |

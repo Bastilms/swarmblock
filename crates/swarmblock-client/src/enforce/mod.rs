@@ -22,9 +22,9 @@
 //!   continue, existing entries expire per TTL (no
 //!   extension). On leaving, the target set is applied as the initial reconciliation
 //!   (without rate limiting).
-//! * If the list has expired at the end of the dry run, the most recently valid
-//!   computed state (only entries with their own TTL) is enforced until a
-//!   new valid snapshot arrives (alarm in log/status).
+//! * If the list has expired (`valid_until` passed, also at the end of a dry run) or
+//!   no valid list has arrived since a start, the blocks of the last valid list stay until
+//!   their own expiry, also after a restart and a reboot (ADR-0025; alarm in log/status).
 //! * "Master reachable" (only for the alarm about the expired control information)
 //!   is derived by the enforcer itself: a validly signed message within
 //!   `master_silence`.
@@ -82,7 +82,12 @@ const STORE_INTERVAL: Duration = Duration::from_secs(60);
 #[derive(Serialize, Deserialize)]
 struct StoredValid {
     zone: String,
-    valid_until_ms: i64,
+    /// Wall clock of the write; `0` in files of the older format.
+    #[serde(default)]
+    stored_at_ms: i64,
+    /// Master dry run (global, zone or target) in effect when the entries were written, or
+    /// changed later. `None` (older format, or no control frame seen yet) keeps the fail-safe.
+    master_dry_run: Option<bool>,
     entries: Vec<StoredEntry>,
 }
 
@@ -235,18 +240,26 @@ pub struct EnforcerCore<B: Enforcer> {
     counters: Counters,
     peers_rejected: Option<Arc<AtomicU64>>,
     dry: DryState,
+    /// Blocks of the last valid list, each with its own expiry. Not filtered by expiry:
+    /// the file keeps expired entries, so that a corrected clock brings them back.
     last_valid: Vec<Cand>,
-    /// `valid_until` of the list that produced `last_valid`.
-    last_valid_until: i64,
-    /// `last_valid` was restored from the file and no valid list has replaced it yet;
-    /// it then yields no blocks once `last_valid_until` has passed.
-    restored: bool,
     /// Where `last_valid` is persisted (next to the version state file).
     entries_file: Option<PathBuf>,
     /// Time of the last write of `entries_file`.
     last_store: Option<Instant>,
-    /// `last_valid` differs from the file and waits for the next write slot.
+    /// `last_valid` or `master_dry_run` differs from the file and waits for the next write slot.
     store_pending: bool,
+    /// Master dry run as last known (see [`StoredValid::master_dry_run`]).
+    master_dry_run: Option<bool>,
+    /// `master_dry_run` changed since the last write: written at once and without taking the
+    /// write slot of the interval.
+    master_dry_changed: bool,
+    /// Wall clock of the last write of `entries_file`.
+    stored_at_ms: i64,
+    /// The file was loaded with the master not in dry run, and no list or control frame
+    /// has been accepted since the start: its blocks are enforced without a control frame.
+    boot_restored: bool,
+    /// The blocks of `last_valid` are enforced because no valid list is in force.
     fallback: bool,
     last_master_msg: Option<Instant>,
     applied: Option<Vec<Desired>>,
@@ -319,11 +332,13 @@ impl<B: Enforcer> EnforcerCore<B> {
             peers_rejected: None,
             dry: DryState::default(),
             last_valid: Vec::new(),
-            last_valid_until: 0,
-            restored: false,
             entries_file: None,
             last_store: None,
             store_pending: false,
+            master_dry_run: None,
+            master_dry_changed: false,
+            stored_at_ms: 0,
+            boot_restored: false,
             fallback: false,
             last_master_msg: None,
             applied: None,
@@ -368,15 +383,17 @@ impl<B: Enforcer> EnforcerCore<B> {
             }
         }
         let entries = path.with_file_name(ENTRIES_FILE);
-        self.load_last_valid(&entries, Now::current().wall_ms);
+        self.load_last_valid(&entries);
         self.entries_file = Some(entries);
         self.state_file = Some(path);
         Ok(())
     }
 
-    /// Restores the last valid list's blocks for the fallback path, as long as its
-    /// `valid_until` has not passed. Any problem starts empty with a warning.
-    fn load_last_valid(&mut self, path: &Path, now_ms: i64) {
+    /// Restores the blocks of the last valid list. Each block ends at its own expiry, not at
+    /// the list's `valid_until` (ADR-0025). Until a control frame arrives after a start they
+    /// are enforced only if the master was not in dry run when they were written and local
+    /// dry run is off; otherwise the fail-safe applies. Any problem starts empty with a warning.
+    fn load_last_valid(&mut self, path: &Path) {
         let limit = self.cfg.max_payload_bytes as u64;
         let data = match std::fs::metadata(path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
@@ -406,10 +423,6 @@ impl<B: Enforcer> EnforcerCore<B> {
             tracing::warn!("{} is for another zone; not restoring it", path.display());
             return;
         }
-        if stored.valid_until_ms <= now_ms {
-            tracing::info!("persisted blocklist has expired; starting without it");
-            return;
-        }
         let parsed: std::result::Result<Vec<Cand>, ipnet::AddrParseError> = stored
             .entries
             .iter()
@@ -425,11 +438,12 @@ impl<B: Enforcer> EnforcerCore<B> {
             Ok(cands) if cands.len() <= self.cfg.max_set_entries => {
                 if !cands.is_empty() {
                     tracing::info!("restored {} blocks of the last valid list", cands.len());
-                    self.fallback = true;
-                    self.restored = true;
                 }
                 self.last_valid = cands;
-                self.last_valid_until = stored.valid_until_ms;
+                self.stored_at_ms = stored.stored_at_ms;
+                self.master_dry_run = stored.master_dry_run;
+                self.boot_restored =
+                    stored.master_dry_run == Some(false) && !self.cfg.local_dry_run;
             }
             Ok(cands) => tracing::warn!(
                 "{} has {} entries, more than the limit of {}; not restoring it",
@@ -444,32 +458,31 @@ impl<B: Enforcer> EnforcerCore<B> {
         }
     }
 
-    /// Keeps the blocks of an accepted list for a restart. A change is written at most
-    /// once per [`STORE_INTERVAL`]; otherwise it stays pending until a later call (the
-    /// periodic reconcile) finds the interval passed. An older file is removed if the
-    /// write fails.
+    /// Keeps the blocks of the last valid list and the master dry-run state for a restart.
+    /// A change is written at most once per [`STORE_INTERVAL`]; otherwise it stays pending
+    /// until a later call (the periodic reconcile) finds the interval passed. A change of
+    /// the master dry run is written at once: it decides the fail-safe after a reboot.
+    /// An older file is removed if the write fails.
     // shortcut: a crash loses up to 60 s of new blocks from the file, store deltas if that matters
-    fn store_last_valid(&mut self, cands: &[Cand], valid_until_ms: i64, mono: Instant) {
-        if cands != self.last_valid.as_slice() || valid_until_ms != self.last_valid_until {
-            self.last_valid = cands.to_vec();
-            self.last_valid_until = valid_until_ms;
-            self.store_pending = true;
-        }
+    fn store_last_valid(&mut self, now: Now) {
         if !self.store_pending {
             return;
         }
         let Some(path) = self.entries_file.clone() else {
             return;
         };
-        if self
-            .last_store
-            .is_some_and(|t| mono.saturating_duration_since(t) < STORE_INTERVAL)
+        if !self.master_dry_changed
+            && self
+                .last_store
+                .is_some_and(|t| now.mono.saturating_duration_since(t) < STORE_INTERVAL)
         {
             return;
         }
-        self.last_store = Some(mono);
+        if !self.master_dry_changed {
+            self.last_store = Some(now.mono);
+        }
         // Same order as the eviction at the set limit: the file must stay loadable.
-        let mut keep = cands.to_vec();
+        let mut keep = self.last_valid.clone();
         keep.sort_by(|a, b| {
             b.score
                 .total_cmp(&a.score)
@@ -478,7 +491,8 @@ impl<B: Enforcer> EnforcerCore<B> {
         keep.truncate(self.cfg.max_set_entries);
         let stored = StoredValid {
             zone: self.cfg.zone_id.clone(),
-            valid_until_ms,
+            stored_at_ms: now.wall_ms,
+            master_dry_run: self.master_dry_run,
             entries: keep
                 .iter()
                 .map(|c| StoredEntry {
@@ -492,9 +506,16 @@ impl<B: Enforcer> EnforcerCore<B> {
             .map_err(|e| ClientError::Malformed(e.to_string()))
             .and_then(|data| write_atomic(&path, &data, 0o600).map_err(ClientError::from));
         match written {
-            Ok(()) => self.store_pending = false,
+            Ok(()) => {
+                self.store_pending = false;
+                self.master_dry_changed = false;
+                self.stored_at_ms = now.wall_ms;
+            }
             Err(e) => {
                 tracing::error!("cannot persist the blocks of the last valid list: {e}");
+                // retry within the interval, not at every reconciliation
+                self.master_dry_changed = false;
+                self.last_store = Some(now.mono);
                 let _ = std::fs::remove_file(&path);
             }
         }
@@ -725,6 +746,7 @@ impl<B: Enforcer> EnforcerCore<B> {
                 self.counters.forwards_accepted += 1;
                 self.note_accepted_version();
                 self.last_master_msg = Some(now.mono);
+                self.boot_restored = false;
                 self.reconcile(now).await;
                 Response::simple(Outcome::Applied, "accepted")
             }
@@ -740,7 +762,7 @@ impl<B: Enforcer> EnforcerCore<B> {
 
     fn master_allow_shield(&self, now: Now) -> ProtectedSet {
         let mut shield = self.receiver.protected_with_allowlist(&self.protected);
-        for d in self.receiver.current_entries(now.wall_ms) {
+        for d in self.receiver.current_entries() {
             if d.action == Action::Allow && d.expires_at_ms > now.wall_ms {
                 shield.insert(d.net);
             }
@@ -899,9 +921,23 @@ impl<B: Enforcer> EnforcerCore<B> {
         let status =
             self.control
                 .effective_dry_run(local, now.mono, self.master_reachable(now.mono));
-        let list_valid = self.receiver.status(now.wall_ms) == ListStatus::Valid;
         self.dry.sources = status.sources.clone();
         self.dry.control_expired = status.alarm == Some(DryRunAlarm::ControlExpired);
+        // Master dry run as persisted with the entries. Without a control frame it is unknown:
+        // the last known value stays.
+        if !status.sources.contains(&DryRunSource::AwaitingControl) {
+            let master = status.sources.iter().any(|s| {
+                matches!(
+                    s,
+                    DryRunSource::MasterGlobal | DryRunSource::Zone | DryRunSource::Target
+                )
+            });
+            if self.master_dry_run != Some(master) {
+                self.master_dry_run = Some(master);
+                self.master_dry_changed = true;
+                self.store_pending = true;
+            }
+        }
         let raw = status.active;
         if raw && !self.dry.raw {
             self.dry.since = Some(now.mono);
@@ -913,13 +949,9 @@ impl<B: Enforcer> EnforcerCore<B> {
                 status.sources
             );
         } else if !raw && self.dry.raw {
-            let was_latched = self.dry.latched;
             self.dry.since = None;
             self.dry.latched = false;
             self.applied = None;
-            if !list_valid && !was_latched {
-                self.enter_fallback();
-            }
             tracing::warn!("dry-run left; initial reconciliation with the signed blocklist");
         }
         self.dry.raw = raw;
@@ -928,9 +960,6 @@ impl<B: Enforcer> EnforcerCore<B> {
                 if now.mono.saturating_duration_since(since) >= max {
                     self.dry.latched = true;
                     self.applied = None;
-                    if !list_valid {
-                        self.enter_fallback();
-                    }
                     tracing::error!(
                         "ALARM: dry-run ended by the configured maximum duration of {}s",
                         max.as_secs()
@@ -940,15 +969,6 @@ impl<B: Enforcer> EnforcerCore<B> {
         }
         if self.dry.control_expired {
             tracing::error!("ALARM: signed dry-run control information expired and the master is unreachable; staying in the last valid state");
-        }
-    }
-
-    fn enter_fallback(&mut self) {
-        if !self.last_valid.is_empty() {
-            self.fallback = true;
-            tracing::error!(
-                "ALARM: no valid blocklist after leaving dry-run; enforcing the last validly signed state until a new snapshot arrives"
-            );
         }
     }
 
@@ -975,18 +995,29 @@ impl<B: Enforcer> EnforcerCore<B> {
     /// Computes the target set and reconciles the backend.
     pub async fn reconcile(&mut self, now: Now) {
         self.update_dry_run(now);
-        let dry = self.dry.raw && !self.dry.latched;
         let list_valid = self.receiver.status(now.wall_ms) == ListStatus::Valid;
-        if list_valid {
-            self.fallback = false;
-            self.restored = false;
+        // No valid list in force (expired, or none since the start): the blocks of the last
+        // valid list stay until their own expiry (ADR-0025).
+        let fallback = !list_valid && self.last_valid.iter().any(|c| c.expires_ms > now.wall_ms);
+        if fallback != self.fallback {
+            self.fallback = fallback;
+            if fallback {
+                tracing::error!(
+                    "ALARM: no valid blocklist (valid_until passed or none received since the start); enforcing the blocks of the last valid list until their own expiry"
+                );
+            } else if list_valid {
+                tracing::info!("valid blocklist received; fallback ended");
+            }
         }
+        // Restored blocks are set without a control frame (see `load_last_valid`); all else
+        // stays in the fail-safe dry run until control arrives.
+        let dry = self.dry.raw && !self.dry.latched && !(fallback && self.boot_restored);
         let mut cands: Vec<Cand> = Vec::new();
         let mut shield = self.receiver.protected_with_allowlist(&self.protected);
         let (mut cut, mut rejected, mut wide_rejected) = (0u64, 0u64, 0u64);
         let mut current_cases: BTreeSet<CaseKey> = BTreeSet::new();
         if list_valid {
-            let entries = self.receiver.current_entries(now.wall_ms);
+            let entries = self.receiver.current_entries();
             for d in &entries {
                 if d.action == Action::Allow && d.expires_at_ms > now.wall_ms {
                     shield.insert(d.net);
@@ -1047,10 +1078,20 @@ impl<B: Enforcer> EnforcerCore<B> {
                     score,
                 });
             }
-            let valid_until = self.receiver.valid_until_ms().unwrap_or(0);
-            self.store_last_valid(&cands, valid_until, now.mono);
-        } else if self.fallback && !(self.restored && now.wall_ms >= self.last_valid_until) {
-            // A restored set ends with its list's valid_until, like an expired list.
+            if cands != self.last_valid {
+                self.last_valid = cands.clone();
+                self.store_pending = true;
+            }
+        } else if fallback {
+            // A clock behind the last write (no NTP after a boot) cannot judge the expiry
+            // times: the backend stays as it is until the clock has caught up.
+            if now.wall_ms < self.stored_at_ms {
+                tracing::warn!(
+                    "the clock is behind the last write of the blocklist entries; holding them until it has caught up"
+                );
+                return;
+            }
+            // Expired entries are only left out of the target, not out of `last_valid`.
             let protected = self.receiver.protected_with_allowlist(&self.protected);
             cands = self
                 .last_valid
@@ -1059,6 +1100,7 @@ impl<B: Enforcer> EnforcerCore<B> {
                 .cloned()
                 .collect();
         }
+        self.store_last_valid(now);
         self.record_reconcile_cases(current_cases, now.wall_ms);
         self.local
             .retain(|net, exp| *exp > now.wall_ms && !shield.overlaps(net));

@@ -1,11 +1,11 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useApi } from '../api/ApiProvider';
-import { ErrorView, Field, Loading, Notice, PageHeader } from '../components/common';
+import { ConfirmButton, ErrorView, Field, Loading, Notice, PageHeader, Time } from '../components/common';
 import { ZoneSelect } from '../components/ZoneSelect';
 import { useMe, useZoneSelection } from '../lib/queries';
 import { canMaster, canZone } from '../lib/permissions';
-import { splitLines } from '../lib/format';
+import { fmtInt, splitLines } from '../lib/format';
 
 export function Allowlists() {
   const api = useApi();
@@ -65,6 +65,91 @@ export function Allowlists() {
       )}
       <ErrorView error={save.error} />
       {save.isSuccess && <Notice kind="ok">Gespeichert.</Notice>}
+      {canMaster(me, 'viewer') && <KnownServices canConfirm={canMaster(me, 'admin')} />}
     </>
+  );
+}
+
+/** Known services: lists downloaded from vendors (ADR-0016). A pending state needs confirmation. */
+function KnownServices({ canConfirm }: { canConfirm: boolean }) {
+  const api = useApi();
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ['known-services'], queryFn: () => api.knownServices() });
+  const approve = useMutation({
+    mutationFn: (s: { name: string; hash: string }) => api.confirmKnownService(s.name, s.hash),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['known-services'] }),
+  });
+  return (
+    <section className="card stack-tight">
+      <h2>Bekannte Dienste</h2>
+      <p className="muted">Listen von Anbietern (CDNs, Suchmaschinen-Crawler, Root-Server). Ihre Adressen werden nicht blockiert. Große Änderungen gelten erst nach Bestätigung.</p>
+      <Loading q={q} />
+      {q.data && q.data.length === 0 && <p className="muted">Keine Dienste konfiguriert.</p>}
+      {q.data && q.data.length > 0 && (
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Dienst</th>
+                <th>Geltungsbereich</th>
+                <th className="num">Einträge</th>
+                <th>Letzte Aktualisierung</th>
+                <th>Letzter Fehler</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {q.data.map((s) => (
+                <tr key={s.name}>
+                  <td>{s.name}</td>
+                  <td>{s.scope === 'global' ? 'alle Zonen' : 'Community'}</td>
+                  <td className="num">{s.entries}</td>
+                  <td>
+                    <Time ms={s.last_success_at} />
+                  </td>
+                  <td>{s.last_error ?? '–'}</td>
+                  <td>
+                    {s.pending && (
+                      <details>
+                        <summary>
+                          Ausstehend: {s.pending.entries} Einträge, +{s.pending.added_count} / −{s.pending.removed_count}
+                        </summary>
+                        <p className="muted">
+                          Prüfsumme <code>{s.pending.hash.slice(0, 12)}</code>
+                        </p>
+                        <p>
+                          IPv4-Adressen: {fmtInt(s.pending.ipv4_before)} → {fmtInt(s.pending.ipv4_after)}
+                        </p>
+                        {s.pending.added.length > 0 && (
+                          <>
+                            <p>Hinzu ({s.pending.added.length}):</p>
+                            <pre>{s.pending.added.join('\n')}</pre>
+                          </>
+                        )}
+                        {s.pending.removed.length > 0 && (
+                          <>
+                            <p>Entfernt ({s.pending.removed.length}):</p>
+                            <pre>{s.pending.removed.join('\n')}</pre>
+                          </>
+                        )}
+                      </details>
+                    )}
+                    {s.pending && canConfirm && (
+                      <ConfirmButton
+                        label="Übernehmen"
+                        confirmLabel="Ja, übernehmen"
+                        onConfirm={() => s.pending && approve.mutate({ name: s.name, hash: s.pending.hash })}
+                      />
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <ErrorView error={approve.error} />
+      {approve.isSuccess && <Notice kind="ok">Übernommen.</Notice>}
+    </section>
   );
 }

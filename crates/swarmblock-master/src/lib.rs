@@ -22,6 +22,7 @@ pub mod identity;
 pub mod init;
 pub mod jobs;
 pub mod keystore;
+pub mod known_services;
 pub mod metrics;
 pub mod own_addresses;
 pub mod peer;

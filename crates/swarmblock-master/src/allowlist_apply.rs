@@ -272,7 +272,7 @@ fn replacement(src: &DecisionBody, part: IpNet, decision_id: [u8; 16]) -> Decisi
 
 /// Effective allowlist of a zone (global plus zonal, without the built-in nets), sorted.
 fn effective_nets(allow: &Allowlists, zone_id: &str) -> Vec<IpNet> {
-    let mut nets = allow.global_nets();
+    let mut nets = allow.global_effective_nets();
     nets.extend(allow.zone_nets(zone_id));
     nets.sort();
     nets.dedup();
@@ -924,7 +924,7 @@ impl<S: MasterStore> MasterState<S> {
             let scope_nets = match run {
                 Run::Allowlist => match zone {
                     Some(_) => allow.zone_nets(zone_id),
-                    None => allow.global_nets(),
+                    None => allow.global_effective_nets(),
                 },
                 Run::NeverBlock { .. } => added.map_or_else(
                     || all_nets.clone(),

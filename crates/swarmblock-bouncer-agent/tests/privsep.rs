@@ -501,7 +501,7 @@ async fn rollback_protection_survives_a_restart() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_last_valid_list_stays_until_it_expires_then_the_target_is_cleared() {
+async fn the_last_valid_list_keeps_its_entries_until_their_own_expiry() {
     let env = Env::new();
     let src = Arc::new(FakeSource::default());
     let backend = MockBackend::new(1000);
@@ -514,7 +514,7 @@ async fn the_last_valid_list_stays_until_it_expires_then_the_target_is_cleared()
         ZONE,
         1,
         now + 60_000,
-        vec![body(1, "45.33.32.156/32", now)],
+        vec![body_exp(1, "45.33.32.156/32", now, 120_000)],
     ));
     agent.poll(now).await.unwrap();
     core.reconcile(now).await.unwrap();
@@ -524,14 +524,38 @@ async fn the_last_valid_list_stays_until_it_expires_then_the_target_is_cleared()
     let r = core.tick(now + 30_000).await.unwrap();
     assert_eq!(backend.entries().len(), 1);
     assert_eq!(r.report.unchanged, 1);
-    // After `valid_until`: target is emptied.
-    let r = core.tick(now + 61_000).await.unwrap();
-    assert_eq!(r.report.removed, 1);
-    assert!(backend.entries().is_empty());
+    // After `valid_until` the entry stays until its own expires_at (ADR-0025).
+    core.tick(now + 61_000).await.unwrap();
+    assert_eq!(backend.entries().len(), 1);
     assert_eq!(
         core.status(now + 61_000).await.list_state,
         ListState::Expired as i32
     );
+    let r = core.tick(now + 121_000).await.unwrap();
+    assert_eq!(r.report.removed, 1);
+    assert!(backend.entries().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn persisted_entries_wait_for_a_clock_that_is_not_behind_the_save() {
+    let env = Env::new();
+    let now = now_ms();
+    let apply = env.dir.0.join("apply");
+    let backend = MockBackend::new(1000);
+    drop(env.core(&env.config(), &backend).await);
+    // Saved "in the future" relative to the clock (no NTP after boot): the entry
+    // stays in the file, but is not applied before the clock has caught up.
+    let json = format!(
+        "{{\"version\":1,\"list_version\":1,\"saved_at_ms\":{},\"entries\":[{{\"net\":\"45.33.32.1/32\",\"expires_ms\":{}}}]}}",
+        now + 3_600_000,
+        now + 7_200_000
+    );
+    write(&apply.join("entries.json"), json.as_bytes(), 0o600);
+    let core = env.core(&env.config(), &backend).await;
+    core.reconcile(now).await.unwrap();
+    assert!(backend.entries().is_empty());
+    core.reconcile(now + 3_600_001).await.unwrap();
+    assert_eq!(backend.entries(), set(&["45.33.32.1/32"]));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -731,7 +755,7 @@ async fn at_start_the_target_is_reconciled_with_the_persisted_entries() {
     // Entry 1 expires; without a new list it disappears.
     core.reconcile(now + 120_000).await.unwrap();
     assert_eq!(backend.entries(), set(&["45.33.32.2/32"]));
-    // After `valid_until` of the persisted list nothing remains.
+    // After the last expires_at nothing remains (valid_until of the list does not count).
     core.reconcile(now + 700_000).await.unwrap();
     assert!(backend.entries().is_empty());
 }

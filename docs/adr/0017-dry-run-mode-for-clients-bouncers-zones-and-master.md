@@ -63,6 +63,10 @@ Chosen option as described above.
 * Good, because silent switch-off of enforcement is noticed through repeated alarms
 * Bad, because plain file or HTTP providers do not evaluate the dry-run state, so the target must trust the remote bouncer
 
+## Amendment (2026-12-22)
+
+Amended 2026-12-22: at the point of expiry, the blocks of the last valid list keep their own expiry instead of ending with the list's `valid_until` (ADR-0025). After a reboot without a control frame, the blocks restored from the file are set if the master was not in dry run when they were stored and local dry run is off; otherwise, and for all new blocks, the fail-safe dry run applies until control arrives. The master's dry-run state is therefore stored with the entries and written when it changes. A dry run that the master switched on while the enforcer was offline is not known after a reboot.
+
 ## More Information
 
 Sources:
