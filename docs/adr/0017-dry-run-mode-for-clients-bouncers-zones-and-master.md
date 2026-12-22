@@ -36,6 +36,7 @@ Chosen option: "Read-only dry_run switch with OR combination of four sources and
 * **Expiry:** when `valid_until` expires, the last valid state remains in effect. An optional time limit (`dry_run_max_secs` on the enforcer) can end dry run.
 * **Leaving dry run:** the validly signed snapshot is applied as initial reconciliation. Local immediate blocks from the dry-run period are not made up for.
 * **Remote bouncers:** in dry run, no new block entries are delivered via the pull endpoint.
+* **Bouncer agents:** an agent follows the control frame of its bouncer: the bouncer serves the last valid frame of the master unchanged, and the agent verifies it itself and accepts only frames made for its bouncer.
 
 ### Consequences
 

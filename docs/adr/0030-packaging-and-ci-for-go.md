@@ -50,6 +50,13 @@ Chosen option: "Static binaries with `go build`, cross-compiled per GOOS and GOA
 * Planned with the CI pipeline: a build of each target with `GOOS`/`GOARCH` that fails on a build error; `govulncheck` on every pull request
 * Planned with the packaging: a check that each binary is static (no dynamic interpreter, no C library)
 
+## Amendment (2026-12-22): package tool and image platforms
+
+The two open points of this ADR are decided with the implementation:
+
+* Package tool: **nfpm**, pinned at v2.49.2 and run inside the Go container with `go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.2`, so it does not enter `go.mod`. One configuration (`packaging/client/nfpm.yaml`) builds the `.deb` and the `.rpm` with the same files, users, directories, permissions and scripts. Reason: it is a single Go program that handles both formats, so the two packages cannot drift apart, and no `dpkg-deb` or `rpmbuild` spec has to be kept in parallel. `cargo-deb` and `cargo-generate-rpm` are Rust tools and do not apply to the Go build.
+* Images: the master, master-panel and panel images are built for `linux/amd64` and `linux/arm64` by Woodpecker with buildx. The build stage runs on `$BUILDPLATFORM` and cross-compiles with `CGO_ENABLED=0`, so no emulation is needed. The images stay unsigned.
+
 ## Pros and Cons of the Options
 
 ### Static binaries with `go build`; `govulncheck` (chosen)

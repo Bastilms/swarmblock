@@ -31,7 +31,7 @@ Question: which third-party packages are allowed, which Rust libraries are repla
 
 Chosen option: "Allowed list of packages; everything else needs a new ADR; interfaces `Store`, `Bus` and `KeyStore` kept", because the allowed list fixes the dependencies, and the three interfaces keep the planned large mode possible without a second design. Concretely:
 
-* Allowed packages: `modernc.org/sqlite`, `github.com/BurntSushi/toml`, `golang.org/x/crypto` (argon2), `golang.org/x/time/rate`, `golang.org/x/net/idna`, `golang.org/x/text` (NFKC), `github.com/coreos/go-oidc/v3`, `golang.org/x/oauth2`. Any other package needs its own ADR.
+* Allowed packages: `modernc.org/sqlite`, `github.com/BurntSushi/toml`, `golang.org/x/crypto` (argon2), `golang.org/x/time/rate`, `golang.org/x/net/idna`, `golang.org/x/text` (NFKC), `github.com/coreos/go-oidc/v3`, `golang.org/x/oauth2`. `github.com/go-jose/go-jose/v4` comes with `go-oidc`. Any other package needs its own ADR.
 * `CGO_ENABLED=0` for all builds.
 * SQLite through `modernc.org/sqlite`, for master and client state. This replaces `sqlx` ([ADR-0005](0005-one-master-binary-with-storage-traits.md)). There is no ORM and no compile-time query check.
 * The interfaces `Store`, `Bus` and `KeyStore` stay, each with one implementation in the small version. The large mode (PostgreSQL for `Store`, NATS JetStream for `Bus`, Valkey for counters, an HSM or secret manager for `KeyStore`) is part of the tech stack. PostgreSQL, NATS and Valkey are built as soon as the rest of the Go version is finished (owner's decision, 2026-12-22). Their client packages are recorded in this ADR when they are added.

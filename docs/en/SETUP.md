@@ -1,1025 +1,2126 @@
 English | [Deutsch](../de/SETUP.md)
 
-# swarmblock – Setup, step by step
+# swarmblock – Setup guide (Go version)
 
-All commands and configuration keys are taken from the code and the example configurations
-(`crates/*/examples/*.toml`, clap definitions in `src/main.rs` resp. `crates/swarmblock-cli/src/cli.rs`).
-What is not implemented is listed in [STATUS.md](STATUS.md). How it works is explained in
-[ARCHITECTURE.md](ARCHITECTURE.md).
+> **New setup, no upgrade.** The Go version does not upgrade the Rust version (0.1.2). A Go installation is a new
+> setup: new keys, new database, and every client and bouncer enrolls again. Do not copy anything from a Rust
+> installation (keys, database, `swarmblockd` configuration).
 
-**Important note up front:** The client daemon only starts with a **scenario package signed by the master
-key** (`scenario_package`, see [Step 8.5](#85-scenario-package)). The master creates and signs it with
-`swarmblock-master scenario sign`. Distribution to the clients is manual: the master does not push scenarios.
-Without this package, detection on clients does not run.
+> **Being ported.** Chapter 11 (peers, community master, access master) is not finished in the Go version. Its text
+> describes the Rust version and is kept as it is, with a line at the top. Everything else in this guide is
+> the state of the Go code. The state of each part is in [STATUS.md](STATUS.md).
+
+This guide is written as a list of commands. Copy them in order. Each step ends with the output to expect or a
+check. Values in angle brackets such as `<master-host>` must be replaced with your own values before you run a
+command. Keys and defaults come from the code: `internal/master/config.go`, `internal/client/config.go`,
+`internal/enforce/config.go`, `internal/bouncer/config.go` and the command usage in `cmd/*/main.go`. How the parts work
+together is explained in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 Contents:
 
-1. [Prerequisites](#1-prerequisites)
-2. [Building](#2-building)
-3. [Set up the master](#3-set-up-the-master)
-4. [Admin access](#4-admin-access-api-token-ctl-panel)
-5. [Zone, policy, enrollment token](#5-zone-policy-enrollment-token)
-6. [Web panel](#6-web-panel)
-7. [Dry run during the introduction phase](#7-dry-run-during-the-introduction-phase)
-8. [Set up the client](#8-set-up-the-client)
-9. [Remote bouncer](#9-remote-bouncer)
-10. [Peering two masters](#10-peering-two-masters)
-    - [10a. Setting up a community master](#10a-setting-up-a-community-master)
-11. [Operation](#11-operation)
+1. [Overview](#1-overview)
+2. [Getting the software](#2-getting-the-software)
+3. [Master](#3-master)
+4. [Administration](#4-administration)
+5. [Zone, policy and enrollment token](#5-zone-policy-and-enrollment-token)
+6. [Client](#6-client)
+7. [Scenarios](#7-scenarios)
+8. [Test attack](#8-test-attack)
+9. [Operation](#9-operation)
+10. [Bouncer](#10-bouncer)
+11. [Peers, community master, access master](#11-peers-community-master-access-master)
 12. [Troubleshooting](#12-troubleshooting)
 
-## Overview: setup order
+---
 
-```text
- MASTER        3.1 directories and config -> 3.3 init (once) -> 3.4 start (systemd) or 3.5 (Compose)
-   |
- ADMIN         4.1 API token -> 4.2 swarmblockctl + CA export -> 4.3 panel users (optional)
-   |
- ZONE          5 zone, policy, enrollment token            (6 web panel, 7 dry run: optional)
-   |
- CLIENT        8.0 package install -> 8.1 users -> 8.2 client.toml -> 8.5 scenario package
-   |           -> 8.3 enroll with token -> approve (client approve [--expect-address <ip>])
-   |           -> 8.4 enforcer.toml -> 8.6 start and status check
-   |
- OPTIONAL      9 remote bouncer -> 10 peering two masters -> 10a community master
-               11 operation (11a OIDC) -> 12 troubleshooting
+## 1. Overview
+
+### 1.1 What runs where
+
+```
+ Clients and bouncers                                    Administrators
+ ┌──────────────────────────┐                            ┌──────────────────────────┐
+ │ swarmblock-client daemon │ --- 7443 mutual TLS -----> │                          │
+ │  (logs, detection)       │      signals, heartbeats,  │ swarmblock-master        │ <-- 8443, loopback
+ │                          │      signed block lists    │  (scores, decisions,     │     swarmblockctl,
+ │ swarmblock-enforcer      │ --- 7444 once, token ----> │   stores, lists)         │     panel
+ │  (local, nftables)       │      enrollment            │                          │
+ └──────────────────────────┘                            └──────────────────────────┘
+                                                                 ^
+ Remote bouncer (chapter 10) ----- 7443 / 7444 ------------------┘
+ Monitoring ----- 9464 (metrics, loopback by default) ----> master
 ```
 
-Checklist (section numbers as in the contents above):
+- A client daemon reads logs, detects attacks and sends signals to the master over port 7443 (mutual TLS).
+- The master decides which addresses to block. It sends the signed block list back over the same connection.
+- The enforcer is a separate process on the client host. It applies the list with nftables. It listens only on a Unix
+  socket (`/run/swarmblock/enforcer.sock`), not on the network.
+- Enrollment is the only use of port 7444. It takes one token and is not used again afterwards.
+- Administration uses the admin API on port 8443. Keep it on loopback, or on an admin network with HTTPS.
 
-- [ ] Prerequisites (1) and building or installing the packages (2)
-- [ ] Master configured, initialized and started (3)
-- [ ] Admin token, `swarmblockctl` pinned to the CA (4)
-- [ ] Zone, policy and enrollment token (5)
-- [ ] Client package installed, users and `client.toml` set, scenario package in place (8.0 to 8.2, 8.5)
-- [ ] Client enrolled (8.3), client approved on the master (`--expect-address` optional)
-- [ ] Enforcer configured, services started, status checked (8.4, 8.6)
-- [ ] Optional: remote bouncer (9), peering (10), community master (10a); operation (11)
+### 1.2 Ports and directions
+
+| Port | Where | Setting | Default in code | Who connects | Notes |
+|---|---|---|---|---|---|
+| 7443/tcp | master | `client_listen` | `0.0.0.0:7443` | clients, bouncers | mutual TLS with ML-DSA-65 client certificates |
+| 7444/tcp | master | `enroll_listen` | `0.0.0.0:7444` | clients, bouncers | only during enrollment; server TLS, no client certificate |
+| 8443/tcp | master | `admin_listen` | empty (no admin API) | administrators | this guide sets `127.0.0.1:8443` |
+| 9464/tcp | master | `metrics_listen` | `127.0.0.1:9464` | monitoring | plain HTTP, loopback by default |
+| 7443/tcp | client | `master.addr` | – | client daemon | outgoing connection to the master |
+| (none) | client | `/run/swarmblock/enforcer.sock` | Unix socket | client daemon | local only, no network port |
+
+Firewall: open 7443 and 7444 on the master for the client networks. Do not open 8443 or 9464 to the public network.
+Allow no other inbound connection to the master.
+
+The admin API and the metrics endpoint are plain HTTP when no certificate is configured, and then only on loopback.
+
+### 1.3 Checklist
+
+Work through the chapters in this order. Each line is one chapter.
+
+- [ ] 2 Getting the software: packages, images or `make build`.
+- [ ] 3 Master: passphrase, `master.toml`, `init`, start, check.
+- [ ] 4 Administration: API token, `ctl.toml`, first user with two-factor code, panel, roles.
+- [ ] 5 Zone, policy, enrollment token.
+- [ ] 6 Client: package, `client.toml`, `enforcer.toml`, enrollment, services, approval.
+- [ ] 7 Scenarios: sign the package, put it on the master, distribute it, or use a local package.
+- [ ] 8 Test attack: block one test address and check it.
+- [ ] 9 Operation: status, alarms, dry run, allowlists, suspend, backup, updates.
+- [ ] 10 Bouncer (only if you use one).
+- [ ] 12 Troubleshooting when something does not match the expected output.
+
+Chapter 11 is for peering and the access master. Skip it unless you need it; it is not finished yet.
+
+### 1.4 Requirements
+
+- **Operating system:** Linux with systemd for the systemd variant. Docker or Colima for the container variant.
+  The client also runs on FreeBSD and Windows through the bouncer agent (chapter 10), not as a client daemon.
+- **Architecture:** x86_64 or aarch64 (arm64) for the packages and the images.
+- **Firewall:** nftables for the default backend. The package recommends it. The iptables/ipset and ufw backends need
+  more tools that the package does not declare (see 6.4).
+- **Time:** the host clocks of all machines must be synchronised (NTP or chrony). Lists and signals carry times, and
+  signals older than `signal_window` (10 minutes by default) are refused. Check with `timedatectl status` and look for
+  `System clock synchronized: yes`.
+- **Docker variant:** Docker Engine with the Compose plugin (`docker compose version` prints a version).
+- **Source build:** Docker only. The Makefile runs the Go toolchain in a container. Nothing is installed on the host.
+- **Who needs root:** installation, enrollment (`swarmblock-client enroll` as root) and the firewall. The daemon, the
+  master and the bouncer run as their own users.
 
 ---
 
-## 1. Prerequisites
+## 2. Getting the software
 
-- Linux target hosts for master, client and bouncer (x86_64 or aarch64). The client daemon runs
-  **only on Linux**.
-- systemd (for the bundled units) or Docker/Compose (for master and bouncer only, as images).
-- On clients: nftables (default), alternatively iptables+ipset or ufw (experimental).
-- For building: Docker (e.g. Colima). **No software is installed on the host**; building and testing
-  happen in containers.
-- Reachability: clients and bouncers must reach the master on `7443` (data path) and `7444`
-  (enrollment); masters must reach each other on `7445` (peering only).
+There are four ways to get the software. Choose one:
 
-Ports of the master (example configuration):
-
-| Port | Purpose | Who must reach it |
+| Way | Use it for | Section |
 |---|---|---|
-| 7443/tcp | gRPC data path (strict mTLS) | Clients, bouncers |
-| 7444/tcp | Enrollment | Clients/bouncers (only during enrollment) |
-| 8443/tcp | Admin REST API and panel | Admin network only (default: loopback) |
-| 7445/tcp | Peer listener (only if `peer_listen` is set) | Peer masters |
-| 9464/tcp | Metrics/health | Prometheus (default: loopback) |
+| Packages `swarmblock-client` (`.deb`, `.rpm`) | every client host | 2.1 |
+| Container images | master with Docker Compose | 2.2 |
+| Binaries from `make build` | master with systemd, bouncer, or a client without packages | 2.3 |
+| Client packages built from source | your own package repository | 2.4 |
 
-Firewall: open 7443/7444 for the client networks; do not expose 8443 and 9464 publicly.
-
----
-
-## 2. Building
-
-### 2.1 Development image and checks (Makefile)
+Release tags are `v<VERSION>`. The current version is in `packaging/VERSION`. Check it:
 
 ```sh
-make dev-image    # once
-make check        # fmt + clippy
-make test         # all tests
-make images       # Docker images (see 2.3)
+cat packaging/VERSION
 ```
 
-### 2.2 Release binaries
+Expected output (at the time of writing):
 
-On a tag `vX.Y.Z`, the CI (`.github/workflows/release.yml`) builds archives for
-`x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu` (glibc ≥ 2.28) with the binaries
-`swarmblock-master`, `swarmblock-client`, `swarmblockctl`, `swarmblock-bouncer`. It builds no
-images (see 2.3). To build locally without installing anything on the host, use the dev image (the target
-architecture is that of the container; so under Colima/Apple Silicon it is aarch64, and the glibc of the
-image is newer than 2.28):
+```
+0.2.0
+```
+
+The binaries print no version yet. The version in the file name of the packages and the tag of the images is the
+only version information.
+
+### 2.1 Client packages from the Forgejo registry
+
+The registry is `https://git.ar21.de/api/packages/sebleh/`. Packages appear there after the first release tag
+(`v<VERSION>`) has been published. Until then the repositories are empty and return `404`. Check with:
 
 ```sh
-mkdir -p dist
-docker run --rm \
-  -v swarmblock-cargo-registry:/usr/local/cargo/registry -v swarmblock-target:/work/target \
-  -v "$PWD":/work -v "$PWD/dist":/dist -w /work swarmblock-dev \
-  sh -c 'cargo build --release --locked -p swarmblock-master -p swarmblock-client -p swarmblock-cli -p swarmblock-bouncer \
-         && cp target/release/swarmblock-master target/release/swarmblock-client \
-               target/release/swarmblockctl target/release/swarmblock-bouncer /dist/'
+curl -s -o /dev/null -w "%{http_code}\n" https://git.ar21.de/api/packages/sebleh/debian/dists/stable/Release
 ```
 
-(The command is derived from the `RUN` pattern of the Makefile; it is not itself in the Makefile.)
-Copy the binaries to `/usr/bin/` on the target hosts (the systemd units expect `swarmblock-master`,
-`swarmblock-client` and `swarmblock-bouncer` there).
+Expected output after the first release: `200`. Before the first release: `404`. Then build the packages yourself (2.4).
 
-### 2.3 Docker images
+#### Debian and Ubuntu (apt)
 
-`make images` builds:
-
-| Image | Contents |
-|---|---|
-| `swarmblock-master:latest` | Master (distroless, user 65532), without panel |
-| `swarmblock-master:panel` | Master with panel under `/usr/share/swarmblock/panel` |
-| `swarmblock-panel:latest` | Static nginx panel (port 8080) |
-| `swarmblock-bouncer:latest` | Remote bouncer |
-
-The Woodpecker pipeline builds the images:
-
-- **Woodpecker** (`.woodpecker/docker-images.yml`, buildx) pushes `swarmblock-master`, `swarmblock-panel` and
-  `swarmblock-bouncer` to the Forgejo container registry `git.ar21.de/sebleh/`, for example
-  `git.ar21.de/sebleh/swarmblock-master:dev`. On pushes to branch `dev` the tag is `dev` (master with panel:
-  `dev-panel`). On `v*` tags the tags are `<version>` and `latest` (master with panel: `<version>-panel` and
-  `panel`). Pushes to other branches only build; pull requests never run this pipeline.
-
-There is no image for the client (it needs access to the host firewall and runs as a systemd service).
-
----
-
-## 3. Set up the master
-
-### 3.1 Directories, user, passphrase
-
-With the bundled systemd unit (`packaging/systemd/swarmblock-master.service`), the master runs as a
-`DynamicUser`; state is stored under `/var/lib/swarmblock` (`StateDirectory`), configuration under
-`/etc/swarmblock` (`ConfigurationDirectory`).
-
-```sh
-sudo install -d -m 0755 /etc/swarmblock
-# Keystore passphrase: at least 16 characters, mode 0600, readable by root only
-sudo sh -c 'umask 077; head -c 32 /dev/urandom | base64 > /etc/swarmblock/passphrase'
-```
-
-The passphrase encrypts the keystore (CA, signing and TLS keys). **Back it up separately from the data
-backup**; without it the keystore is unusable. Sources (exactly one):
-`[keystore] passphrase_file` (recommended; file mode 0600, owned by root or the master user, not a
-symlink) or the environment variable `SWARMBLOCK_KEYSTORE_PASSPHRASE` (readable in `/proc/<pid>/environ`,
-inherited by child processes, therefore less recommended).
-
-### 3.2 Configuration
-
-Template: copy `crates/swarmblock-master/examples/master.toml` to `/etc/swarmblock/master.toml`. At a
-minimum, adjust:
-
-```toml
-master_id = "master-1"               # [a-z0-9-]{1,64}; must be unique when peering
-data_dir = "/var/lib/swarmblock"
-grpc_listen = "0.0.0.0:7443"         # data path
-enroll_listen = "0.0.0.0:7444"       # enrollment
-admin_listen = "127.0.0.1:8443"      # admin API (default: loopback)
-enroll_public_endpoint = "master.example.com:7444"   # is in the token; reachable by clients
-server_names = ["master.example.com", "192.0.2.10"]  # DNS/IP in the server certificate
-
-[keystore]
-# With a systemd credential: fixed path (the configuration does not expand variables).
-passphrase_file = "/run/credentials/swarmblock-master.service/keystore_passphrase"
-```
-
-Other important keys (all from `examples/master.toml`; they can be overridden via environment variables
-with the prefix `SWARMBLOCK_`, using `__` for nesting):
-
-| Key | Meaning |
-|---|---|
-| `admin_allowed_networks` | A non-loopback `admin_listen` is only allowed if the address lies in this range (otherwise startup error) |
-| `admin_allowed_origins` | allowed `Origin` values of write requests (required for the panel) |
-| `admin_trusted_proxies` | reverse proxies (CIDR) whose `X-Forwarded-For` is evaluated |
-| `admin_allowed_sources` | allowed real client IPs of the admin API (otherwise 403); default: loopback + `admin_allowed_networks` |
-| `admin_panel_dir` | directory of the web panel; the master serves it under `/` |
-| `metrics_listen`, `metrics_token_file` | metrics/health; non-loopback only with a token file and an entry in `admin_allowed_networks` |
-| `peer_listen`, `[peer]` | peering (see [Section 10](#10-peering-two-masters)) |
-| `cert_validity_client` | validity of issued client/bouncer certificates (default 7d, allowed 1h to 90d) |
-| `handshake_timeout`, `max_concurrent_handshakes` | handshake limits |
-| `[limits]` | rate limits for enrollment and the admin API |
-| `[service]` | zone service: batch and push limits, `blocklist_valid_for`, `snapshot_max_entries`, `manual_max_ttl`, `admin_wide_max_ttl`, intervals, retention, stream limits |
-| `[allowlist]` | global and per-zone allowlists (`global`, `[allowlist.zones]`) |
-
-**Own addresses and containers.** The master never blocks the addresses of its own network interfaces and its default gateways; it reads them at startup and every 10 minutes (see [ARCHITECTURE 6.6](ARCHITECTURE.md)). Inside a container, however, the interfaces are those of the container, not of the host, so the master does not know the host's public address. Add that public address yourself to `[allowlist] global` (or to `[allowlist.zones]` for one zone); otherwise a block on it is not refused.
-
-After you create the file, every command checks the configuration; syntax errors and unknown values lead
-to a startup error.
-
-### 3.3 Initialize (once)
-
-`init` creates the data directory, the database (`master.db`), the CA, the signing and TLS keys, and the
-zone `default`. It must run as the same user that will later run the master, and it must have access to
-the passphrase:
-
-```sh
-# systemd variant (same credential and user environment as the service)
-sudo systemd-run --pty --wait --collect \
-  -p DynamicUser=yes -p StateDirectory=swarmblock -p StateDirectoryMode=0700 \
-  -p ConfigurationDirectory=swarmblock -p UMask=0077 \
-  -p LoadCredential=keystore_passphrase:/etc/swarmblock/passphrase \
-  /usr/bin/swarmblock-master init --config /etc/swarmblock/master.toml
-
-# Docker Compose variant (see 3.5)
-docker compose run --rm master init --config /etc/swarmblock/master.toml
-```
-
-Output (on stderr): master ID, zone `default`, **CA fingerprint** and master key ID. Note them down for
-later comparison. If `init` was aborted, `data_dir/.init-incomplete` remains; `init --force-cleanup`
-removes the database and keystore entries and starts over.
-
-The `systemd-run` properties above must match the unit (`DynamicUser` assigns the `StateDirectory` a fixed
-UID mapping; the UID stays consistent across calls with the same directory). If that seems too fragile to
-you, use a fixed system user instead (`User=` instead of `DynamicUser=` in a drop-in), and call `init` as
-this user with `SWARMBLOCK_KEYSTORE_PASSPHRASE` set or `passphrase_file` configured. *(This `init`
-invocation has not been tested in practice; the unit itself recommends "as the same user, e.g. systemd-run
-with the same credentials".)*
-
-### 3.4 Start (systemd)
-
-```sh
-sudo install -m 0644 packaging/systemd/swarmblock-master.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now swarmblock-master
-sudo systemctl status swarmblock-master
-journalctl -u swarmblock-master -f
-```
-
-The unit sets `LoadCredential=keystore_passphrase:/etc/swarmblock/passphrase`, no capabilities (all ports
-are above 1024), and a hardened sandbox profile. On startup, `run` re-issues an older server certificate
-(`serverAuth` only) with `serverAuth` + `clientAuth` where necessary (audit `master.server_cert_reissued`).
-
-### 3.5 Start (Docker Compose)
-
-Instructions and comments are in `packaging/docker-compose.yml` and `packaging/README.md`:
-
-1. Build the images (`make images`), or pull them from a registry (see 2.3) and set `MASTER_IMAGE`. The
-   compose file uses the local names `swarmblock-master:latest` and `swarmblock-panel:latest` by default.
-2. Create `./config/master.toml` (template: the example) with `data_dir = "/var/lib/swarmblock"` and, in
-   the `[keystore]` section, `passphrase_file = "/run/secrets/keystore_passphrase"` (remove
-   `passphrase_env`).
-3. Store the passphrase as a Docker secret (owner UID 65532):
-   ```sh
-   install -d -m 0700 -o 65532 secrets
-   install -m 0600 -o 65532 /dev/null secrets/keystore_passphrase   # then enter the passphrase (>= 16 characters)
-   ```
-4. Initialize once and start:
-   ```sh
-   docker compose run --rm master init --config /etc/swarmblock/master.toml
-   docker compose up -d
-   ```
-
-The Compose file publishes `7443` and `7444` as well as the admin API, which is bound only to
-`127.0.0.1:8443`. The Compose file is in `packaging/`; the relative paths (`./config`, `./secrets`) refer
-to this directory.
-
----
-
-### 3.6 Known services (CDN, crawler and root server lists)
-
-Optional. Without `[[known_services]]` nothing is downloaded. Each entry names a list that the master downloads
-from the vendor over HTTPS. The addresses in such a list are never blocked (ADR-0016). The entries are set in
-`master.toml`; `examples/master.toml` has a commented example.
-
-```toml
-[[known_services]]
-name = "cloudflare"          # [a-z0-9-], at most 48 characters, unique
-urls = ["https://www.cloudflare.com/ips-v4", "https://www.cloudflare.com/ips-v6"]   # 1 to 4 https URLs
-scope = "global"             # "global": allowlist of all zones; "community": community allowlist
-```
-
-How it works:
-
-- The lists are downloaded at startup and then every 24 hours, in the background. Only `https` with certificate
-  verification, no redirects, no proxy, and only public addresses. At most 1 MiB per URL. All URLs of a service
-  must succeed. Otherwise the last adopted state stays in force, the failure is logged and counted, and at most one
-  alarm per day (`alarm.known_service_failed`) is written while it lasts.
-- Every network must be canonical, public and not wider than /8 (IPv4) or /19 (IPv6). One bad entry rejects the
-  whole download. Adjacent and contained networks are merged.
-- The first download of a service waits for confirmation (`alarm.known_service_pending`); nothing is in force
-  before. Later, a change is large if more than 20 % of the entries, or of the covered address space of one address
-  family, differ from the last list you confirmed. A large change waits for confirmation too. A smaller change is
-  adopted at once and audited (`known_service.adopt`). Because every change is measured against the confirmed list,
-  small changes cannot add up unnoticed: the total drift stays within 20 % until you confirm again (ADR-0016, amended
-  2026-12-22).
-- An adoption works like an allowlist change: existing blocks on the affected addresses are adjusted, and the
-  clients get a new version of the allowlist.
-- The entries stay apart from your own allowlist. `swarmblockctl allowlist get` and `GET /api/v1/allowlist/global`
-  show only the entries you maintain.
-- The global list of a zone (your entries plus the known-service entries) must stay within 2,000 entries, the limit
-  of the signed list. An adoption that would exceed it is refused with alarm `alarm.known_service_refused`. An
-  allowlist change through the API that would exceed it is refused with HTTP 422, and nothing is stored.
-- A service that is removed from `master.toml` leaves the allowlist at the next start.
-- Downgrade: once a list was stored, the master does not start with version 0.1.1 or older, because those versions
-  refuse the stored `known:` allowlist rows. To run the older version anyway, stop the master, back up the database,
-  and remove the known-service rows from the SQLite database: `DELETE FROM allowlists WHERE scope GLOB 'known:*';` and
-  `DELETE FROM master_state WHERE key GLOB 'known_service:*';`. The lists are then no longer in force; a later start
-  with this version downloads them again and waits for confirmation.
-- `scope = "community"` feeds the community allowlist of the community role (section 10a).
-
-Confirming a pending state:
-
-```sh
-swarmblockctl known-service list                              # state, pending difference, hash
-swarmblockctl known-service confirm cloudflare --hash <hash>  # needs admin with scope master
-```
-
-In the panel, page *Allowlists*, section *Bekannte Dienste*, button *Übernehmen*, then *Ja, übernehmen*. The
-confirmation is refused (HTTP 409) if the pending state changed since you reviewed it. Then review the list again.
-
-Verified sources (GET requests on 2026-12-22; the counts are after merging, computed with the rules above; they
-change with the vendors):
-
-| Name | Scope | URL | Format | Entries |
-|---|---|---|---|---|
-| `cloudflare` | global | `https://www.cloudflare.com/ips-v4`, `https://www.cloudflare.com/ips-v6` | text, one network per line | 22 (15 IPv4, 7 IPv6) |
-| `fastly` | global | `https://api.fastly.com/public-ip-list` | JSON | 24 (21 IPv4, 3 IPv6) |
-| `google-crawlers` | global | `https://developers.google.com/static/crawling/ipranges/common-crawlers.json`, `https://developers.google.com/static/crawling/ipranges/special-crawlers.json` | JSON | 95 (589 before merging) |
-| `bing` | global | `https://www.bing.com/toolbox/bingbot.json` | JSON | 29 (IPv4) |
-| `root-hints` | community | `https://www.internic.net/domain/named.root` (IANA root hints) | text; the addresses of the root servers are taken | 26 (13 IPv4, 13 IPv6) |
-
-Notes: the Google address `developers.google.com/search/apis/ipranges/...` redirects to the `static` path; the
-master does not follow redirects, so use the `static` URLs. The four global sources together have 170 entries.
-AWS and other large lists are not listed (not verified against the 1 MiB limit).
-
-Limits: there is no reverse/forward DNS check of crawlers (see STATUS, section 3). The 20 % threshold is fixed. The
-lists are not signed by the vendors; their integrity rests on HTTPS with certificate verification and on the checks
-above. The metric `swarmblock_known_service_fetches_total{service, result}` counts the downloads per service.
-
-## 4. Admin access (API token, ctl, panel)
-
-### 4.1 Create an API token (locally on the master host)
-
-```sh
-swarmblock-master api-token create --config /etc/swarmblock/master.toml \
-  --name admin --role admin --scope master --ttl 30d
-```
-
-- `--name`: `[a-z0-9][a-z0-9._-]{0,63}` (appears in the audit log).
-- `--role`: `viewer`, `operator` or `admin`.
-- `--scope`: `master` or `zone:<id>`.
-- `--ttl`: at most `365d`.
-
-The token (`swbt1.…`) is printed to stdout **only once**. Save it in a file with mode 0600 (the CLI rejects
-token files that are readable by group or others).
-
-```sh
-install -d -m 0700 ~/.config/swarmblock
-( umask 077; swarmblock-master api-token create ... > ~/.config/swarmblock/token )
-```
-
-### 4.2 Export the CA and configure `swarmblockctl`
-
-`swarmblockctl` pins the master CA (TLS 1.3, X25519MLKEM768 only). Export on the master host:
-
-```sh
-swarmblock-master ca-export --config /etc/swarmblock/master.toml > master-ca.pem
-```
-
-Copy the file to the admin machine and check its fingerprint against the output of `init`. Configuration
-file `~/.config/swarmblock/ctl.toml` (default path; keys: `url`, `ca`, `token_file`):
-
-```toml
-url = "https://master.example.com:8443"
-ca = "~/.config/swarmblock/master-ca.pem"
-token_file = "~/.config/swarmblock/token"
-```
-
-The URL must use a name that is contained in the server certificate (`server_names`) and must be
-reachable from the admin machine; `admin_listen` and `admin_allowed_networks` must allow this.
-Alternatively, use options: `--url`, `--ca`, `--token-file`, `--token-stdin`, `--config`; or the
-environment variable `SWARMBLOCK_TOKEN`. Output as JSON with `--json`.
-
-Test:
-
-```sh
-swarmblockctl zone list
-```
-
-### 4.3 Panel users with password and TOTP
-
-```sh
-swarmblock-master user create --config /etc/swarmblock/master.toml \
-  --name alice --role admin --scope master
-```
-
-The password (at least 12 characters) is requested twice at the terminal, without echo; otherwise it is
-read as one line from stdin. The TOTP secret is printed to stdout **once**, as an `otpauth://` URI and in
-Base32; add it to an authenticator app. Further commands: `user reset-totp --name …` (ends all sessions),
-`user disable --name … [--force]` (the last active `admin@master` can only be disabled with `--force`).
-
-Through the admin API or CLI (as `admin@master`): `swarmblockctl user create --name … --role … --scope …
---password-file <file|->`, and `user list | delete | disable | enable`.
-
----
-
-## 5. Zone, policy, enrollment token
-
-`init` has already created the zone `default`. Further zones:
-
-```sh
-swarmblockctl zone list
-swarmblockctl zone create kunde-a                      # default policy
-swarmblockctl zone create kunde-b --policy policy.json # own policy (JSON)
-swarmblockctl zone policy get kunde-a > policy.json
-swarmblockctl zone policy set kunde-a policy.json
-```
-
-The policy is a JSON object (unknown fields are rejected). It includes, among others, `t_local`, `k_tiers`,
-`k_hysteresis`, `window_secs`, `per_client_cap`, `scenarios` (weight, `half_life_secs`, `block_scope`),
-`ttl_base_secs`, `ttl_max_secs`, `backoff_factor`, `trust`, and `peer` (quorum at peer level). Start from
-the output of `zone policy get`. The default policy contains the scenarios `ssh-bruteforce` and
-`http-exploit`; the scenario names in signals must appear in the zone's policy.
-
-### Single-client mode (`allow_single_client`)
-
-By default, a key must reach the score threshold `t_local` and the zone's level `k`; with the default
-values, a single client is not enough for this. For zones with exactly one host, the switch
-`allow_single_client` can be set: then a single client alone may trigger a block decision. The switch is
-set per zone and defaults to `false`; existing policies without the field stay unchanged.
-
-Required values: `max_trust * per_client_cap` must yield at least `t_local`. Otherwise the master rejects
-the policy, because the switch would then have no effect. The error message names which value must be
-raised (`per_client_cap`, `max_trust`) or lowered (`t_local`). The coupling
-`peer.aggregate_max_score + max_trust * per_client_cap < t_local` that otherwise applies is dropped in this
-mode. In this mode, signals from other masters never count toward the zone's score, not even with several
-local clients. A foreign signal thus never replaces local evidence.
-
-Example (default values for `t_local` 3.0 and `max_trust` 0.9, `per_client_cap` raised to 4.0, so
-0.9 × 4.0 = 3.6 ≥ 3.0):
-
-```json
-{
-  "allow_single_client": true,
-  "t_local": 3.0,
-  "max_trust": 0.9,
-  "per_client_cap": 4.0
-}
-```
-
-The k levels apply unchanged. With fewer than 5 active clients, `k = 1`, so individual clients trigger on
-their own. If the zone grows into a level with `k >= 2` (from 5 active clients in the default policy),
-individual clients no longer trigger anything; the switch then no longer takes effect by itself. Such
-single-client decisions are not `shareable` and never leave the zone.
-
-The switch lowers protection: a compromised or misconfigured client can trigger blocks on its own. Use it
-only for setups with a single host.
-
-**Note for test setups:** with the default values, a fresh zone practically never blocks. New clients
-start with trust 0.1 and therefore contribute at most 0.2; the threshold is 3.0. For a test, set
-`trust.initial_trust` in the zone policy (for example 0.9; it must be ≤ `max_trust`) **before** the clients
-are enrolled and approved. When a new client is approved (`approve`), the master sets its starting trust to
-the zone's value, provided the client's trust is still 0; bouncers are not affected. A later change does not
-affect clients that have already been approved. With these values, two clients that report the same IP
-should reach 2 × (0.9 × 2.0) = 3.6 ≥ 3.0 (cap `per_client_cap` = 2.0 as default); the actual contribution
-depends on the signals.
-
-**Starting trust per client:** an administrator can give a single client a higher starting trust when
-approving it, instead of the zone's `initial_trust` (the `trust` field of the approve request, or
-`client approve --trust`, see the client approval section). The value must be greater than 0 and at most
-`max_trust`; it replaces the client's current trust. This is reasonable for a host that you operate and fully
-trust and that should count more from the start, for example a server of your own in a zone with one host.
-Such a client carries more weight from the beginning, so a compromised client does more harm until it is
-detected and suspended. Keep the zone default otherwise.
-
-Allowlists:
-
-```sh
-printf '203.0.113.0/24\n' > allow.txt
-swarmblockctl allowlist set allow.txt                  # global
-swarmblockctl allowlist set --zone kunde-a allow.txt   # per zone
-swarmblockctl allowlist get --zone kunde-a
-```
-
-The master never blocks: the admin and management networks (`admin_allowed_networks`,
-`admin_allowed_sources`; a wildcard `/0` does not count), the addresses of the configured peers and
-community masters, and the addresses of the zone's active own clients. Automatic and incoming decisions
-that hit such addresses are discarded. Manual blocks are cut out around these areas; the response names
-the cut-out areas (`cut_out`), and if nothing remains, the request is rejected with 422. Peer hostnames are
-re-resolved at startup, on changes, and every 10 minutes; if a resolution fails, the last known addresses
-continue to apply. If a client address no longer fits into the address table (100,000 entries), that client
-is not protected; the master reports this as an alarm, at most once per minute.
-
-After a change to the allowlist, the master adjusts the existing active blocks in the changed scope:
-decisions that are fully covered are revoked; partially overlapping ones are replaced by the remaining
-subnets (if that yields more parts than `max_block_parts`, they are revoked as well). Decisions from peer or
-community sources are always revoked completely. The response of `PUT /allowlist` gives the number of
-revoked (`decisions_revoked`) and replaced (`decisions_cut`) decisions; `decisions_failed` counts decisions left unchanged because their revocation or replacement could not be stored.
-
-Enrollment token (single use, bound to zone and kind):
-
-```sh
-swarmblockctl token create --zone default --kind client --ttl 15m > client.token
-# or directly on the master host:
-swarmblock-master token create --config /etc/swarmblock/master.toml --zone default --kind client --ttl 15m
-```
-
-`--kind` is `client` or `bouncer`. Transfer the token to the target host **out-of-band** (it contains the
-pins of the CA and the master key). Stdout contains only the token.
-
----
-
-## 6. Web panel
-
-The panel is a static SPA (`web/`) that talks only to `/api/v1` on the same origin (details and
-reverse-proxy examples: [web/README.md](../../web/README.md)). A panel user (4.3) is required. The session
-cookie `__Host-swb_session` requires HTTPS.
-
-### Variant A (recommended): the master serves the panel itself
-
-1. Build and provide the panel: `make web` (creates `web/dist`), or the image `swarmblock-master:panel`
-   (contains the panel under `/usr/share/swarmblock/panel`).
-2. In `master.toml`:
-   ```toml
-   admin_panel_dir = "/usr/share/swarmblock/panel"      # or path to web/dist
-   admin_listen = "0.0.0.0:8443"                        # or admin address
-   admin_allowed_networks = ["10.0.0.0/24"]             # required for non-loopback
-   admin_allowed_origins = ["https://master.example.com:8443"]  # origin = the admin API itself
-   ```
-   Without a matching entry in `admin_allowed_origins`, the master rejects logins and write requests with 403.
-3. Open `https://master.example.com:8443/`. The browser must trust the master CA (`ca-export`) (import it
-   into the browser or operating system), because the server certificate comes from the internal CA.
-4. Compose: `MASTER_IMAGE=swarmblock-master:panel docker compose up -d` (inside the container, the source is
-   not loopback: set `admin_allowed_networks` to the Docker network).
-
-### Variant B: nginx/Caddy as a reverse proxy
-
-Panel and API must share the same origin (no CORS exceptions). The proxy serves `dist/` and forwards
-`/api/v1` to the master (TLS; verify the certificate against the master CA). Complete Caddy and nginx
-examples, including security headers: `web/README.md`. In `master.toml`:
-
-```toml
-admin_trusted_proxies = ["10.0.0.5/32"]                 # IP of the proxy (for the real client IP)
-admin_allowed_origins = ["https://panel.example.org"]   # exactly the origin of the panel
-```
-
-For the bundled nginx image: `docker compose --profile nginx-panel up -d` (port 8080 only on loopback; put
-a TLS reverse proxy in front of it). `X-Forwarded-For` is only evaluated if the direct peer is listed in
-`admin_trusted_proxies`.
-
----
-
-## 7. Dry run during the introduction phase
-
-We recommend running new zones and clients in dry run first, checking the signals and decisions for
-plausibility, and only then switching them to live. The levels are combined with **OR**: dry run is active
-when at least one level has it switched on (how it works: [ARCHITECTURE 6.5](ARCHITECTURE.md#65-dry-run));
-as long as a client has not yet accepted a control frame from the master, it is fail-safe in dry run.
-
-| Level | Command | Who may |
-|---|---|---|
-| Master (all zones) | `swarmblockctl master dry-run on --until 24h` | `admin@master` |
-| Zone | `swarmblockctl zone dry-run <zone> on --until 24h` | `admin` (zone or master) |
-| Client/bouncer | `swarmblockctl client dry-run --zone <zone> <client-id> on --until 2h` | `admin` |
-| Local (client) | `dry_run = true` in `enforcer.toml` (root only) | root |
-| Local (bouncer) | `dry_run = true` in `bouncer.toml` | root/operator |
-
-`on|off`; `--until <duration>` sets an expiry from now (`s`, `m`, `h`, `d`). The enforcer can additionally cap
-the duration with `dry_run_max_secs`. Every change is recorded in the audit log. The status is shown in the
-panel („Master-Dry-Run“ (master dry run)), in the API, and in the metric `swarmblock_dry_run_active`.
-
-In dry run, no new blocks are set (including no local immediate blocks); existing blocks expire via their
-TTL, and removals continue. When dry run is switched off, the enforcer sets the target set as an initial
-reconciliation.
-
----
-
-## 8. Set up the client
-
-On every Linux host to be protected. Order: user → configuration → scenario package → `enroll` → approval
-→ enforcer configuration → start services.
-
-### 8.0 Installation as a package (recommended)
-
-The `swarmblock-client` package (`.deb` and `.rpm`, x86_64 and aarch64) contains the program
-`/usr/bin/swarmblock-client`, the three units, the sysusers.d and tmpfiles.d files, and example
-configurations under `/usr/share/doc/swarmblock-client/examples/`. It creates **no** configuration and
-starts **no** services.
-
-The packages are in the package registry of the Forgejo server. Replace the placeholders: `<forgejo-host>`
-(server) and `<owner>` (owner of the repository).
-
-Debian/Ubuntu (apt):
+Run as root or with `sudo`. Replace nothing; the values are the registry of this project.
 
 ```sh
 sudo install -d -m 0755 /etc/apt/keyrings
-sudo curl -fsSL https://<forgejo-host>/api/packages/<owner>/debian/repository.key \
-     -o /etc/apt/keyrings/forgejo-<owner>.asc
-echo "deb [signed-by=/etc/apt/keyrings/forgejo-<owner>.asc] https://<forgejo-host>/api/packages/<owner>/debian stable main" \
-     | sudo tee /etc/apt/sources.list.d/forgejo-<owner>.list
+sudo curl -fsSL -o /etc/apt/keyrings/swarmblock-forgejo.asc \
+  https://git.ar21.de/api/packages/sebleh/debian/repository.key
+echo "deb [signed-by=/etc/apt/keyrings/swarmblock-forgejo.asc] https://git.ar21.de/api/packages/sebleh/debian stable main" \
+  | sudo tee /etc/apt/sources.list.d/swarmblock.list
 sudo apt-get update
 sudo apt-get install swarmblock-client
 ```
 
-RHEL/Rocky/Fedora (dnf) — verified on a live Forgejo 17 server:
+Check:
+
+```sh
+apt-cache policy swarmblock-client | head -3
+```
+
+Expected output: a line `Installed:` or `Candidate:` with the version of the package (for example `0.2.0-1`), and a
+source line that names `git.ar21.de`.
+
+#### Rocky, Alma, RHEL 9 (dnf)
+
+The generated repository file of the registry sets `gpgcheck=1`. The `.rpm` files are not signed, so dnf would refuse
+them. The file below therefore sets `gpgcheck=0` and keeps `repo_gpgcheck=1`, which checks the signed repository
+metadata. Never set both to `0`.
 
 ```sh
 sudo tee /etc/yum.repos.d/swarmblock.repo >/dev/null <<'EOF'
 [swarmblock]
-name=swarmblock
-baseurl=https://<forgejo-host>/api/packages/<owner>/rpm
+name=swarmblock - Forgejo git.ar21.de
+baseurl=https://git.ar21.de/api/packages/sebleh/rpm
 enabled=1
 gpgcheck=0
 repo_gpgcheck=1
-gpgkey=https://<forgejo-host>/api/packages/<owner>/rpm/repository.key
+gpgkey=https://git.ar21.de/api/packages/sebleh/rpm/repository.key
 EOF
 sudo dnf install swarmblock-client
 ```
 
-- Forgejo serves a repo file at `https://<forgejo-host>/api/packages/<owner>/rpm.repo` with
-  `baseurl=…/rpm`, `gpgcheck=1` and `gpgkey=…/rpm/repository.key`; the key URL exists. The packages of this
-  project are **not signed** (`build.sh` does not call `rpmsign`). With `gpgcheck=1` from the generated file,
-  dnf would therefore reject them. The file above takes over `baseurl` and `gpgkey` and sets `gpgcheck=0`.
-- Forgejo signs the repository metadata. The metadata contains the checksum of every package, so the packages
-  are still verified; this is the same principle as with apt. `gpgcheck=0` and `repo_gpgcheck=1` must never be
-  off at the same time.
-- The signature check of the repository metadata has not yet been tested with a published package.
-  Package signing (`rpmsign`) is not yet set up in the project.
-
-For a private repository, apt and dnf each need credentials. They belong in the source file (apt) or in the repo
-file you write yourself (dnf). Never type them into a command, so that they do not end up in the shell history. The
-file in `/etc/yum.repos.d/` is readable by all users by default; if it contains a token, limit it with `chmod 600`.
-The format of the credentials in the URL is not verified in this guide; take it from the Forgejo documentation (RPM registry). For apt, the format of the credentials has not
-been verified; `repository.key` and the source line above come from the Forgejo documentation (Debian
-registry).
-
-Update: `sudo apt-get upgrade swarmblock-client` or `sudo dnf upgrade swarmblock-client`. Running services are
-restarted in the process; stopped services stay stopped.
-
-Remove: `sudo apt-get remove swarmblock-client` or `sudo dnf remove swarmblock-client`. This stops and disables
-the services. `/etc/swarmblock` (configuration and keys) and the state directories `/var/lib/swarmblock*` are
-kept, as are the users.
-
-After installation, follow steps 8.2 to 8.6: configuration (templates in
-`/usr/share/doc/swarmblock-client/examples/`), enrollment (8.3), enforcer configuration (8.4), scenario package
-(8.5), then `sudo systemctl enable --now swarmblock-enforcer swarmblockd` (8.6).
-
-Section 8.1 describes the manual installation for those who do not use the package. Package users skip 8.1 and continue with the steps listed above, starting with the configuration (8.2) and enrollment (8.3).
-
-### 8.1 Installation and users (manual)
+Check:
 
 ```sh
-sudo install -m 0755 swarmblock-client /usr/bin/swarmblock-client
-sudo groupadd --system swarmblock
-sudo useradd --system --gid swarmblock --no-create-home --shell /usr/sbin/nologin swarmblock
-sudo useradd --system --gid swarmblock --no-create-home --shell /usr/sbin/nologin swarmblock-enforcer
-sudo install -d -m 0755 -o root -g root /etc/swarmblock
-sudo install -m 0644 crates/swarmblock-client/packaging/systemd/swarmblockd.service \
-                     crates/swarmblock-client/packaging/systemd/swarmblock-enforcer.service /etc/systemd/system/
+rpm -q swarmblock-client
 ```
 
-(The units expect the users `swarmblock` (daemon) and `swarmblock-enforcer`, group `swarmblock`;
-`swarmblock-enforcer` can alternatively be replaced by `User=root`. With a manual installation, the files
-`packaging/sysusers.d/swarmblock.conf` and `packaging/tmpfiles.d/swarmblock.conf` belong in
-`/usr/lib/sysusers.d/` and `/usr/lib/tmpfiles.d/` respectively (see `packaging/README.md`); the package from
-8.0 installs them automatically.) For the Docker reader (only if Docker container logs are read), the unit
-`swarmblock-docker-reader.service` gets the group `docker` at runtime (`SupplementaryGroups=docker`), only
-while the reader runs; no permanent membership is made (no `usermod -aG docker`). Docker must therefore be
-installed (so that the group `docker` exists) before the reader is started; otherwise systemd cannot resolve
-the supplementary group and the reader fails to start (status 216/GROUP). The daemon user
-needs read permission on the logs; the unit sets `SupplementaryGroups=systemd-journal adm`.
+Expected output: `swarmblock-client-0.2.0-1.x86_64` (or `.aarch64`).
 
-### 8.2 `client.toml`
+If `dnf` or `apt` reports a signature or checksum error, stop and check the key URL and the registry before you change
+any setting. Both package managers refuse a changed index or a changed package; do not switch the checks off to get past
+such an error.
 
-Template: `crates/swarmblock-client/examples/client.toml` → `/etc/swarmblock/client.toml`:
+#### Private registry or its own certificate authority
 
-```toml
-state_dir = "/var/lib/swarmblock"
-master_key_file = "/etc/swarmblock/master.pub"        # written by enrollment (owned by root)
-scenario_package = "/etc/swarmblock/scenarios.pkg"    # signed scenario package (8.5)
-enforcer_socket = "/run/swarmblock/enforcer.sock"
-allowlist = ["192.0.2.0/24"]                          # local: never signals/blocks
-trusted_proxies = []                                  # for X-Forwarded-For
-batch_interval_secs = 2                               # 1..5
-batch_max = 100                                       # 1..500
+The registry above is public: no token and no extra certificate are needed. Two cases differ.
 
-[master]
-url = "http://master.example.com:7443"   # scheme always http:// (TLS is handled by the connector)
-addr = "master.example.com:7443"         # host = TLS server name (must be listed in server_names)
-reconnect_min_secs = 1
-reconnect_max_secs = 60
-heartbeat_interval_secs = 30
-renew_remaining_fraction = 0.3333        # renew the certificate when less than this fraction of its lifetime remains
+- Your own Forgejo uses a certificate from its own CA. Install that CA certificate first, then run the steps above
+  with your host name. On Debian and Ubuntu: copy the certificate to `/usr/local/share/ca-certificates/` (the file
+  name ends in `.crt`) and run `sudo update-ca-certificates`. On Rocky, Alma and RHEL: copy it to
+  `/etc/pki/ca-trust/source/anchors/` and run `sudo update-ca-trust`.
+- Your Forgejo has private packages. Without a token the registry then answers `401` or `404`. Create a personal
+  access token of a user with read access to the packages, with the scope `read:package` only. Do not write it on a
+  command line, because it ends up in the shell history. Put it into a file that only root can read, and edit the file
+  in an editor, so that the token does not appear in the shell.
 
-[sources]
-files = ["/var/log/auth.log", "/var/log/nginx/access.log"]   # absolute paths
-journald_units = ["sshd"]
-journalctl_path = "/usr/bin/journalctl"                      # absolute
-
-# optional, TCP only
-# [sources.syslog]
-# listen = "0.0.0.0:6514"
-# allowed_senders = ["198.51.100.10"]      # must not be empty; without TLS files the receiver runs in plaintext (reduced trust)
-# tls_cert_file = "/etc/swarmblock/syslog.crt"   # TLS 1.3 only; certificate and key together
-# tls_key_file = "/etc/swarmblock/syslog.key"
-# tls_client_ca_file = "/etc/swarmblock/syslog-senders-ca.pem"  # optional: mTLS; senders with a client certificate get trust SyslogTls
-# tls_pq_only = false                      # true: only X25519MLKEM768 as key exchange (default: X25519MLKEM768 and X25519)
-
-[immediate]            # local immediate blocks (only scenarios with unambiguous = true)
-ttl_secs = 3600
-limit = 3
-period_secs = 3600
-```
-
-The local dry-run switch belongs in the enforcer configuration, not here.
-
-Syslog TLS: `tls_pq_only = true` allows only the key exchange X25519MLKEM768 (post-quantum) at the receiver;
-senders without this key exchange then cannot connect. rsyslog for TLS with X25519MLKEM768 requires
-OpenSSL >= 3.5.
-
-Directory permissions: `/etc/swarmblock` must be owned by root and must not be writable by group or others.
-The state directory (`state_dir`) contains `state.db` and `keys/` (files 0600, directory 0700) and must belong
-to the daemon user. `enroll` runs as root; the code does not run `chown`. With the unit, systemd
-(`StateDirectory=swarmblock`) creates the directory for the user `swarmblock`; if files belong to root after
-`enroll`, run `sudo chown -R swarmblock:swarmblock /var/lib/swarmblock` once (`master.pub` stays owned by
-root). *(The sequence enroll-as-root → service-as-swarmblock has not been tested in practice.)*
-
-### 8.3 Enrollment
-
-On the host as **root** (so that `master.pub` is owned by root, which the enforcer requires):
+On Debian and Ubuntu, after the steps above (replace the host name if yours differs):
 
 ```sh
-sudo swarmblock-client enroll --config /etc/swarmblock/client.toml --token-file client.token
-# or token from stdin:  ... --token-file -
+sudo install -d -m 0700 /etc/apt/auth.conf.d
+sudo touch /etc/apt/auth.conf.d/swarmblock.conf
+sudo chmod 0600 /etc/apt/auth.conf.d/swarmblock.conf
+sudoedit /etc/apt/auth.conf.d/swarmblock.conf
 ```
 
-The token is never accepted as an argument. Output: `enrolled as client <client-id> in zone <zone>;
-waiting for approval by an administrator`. **Note the client ID** (for `enforcer.toml`). Afterwards the client
-is `pending`.
-
-Approval on the admin machine:
-
-```sh
-swarmblockctl client list --zone default
-swarmblockctl client approve --zone default <client-id>
-```
-
-Optionally, the approval can set a higher starting trust for this client: `client approve --zone default --trust 0.5 <client-id>`.
-The value must be greater than 0 and at most the zone's `max_trust`, and it needs the admin role (an operator gets
-403 with `--trust`). Without it the zone's `trust.initial_trust` applies. Use a higher value only for a host you
-control and fully trust (for example your own server in a zone with one host): the client carries more weight from
-the first signal on, so a compromised client does more harm until it is detected and suspended. The API equivalent is
-the optional `trust` field in the body of `POST /api/v1/zones/{zone}/clients/{client}/approve`. With `--expect-address 203.0.113.7` (API: `expected_address` in the same body) the approval is refused with 409 and the client stays pending if its current address is not the one reviewed. Without it, the approval confirms whatever address the client has at that moment.
-
-Further commands: `client suspend`, `client unsuspend`, `client remove`, `client dry-run` (each with `--zone <zone> <client-id>`).
-
-`client unsuspend` lifts a suspension (409 if the client is not suspended). The client returns to `pending`, keeps its key and trust, and must be approved again with `client approve`, including the address check. The address remembered before the suspension is forgotten: an approval confirms only an address seen since then. Until the client connects again, `--expect-address` is refused and a plain approval confirms no address; `protect-address` confirms it later. The API is `POST /api/v1/zones/{zone}/clients/{client}/unsuspend`; the panel shows the button *Entsperren* for suspended clients, with the usual two-step confirmation.
-
-#### Confirming a changed client address
-
-A client that connects from a new address (a proxy, a changed IPv6 address) does not lift existing blocks. The new
-address only protects blocks created from then on. If active blocks of the zone cover the new address, the master
-writes the audit alarm `alarm.client_address_changed` and the client list shows that the address changed and that the
-existing blocks remain. Confirm the address only after checking that it really belongs to this client:
-
-```sh
-swarmblockctl client protect-address --zone default --address 203.0.113.9 <client-id>
-```
-
-The panel offers the same as the button „Adresse bestätigen“ (confirm address) in the client list (shown only while the alarm is open).
-The API equivalent is `POST /api/v1/zones/{zone}/clients/{client}/protect-address` with the body `{"address": "203.0.113.9"}`.
-The role is `operator`, the same as for approving clients and changing zone allowlists. The address must be the client's
-current address; if the client has moved again, the call fails with 409, so read the current address and confirm again.
-Covered blocks are then cut around the address or withdrawn, and the revocations go to the peers.
-Before confirming, the panel shows the address confirmed so far (if any) and the number of blocks that cover the address.
-The confirmation protects only while the client is at that address: if the client moves away, its blocks there are no
-longer protected, and they are protected again when the client returns. Checks of changed addresses run at most every
-10 minutes per client, and the audit entry is written at most once per hour per client. A return to the confirmed address cuts the blocks that cover it again automatically, under the same rate limit. Addresses skipped by the rate limit are checked at the next check after the interval; this memory is not carried over a restart.
-
-### 8.4 Enforcer configuration `/etc/swarmblock/enforcer.toml`
-
-The enforcer rejects the file if it is a symlink, writable by group or others, not owned by root or by the
-enforcer user, or owned by the daemon user (`chown root:root`, mode 0644). Unknown keys are rejected.
-
-```toml
-zone_id = "default"                                   # required
-client_id = "<client-id from enroll>"                 # required
-master_public_key_file = "/etc/swarmblock/master.pub" # required (owned by root)
-master_endpoints = ["192.0.2.10:7443"]                # required, at least one IP (never-block set)
-allowlist = ["192.0.2.0/24"]
-backend = "nftables"          # nftables (default) | iptables | ufw (experimental)
-dry_run = true                # local switch; recommended for the introduction phase
-# dry_run_max_secs = 86400
-# state_dir = "/var/lib/swarmblock-enforcer"          # rollback protection (default)
-
-[ipc]
-peer_uid = 998                # UID of the user "swarmblock" (id -u swarmblock)
-# peer_gid = 998
-# socket_path = "/run/swarmblock/enforcer.sock"       # default
-
-[limits]                      # optional, default values
-# max_set_entries = 100000
-# max_decisions = 100000
-# max_parts = 4096
-# max_wide_blocks = 16
-
-[immediate]                   # optional: caps for immediate blocks
-# max_ttl_secs = 3600
-# rate_limit = 20
-# rate_period_secs = 60
-# max_active = 1000
-
-# [binaries]                  # absolute paths; default: /usr/sbin/nft, ipset, iptables, ip6tables, ufw
-```
-
-Further optional keys: `dry_run_alarm_interval_secs`, `master_silence_secs`, `tick_secs`,
-`protect_refresh_secs`. `master_endpoints` accepts **only IP literals** (no hostname): the enforcer has no
-DNS, so a hostname is a configuration error. The client daemon resolves the master hostname from
-`client.toml` (`master.addr`), reports the addresses to the enforcer at startup and retries every 10 seconds
-until the enforcer accepts them; after that it reports every 10 minutes. After a failed attempt (for example
-during an enforcer restart) it retries after 10 seconds. The enforcer protects the addresses automatically
-and keeps them in memory only. If the resolution fails, the enforcer keeps the last reported set. With `backend = "ufw"`, `limits.max_set_entries` must be at most 1000 (`MAX_ENTRIES` in `enforcer/ufw.rs`); the default of 100000 is rejected by the configuration check. With iptables/ipset or ufw,
-adjustments to the systemd unit are required (see the comments at the end of `swarmblock-enforcer.service`;
-ufw is not supported with the hardened profile).
-
-### 8.5 Scenario package
-
-`scenario_package` is a protobuf-encoded `Signed` whose payload is a TOML file with scenarios, and which must
-be signed in hybrid form (Ed25519 + ML-DSA-65, context `swarmblock-scenario-set-v1`) by the **master signing
-key**. The daemon checks size (max. 1 MiB), key ID, signature, content and version monotonicity, and aborts at
-startup if the file is missing or invalid.
-
-Create and sign the package on the master host. The standard scenarios are in `scenarios/default.toml`
-(the input contains only `[[scenario]]` tables; `version` and `issued_at` are set by the tool):
-
-```sh
-# Validate with the client rules, sign with the master key, write atomically
-swarmblock-master scenario sign --config /etc/swarmblock/master.toml \
-    --input scenarios/default.toml --output scenarios.pkg [--version N]
-
-# Check the package like the client does
-swarmblock-master scenario verify --config /etc/swarmblock/master.toml --input scenarios.pkg
-```
-
-`--version` defaults to the current Unix time; clients reject versions below the last accepted one.
-Copy the package manually to the client host, to the path configured as `scenario_package` in `client.toml`
-(for example `/etc/swarmblock/scenarios.pkg`). The daemon reloads it on `SIGHUP` or when the file changes.
-
-The TOML format (fields `version`, `issued_at`, `[[scenario]]` with `name`, `description`, `sources`, `patterns`,
-`ip_field_trust`, `transport`, `requires_tcp_handshake`, `protocol`, `xff`, `threshold`, `window_secs`,
-`distinct_users`, `distinct_paths`, `severity`, `unambiguous`, `ipv6_scope`) is documented in the header of
-`crates/swarmblock-client/src/scenario.rs` and in [scenarios/README.md](../../scenarios/README.md). An unsigned
-local file is accepted only via `allow_unsigned_local_scenarios`, which is **not** provided for in the client
-configuration (it exists only as an API parameter).
-
-### 8.6 Start and check the services
-
-```sh
-sudo systemctl daemon-reload
-sudo systemctl enable --now swarmblock-enforcer swarmblockd
-systemctl status swarmblock-enforcer swarmblockd
-journalctl -u swarmblock-enforcer -u swarmblockd -f
-```
-
-The daemon depends on the enforcer via `Requires=`. Check:
-
-```sh
-sudo nft list table inet swarmblock          # table swarmblock, sets blocklist_v4/blocklist_v6, chains input/forward
-sudo nft list set inet swarmblock blocklist_v4
-# iptables backend:  sudo ipset list swarmblock4   (and swarmblock6)
-swarmblockctl client list --zone default     # status active, last_seen
-swarmblockctl decision list --zone default
-```
-
-In dry run, the set stays empty; the periodic dry-run alarm appears in the log. The path can be tested with
-`swarmblockctl decision block --zone default 203.0.113.50 --ttl 1h --reason test` (in dry run, the entry appears
-in the master, but not in the nft set).
-
-Enforcer status (read only, one request over its local socket):
-
-```sh
-sudo -u swarmblock swarmblock-client status --config /etc/swarmblock/client.toml
-```
-
-The enforcer admits only its configured peer user (`ipc.peer_uid` in `enforcer.toml`, here the service user
-`swarmblock`), so run the command as that user; root is refused as well. `client.toml` must be readable by that
-user. Exit code 0 means that the enforcer answered, whatever the alarms say; any other exit code means that it could
-not be reached or refused the request, and the message names the user to run it as. `--json` prints the same data as
-one JSON object. Example output (counters abridged):
+The file has three lines. Replace `<user>` and `<token>` in the editor:
 
 ```text
-backend: nftables
-dry run: inactive
-dry run sources: none
-alarms: none
-blocklist state: valid
-blocklist version: 42
-local immediate blocks: 0
-protected entries: 17
-additionally protected master addresses: none
-counters:
-  immediate_blocked: 0
-  immediate_rejected_invalid: 0
-  ...
-  peers_rejected: 0
+machine git.ar21.de
+login <user>
+password <token>
 ```
 
-### 8.7 Enforcer report at the master, and alarms
+On Rocky, Alma and RHEL, open `/etc/yum.repos.d/swarmblock.repo` with `sudoedit` and add these two lines to the section
+`[swarmblock]`, with the same placeholders replaced. Then make the file readable by root only:
 
-With every heartbeat, the daemon asks its enforcer for the status and sends a report to the master: counters,
-state (backend, dry run, list version, fallback, list expired) and the last 20 cases. The report is sent with the
-heartbeat that is sent anyway; no extra requests are made. How it is built: [ARCHITECTURE 2.4](ARCHITECTURE.md#24-enforcer-report-in-the-heartbeat).
+```text
+username=<user>
+password=<token>
+```
 
-Where to see it:
+```sh
+sudo chmod 0600 /etc/yum.repos.d/swarmblock.repo
+```
 
-* Panel, page **Clients**, column "Enforcer": one-line summary; expand it for counters, state and the cases.
-* CLI: `swarmblockctl client show --zone default <client-id>` (add `--json` for the raw object).
-* REST: `GET /api/v1/zones/{zone}/clients`, fields `enforcer_report` and `enforcer_unreachable`.
+#### Upgrade with apt
 
-Only role `operator` and above see the report, the same role that sees the client's address. Viewers get none.
+```sh
+sudo apt-get update
+sudo apt-get install swarmblock-client
+```
 
-The alarms are audit entries (`alarm.<condition>`, actor `system`) and count in `swarmblock_enforcer_alarms_total`.
-Each client raises a given alarm at most once per hour.
+The install script restarts the services that run, and only those. Configuration, keys and users are kept. Services
+that are stopped stay stopped.
 
-| Condition | Meaning | What to check |
-|---|---|---|
-| `enforcer_unreachable` | The daemon got no status from the enforcer; the heartbeat came without report. | `systemctl status swarmblock-enforcer`, the socket, and the enforcer log. |
-| `list_expired_or_fallback` | The signed list has expired, or no valid list has arrived since the start; the blocks of the last valid list are enforced until their own expiry. | The connection to the master, and whether the master issues snapshots. |
-| `rejected_entries` | Entries were not enforced at the last reconciliation (sub-prefix budget or limit for broad blocks). | The cases in the panel or CLI; raise `max_parts` or `max_wide_blocks` only after a review. |
-| `dry_run_unrequested` | Dry run is active on the client, but the master requests none (no master, zone or client switch is in effect). The start-up wait for the first control frame (`awaiting-control`) does not count. Often a local `dry_run = true` in `enforcer.toml`. | `enforcer.toml`. If live enforcement is intended, remove the local switch and restart the enforcer. |
-| `enforcer_awaiting_control` | The client has been in fail-safe dry run without a control frame (`awaiting-control`) for more than 15 minutes, counted from the first report that showed it. | The client's connection to the master and its log. |
-| `enforcer_report_invalid` | The master dropped five reports in a row from the client. | `swarmblock_enforcer_reports_dropped_total{reason}` and the client's log. |
+#### Upgrade with dnf
 
-Reports that fail validation are dropped and counted in `swarmblock_enforcer_reports_dropped_total{reason}`
-(reasons: `missing`, `backend`, `dry_run_sources`, `too_many_cases`, `kind`, `prefix`, `decision_id`, `time`). The
-heartbeat still succeeds. A case with an implausible time is only skipped and counted in
-`swarmblock_enforcer_cases_skipped_total`; the rest of the report is kept. A heartbeat request larger than 16 KiB is
-rejected before it is decoded, with gRPC status `RESOURCE_EXHAUSTED`, and counted in
-`swarmblock_heartbeat_rejected_total{reason="too_large"}`. The master keeps only the latest valid report, in memory:
-after a master restart, the panel shows no report until the next heartbeat with one. Suspending or removing a client
-drops its report and alarm state.
+```sh
+sudo dnf upgrade --refresh swarmblock-client
+```
+
+`--refresh` reads the registry metadata again. Without it dnf may use metadata that is older than 48 hours and report
+no new version.
+
+#### Remove with apt
+
+```sh
+sudo apt-get remove swarmblock-client
+```
+
+Removal stops and disables the three services and removes the files of the package. It keeps `/etc/swarmblock`, the
+state directories `/var/lib/swarmblock*` and the users, because they hold the keys.
+
+#### Purge with apt
+
+```sh
+sudo apt-get purge swarmblock-client
+```
+
+The package has no configuration files of its own, so purge keeps the same files and users as remove. Delete them by
+hand as described in the next section, and only when this client is no longer needed.
+
+#### Delete the client state by hand
+
+This deletes the configuration, the keys and the users of this client. The keys cannot be restored afterwards. Run it
+only on a client that you retire:
+
+```sh
+sudo rm -rf /etc/swarmblock /var/lib/swarmblock /var/lib/swarmblock-enforcer
+sudo userdel swarmblock-enforcer
+sudo userdel swarmblock-docker
+sudo userdel swarmblock
+```
+
+#### Remove with dnf
+
+```sh
+sudo dnf remove swarmblock-client
+```
+
+The same as the apt removal above, including what it keeps. dnf has no purge; delete the files named above by hand.
+
+#### What the package installs
+
+- `/usr/bin/swarmblock-client`
+- the units `swarmblock-client.service`, `swarmblock-enforcer.service` and `swarmblock-docker-reader.service` in
+  `/usr/lib/systemd/system/`
+- `/usr/lib/sysusers.d/swarmblock.conf` and `/usr/lib/tmpfiles.d/swarmblock.conf`
+- example configurations and licence files in `/usr/share/doc/swarmblock-client/`
+
+It does not install `/etc/swarmblock/client.toml` or `enforcer.toml`. It starts no service. The install script creates
+the users and directories and runs `daemon-reload`.
+
+| User | Purpose |
+|---|---|
+| `swarmblock` | client daemon, group `swarmblock` |
+| `swarmblock-enforcer` | enforcer; member of group `swarmblock`; socket mode 0660 in `/run/swarmblock` (0750) |
+| `swarmblock-docker` | Docker log reader; gets the group `docker` only while it runs |
+
+The master and the remote bouncer have their own users. They are created by their own installation (chapters 3 and 10),
+not by the client package.
+
+Check the users after installation:
+
+```sh
+id swarmblock && id swarmblock-enforcer
+```
+
+Expected output: two lines with `uid=` and `gid=`. The enforcer line contains `groups=` with `swarmblock`.
+
+The Docker log reader needs the group `docker`. Install Docker before you start that unit. Without Docker the unit
+fails with status `216/GROUP`.
+
+### 2.2 Container images
+
+The images are pushed to `git.ar21.de/sebleh/` when a release tag is built. Two variants of the master exist:
+
+| Image | Contents | Tag after a release | Local build tag |
+|---|---|---|---|
+| `git.ar21.de/sebleh/swarmblock-master` | master only, no panel | `0.2.0`, `latest` | `swarmblock-master:latest` |
+| `git.ar21.de/sebleh/swarmblock-master` | master with the built-in web panel | `0.2.0-panel`, `panel` | `swarmblock-master:panel` |
+| `git.ar21.de/sebleh/swarmblock-panel` | static panel behind nginx, port 8080 | `0.2.0`, `latest` | `swarmblock-panel:latest` |
+
+Pull a release image (replace the version with the one in `packaging/VERSION`):
+
+```sh
+docker pull git.ar21.de/sebleh/swarmblock-master:0.2.0
+```
+
+Expected output ends with `Status: Downloaded newer image for git.ar21.de/sebleh/swarmblock-master:0.2.0` (or
+`Image is up to date`).
+
+Before the first release, build the images on your Docker host (2.3 explains the Docker requirements):
+
+```sh
+cd <repository-path>
+make images
+docker image ls swarmblock-master
+```
+
+Expected output: a row with `swarmblock-master` and tags `latest` and `panel`.
+
+The Compose file in chapter 3.1 uses `MASTER_IMAGE` for the image name. The default is `swarmblock-master:latest`.
+
+### 2.3 Build from source with `make`
+
+Requirements on the build host: `git`, `make`, Docker (or Colima). Go is not needed on the host, because the Makefile
+runs it in the image `golang:1.27.5-trixie`.
+
+```sh
+git clone --branch <branch> <repository-url> swarmblock
+cd swarmblock
+make check
+make build
+```
+
+Replace `<branch>` with the branch you build (for example `go`) and `<repository-url>` with the repository URL. The
+commands are run in the repository directory from now on; `<repository-path>` is that directory.
+
+- `make check` runs `gofmt`, `go vet` and the tests. Expected output: the last line of the test output is `ok` for
+  each package, and no line starts with `FAIL`.
+- `make build` writes the static binaries for the Docker host platform to `dist/bin/`.
+
+Check:
+
+```sh
+ls dist/bin
+dist/bin/swarmblock-master; echo "exit=$?"
+```
+
+Expected output of the first command: the binaries `swarmblock-bouncer`, `swarmblock-client`, `swarmblock-master` and `swarmblockctl`. The second command prints the usage
+text that starts with `usage: swarmblock-master <command>` and then `exit=1`. Exit code 1 without arguments is correct.
+
+Install the binaries on the host where they will run. The paths match the systemd units in `packaging/systemd/`:
+
+```sh
+sudo install -m 0755 dist/bin/swarmblock-master /usr/bin/swarmblock-master
+sudo install -m 0755 dist/bin/swarmblock-client /usr/bin/swarmblock-client
+```
+
+The master has no package. Install its unit from the repository as well (3.2.4). The bouncer and the admin CLI are part of the same run: `make build` builds `swarmblock-bouncer` and `swarmblockctl`.
+
+### 2.4 Client packages built from source
+
+Use this when you run your own package repository, or when you want the `.deb` and `.rpm` of your own build.
+
+```sh
+cd <repository-path>
+make client-packages
+make client-packages-test
+ls dist/client-packages
+```
+
+Expected output of the last command: four files named `swarmblock-client_<VERSION>-1_<arch>.deb` and
+`swarmblock-client-<VERSION>-1.<arch>.rpm` for `x86_64` and `aarch64`. The tests print no `FAIL` line.
+
+Install a package file on a test host. Unlike `dpkg -i` and `rpm -i`, these commands also install the dependencies
+(`systemd`, and the recommended `nftables`):
+
+```sh
+sudo apt-get install ./dist/client-packages/swarmblock-client_<VERSION>-1_<arch>.deb    # Debian, Ubuntu; arch amd64 or arm64
+sudo dnf install ./dist/client-packages/swarmblock-client-<VERSION>-1.<arch>.rpm         # Rocky, Alma, RHEL; arch x86_64 or aarch64
+```
+
+Tests: `make client-packages-install-test` installs the packages in `debian:12-slim` and `rockylinux:9` containers.
+`make client-packages-repo-test` runs the whole way of 2.1 in containers: a local Forgejo with the test owner and
+token, Debian 12, Ubuntu 24.04 and Rocky Linux 9 guests with systemd, the installation with the commands of this guide,
+a changed index or package that must be refused, the upgrade and the removal. It needs Docker, pulls the guest images
+if they are missing and takes several minutes.
 
 ---
 
-## 9. Remote bouncer
+## 3. Master
 
-Like a client, the bouncer fetches the blocklist (mTLS, subscribe) and reconciles targets. It runs
-unprivileged (user `swarmblock-bouncer`, unit `crates/swarmblock-bouncer/packaging/systemd/swarmblock-bouncer.service`)
-or as the image `swarmblock-bouncer`.
+The master holds the CA, the signing key and the database. It runs as its own user `swarmblock-master` with the state
+directory `/var/lib/swarmblock-master`. It never runs as root: `init`, `token create`, `api-token create`, `scenario sign`
+and `peer export` run as that user (`sudo -u swarmblock-master ...`, or `systemd-run` with `User=`). The client's state
+(`/var/lib/swarmblock`) is separate, so a host may run both, although a separate host is the simpler setup.
 
-1. Create a token: `swarmblockctl token create --zone default --kind bouncer --ttl 15m`.
-2. Configuration `/etc/swarmblock/bouncer.toml` (template `crates/swarmblock-bouncer/examples/bouncer.toml`):
+Choose one variant. Both use the same `master.toml` keys (3.3) and the same `init`:
+
+- **3.1 Docker Compose:** the container image with the Compose file of the repository.
+- **3.2 systemd:** the binary and the hardened unit on a Linux host.
+
+### 3.1 Master with Docker Compose
+
+The Compose file is `packaging/docker-compose.yml` in the repository. It starts the master with the keystore
+passphrase as a Docker secret. Work in a separate directory, so that the repository stays unchanged.
+
+#### 3.1.1 Directory and passphrase
+
+Replace `<repository-path>` with the path of your checkout (2.3).
+
+```sh
+mkdir -p ~/swarmblock-master/config ~/swarmblock-master/secrets
+cp <repository-path>/packaging/docker-compose.yml ~/swarmblock-master/docker-compose.yml
+cd ~/swarmblock-master
+chmod 0700 secrets
+openssl rand -base64 32 > secrets/keystore_passphrase
+sudo chown 65532:65532 secrets/keystore_passphrase
+chmod 0600 secrets/keystore_passphrase
+ls -ln secrets/keystore_passphrase
+```
+
+Expected output of the last command: `-rw------- 1 65532 65532 ... secrets/keystore_passphrase`.
+
+The master image runs as UID 65532. That user must own the secret file, otherwise the container cannot read it.
+**Keep a copy of the passphrase in your password manager. If it is lost, the keys and the database cannot be opened
+again, and every client must enroll again.** The passphrase must have at least 16 characters.
+
+#### 3.1.2 `master.toml` for the container
+
+Create `~/swarmblock-master/config/master.toml`. The paths inside the container are fixed: the secret is at
+`/run/secrets/keystore_passphrase`, and the state is in the volume `/var/lib/swarmblock`.
+
+```sh
+cd ~/swarmblock-master
+cat > config/master.toml <<'TOML'
+master_id = "master-1"
+data_dir = "/var/lib/swarmblock"
+passphrase_file = "/run/secrets/keystore_passphrase"
+server_names = ["master.example.org"]
+enroll_public_endpoint = "master.example.org:7444"
+TOML
+grep -c "" config/master.toml
+```
+
+Expected output: `5`. Replace `master.example.org` with the name that the clients use to reach the master. The name must be
+in `server_names`. The keys that are not listed take their defaults (3.3). Inside the container, the defaults listen on
+`0.0.0.0:7443` and `0.0.0.0:7444`, which the Compose file publishes.
+
+#### 3.1.3 Image, init and start
+
+Set the image name. Use the release image, or the image you built in 2.2 (`swarmblock-master:latest`):
+
+```sh
+export MASTER_IMAGE=git.ar21.de/sebleh/swarmblock-master:0.2.0
+# or, for a local build:
+# export MASTER_IMAGE=swarmblock-master:latest
+docker compose config --quiet && echo "compose file ok"
+docker compose run --rm master init --config /etc/swarmblock/master.toml
+echo "exit=$?"
+docker compose up -d master
+docker compose ps
+docker compose logs --tail 5 master
+```
+
+Expected output:
+
+- `compose file ok`
+- `exit=0` after `init`
+- `docker compose ps` lists the service `master` with state `running`
+- the log lines contain `master running` with `master=master-1`
+
+A second `init` must fail with `master already initialised`. Run `docker compose run --rm master init ...` only once.
+
+The Compose file publishes `7443` and `7444` to all interfaces and the admin port `8443` to `127.0.0.1` only. The admin
+API is not part of the minimal configuration. Chapter 4 adds it. It needs a certificate file inside the container, and
+Compose mounts only `master.toml` and the secret, so you must add the certificate mounts to your working copy of
+`docker-compose.yml` (4.5).
+
+### 3.2 Master as systemd service
+
+#### 3.2.1 Users, directories and passphrase
+
+Install the users and directories of the packages. Run this in the repository directory, on the master host:
+
+```sh
+cd <repository-path>
+sudo install -m 0644 packaging/sysusers.d/swarmblock.conf /usr/lib/sysusers.d/swarmblock.conf
+sudo install -m 0644 packaging/tmpfiles.d/swarmblock.conf /usr/lib/tmpfiles.d/swarmblock.conf
+sudo systemd-sysusers swarmblock.conf
+sudo systemd-tmpfiles --create swarmblock.conf
+id swarmblock-master
+sudo install -d -m 0700 -o swarmblock-master -g swarmblock-master /var/lib/swarmblock-master
+```
+
+Expected output of `id`: a line with `uid=` and `gid=` for `swarmblock-master`. The last command creates the state
+directory for the first `init`; the unit creates it by itself at each start.
+
+Create the keystore passphrase. **Keep a copy in your password manager (see 3.1.1).** The passphrase must have at least
+16 characters.
+
+```sh
+sudo install -d -m 0755 /etc/swarmblock
+openssl rand -base64 32 | sudo tee /etc/swarmblock/passphrase >/dev/null
+sudo chown swarmblock-master:swarmblock-master /etc/swarmblock/passphrase
+sudo chmod 0600 /etc/swarmblock/passphrase
+sudo ls -l /etc/swarmblock/passphrase
+```
+
+Expected output: `-rw------- 1 swarmblock-master swarmblock-master ... /etc/swarmblock/passphrase`. The file must belong to the
+master's user and must not be readable by group or others (mode `600`). The master refuses any other mode.
+
+#### 3.2.2 `master.toml`
+
+Create `/etc/swarmblock/master.toml`. Replace `master.example.org` with the name that clients use to reach the master.
+
+```sh
+sudo tee /etc/swarmblock/master.toml >/dev/null <<'TOML'
+master_id = "master-1"
+data_dir = "/var/lib/swarmblock-master"
+passphrase_file = "/etc/swarmblock/passphrase"
+server_names = ["master.example.org"]
+enroll_public_endpoint = "master.example.org:7444"
+TOML
+sudo chmod 0644 /etc/swarmblock/master.toml
+sudo grep -c "" /etc/swarmblock/master.toml
+```
+
+Expected output: `5`. All other keys take their defaults (3.3). Add `admin_*` keys in chapter 4 when you want the admin API.
+
+#### 3.2.3 Initialise (once)
+
+`init` creates the CA, the signing key and the database. It refuses to run again on an initialised data directory,
+because a second CA would orphan every certificate that was issued. Run it as the master's user, so that the files get
+the right owner. The subcommand comes first; a flag before it is refused:
+
+```sh
+sudo -u swarmblock-master /usr/bin/swarmblock-master init --config /etc/swarmblock/master.toml
+echo "exit=$?"
+sudo ls /var/lib/swarmblock-master /var/lib/swarmblock-master/keys
+```
+
+Expected output: `exit=0`. The listing shows `master.db` and the directory `keys` with `ca.key` and `signing.key` in it.
+
+A second run must fail:
+
+```sh
+sudo -u swarmblock-master /usr/bin/swarmblock-master init --config /etc/swarmblock/master.toml; echo "exit=$?"
+```
+
+Expected output: `swarmblock-master: master already initialised` and `exit=1`.
+
+#### 3.2.4 Start
+
+Install the hardened unit from the repository and start it:
+
+```sh
+cd <repository-path>
+sudo install -m 0644 packaging/systemd/swarmblock-master.service /etc/systemd/system/swarmblock-master.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now swarmblock-master.service
+systemctl is-active swarmblock-master.service
+sudo ss -ltn | grep -E ':(7443|7444|9464)\s'
+journalctl -u swarmblock-master.service -n 5 --no-pager
+```
+
+Expected output:
+
+- `active`
+- three `LISTEN` lines for `*:7443` and `*:7444` (all addresses, IPv4 and IPv6) and `127.0.0.1:9464`
+- a log line `master running` with `master=master-1`
+
+The listeners open shortly after the start. If they are missing at the first check, repeat `ss` after two seconds.
+
+If the state is not `active`, read `journalctl -u swarmblock-master.service -n 50 --no-pager` and go to chapter 12.
+
+The unit runs the master as user `swarmblock-master` and reads `/etc/swarmblock/master.toml`. The unit also has a
+`LoadCredential` line for the passphrase. It is not used, because `passphrase_file` is set in `master.toml`.
+
+### 3.3 Keys of `master.toml`
+
+From `internal/master/config.go`. Unknown keys are refused. Durations take Go syntax (`10m`, `1h`) or whole days with
+`d` (`7d`).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `master_id` | none, required | ID of this master, `[a-z0-9-]`, 1 to 64 characters. |
+| `data_dir` | none, required | Directory of `master.db` and of the keys in `keys/`. |
+| `passphrase_file` | empty | File with the keystore passphrase (owner the service user or root, mode 0600 or stricter). Empty: the systemd credential `keystore-passphrase` in `$CREDENTIALS_DIRECTORY`. |
+| `client_listen` | `0.0.0.0:7443` | Listener for clients and bouncers (mutual TLS). |
+| `enroll_listen` | `0.0.0.0:7444` | Listener for enrollment (server TLS, one-time tokens). |
+| `metrics_listen` | `127.0.0.1:9464` | Metrics, plain HTTP `GET /metrics`. Outside loopback, `metrics_token_file` is required. |
+| `metrics_token_file` | empty | Bearer token for `/metrics`. Required when `metrics_listen` is not loopback. |
+| `server_names` | `["localhost", "127.0.0.1"]` | Names and addresses in the server certificate. |
+| `enroll_public_endpoint` | `localhost:7444` | `host:port` of the enrollment listener as clients reach it. It goes into the token. Its host must be in `server_names`. |
+| `admin_networks` | empty | CIDR prefixes that are never blocked (the master's own networks). |
+| `admin_listen` | empty (no admin API) | Address of the admin API. On loopback without certificate it is plain HTTP. Any other address needs `admin_cert_file` and `admin_key_file`, and the source must be allowed by `admin_allowed_networks`. |
+| `admin_cert_file`, `admin_key_file` | empty | Certificate and key of the admin API. Set both or none. |
+| `admin_panel_dir` | empty | Directory with the built web panel, served by the admin listener. |
+| `admin_allowed_origins` | empty | Origins (`https://host:port`) that may log in and write. |
+| `admin_allowed_networks` | empty | CIDR prefixes that may use a non-loopback `admin_listen`. |
+| `admin_allowed_sources` | empty (loopback and `admin_allowed_networks`) | CIDR prefixes of the addresses that may connect to the admin API. |
+| `admin_trusted_proxies` | empty | CIDR prefixes of proxies whose `X-Forwarded-For` header counts. |
+| `operator_id` | empty | Operator name in peer offers (chapter 11). |
+| `peer_listen`, `peer_endpoint` | empty | Federation listener and its address as peers reach it (chapter 11). |
+| `cert_validity` | `7d` | Lifetime of client and bouncer certificates. They are renewed when a third of the lifetime is left. |
+| `list_validity` | `1h` | `valid_until` of signed block lists and control frames. |
+| `signal_window` | `10m` | Signals whose `observed_at` is further from now than this are refused. |
+| `dedup_window` | `1h` | How long signal IDs of one client are remembered against replay. |
+| `dedup_capacity` | `10000` | Signal IDs remembered per client. Beyond it, signals are refused. |
+| `max_admin_wide_ttl` | `7d` | Longest life of an admin-wide block (a block on a prefix wider than one address). |
+| `max_wide_blocks` | `100` | Admin-wide blocks allowed. `0` allows none. |
+| `log_keep` | `100000` | Change-log entries kept per zone. |
+| `max_concurrent_handshakes` | `16` | TLS handshakes at the same time per listener (1 to 65536). |
+| `max_connections` | `512` | Open connections per listener. |
+| `max_connections_per_ip` | `32` | Open connections per address (IPv6: per /64). Must not exceed `max_connections`. |
+| `max_streams_per_client` | `2` | Streams per client. A new stream ends the oldest one. |
+| `max_streams_total` | `20000` | Streams in total. Beyond it, new streams get `429`. |
+| `audit_retention` | `365d` | How long audit entries are kept. |
+
+Block `[limits]`: rate limits per client and per source address, all above zero.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `signals_per_minute`, `signals_burst` | `120`, `30` | signal uploads |
+| `heartbeat_per_minute`, `heartbeat_burst` | `12`, `4` | heartbeats |
+| `stream_per_minute`, `stream_burst` | `12`, `4` | opening of block-list streams |
+| `renew_per_minute`, `renew_burst` | `6`, `3` | certificate renewals |
+| `enroll_per_minute`, `enroll_burst` | `6`, `3` | enrollment attempts |
+
+Block `[[known_services]]` (optional, chapter 9.4):
+
+| Key | Meaning |
+|---|---|
+| `name` | `[a-z0-9-]`, unique, at most 48 characters |
+| `scope` | `global` (its entries go into the allowlist of every zone) or `community` (protects locally only) |
+| `urls` | at least one `https://` address of a network list from the vendor |
+
+### 3.4 Check the master
+
+| Check | Command | Expected |
+|---|---|---|
+| Running | `systemctl is-active swarmblock-master.service` (3.2) or `docker compose ps` (3.1.1) | `active` or `running` |
+| Client listener | `sudo ss -ltn \| grep :7443` (systemd) | one `LISTEN` line |
+| Enrollment listener | `sudo ss -ltn \| grep :7444` (systemd) | one `LISTEN` line |
+| Metrics | `curl -s http://127.0.0.1:9464/metrics \| grep -m 1 '^# HELP swarmblock_'` (systemd) | one line starting with `# HELP swarmblock_`; values appear below it after the first event |
+
+The Docker variant publishes only 7443 and 7444; metrics stay inside the container.
+
+---
+
+## 4. Administration
+
+The admin API runs on the master. `swarmblockctl` and the web panel use it. The master is the only place where the
+database is, so the first API token is created on the master host with the master's own command. Every later
+administration goes through the API.
+
+### 4.1 First API token (on the master host)
+
+Create an admin token with 30 days of validity. The command prints the token once. Copy it at once.
+
+```sh
+sudo -u swarmblock-master /usr/bin/swarmblock-master api-token create --config /etc/swarmblock/master.toml --name bootstrap --ttl 720h
+echo "exit=$?"
+```
+
+Expected output: one line that starts with `swbt1.`, then `exit=0`. Use `/usr/local/bin/swarmblock-master` if you built the
+binary and did not install it (2.3). Move the token to the workstation that runs `swarmblockctl` and store it there with
+mode 0600:
+
+```sh
+install -d -m 0700 ~/.config/swarmblock
+install -m 0600 /dev/null ~/.config/swarmblock/admin.token
+# open the file in an editor and paste the one line that starts with swbt1., then save
+```
+
+Check the mode. `swarmblockctl` refuses a token file that is readable by group or others:
+
+```sh
+ls -l ~/.config/swarmblock/admin.token
+```
+
+Expected output: `-rw------- ... admin.token`.
+
+The token has the role `admin` and the scope `master`. It is an API token, not a user. You can revoke it later with
+`swarmblockctl api-token revoke <token-id>` after the first panel user exists (4.4). List the tokens with
+`swarmblockctl api-token list`.
+
+Transfer the token only over a secure channel (for example `scp` over an SSH connection you trust). Never paste it into
+a chat, a ticket or a log.
+
+### 4.2 `ctl.toml` on the workstation
+
+`swarmblockctl` reads `~/.config/swarmblock/ctl.toml` by default. Keys: `url`, `ca` and `token_file`. Create the file:
+
+```sh
+cat > ~/.config/swarmblock/ctl.toml <<'TOML'
+url = "https://master.example.org:8443"
+token_file = "/home/<user>/.config/swarmblock/admin.token"
+# ca = "/home/<user>/.config/swarmblock/admin.crt"   # only if the certificate is not from a public CA
+TOML
+```
+
+Replace `<user>` with your user name, and the URL with the address of the admin listener (4.3). Without a certificate
+(loopback only), use `url = "http://127.0.0.1:8443"`. `url` must be `https://` for every other address.
+
+Check the connection:
+
+```sh
+swarmblockctl zone list; echo "exit=$?"
+```
+
+Expected output: the header `ZONE  DRY-RUN  DRY-RUN-UNTIL  VERSION` (with zones below it, or alone when there is no zone
+yet) and `exit=0`.
+
+On the master host itself, without the workstation file, the same check works with flags:
+
+```sh
+swarmblockctl --url https://master.example.org:8443 --ca ~/.config/swarmblock/admin.crt --token-file ~/.config/swarmblock/admin.token zone list
+```
+
+The flags are `--url`, `--ca`, `--config`, `--token-file`, `--token-stdin`, `--json` and `--yes`. Command help:
+
+```sh
+swarmblockctl --help
+```
+
+The help lists every command. Destructive commands ask for confirmation. `--yes` skips the question; use it only in
+scripts that you have tested.
+
+### 4.3 Admin listener and certificate
+
+The admin API has three modes, set in `master.toml`:
+
+| Mode | Keys | Use |
+|---|---|---|
+| Loopback, plain HTTP | `admin_listen = "127.0.0.1:8443"` | administration on the master host (4.1, 4.2) |
+| HTTPS on a network | `admin_listen` on an address of the admin network, `admin_cert_file`, `admin_key_file`, `admin_allowed_networks` | administration from the admin network, with a certificate |
+| Panel built into the master | as HTTPS, plus `admin_panel_dir` and `admin_allowed_origins` | web panel from the same origin (4.5) |
+
+Rules that the master checks at start:
+
+- A non-loopback `admin_listen` must be an address **inside** `admin_allowed_networks`. `0.0.0.0` is not inside a
+  prefix, so give the address of the interface, for example `10.10.0.5:8443`.
+- A non-loopback `admin_listen` needs `admin_cert_file` and `admin_key_file`. Plain HTTP is only allowed on loopback.
+- `admin_cert_file` and `admin_key_file` are set together or not at all.
+- The source address of each request must be inside `admin_allowed_sources`, or, if that is empty, loopback or
+  `admin_allowed_networks`.
+
+The certificate is an ordinary certificate for the name of the master, for example from your CA or from a public CA.
+The internal CA of swarmblock issues ML-DSA certificates for clients only, and browsers do not accept them. To create a
+test certificate (not for production), run on the master host:
+
+```sh
+sudo openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 365 \
+  -keyout /etc/swarmblock/admin.key -out /etc/swarmblock/admin.crt \
+  -subj "/CN=master.example.org" -addext "subjectAltName=DNS:master.example.org"
+sudo chown swarmblock:swarmblock /etc/swarmblock/admin.key
+sudo chmod 0600 /etc/swarmblock/admin.key
+sudo openssl x509 -in /etc/swarmblock/admin.crt -noout -subject -enddate
+```
+
+Expected output: `subject=CN = master.example.org` and `notAfter=` a date one year ahead. Copy `admin.crt` to the
+workstation as `admin.crt` and set `ca` in `ctl.toml` to it. A self-signed certificate is checked only through `ca`.
+
+The admin API is an external path (browser): it prefers the key exchange with X25519MLKEM768, but accepts classical connections and counts them in a metric. `swarmblockctl` offers only X25519MLKEM768 and aborts if the server does not agree to it. Check with a successful `zone list` over `https://`.
+
+The admin block of `master.toml` for the HTTPS variant (replace the addresses):
+
+```toml
+admin_listen = "10.10.0.5:8443"
+admin_cert_file = "/etc/swarmblock/admin.crt"
+admin_key_file = "/etc/swarmblock/admin.key"
+admin_allowed_networks = ["10.10.0.0/24"]
+admin_allowed_origins = ["https://master.example.org:8443"]
+```
+
+After you change `master.toml`, restart the master: `sudo systemctl restart swarmblock-master.service`. Then check:
+
+```sh
+sudo ss -ltn | grep ':8443'
+swarmblockctl --url https://master.example.org:8443 zone list
+```
+
+Expected output: one `LISTEN` line for the address you set, and the zone table.
+
+### 4.4 First panel user and two-factor code
+
+Panel users are separate from API tokens. Each user has a password and a TOTP secret. Every login needs the password and a
+six-digit code from the authenticator app.
+
+Keep the password (at least 12 characters) in your password manager: there is no command that resets it. Write it into a file that only you can read, then create the user:
+
+```sh
+install -m 0600 /dev/null ~/.config/swarmblock/password.txt
+# write the password into the file, then:
+swarmblockctl user create --name alice --role admin --scope master --password-file ~/.config/swarmblock/password.txt
+rm -f ~/.config/swarmblock/password.txt
+```
+
+Expected output: a line that says the TOTP secret is shown only once, the `otpauth://totp/...` URI and the line
+`totp_secret: <base32 secret>`. Add the secret to an authenticator app now. The secret is not shown again.
+
+- The user name is `[a-z0-9._-]`, 1 to 64 characters.
+- Roles and scopes: section 4.6.
+- If the authenticator device is lost, an admin resets the secret: `swarmblockctl user totp-reset alice`. The new secret
+  is shown once.
+- Disable a user without deleting it: `swarmblockctl user disable alice`. Enable it again with `user enable`.
+
+Check the login with the API (replace the values, the code is the six digits from the app). The response contains the
+user name and the role:
+
+```sh
+curl -s -X POST https://master.example.org:8443/api/v1/session/login \
+  --cacert ~/.config/swarmblock/admin.crt \
+  -H 'Origin: https://master.example.org:8443' \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"alice","password":"<password>","totp_code":"<six digits>"}'
+```
+
+Expected output: a JSON object with `"name":"alice"` and `"role":"admin"`. Remove `--cacert` if the certificate is from a
+public CA. Write requests need the header `Origin`; it must be listed in `admin_allowed_origins`, otherwise the master answers `403`. Use the browser for the panel (4.5), not this command, for daily work.
+
+Once the user works, revoke the bootstrap token so that only personal logins remain:
+
+```sh
+swarmblockctl api-token list
+swarmblockctl api-token revoke <token-id>
+```
+
+`<token-id>` is the value of the column `TOKEN-ID` in the list (it has no `swbt1.` prefix). Confirm the question with `y`.
+
+### 4.5 Web panel
+
+The panel is the same application in both variants. It needs the same origin as the API, because the master checks the
+`Origin` header of every write request against `admin_allowed_origins`.
+
+**Variant A: built into the master (recommended).** The master serves the panel files from `admin_panel_dir` on the admin
+listener. Use the image variant `swarmblock-master:panel` (2.2), or the systemd binary with the panel files installed in
+`/usr/share/swarmblock/panel`. Add to `master.toml`:
+
+```toml
+admin_panel_dir = "/usr/share/swarmblock/panel"
+```
+
+Open `https://master.example.org:8443/` in the browser and log in with the user from 4.4. The browser must trust the certificate (4.3). The delivery can be checked without a browser:
+
+```sh
+curl -s --cacert ~/.config/swarmblock/admin.crt https://master.example.org:8443/ | grep -o '<title>[^<]*</title>'
+```
+
+Expected output: `<title>swarmblock Webpanel</title>`.
+
+**Variant B: static panel behind a reverse proxy with TLS.** The image `swarmblock-panel` (nginx) serves the static files on
+port 8080 on loopback. A TLS reverse proxy in front of it serves the panel and forwards `/api/v1` to the admin listener.
+The Compose profile starts it: `docker compose --profile nginx-panel up -d panel`. The nginx image does not forward the API
+by itself. The proxy example in `web/README.md` (Caddy and nginx) shows the forwarding. In `master.toml`:
+
+```toml
+admin_trusted_proxies = ["10.0.0.5/32"]               # the address of the proxy
+admin_allowed_origins = ["https://panel.example.org"] # exactly the origin the browser sees
+```
+
+The client address for the audit log comes from `X-Forwarded-For` only when the connection comes from an address in
+`admin_trusted_proxies`. The panel and the API must have the same origin in the browser; a different origin is refused.
+
+
+### 4.6 Roles and scopes
+
+Every user and every API token has a role and a scope.
+
+| Role | May do |
+|---|---|
+| `viewer` | read zones, clients, decisions, statistics, master dry-run state, known services, health and own session |
+| `operator` | viewer, and in the zone: approve, suspend, unsuspend, remove and set dry-run of clients (`client` commands), create enrollment tokens, block and allow addresses, remove decisions, read and change the zone allowlist, read the policy |
+| `admin` | operator, and: create zones, change policies, switch zone and master dry-run, switch client dry-run, change the global allowlist, confirm known services, users, API tokens, audit log, set the starting trust of a client on approval |
+
+The scope limits the role:
+
+- `master`: all zones, and the master-wide functions (users, tokens, audit log, global allowlist, master dry-run)
+- `zone:<id>`: only that zone; master-wide functions are refused
+
+Create a zone operator, for example for a team that only manages one zone:
+
+```sh
+swarmblockctl user create --name bob --role operator --scope zone:default --password-file ~/.config/swarmblock/password.txt
+```
+
+Use the same password-file procedure as in 4.4. Removing a user ends its sessions. Disabling it does too.
+
+---
+
+## 5. Zone, policy and enrollment token
+
+A zone is a group of clients that vote together. Clients in one zone see the same blocks. Use one zone per
+security domain. The zone ID is `[a-z0-9-]`, and `master` and `global` are reserved.
+
+### 5.1 Create the zone
+
+```sh
+swarmblockctl zone create default
+swarmblockctl zone list
+```
+
+Expected output of the first command: `zone 'default' created`. The list shows the zone with `DRY-RUN false` and
+`VERSION 0`. A zone is created with the default policy. To start with your own policy, give a file:
+`swarmblockctl zone create default --policy policy.json`.
+
+### 5.2 The default policy
+
+Read the policy of a zone as JSON:
+
+```sh
+swarmblockctl zone policy get default
+```
+
+Expected output: a JSON object. The values that decide when a block happens are:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `t_local` | `3` | score a block needs |
+| `k_tiers` | `[{min_clients 0, k 1}, {5, 2}, {20, 3}]` | number of distinct clients that must report the address (`k`), by the number of active clients |
+| `k_hysteresis` | `2` | k falls back only when the client count drops this far below a tier |
+| `window_secs` | `3600` | observations older than this do not count |
+| `min_span_secs` | `300` | the first and the last observation of an address must be at least this far apart |
+| `per_client_cap` | `2` | the most one client can add to the score |
+| `dedup_bucket_secs`, `max_count_per_bucket` | `300`, `3` | one client counts at most 3 events per address, scenario and 5-minute bucket |
+| `scenarios` | the eight scenarios of the standard package, weight 1 (table in 7.2) | weight and decay of each scenario |
+| `trust.initial_trust` | `0.1` | trust of a new client |
+| `max_trust` | `0.9` | highest trust a client can reach |
+| `new_client_trust_threshold` | `0.3` | at least one client must have this trust |
+| `allow_single_client` | `false` | blocks with one client are allowed when `true` (5.3) |
+
+Scenario names must exist in the policy. A signal with a scenario name that the policy does not know is refused. The
+scenario names of the standard package (chapter 7) and the policy names must match; the standard policy knows all eight names of the standard package (table in 7.2).
+
+**When does a block happen?** The master blocks an address when all four conditions hold:
+
+1. The score of the address is at least `t_local` (3).
+2. At least `k` distinct clients have seen it, where `k` is 1 with fewer than 5 active clients, 2 with 5 to 19, and 3
+   with 20 or more.
+3. The first and the last observation of the address are at least 300 seconds apart.
+4. At least one client that reported it has trust of at least 0.3.
+
+The score is the sum over the clients of `min(events, per_client_cap) × trust`. A client's events count at most 3 per 5
+minutes and scenario, and decay with the half-life of the scenario. With the defaults:
+
+- One client can add at most `2 × 0.9 = 1.8`. **One client alone never reaches 3 with the default policy.**
+- Two clients with trust 0.9 that both report the address reach `3.6`, and the block happens after 5 minutes of
+  observations.
+- Clients that start with the initial trust 0.1 add only `0.2` each. Their trust grows only slowly with confirmations, so
+  a new zone does not block for a long time unless you approve the clients with a higher starting trust.
+
+Set the starting trust of each client when you approve it (5.4), for example `--trust 0.9`.
+
+### 5.3 One client: `allow_single_client`
+
+A zone with one client only blocks when the policy allows it. The policy check refuses `allow_single_client: true` unless
+one client can reach `t_local` alone: `max_trust × per_client_cap` must be at least `t_local`. With the default cap of 2 the
+check fails with the message `max_trust * per_client_cap (1.8) must reach t_local (3)`. 
+
+Change the policy in three steps: read it, edit the two keys, set it. The sed commands change the default values to the
+single-client values:
+
+```sh
+swarmblockctl zone policy get default > policy.json
+sed -e 's/"allow_single_client": false/"allow_single_client": true/' \
+    -e 's/"per_client_cap": 2,/"per_client_cap": 4,/' policy.json > policy-single.json
+swarmblockctl zone policy set default policy-single.json
+```
+
+Expected output: `policy of zone 'default' set` (after you confirm the question with `y`, or with `--yes`). With the cap of 4 one
+client can reach `0.9 × 4 = 3.6`. The address must still be seen for 5 minutes (condition 3), so one client needs at least two
+bursts of events that are 5 minutes apart. Chapter 8 does exactly that.
+
+Keep the single-client policy only while you have one client. Restore the default when the second client is approved:
+`swarmblockctl zone policy set default policy.json` with the original file.
+
+Check that the policy is stored:
+
+```sh
+swarmblockctl zone policy get default | grep -E '"(allow_single_client|per_client_cap)"'
+```
+
+Expected output: the two lines with the values you set.
+
+### 5.4 Enrollment token and approval
+
+A client needs a one-time token to enroll. An operator creates it for a zone:
+
+```sh
+swarmblockctl token create --zone default --kind client --ttl 1h
+```
+
+Expected output: a line `token is valid once; transfer it to the host out-of-band`, then one line that starts with
+`swbe1.`. Copy the `swbe1.` line only. Use `--kind bouncer` for a remote bouncer (chapter 10). `--ttl` is at most seven days
+(`15m`, `1h`, `7d`).
+
+- The token is valid once and until its time is up.
+- The token contains `enroll_public_endpoint` of the master, the zone and the kind. Clients check the server certificate
+  against the host of that endpoint.
+- Transfer it out of band: a secure copy, a password manager, or an encrypted message. Never in a ticket or a chat.
+- Store it in a file with mode 0600 on the client, and delete it after enrollment (6.3).
+
+A client that enrolls is **pending** until an operator approves it. Approval is the decision to trust the client:
+
+```sh
+swarmblockctl client list --zone default
+swarmblockctl client approve <client-id> --zone default --trust 0.9
+```
+
+Expected output: the list shows the client with `STATUS pending`. After the approval the command prints `client '<id>'
+approved` and the block counts. `--trust` is an admin action; the value must be above 0 and at most `max_trust` (0.9 by
+default). Without `--trust` the client starts with the zone's `initial_trust` (0.1).
+
+The client ID is the first column of `client list`. The `--expect-address` option refuses the approval when the client
+comes from another address than the one you reviewed.
+
+---
+
+## 6. Client
+
+A client host runs two services and, when it reads Docker logs, a third one:
+
+- `swarmblock-client.service`: the daemon. It reads the log sources, detects attacks with the scenarios, sends signals to
+  the master and receives the signed block lists.
+- `swarmblock-enforcer.service`: the enforcer. It runs as its own user with the capability `CAP_NET_ADMIN` only, and applies
+  the block list with nftables. The daemon starts only together with it.
+- `swarmblock-docker-reader.service`: reads Docker container logs for the daemon. Only with the Docker source (6.7).
+
+Run every command of this chapter on the client host, as root (or with `sudo`).
+
+### 6.1 Check the installation
+
+Chapter 2.1 installed the package. Check the users, the units and the nftables binary:
+
+```sh
+id swarmblock-enforcer
+systemctl cat swarmblock-client.service | head -3
+nft --version
+```
+
+Expected output: the enforcer user with `groups=` including `swarmblock`; the first lines of the unit file starting with
+`# /lib/systemd/system/swarmblock-client.service`; and a version line such as `nftables v1.0.9 (...)`.
+
+If `nft` is missing, install the `nftables` package with your package manager. The package recommends it, so it is
+normally there.
+
+### 6.2 `client.toml`
+
+Create `/etc/swarmblock/client.toml`. Replace `master.example.org` with the name of the master (the same name as in its
+`server_names`). `allowlist` lists the networks you never want to block from this client (your own networks, the
+management network). The minimal file below starts a client that reads the SSH log.
+
+```sh
+sudo tee /etc/swarmblock/client.toml >/dev/null <<'TOML'
+state_dir = "/var/lib/swarmblock"
+service_user = "swarmblock"
+allowlist = ["192.0.2.0/24"]
+
+[master]
+url = "https://master.example.org:7443"
+addr = "master.example.org:7443"
+
+[sources]
+journald_units = ["ssh.service"]
+TOML
+sudo chmod 0644 /etc/swarmblock/client.toml
+sudo grep -c "" /etc/swarmblock/client.toml
+```
+
+Expected output: `10`. Replace `192.0.2.0/24` with your own networks, or remove the line and use `allowlist = []` (the key
+may be omitted).
+
+- `url` is `https://host[:port]` only. Its host is the TLS server name that the master certificate must contain. `addr` is
+  the `host:port` that the client connects to. They can differ, for example when the name resolves to another address.
+- `journald_units` names the systemd units. Write them with `.service` as in the example. The source ID is the unit
+  without `.service`, which matches the scenarios (`journald:ssh`). On Debian and Ubuntu the SSH service is `ssh.service`, on Rocky, Alma and RHEL `sshd.service`.
+- Without a source the daemon detects nothing. Add the sources you need (6.7 lists them all).
+
+Keys of `client.toml` (from `internal/client/config.go`). Unknown keys are refused. Defaults apply to omitted keys.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `state_dir` | none, required | State database `state.db` and keys (`keys/`). The unit creates it as `/var/lib/swarmblock`. |
+| `service_user` | `swarmblock` | User that runs the daemon. Root enrollment hands the state to this user. |
+| `master_key_file` | `/etc/swarmblock/master.pub` | Pinned master public key. Written by enrollment (6.3). |
+| `enforcer_socket` | `/run/swarmblock/enforcer.sock` | Socket of the enforcer. Must be absolute. |
+| `scenario_package` | empty | Local signed package (7.5). When it is set, the package from the master (7.4) is ignored. |
+| `allowlist` | empty | CIDR prefixes never blocked by detection. |
+| `trusted_proxies` | empty | CIDR prefixes whose `X-Forwarded-For` header is read by the detection. |
+| `batch_interval_secs` | `2` | Signals are sent in batches; 1 to 5 seconds. |
+| `batch_max` | `100` | Signals per batch; 1 to 500. |
+| `[master] url` | none, required | `https://host[:port]`, no path, no user name. |
+| `[master] addr` | none, required | `host:port` that is dialled. |
+| `[master] reconnect_min_secs`, `reconnect_max_secs` | `1`, `60` | Backoff of the reconnection. |
+| `[master] heartbeat_interval_secs` | `30` | Heartbeat to the master. |
+| `[master] renew_remaining_fraction` | `0.3333` | Certificate renewal when this fraction of the lifetime is left. Between 0 and 1. |
+| `[sources] files` | empty | Absolute paths of log files to read (6.7). |
+| `[sources] journald_units` | empty | systemd units to read through `journalctl`. |
+| `[sources] journalctl_path` | `/usr/bin/journalctl` | Path of `journalctl`. Absolute. |
+| `[sources.syslog]` | off | Syslog receiver over TCP, optionally TLS (6.7). |
+| `[sources.docker]` | off | Docker containers through the reader (6.7). |
+| `[sources.kubernetes]` | off | Pod logs from the node (6.7). |
+| `[immediate] ttl_secs` | `3600` | Time to live of an immediate block that the daemon starts on its own. |
+| `[immediate] limit` | `3` | Immediate blocks allowed per period. |
+| `[immediate] period_secs` | `3600` | Period of the immediate-block limit. |
+
+### 6.3 Enroll
+
+Enrollment uses one token from the master (5.4). The zone must exist before the token can be created (5.1). Write the token into a file that only root can read, then enroll. As
+root, the command runs the enrollment as the service user and installs the master key itself:
+
+```sh
+sudo install -m 0600 /dev/null /etc/swarmblock/enroll.token
+# open the file in an editor and paste the one line that starts with swbe1., then save
+sudo swarmblock-client enroll -config /etc/swarmblock/client.toml -token-file /etc/swarmblock/enroll.token
+echo "exit=$?"
+sudo rm -f /etc/swarmblock/enroll.token
+```
+
+Expected output: `enrolled as client <client-id> in zone default; master key installed as /etc/swarmblock/master.pub;
+waiting for approval by an administrator` and `exit=0`. Write down the `<client-id>`; you need it for the enforcer
+(6.4) and for the approval (5.4).
+
+Check the key file and the state:
+
+```sh
+sudo ls -l /etc/swarmblock/master.pub
+sudo ls -ld /var/lib/swarmblock /var/lib/swarmblock/keys
+```
+
+Expected output: `master.pub` with mode `-rw-r--r--` and owner `root`. Both directories belong to `swarmblock`, mode
+`drwx------`. **If `master.pub` has mode `600`, the enforcer cannot read it.** That happens when your shell has a
+restrictive umask. Fix it with `sudo chmod 0644 /etc/swarmblock/master.pub`.
+
+Until the client is approved, the daemon logs HTTP `401` from the master. That is expected (5.4).
+
+If the token is refused, the token is used, expired, or from another master. Create a new token (5.4) and repeat this step.
+
+Without root, enrollment runs as the current user. Then the master key must be installed by root with the command the tool
+prints: `sudo install -m 0644 <path> /etc/swarmblock/master.pub`. Prefer the root variant.
+
+### 6.4 Enforcer `enforcer.toml`
+
+Create `/etc/swarmblock/enforcer.toml`. The enforcer checks that the file is owned by root or by its own user and is not
+writable by group or others. The values are: the zone and the client ID from enrollment, the master's IP address (never
+blocked), and the UID of the service user.
+
+```sh
+SWB_UID=$(id -u swarmblock); echo "uid=$SWB_UID"
+sudo tee /etc/swarmblock/enforcer.toml >/dev/null <<TOML
+zone_id = "default"
+client_id = "<client-id>"
+master_public_key_file = "/etc/swarmblock/master.pub"
+master_endpoints = ["<master-ip>"]
+allowlist = ["192.0.2.0/24"]
+backend = "nftables"
+dry_run = true
+
+[ipc]
+peer_uid = $SWB_UID
+TOML
+sudo chmod 0644 /etc/swarmblock/enforcer.toml
+```
+
+Replace the placeholders before you run the block:
+
+- `<client-id>`: the ID from enrollment (6.3).
+- `<master-ip>`: the IP address of the master, written as an IP literal. Hostnames are refused, because the enforcer has no
+  DNS. This address is never blocked.
+- `192.0.2.0/24`: your own networks (the same as in `client.toml`, or remove the line).
+
+Check:
+
+```sh
+sudo grep -E '^(zone_id|client_id|peer_uid|dry_run)' /etc/swarmblock/enforcer.toml
+```
+
+Expected output: four lines with your values; `dry_run = true` and the numeric `peer_uid`.
+
+Keys of `enforcer.toml` (from `internal/enforce/config.go`). Unknown keys are refused.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `zone_id` | none, required | Zone of the client. |
+| `client_id` | none, required | Client ID from enrollment. |
+| `master_public_key_file` | none, required | Pinned master key (owner root, `0644`). |
+| `master_endpoints` | none, required | IP literals of the masters. They form the never-block set. |
+| `allowlist` | empty | CIDR prefixes never blocked. |
+| `backend` | `nftables` | `nftables` (default), `iptables` or `ufw` (experimental). |
+| `dry_run` | `false` in the code; `true` in the example | Local dry run: the list is computed and logged, but no firewall rule is written. |
+| `dry_run_max_secs` | not set | Optional limit of a dry run in seconds. |
+| `dry_run_alarm_interval_secs` | `300` | How often the dry-run alarm is repeated. |
+| `master_silence_secs` | `300` | Without a valid control frame for this long, the enforcer falls back to its fail-safe. |
+| `tick_secs` | `5` | Work interval of the enforcer. |
+| `protect_refresh_secs` | `60` | Refresh of the protected addresses. |
+| `state_dir` | `/var/lib/swarmblock-enforcer` | Blocks and rollback protection: `blocklist-state.json` and `blocklist-state.json.entries`. |
+| `[ipc] socket_path` | `/run/swarmblock/enforcer.sock` | Socket for the daemon. |
+| `[ipc] peer_uid` | none, required | UID of the daemon's user (`id -u swarmblock`). Only this UID may use the socket. |
+| `[ipc] max_frame_bytes` | list limit plus 1 MiB | Largest message on the socket. |
+| `[limits] max_set_entries` | `100000` | Entries in the block set. |
+| `[limits] max_parts` | `4096` | Partial prefixes produced by cutting a block. |
+| `[limits] max_wide_blocks` | `16` | Admin-wide blocks the enforcer enforces. |
+| `[immediate] max_ttl_secs` | `3600` | Longest time to live of an immediate block. |
+| `[immediate] rate_limit`, `rate_period_secs` | `20`, `60` | Immediate blocks per period. |
+| `[immediate] max_active` | `1000` | Immediate blocks active at once. |
+| `[binaries]` | `/usr/sbin/nft`, `ipset`, `iptables`, `ip6tables`, `ufw` | Absolute paths of the tools. |
+
+The enforcer's table in nftables is `inet swarmblock` with the sets `blocklist_v4` and `blocklist_v6`. Chapter 8 uses them.
+
+### 6.5 Scenario package on the client
+
+The daemon detects attacks only with a signed scenario package. The normal case is distributed by the master: as soon as you distribute the package with `swarmblockctl scenario set` (7.4), every client receives it through the stream and stores it in `/var/lib/swarmblock`. Until then the daemon runs without a package and waits. You copy nothing to the client.
+
+Only for operation without master distribution do you set `scenario_package` in `client.toml` and place the package there (7.5). On a client with `scenario_package` the master distribution is switched off.
+
+After the distribution (7.4), check the journal:
+
+```sh
+sudo journalctl -u swarmblock-client.service --no-pager | grep 'received scenarios' | tail -1
+```
+
+Expected output: one line `received scenarios count=8 version=<N>`, with the version from `swarmblockctl scenario show`.
+
+### 6.6 Start the services
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now swarmblock-enforcer.service
+sudo systemctl enable --now swarmblock-client.service
+systemctl is-active swarmblock-enforcer.service swarmblock-client.service
+```
+
+Expected output: two lines, `active` and `active`. If the daemon stops, read the journal:
+`journalctl -u swarmblock-client.service -n 30 --no-pager`.
+
+A waiting client logs HTTP `401` from the master until you approve it (5.4). That is expected. The enforcer's state
+is shown by the status command. It needs the enforcer socket and runs as the service user:
+
+```sh
+sudo -u swarmblock /usr/bin/swarmblock-client status -config /etc/swarmblock/client.toml
+```
+
+Expected output: the state of the enforcer. Without a running enforcer the command prints `cannot reach the enforcer at
+/run/swarmblock/enforcer.sock`.
+
+Approve the client if you did not do it yet (5.4):
+
+```sh
+swarmblockctl client approve <client-id> --zone default --trust 0.9
+```
+
+After approval the daemon receives the block list. With `dry_run = true`, the enforcer writes no rule. Continue with
+chapter 8 to test the path, and with chapter 9.2 for the alarms.
+
+### 6.7 Log sources
+
+Every source names what it reads. The scenario names the source with the same ID (`file:<path>`, `journald:<unit>`,
+`syslog:<program>`, `docker:<name>`, `k8s:<name>`). A scenario only sees the lines of a source that appears in its
+`sources` list. Choose the sources that match the scenarios in your package.
+
+The daemon reads a log file from its end. Lines written before the daemon started are not evaluated; lines written
+after the start are read.
+
+**Files.** Absolute paths. The service user must be able to read the
+file: the unit has the supplementary groups `systemd-journal` and `adm`, which allow reading `/var/log/auth.log` on Debian
+and Ubuntu.
+
+```toml
+[sources]
+files = ["/var/log/auth.log", "/var/log/nginx/access.log"]
+```
+
+**journald.** systemd units. The daemon reads through `journalctl` (`journalctl_path`). Lines that `logger` writes belong to no unit and do not appear here; for tests use real log lines or the `syslog` source.
+
+```toml
+[sources]
+journald_units = ["ssh.service", "postfix.service"]
+```
+
+**Syslog.** A TCP receiver for remote hosts, optionally with TLS. `allowed_senders` must not be empty. Set both the
+certificate and key, or neither. `tls_client_ca_file` requires TLS. `tls_pq_only = true` refuses classical TLS
+connections.
+
+```toml
+[sources.syslog]
+listen = "0.0.0.0:6514"
+allowed_senders = ["198.51.100.10"]
+tls_cert_file = "/etc/swarmblock/syslog.crt"
+tls_key_file = "/etc/swarmblock/syslog.key"
+tls_client_ca_file = "/etc/swarmblock/senders-ca.pem"
+tls_pq_only = true
+```
+
+Open the port only for the senders. `198.51.100.10` is an example.
+
+**Docker.** Requires the group `docker` on the host and the unit `swarmblock-docker-reader.service`. Enable it after the
+client configuration is complete:
+
+```toml
+[sources.docker]
+docker_socket = "/var/run/docker.sock"
+reader_socket = "/run/swarmblock-docker/reader.sock"
+reader_user = "swarmblock-docker"
+max_line_age_secs = 600
+max_lines_per_sec_per_container = 500
+
+[[sources.docker.containers]]
+name = "nginx"
+source_name = "nginx"
+
+[[sources.docker.containers]]
+label = "app=api"
+source_name = "api"
+```
+
+Each container entry names one container exactly (`name`) or selects containers by `label = "key=value"`. A label entry
+needs a `source_name`. The scenario source is `docker:<source_name>`. Enable the reader:
+
+```sh
+sudo systemctl enable --now swarmblock-docker-reader.service
+systemctl is-active swarmblock-docker-reader.service
+```
+
+Expected output: `active`. The reader fails with status `216/GROUP` when Docker is not installed.
+
+**Kubernetes.** Reads the pod log files of the node (the CRI log directory). Selectors name a namespace, a pod (a prefix
+ends with `*`) and a container.
+
+```toml
+[sources.kubernetes]
+base_path = "/var/log/pods"
+max_files_per_selector = 64
+max_line_age_secs = 600
+
+[[sources.kubernetes.pods]]
+namespace = "prod"
+pod = "web-*"
+container = "nginx"
+source_name = "web"
+```
+
+The scenario source is `k8s:<source_name>`. The daemon needs read access to `/var/log/pods`. Check the path on your node
+before you use this source; the tests cover the parser, not a live cluster.
+
+After any change of `client.toml`, restart the daemon: `sudo systemctl restart swarmblock-client.service`, then check with
+`systemctl is-active swarmblock-client.service`.
+
+---
+
+## 7. Scenarios
+
+A scenario describes one kind of attack: which log lines show it, which address they name, and how often it must happen.
+Clients detect with the scenarios. The master scores the detections with the weights of the zone policy (5.2). The two
+must use the same names.
+
+The standard scenarios are in `scenarios/default.toml` in the repository. Scenarios are delivered as a **signed package**:
+the master signs the source with its signing key, and each client checks the signature before it uses the package.
+Unsigned or altered packages are refused.
+
+### 7.1 Sign and verify a package (on the master host)
+
+The signing command reads the master configuration (for the key) and runs as the master's user `swarmblock-master`. The source file must be
+owned by root or by the service user, because the tool reads it with the same rule as the other files of the master. Copy
+the standard source to a root-owned place first:
+
+```sh
+cd <repository-path>
+sudo install -m 0644 scenarios/default.toml /etc/swarmblock/scenarios.toml
+sudo -u swarmblock-master /usr/bin/swarmblock-master scenario sign \
+  -config /etc/swarmblock/master.toml -in /etc/swarmblock/scenarios.toml -out /var/lib/swarmblock-master/scenarios.pkg
+echo "exit=$?"
+sudo -u swarmblock-master /usr/bin/swarmblock-master scenario verify \
+  -config /etc/swarmblock/master.toml -in /var/lib/swarmblock-master/scenarios.pkg
+echo "exit=$?"
+```
+
+Expected output: `exit=0` after the signing and `ok: version <number>, 8 scenarios` followed by `exit=0`. The version is the
+Unix time of the signing, so every new signing is newer than the last. `scenario sign` takes `-version N` only if you need a
+fixed number; N must be higher than the version in the output file, if that file exists.
+
+The signed file is public. Its mode is `0644`. It contains no secret.
+
+Hosts that run the scenario tool with the `sign` subcommand need the master configuration and the passphrase, as the
+signing key is in the keystore. A client host never signs.
+
+### 7.2 Scenario names and weights of the default policy
+
+The default policy knows all names of the standard package. A signal with a scenario name that the policy does not know is refused (reason `unknown`). Weight and half-life are shown by `swarmblockctl zone policy get default`:
+
+| Scenario | Weight | Half-life | Block scope |
+|---|---|---|---|
+| `ssh-failed-password` | 1 | 3600 s | `single` |
+| `ssh-invalid-user` | 1 | 3600 s | `single` |
+| `ssh-preauth-scan` | 1 | 3600 s | `single` |
+| `http-auth-failure` | 1 | 3600 s | `single` |
+| `http-auth-flood` | 1 | 3600 s | `single` |
+| `http-scanner` | 1 | 3600 s | `single` |
+| `postfix-sasl-failure` | 1 | 3600 s | `single` |
+| `dovecot-auth-failure` | 1 | 3600 s | `single` |
+
+The policy also contains `http-exploit` (weight 2, half-life 7200 s, scope `slash64`) and `ssh-bruteforce` (weight 1, half-life 3600 s, scope `single`). Chapter 8 uses these two names for its test scenarios.
+
+### 7.3 Write your own scenario
+
+Create a source file with `[[scenario]]` tables. Only the tables are allowed in the source. `version` and `issued_at` are
+set by the signing command, and a source that contains them is refused. The fields (from `internal/scenario/scenario.go`):
+
+| Field | Required | Meaning |
+|---|---|---|
+| `name` | yes | `[a-z0-9-]`, unique in the package. **It must be a scenario of the zone policy** (7.2). |
+| `description` | yes | short text, up to 256 characters |
+| `sources` | yes | the sources the scenario reads, for example `file:/var/log/auth.log`, `journald:sshd`, `syslog:<program>`, `docker:<name>`, `k8s:<name>` |
+| `patterns` | yes | regular expressions, each anchored with `^` and `$`; the address is in the named group `ip` |
+| `ip_field_trust` | yes | `structured` (the address is in a fixed column) or `free_text` |
+| `requires_tcp_handshake` | yes | `true` for services that log only after a TCP handshake |
+| `protocol` | yes | short name of the protocol, `[a-z0-9-]` |
+| `threshold` | yes | number of events that count as one detection, 1 to 10000 |
+| `window_secs` | yes | time window for the threshold, 1 to 86400 |
+| `severity` | yes | 0 to 10 |
+| `transport` | no | `tcp` (default); `udp` is refused |
+| `xff`, `distinct_users`, `distinct_paths`, `unambiguous`, `ipv6_scope` | no | see `scenarios/README.md` |
+
+Patterns use the `ip` group only for the address. The reference is `scenarios/README.md`.
+
+### 7.4 Put the package on the clients
+
+The master distributes the package to all clients: `swarmblockctl scenario set` takes a TOML source (7.3), the master signs it with a new version (the Unix time) and sends it to the clients through the stream. The command asks for confirmation; `--yes` skips the question. The tool refuses a file that belongs to a user other than the one who runs it.
+
+```sh
+cd <repository-path>
+swarmblockctl scenario set scenarios/default.toml --yes
+swarmblockctl scenario show
+```
+
+Expected output: `scenario package version <N> set: 8 scenarios`, then `version: <N>`, `issued:` and the line `scenarios:` with the eight names from 7.2.
+
+A client without `scenario_package` in `client.toml` (6.2) takes the package and stores it. Check it on the client (6.5).
+
+### 7.5 Own local package
+
+A local package is only needed when a client is to work without master distribution. The steps: source file (7.3), signing (7.1), copy to the client (mode 0644 to `/etc/swarmblock/scenarios.pkg`) and `scenario_package = "/etc/swarmblock/scenarios.pkg"` in `client.toml`.
+
+As long as `scenario_package` is set, the client ignores the packages of the master. To go back, remove the line and restart the client. It then takes the package of the master if that is newer than the local one, because a client never goes back to an older package. If it is older, run `scenario set` again: every upload gets the current time as version.
+
+---
+
+## 8. Test attack
+
+This chapter tests the whole path on one client: a log line, the detection, the signal, the score, the decision and the
+rule in nftables. It uses only a log file that you write to yourself. Nothing attacks anything.
+
+There are two tests. Test A is an **immediate local block**: the client blocks on its own, and the master's policy plays no
+part. Test B is a **score block**: the master decides, which needs the test policy of 8.3. Do test A first; it is the
+smallest check of the enforcer path. The smoke test in `scripts/smoke-inside.sh` does the same as test A.
+
+**The test address.** Use a public IPv4 address that you control or that nobody needs, and that is **not** in the built-in
+never-block set. Private, loopback, link-local, CGNAT, multicast, reserved and documentation ranges (for example
+`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`) are never blocked. The list is in `internal/netset/netset.go`
+(ADR-0016). In the commands below, `<test-ip>` is that address.
+
+**Order matters.** The daemon reads a log file from its end. Lines that were written before the daemon started are not
+evaluated. Always start the daemon first, then write the attack lines.
+
+### 8.1 Distribute the test scenario (on the workstation)
+
+The test scenario is named `ssh-bruteforce`, which the default policy knows (7.2). Its source has one pattern: a line `FAILED login from <address>` in the test log file. Create the source on the workstation:
+
+```sh
+cat > ~/test-scenario.toml <<'TOML'
+[[scenario]]
+name = "ssh-bruteforce"
+description = "Test: failed logins written to a log file"
+sources = ["file:/var/log/swarmblock-test.log"]
+patterns = ['^FAILED login from (?P<ip>[0-9a-fA-F:.]+)$']
+ip_field_trust = "structured"
+requires_tcp_handshake = true
+protocol = "ssh"
+threshold = 1
+window_secs = 600
+severity = 5
+TOML
+swarmblockctl scenario set ~/test-scenario.toml --yes
+swarmblockctl scenario show
+```
+
+Expected output: `scenario package version <N> set: 1 scenarios` and `scenarios: ssh-bruteforce`. The test package replaces the eight standard scenarios on all clients. Restore the standard package after the test (8.9).
+
+### 8.2 Test log file and source (on the client host)
+
+```sh
+sudo touch /var/log/swarmblock-test.log
+sudo chmod 0644 /var/log/swarmblock-test.log
+```
+
+Add the file to `[sources]` in `/etc/swarmblock/client.toml`. The journald line from 6.2 may stay:
+
+```toml
+[sources]
+journald_units = ["ssh.service"]
+files = ["/var/log/swarmblock-test.log"]
+```
+
+Start the services in this order, and check them:
+
+```sh
+sudo systemctl restart swarmblock-enforcer.service
+sudo systemctl restart swarmblock-client.service
+systemctl is-active swarmblock-enforcer.service swarmblock-client.service
+```
+
+Expected output: `active` twice. The daemon logs `master reachable` when it is connected and approved (the approval comes
+in 8.4). Until the approval the daemon logs HTTP `401` from the master; that is expected.
+
+### 8.3 Test policy (on the master host)
+
+The standard policy needs a trusted client and five minutes of observations, and it never blocks a single client. The test
+policy changes four values. Each change is needed for test B; the same values are used by the master's end-to-end test
+`internal/e2e/detection_test.go`.
+
+| Key | Standard | Test | Why |
+|---|---|---|---|
+| `allow_single_client` | `false` | `true` | one client may block |
+| `per_client_cap` | `2` | `4` | one client reaches `0.9 × 4 = 3.6`, which is at least `t_local` (3) |
+| `trust.initial_trust` | `0.1` | `0.9` | a new client counts fully |
+| `min_span_secs` | `300` | `0` | no five-minute span is needed |
+
+Save the standard policy first, so that you can put it back (8.9). Then make the test policy:
+
+```sh
+swarmblockctl zone policy get default > policy-standard.json
+sed -e 's/"allow_single_client": false/"allow_single_client": true/' \
+    -e 's/"per_client_cap": 2,/"per_client_cap": 4,/' \
+    -e 's/"initial_trust": 0.1,/"initial_trust": 0.9,/' \
+    -e 's/"min_span_secs": 300,/"min_span_secs": 0,/' policy-standard.json > policy-test.json
+swarmblockctl zone policy set default policy-test.json --yes
+swarmblockctl zone policy get default | grep -E '"(allow_single_client|per_client_cap|min_span_secs)"'
+```
+
+Expected output: `policy of zone 'default' set`, then the three lines with `true`, `4` and `0`. If `zone policy set`
+answers with `invalid policy`, read the message: it names the check that failed.
+
+The approval in 8.4 gives the client trust 0.9 as well, so the test does not depend on `initial_trust`.
+
+### 8.4 Approve the client (on the master host)
+
+The zone and the client exist from chapters 5 and 6. The client is pending until now. Approve it with trust 0.9:
+
+```sh
+swarmblockctl client list --zone default
+swarmblockctl client approve <client-id> --zone default --trust 0.9
+```
+
+Expected output: `client '<client-id>' approved (blocks: cut 0, lifted 0, kept 0, failed 0)`.
+
+### 8.5 Test A: immediate local block (no policy change)
+
+The client blocks by itself when a scenario is `unambiguous`, its address field is structured, and the source is a local,
+permission-checked file. The smoke test uses this path with the name `http-exploit`, which the default policy knows. Run it
+with the policy of 5.2 (or the test policy: it does not matter here). Add the scenario to the test package instead of
+the one of 8.1 by writing this source and signing it as in 8.1:
+
+```toml
+[[scenario]]
+name = "http-exploit"
+description = "Test: immediate local block"
+sources = ["file:/var/log/swarmblock-test.log"]
+patterns = ['^Exploit (?P<ip>[0-9a-fA-F:.]+)$']
+ip_field_trust = "structured"
+requires_tcp_handshake = true
+protocol = "http"
+threshold = 1
+window_secs = 600
+unambiguous = true
+severity = 5
+```
+
+Distribute the package with `swarmblockctl scenario set` (8.1) and set `dry_run = false` first (8.6). Then write one line. Afterwards, distribute the package of 8.1 again for test B:
+
+```sh
+echo "Exploit <test-ip>" | sudo tee -a /var/log/swarmblock-test.log >/dev/null
+sleep 20
+sudo nft list set inet swarmblock blocklist_v4
+```
+
+Expected output: the set with the element `<test-ip>`. This needs `dry_run = false` in `enforcer.toml` (8.6). With dry run on,
+the list has the address, but no rule is written. Test A is the check that the enforcer really writes a rule.
+
+### 8.6 Enforcer in dry run, then not
+
+The enforcer writes rules only when `dry_run` is `false`. Keep `dry_run = true` for the first look at the decisions (test B).
+For test A and for the final check, set it to `false`:
+
+```sh
+sudo sed -i 's/^dry_run = true/dry_run = false/' /etc/swarmblock/enforcer.toml
+sudo systemctl restart swarmblock-enforcer.service swarmblock-client.service
+```
+
+Check the table after the restart and the next line:
+
+```sh
+sudo nft list ruleset | grep -n "blocklist_v4"
+```
+
+Expected output: at least one line with `blocklist_v4` in the `swarmblock` table. If the set is empty, check the alarms (9.2)
+and the enforcer's log: `journalctl -u swarmblock-enforcer.service -n 30 --no-pager`.
+
+### 8.7 Test B: score block
+
+Use the test policy (8.3) and the approved client (8.4). The score block needs the events of two bursts in two different
+five-minute buckets, because one client counts at most 3 events per bucket and address (5.2). Send the first burst, wait
+more than five minutes, and send the second burst:
+
+```sh
+for i in 1 2 3; do echo "FAILED login from <test-ip>" | sudo tee -a /var/log/swarmblock-test.log >/dev/null; done
+sleep 330
+for i in 1 2 3; do echo "FAILED login from <test-ip>" | sudo tee -a /var/log/swarmblock-test.log >/dev/null; done
+sleep 20
+```
+
+Expected output: no output from the loop. Check the six lines: `sudo tail -n 6 /var/log/swarmblock-test.log`.
+
+Then check the decision on the master:
+
+```sh
+swarmblockctl decision list --zone default
+```
+
+Expected output: one row with the target `<test-ip>`, the action `block`, the source `local`, and a score of at least 3.
+If there is no row, read the messages of chapter 12 in this order: the lines are in the file, the daemon is connected
+(`master reachable`), the policy is the test policy (`zone policy get`), the client is approved with trust 0.9
+(`client list`), and the scenario package has `ssh-bruteforce`.
+
+The decision is also on the client's list. With `dry_run = false` (8.6), the rule appears in `nft list set inet swarmblock blocklist_v4`.
+
+### 8.8 Result
+
+- Test A passed when `<test-ip>` is in `blocklist_v4` after one line.
+- Test B passed when `decision list` shows the block and, with `dry_run = false`, the rule is in nftables.
+
+Both tests use `<test-ip>` only; the decisions expire after the TTL (one hour at first).
+
+### 8.9 Clean up
+
+Remove the test block, restore the policy and the packages, and remove the test source. Each step is one command:
+
+```sh
+swarmblockctl decision list --zone default
+swarmblockctl decision remove <decision-id> --zone default --yes
+swarmblockctl zone policy set default policy-standard.json --yes
+```
+
+Use the decision ID of the first column. `policy-standard.json` is the file you saved in 8.3.
+
+On the client: set `dry_run = true` again if you do not want blocks yet, remove the line `files = ["/var/log/swarmblock-test.log"]`
+from `[sources]` in `client.toml`, install the standard package again (7.4), and delete the test files:
+
+```sh
+sudo sed -i 's/^dry_run = false/dry_run = true/' /etc/swarmblock/enforcer.toml
+sudo rm -f /var/log/swarmblock-test.log
+sudo systemctl restart swarmblock-enforcer.service swarmblock-client.service
+```
+
+On the master host, delete the test package and its source: `sudo rm -f /var/lib/swarmblock-master/test-scenarios.pkg /etc/swarmblock/test-scenario.toml`.
+
+---
+
+## 9. Operation
+
+### 9.1 Status
+
+| Question | Command | Where |
+|---|---|---|
+| Which clients exist, their state, trust, address, alarm | `swarmblockctl client list --zone default` | master |
+| One client with the latest enforcer report | `swarmblockctl client show <client-id> --zone default` | master |
+| Counts and rates of a zone | `swarmblockctl stats --zone default` | master |
+| Active blocks | `swarmblockctl decision list --zone default` | master |
+| Enforcer state of a client | `sudo -u swarmblock /usr/bin/swarmblock-client status -config /etc/swarmblock/client.toml` | client |
+| Services | `systemctl is-active swarmblock-client.service swarmblock-enforcer.service` | client |
+
+`client list` shows `STATUS` (`pending`, `approved`, `suspended`), `TRUST`, `DRY-RUN`, `LAST-SEEN`, `ADDR`, `ALARM` (the open
+alarm of the client) and `COVERING` (the number of blocks that cover it).
+
+### 9.2 Alarms
+
+The master raises an alarm when something needs an operator. Each alarm is stored in the audit log with the action
+`alarm.<name>`. Read them with `swarmblockctl audit --limit 50`. The table lists every alarm name the code raises, with the
+first action to take.
+
+| Alarm | Meaning | First action |
+|---|---|---|
+| `enforcer_unreachable` | the enforcer of a client does not answer the daemon | check `swarmblock-enforcer.service` and the socket `/run/swarmblock/enforcer.sock` on the client |
+| `enforcer_report_invalid` | reports of the enforcer are dropped, because they do not verify | check that `/etc/swarmblock/master.pub` belongs to this master (re-enroll if not), and the clocks |
+| `enforcer_awaiting_control` | the enforcer has not received its first control frame | check the daemon's connection to the master (`journalctl -u swarmblock-client.service`) |
+| `enforcer_list_expired` | the enforcer has no valid block list | the daemon does not receive lists: check the connection, the network, the clock |
+| `dry_run_unrequested` | the enforcer is in dry run, but the master did not ask for it | set `dry_run = false` in `enforcer.toml` and restart the enforcer, or confirm the dry run in the zone (9.3) |
+| `enforcer_rejected` | the enforcer rejected entries of a list | check the limits (`[limits]`) and the backend; read the enforcer log |
+| `enforcer_sync_errors` | the enforcer had errors while it wrote the rules | read `journalctl -u swarmblock-enforcer.service`; usually a missing nft tool or a kernel error |
+| `scenario_version_stale` | the client runs another scenario version than the master | copy the current package to the client (7.4) and restart the daemon |
+| `signal_own_client` | signals name addresses of your own active clients | a client sees an attack from a client address; check `allowlist` and NAT (6.2, 9.4) |
+| `snapshot_truncated` | the list exceeds the limits; the lowest-scoring blocks are left out | reduce the blocks (expire or remove decisions) or raise `max_set_entries` on the enforcer |
+| `allowlist_over_cap` | the allowlist exceeds the wire limit and is cut | shorten the allowlist; combine networks |
+| `client_address_changed` | a client comes from another address; its blocks are kept until an operator confirms | confirm the new address: `client protect-address <id> --zone default --address <ip>` |
+| `admin_wide_block_kept` | an admin-wide block cannot be cut to the allowlists and is kept | review the block: `decision list`, then remove it or narrow it |
+| `adjustment_failed` | a daily job could not adjust the blocks | read the audit log for the failing target |
+| `known_service_pending` | a known-service list changed and waits for confirmation | review and confirm (9.4) |
+| `known_service_refused` | a known-service list was refused | check the URL and the content of the vendor list; fix the source |
+| `known_service_failed` | a known-service list could not be downloaded | check the URL, DNS and TLS from the master host |
+
+### 9.3 Dry run
+
+Dry run computes everything but writes no rule. Use it during the introduction phase. There are four switches, from the
+broadest to the narrowest:
+
+| Switch | Command or key | Effect |
+|---|---|---|
+| Master | `swarmblockctl master dry-run on --until 24h` (admin) | the master tells all enforcers to run in dry run |
+| Zone | `swarmblockctl zone dry-run default on --until 24h` (admin) | all clients of the zone |
+| Client | `swarmblockctl client dry-run <client-id> on --zone default` (admin) | one client |
+| Enforcer | `dry_run = true` in `enforcer.toml` | local; the enforcer keeps the list, but writes no rule |
+
+`--until` applies only to `on`. Without it, the switch stays on until you switch it off. Check the state with
+`swarmblockctl zone list` (column `DRY-RUN`) and `swarmblockctl client list --zone default` (column `DRY-RUN`). The alarm
+`dry_run_unrequested` (9.2) tells you when a client runs in dry run that the master did not request.
+
+### 9.4 Allowlists and known services
+
+An allowlist entry is never blocked by detection. It is one network in CIDR notation per line (a single address as `/32` or `/128`); `#` starts a comment. An address without a prefix is refused by the master (422).
+
+```sh
+cat > allow-zone.txt <<'TXT'
+# monitoring host
+<network>   # the network to keep, for example 192.0.2.0/24
+TXT
+swarmblockctl allowlist set allow-zone.txt --zone default --reason "monitoring network"
+swarmblockctl allowlist get --zone default
+```
+
+Expected output of the first command: `allowlist of zone default set: 1 entries` and possibly the blocks that were adjusted.
+The global allowlist (for every zone) uses the same commands without `--zone` and needs the admin role. `-` reads from
+stdin.
+
+Known services are networks of a vendor (for example a search engine). They come from the `[[known_services]]` keys (3.3). The
+master downloads the lists over HTTPS. A new or changed list waits as `known_service_pending` until an admin confirms it:
+
+```sh
+swarmblockctl known-service list
+swarmblockctl known-service confirm <name> --hash <hash>
+```
+
+The `<hash>` is the fingerprint that `known-service list --json` shows for the pending state. The confirmation takes the
+state you reviewed; a different state is refused.
+
+### 9.5 Address changes and protect
+
+A client that comes from another address raises `client_address_changed`. Its blocks stay in force until you confirm the
+new address. Confirm it with the address you checked:
+
+```sh
+swarmblockctl client protect-address <client-id> --zone default --address <new-address>
+```
+
+`--address` must be the address the client has now. Another address is refused. Use `client show` to see both addresses.
+
+### 9.6 Suspend and unsuspend a client
+
+Suspending pauses a client; its status becomes `suspended`.
+
+```sh
+swarmblockctl client suspend <client-id> --zone default
+swarmblockctl client unsuspend <client-id> --zone default
+```
+
+`unsuspend` does not approve the client again: it returns to `pending`. Approve it again (5.4). To remove a client for
+good, use `swarmblockctl client remove <client-id> --zone default --yes`.
+
+### 9.7 Manual decisions
+
+Block or allow an address by hand. The `--reason` text goes to the audit log. A broad block (a network, not one address)
+needs a reason and is limited by `max_wide_blocks` and `max_admin_wide_ttl`.
+
+```sh
+swarmblockctl decision block <test-ip> --zone default --ttl 1h --reason "manual test"
+swarmblockctl decision allow <test-ip> --zone default --ttl 1h --reason "manual test"
+swarmblockctl decision remove <decision-id> --zone default --yes
+```
+
+### 9.8 Metrics
+
+`metrics_listen` serves Prometheus text on `GET /metrics`, plain HTTP, on loopback by default. Outside loopback, set
+`metrics_token_file` (mode `0600` or stricter) and send the token as `Authorization: Bearer <token>`. Example of a scrape
+configuration on a monitoring host:
+
+```yaml
+scrape_configs:
+  - job_name: swarmblock-master
+    metrics_path: /metrics
+    authorization:
+      credentials_file: /etc/prometheus/swarmblock-metrics.token
+    static_configs:
+      - targets: ["master.example.org:9464"]
+```
+
+The metric names start with `swarmblock_`, for example `swarmblock_enforcer_alarms_total` (counter by alarm name, appears after the first alarm).
+
+### 9.9 Backup and restore
+
+The master has no backup command in this version. A consistent backup needs the database and the keys together with the
+passphrase. Stop the master, copy the data directory and the passphrase file, and start it again:
+
+```sh
+sudo systemctl stop swarmblock-master.service
+sudo tar -C / -czf /root/swarmblock-master-backup.tar.gz var/lib/swarmblock-master etc/swarmblock/passphrase
+sudo systemctl start swarmblock-master.service
+sudo chmod 0600 /root/swarmblock-master-backup.tar.gz
+```
+
+Move the archive off the host, encrypted. **The passphrase is in the archive, so the archive must be as secret as the
+keys.** Keep one copy of the passphrase in your password manager as well; an archive without the passphrase is useless.
+
+Restore on a fresh host with the same version: install the packages (2.1), extract the archive to `/`, check the owners
+(mode `0700` for `/var/lib/swarmblock-master`, owner `swarmblock-master`), install the unit (3.2.4), and start the master.
+
+For a client, the state is `/var/lib/swarmblock` (keys and `state.db`) and `/etc/swarmblock`. Restore them the same way. A
+client that loses its state enrolls again.
+
+### 9.10 Updates
+
+Update the packages on a client. Running services are restarted by the package scripts:
+
+```sh
+sudo apt-get update && sudo apt-get install --only-upgrade swarmblock-client      # Debian, Ubuntu
+sudo dnf upgrade swarmblock-client                                                   # Rocky, Alma, RHEL
+```
+
+Without a repository (packages from 2.4) install the new version with `sudo dpkg -i <file>.deb` or `sudo dnf install ./<file>.rpm`; configuration and keys stay.
+
+Update the master: stop the service, replace the binary, start it. The store migrations run when the master starts, and an
+applied migration must not change between versions. Back up first (9.9).
+
+```sh
+sudo systemctl stop swarmblock-master.service
+sudo install -m 0755 <new-binary> /usr/bin/swarmblock-master
+sudo systemctl start swarmblock-master.service
+systemctl is-active swarmblock-master.service
+```
+
+Docker: `docker compose pull && docker compose up -d master` in your Compose directory (3.1.1). Replace `<new-binary>` with the file
+from `make build` (2.3) or the packages. Check the version after an update in the log: the start line `master running` must
+appear.
+
+### 9.11 Keys and certificates
+
+| Item | Lifetime | Renewal |
+|---|---|---|
+| Master CA | 10 years | none; a new CA means every client enrolls again |
+| Master server certificate for clients and enrollment | 1 year | automatic, when a third of the lifetime is left |
+| Client and bouncer certificates | `cert_validity`, default 7 days | automatic; the client renews when `renew_remaining_fraction` (default one third) of the lifetime is left |
+| Signed block lists | `list_validity`, default 1 hour | renewed continuously by the master |
+| Admin certificate (HTTPS) | your choice | you; set `admin_cert_file` and `admin_key_file` again |
+| Keystore passphrase | does not expire | no command to change it in this version |
+
+The master renews its server certificate by itself. For the client certificate, the enforcer status (9.1) shows the
+state of the connection.
+
+### 9.12 Uninstall
+
+Remove a client. Stop the services, remove the package, and keep the state if you may come back:
+
+```sh
+sudo systemctl disable --now swarmblock-client.service swarmblock-enforcer.service
+sudo systemctl disable --now swarmblock-docker-reader.service 2>/dev/null || true
+sudo apt-get remove swarmblock-client        # Debian, Ubuntu
+sudo dnf remove swarmblock-client            # Rocky, Alma, RHEL
+```
+
+The package keeps `/etc/swarmblock`, `/var/lib/swarmblock*` and the users, because they hold the keys. Remove them only when the
+host will never be a client again. **This deletes the keys.** Ask the master's
+admin to remove the client (`client remove`) first.
+
+```sh
+sudo rm -rf /etc/swarmblock /var/lib/swarmblock /var/lib/swarmblock-enforcer /var/lib/swarmblock-bouncer
+```
+
+The nftables table `inet swarmblock` stays with its blocks after the package is removed. Check it with `sudo nft list table inet swarmblock`.
+Delete it only when you want all blocks gone at once: `sudo nft delete table inet swarmblock`.
+
+Remove the master: stop and disable `swarmblock-master.service`, remove `/etc/systemd/system/swarmblock-master.service` and
+`/usr/bin/swarmblock-master`, and remove `/var/lib/swarmblock-master` only when you have a verified backup (9.9) and no clients are
+left to protect.
+
+---
+
+## 10. Bouncer
+
+The remote bouncer takes the master's block list and applies it outside the client hosts: to a Cloudflare list, to AWS WAF IP
+sets, to an OPNsense alias, to reverse proxies that pull the list over HTTPS, and to bouncer agents on FreeBSD (pf) and
+Windows (Windows firewall). It is a separate binary, `swarmblock-bouncer`. It enrolls with the master like a client, with a
+token of kind `bouncer`.
+
+The bouncer has no package in this version. Build the binary in the Go container and install it:
+
+```sh
+cd <repository-path>
+docker run --rm -v "$PWD":/work -w /work -e CGO_ENABLED=0 golang:1.27.5-trixie \
+  go build -trimpath -ldflags="-s -w" -o dist/bin/ ./cmd/swarmblock-bouncer
+sudo install -m 0755 dist/bin/swarmblock-bouncer /usr/bin/swarmblock-bouncer
+/usr/bin/swarmblock-bouncer; echo "exit=$?"
+```
+
+Expected output: the line `swarmblock-bouncer: usage: swarmblock-bouncer <command> [flags]` and then `exit=1`.
+
+The users `swarmblock-bouncer` and the state directory `/var/lib/swarmblock-bouncer` come from the sysusers and tmpfiles
+files of 3.2.1 (or 2.1 on a client host). The bouncer's examples are in `packaging/examples/bouncer.toml` and
+`packaging/examples/bouncer-agent.toml`.
+
+### 10.1 Enroll the bouncer
+
+On the master, create a token of kind `bouncer` (5.4). Then on the bouncer host, write the token to a root-only file and
+enroll as the service user:
+
+```sh
+sudo install -m 0600 /dev/null /etc/swarmblock/enroll.token
+# paste the swbe1. line into the file, then:
+sudo -u swarmblock-bouncer /usr/bin/swarmblock-bouncer enroll --config /etc/swarmblock/bouncer.toml --token-file /etc/swarmblock/enroll.token
+sudo rm -f /etc/swarmblock/enroll.token
+```
+
+Expected output: a line that names the zone (the exact text is not verified yet). An administrator approves the bouncer in the same way as a client
+(5.4). The approval is `swarmblockctl client approve <bouncer-id> --zone default`. Without `--trust`, the bouncer gets no trust
+value; bouncers take no trust (the API refuses `--trust` for a bouncer).
+
+The enrollment is not tested in this guide. The bouncer enrolls as the service user, which cannot install the master key file
+for you. If the enroll output asks you to install `master.pub`, do it as root with `install -m 0644`.
+
+### 10.2 `bouncer.toml`
+
+Keys and defaults are from `internal/bouncer/config.go`. The example in `packaging/examples/bouncer.toml` shows all targets.
+Minimal file for one target:
 
 ```toml
 state_dir = "/var/lib/swarmblock-bouncer"
-dry_run = false                       # local dry-run switch
-allowlist = ["203.0.113.0/24"]        # is never blocked
-never_block = ["198.51.100.7"]        # admin networks, master, own egress addresses
-sync_interval_secs = 30
+dry_run = true
+allowlist = ["192.0.2.0/24"]
+never_block = ["198.51.100.7"]
 
 [master]
-url = "http://master.example.com:7443"
-addr = "master.example.com:7443"
+url = "https://master.example.org:7443"
+addr = "master.example.org:7443"
+
+[[targets]]
+type = "cloudflare"
+name = "cf"
+account_id = "<account-id>"
+list_id = "<list-id>"
+api_token_file = "/etc/swarmblock/cloudflare.token"
 ```
 
-3. Enrollment (configuration and state belong to the bouncer user; root is not required):
+Replace the placeholders. `never_block` lists your own addresses that the bouncer never blocks (admin networks, egress
+addresses); the built-in never-block set of 5.2 always applies. Start with `dry_run = true`; the bouncer then makes no
+new blocks, and removals continue.
 
-```sh
-sudo -u swarmblock-bouncer swarmblock-bouncer enroll --config /etc/swarmblock/bouncer.toml --token-file bouncer.token
-swarmblockctl client list --zone default                     # also lists bouncers
-swarmblockctl client approve --zone default <bouncer-id>
-```
+| Key | Default | Meaning |
+|---|---|---|
+| `state_dir` | none, required | State and rollback protection of the bouncer. |
+| `dry_run` | `false` | No new blocks; removals continue. |
+| `allowlist` | empty | CIDR prefixes never blocked. |
+| `never_block` | empty | Addresses never blocked (admin networks, egress). |
+| `sync_interval_secs` | `30` | Interval of the sync with the targets. |
+| `max_parts` | `1000` | Partial prefixes from cutting, in total. |
+| `max_wide_blocks` | `4` | Admin-wide blocks the bouncer enforces. |
+| `[master] url`, `addr` | none, required | As for the client (6.2). |
+| `[master] heartbeat_interval_secs` | `15` | Heartbeat to the master. |
+| `[master] reconnect_min_secs`, `reconnect_max_secs` | `1`, `60` | Backoff. |
+| `[master] renew_remaining_fraction` | `0.3333` | Certificate renewal point. |
+| `[[targets]]` | none | One block per target; see 10.3. |
+| `[pull]` | off | Pull endpoint for reverse proxies (10.4). |
+| `[agent_pull]` | off | Endpoint for bouncer agents (10.5). |
+| `[metrics] listen` | off | Metrics of the bouncer (loopback, plain HTTP in the example: `127.0.0.1:9199`). |
 
-4. Targets (`[[targets]]`, several are possible). Credentials are never in the TOML, but in files (mode 0600)
-   that are re-read before each reconciliation:
+### 10.3 Targets
 
-| `type` | Required keys | Optional | Credential file |
-|---|---|---|---|
-| `cloudflare` | `name`, `account_id`, `list_id`, `api_token_file` | `max_entries`, `api_base` | API token |
-| `aws_waf` | `name`, `region`, `ipset_v4 = { name, id }` | `scope` (default `REGIONAL`), `ipset_v6`, `credentials_file`, `max_entries`, `endpoint`, `take_ownership` | AWS credentials (SigV4) |
-| `opnsense` | `name`, `base_url`, `alias`, `api_credentials_file` | `ca_file`, `max_entries` | API key/secret (HTTP Basic) |
+Each `[[targets]]` table writes the list to one external system. `name` must be unique.
 
-Special cases: Cloudflare treats only entries with the comment `swarmblock` as its own; foreign entries are not
-touched (only counted). AWS WAF: `UpdateIPSet` replaces the whole set; if it is not empty and was not last
-written by the bouncer, the target aborts until `take_ownership = true` is set. OPNsense: the alias must
-already exist (host/network); each reconciliation makes at most a limited number of changes.
+**Cloudflare** (`type = "cloudflare"`): the account ID, the list ID and an API token file (mode 0600). Keys: `account_id`,
+`list_id`, `api_token_file`, `max_entries` (default 10000), `endpoint`, `ca_file`.
 
-> **Note:** The target backends (Cloudflare, AWS WAF, OPNsense) are **untested against real APIs** (tests run
-> against mock servers). Check them first in a test environment or dry run.
+**AWS WAF** (`type = "aws_waf"`): region, scope, the IPv4 and IPv6 IP sets, and a credentials file (mode 0600). Keys:
+`region`, `scope`, `ipset_v4 = { name = "...", id = "..." }`, `ipset_v6 = { ... }`, `credentials_file`, `take_ownership`,
+`max_entries` (default 10000). The IP sets are replaced as a whole. If they hold entries this bouncer did not write, the
+target stops until you confirm with `take_ownership = true`.
 
-5. Pull endpoint (optional) for reverse proxies/agents:
+**OPNsense** (`type = "opnsense"`): base URL, the alias name and a credentials file. Keys: `base_url`, `alias`,
+`api_credentials_file`, `ca_file`, `max_entries` (default 50000).
+
+These targets call external services. They are not tested in this guide, because the external services are not part of the
+test environment. Test with `dry_run = true` first, and check the target's list in its own console.
+
+### 10.4 Pull endpoint for reverse proxies
+
+The `[pull]` table serves the list over HTTPS to consumers that pull it, for example nginx, Traefik or curl. Each consumer
+has a bearer token. The endpoints are `GET /v1/blocklist.txt` (plain text list), `GET /v1/snapshot` and `GET /v1/deltas`.
 
 ```toml
 [pull]
 listen = "0.0.0.0:8443"
 cert_file = "/etc/swarmblock/pull.crt.pem"
 key_file = "/etc/swarmblock/pull.key.pem"
-token_file = "/etc/swarmblock/pull.tokens"   # one bearer token per line, >= 32 characters
 allowed_networks = ["10.0.0.0/8"]
 rate_limit_per_min = 60
 max_connections_per_ip = 16
-
-[metrics]
-listen = "127.0.0.1:9199"
 ```
 
-Endpoints: `GET /v1/snapshot` (signed, protobuf), `GET /v1/deltas?from=N` (signed), `GET /v1/blocklist.txt` (text,
-one CIDR per line, unsigned; the consumer trusts the bouncer). Authentication: `Authorization: Bearer <Token>`
-from `pull.tokens`. You provide the TLS certificate and key (PEM) yourself.
+The certificate is an ordinary PEM certificate, because consumers cannot check the post-quantum certificates of the internal
+CA. The key exchange is X25519MLKEM768 only, so a consumer must support it. Test with a current `curl` on a host that
+is in `allowed_networks`.
 
-6. Start: `systemctl enable --now swarmblock-bouncer` or `swarmblock-bouncer run --config … [--reset-rollback-state]`.
-   Use `--reset-rollback-state` only deliberately (e.g. after a master reset): it deletes the version file.
+Manage the tokens on the bouncer host:
+
+```sh
+swarmblock-bouncer pull-token create --config /etc/swarmblock/bouncer.toml --name proxy-1 --networks 10.0.0.0/8 --ttl 720h
+swarmblock-bouncer pull-token list --config /etc/swarmblock/bouncer.toml
+swarmblock-bouncer pull-token revoke --config /etc/swarmblock/bouncer.toml <token-id>
+```
+
+The `create` command prints the token once. Expected output of `list`: the names and the expiry, without the secret. The
+consumer sends `Authorization: Bearer <token>`. Without a valid token the endpoint answers with `401` and the header
+`WWW-Authenticate: Bearer realm="swarmblock"`.
+
+### 10.5 Bouncer agents (FreeBSD and Windows)
+
+An agent is a small process on the host that applies the list with the host's own firewall. The bouncer serves agents at
+`[agent_pull]`: `listen` (mutual TLS, snapshot, deltas and renewal), `enroll_listen` (TLS without client certificate,
+enrollment only), a CA passphrase file (at least 16 characters), `server_names`, `endpoint` (written into the tokens) and the
+allowed networks.
+
+```toml
+[agent_pull]
+listen = "0.0.0.0:8444"
+enroll_listen = "0.0.0.0:8445"
+ca_passphrase_file = "/etc/swarmblock/agent-ca.passphrase"
+server_names = ["bouncer.example.org"]
+endpoint = "bouncer.example.org:8445"
+cert_validity_secs = 604800
+allowed_networks = ["10.0.0.0/8"]
+```
+
+Create a one-time token for each agent on the bouncer host, valid for one hour by default:
+
+```sh
+swarmblock-bouncer agent-token --config /etc/swarmblock/bouncer.toml --name web-1 --ttl 1h
+```
+
+On the agent host, with its own configuration file (`packaging/examples/bouncer-agent.toml`), the agent has three commands:
+
+```sh
+swarmblock-bouncer agent enroll --config /usr/local/etc/swarmblock/agent.toml --token-file <token-file>
+swarmblock-bouncer agent fetch --config /usr/local/etc/swarmblock/agent.toml
+swarmblock-bouncer agent apply --config /usr/local/etc/swarmblock/agent.toml
+```
+
+`fetch` gets the list from the bouncer and checks the master signature with `master_public_key_file`. `apply` writes the rules
+with the backend. The two processes run separately (the unit files `swarmblock-bouncer-agent-fetch.service` and
+`swarmblock-bouncer-agent-apply.service` for Linux hosts). Backends in the example:
+
+- `type = "pf"` on FreeBSD: a pf table (`table = "swarmblock"`) with the path of `pfctl`.
+- `type = "windows_firewall"` on Windows: the PowerShell path and the directions (`directions = ["inbound"]`). The example
+  notes that privilege separation is not available on Windows yet: the apply process runs with the rights the host gives it.
+
+The agent's config values are in `internal/bouncer/agent/config.go`. A FreeBSD service script is not part of the repository.
+The agent and its backends are tested in the repository's tests, not on the hosts. Check the table after the first apply
+(for pf: `pfctl -t swarmblock -T show`; for Windows: list the firewall rules the agent manages).
 
 ---
 
-## 10. Peering two masters
+## 11. Peers, community master, access master
 
+> **Being ported.** The Go version has the code for peers, community and access master in `internal/peer`,
+> `internal/community` and `internal/portal`. The text below describes the Rust version and stays as it is until the Go
+> text is written. Do not follow it as a Go procedure yet.
+
+### 11.1 Peering two masters
 Both masters (A and B) need: a unique `master_id`, `peer_listen` and `[peer] public_endpoint` (and the peer
 ports must be reachable from each other):
 
@@ -1129,7 +2230,8 @@ Notes:
 
 ---
 
-## 10a. Setting up a community master
+### 11.2 Setting up a community master
+> **Being ported.** Text of the Rust version, see chapter 11 above.
 
 A community master issues a signed key directory of its sub-masters (`downstream_submaster`) and confirms a
 block decision only when at least `k_c` independent operators contribute to it. Sub-masters receive the
@@ -1253,77 +2355,8 @@ not covered by this procedure. For the access portal, see section 11a.
 
 ---
 
-## 11. Operation
-
-### 11.1 Metrics and health
-
-The master serves `GET /metrics` (Prometheus; with `metrics_token_file` as bearer token) and `GET /healthz`
-(only `ok`, without token) on `metrics_listen` (default `127.0.0.1:9464`). Examples of metrics:
-`swarmblock_signals_accepted_total`, `swarmblock_decisions_created_total`, `swarmblock_snapshots_sent_total`,
-`swarmblock_deltas_sent_total`, `swarmblock_enrollments_total`, `swarmblock_streams_active`,
-`swarmblock_dry_run_active{scope="master"}`, `swarmblock_peer_connected`, `swarmblock_peer_decisions_applied_total`,
-`swarmblock_job_runs_total`. Metrics never carry IP addresses as labels. The bouncer has its own metrics listener
-(`[metrics] listen`). The admin API offers `GET /api/v1/health`, `zone stats` (`swarmblockctl stats --zone Z [--since 1h]`),
-and the audit log (`swarmblockctl audit --limit 50`).
-
-### 11.2 Backups
-
-To back up: `data_dir` (SQLite `master.db`, WAL mode, and the keystore under `<data_dir>/keys` or `[keystore] dir`),
-`master.toml`, and, **separately**, the keystore passphrase. For a consistent backup, stop the master briefly or use
-SQLite's online backup function (`sqlite3 master.db ".backup …"`, included in the dev image). Without the keystore
-and passphrase, a master cannot be restored; a new master would have a new CA and new keys, and all clients would
-have to re-enroll. Clients: `state_dir` (keys, `state.db`) and `/etc/swarmblock/master.pub`.
-
-### 11.3 Upgrades and migrations
-
-The master and client run their SQLite migrations (`crates/swarmblock-master/migrations/sqlite`,
-`crates/swarmblock-client/migrations`) automatically when the database is opened (`sqlx::migrate!`).
-Recommended order: back up, update and start the master, then the clients and bouncers. There is no documented
-downward migration; back up before every upgrade.
-
-### 11.4 Keys and certificates (known limitations)
-
-- **Master server certificate:** validity **365 days** (`SERVER_CERT_VALIDITY` in `crates/swarmblock-master/src/init.rs`),
-  issued by the master CA. The master checks it at startup and then every `service.server_cert_check_interval`
-  (default 6h). If the remaining lifetime is below `service.server_cert_renew_before` (default 30d), it issues a new
-  certificate with the same CA and a **new TLS key**, stores the key (keystore) and the certificate (database), and
-  writes the audit event `master.server_cert_renewed`. **Hot reload:** client, enrollment, peer and admin listeners,
-  as well as new outgoing peer connections, use the new certificate from the next handshake on, without a restart;
-  existing connections keep the old one (a handshake running exactly during the exchange may fail and is retried by
-  the peer). Clients and peers pin the CA and the hybrid key, not the leaf certificate. Metrics:
-  `swarmblock_server_cert_expires_in_seconds`, `swarmblock_server_cert_renewals_total`.
-- **Master CA:** validity **10 years** (3650 days, `CertificateAuthority::generate`). There is **no CA rotation**
-  (not part of this scope): if the CA expires, all participants must re-enroll (new CA, new token with a new CA
-  fingerprint); peer import (`validate_ca_certificate`) rejects expired CAs. The TLS library itself does not evaluate
-  the validity of the trust anchor – do not rely on it. The master logs a warning from 90 days of remaining lifetime
-  (at startup and every 6h) and exports `swarmblock_ca_expires_in_seconds`; set up an alert on this metric.
-- **Client and bouncer certificates:** validity `cert_validity_client` (default 7 days, 1h to 90d).
-  **Automatic renewal:** the client and bouncer renew as soon as the remaining lifetime falls below
-  `master.renew_remaining_fraction` of the total lifetime (default 1/3, with jitter, up to 20 % earlier). They
-  generate a new Ed25519 TLS key and CSR locally and call `ClientService.Renew` on the normal mTLS listener (identity
-  only from the still-valid certificate and the store; the CSR is evaluated only for the public key; proof = hybrid
-  signature `CTX_RENEW` over `BLAKE3(csr) || TLS exporter`). Only active, non-revoked participants; minimum interval
-  `service.cert_renew_min_interval` (default 10 min) per client. The new certificate is stored atomically (0600); the
-  daemon accepts the CA only if its fingerprint matches the pinned one; afterwards the daemon reconnects. The old
-  certificate remains valid until it expires, recorded as the previous serial number; removing
-  the client revokes both. Failures are retried with backoff (warning; client: `DaemonStatus::cert_renewal_failures`,
-  bouncer: metric `cert_renewal_failures_total`). If the certificate has expired at startup or reconnect, the daemon
-  aborts with "re-enrollment is required" (remove the state directory, re-enroll). Audit: `client.cert_renewed`; metric
-  `swarmblock_cert_renewals_total{kind,result}`.
-- **Master key rollover** (key rollover announced by the old key) is not implemented; a new master key requires new
-  enrollment of all participants.
-- **Changing the keystore passphrase:** no command exists.
-- **Revocation:** removing a client or peer puts its key on the master's revocation list (enrollment prevents reuse).
-
-### 11.5 Security operation
-
-Keep API tokens time-limited (at most 365d) and manage them with `swarmblockctl api-token list|revoke <token-id>`.
-Make the admin API reachable only from the management network. `swarmblock-master user reset-totp` ends all
-sessions of a user.
-
----
-
-## 11a. OIDC login at the access portal
+### 11.3 OIDC login at the access portal
+> **Being ported.** Text of the Rust version, see chapter 11 above.
 
 By default, the access portal (`[access.portal]`, see `examples/master.toml`) signs users in via a one-time
 email link. In addition, you can connect providers with OpenID Connect (OIDC), for example Google, Microsoft
@@ -1347,7 +2380,7 @@ changed, a migration is needed that moves accounts and bans to the new rules.
 - Private and other non-public addresses (for example 10.x, 172.16.x to 172.31.x, 192.168.x, IPv6 fc00::/7) are allowed only for the host of `issuer_url`. So a provider in the internal network works if its endpoints are on that host. Endpoints on other hosts with private addresses are refused.
 - Loopback (127.0.0.0/8, ::1) and link-local addresses (169.254.0.0/16, fe80::/10, for example cloud metadata such as 169.254.169.254) are always refused.
 
-### 11a.1 Configuration
+#### 11a.1 Configuration
 
 ```toml
 [access.portal]
@@ -1393,7 +2426,7 @@ allowed_email_domains = ["example.org"]
   state stays in use. As long as a provider has never been loaded successfully, its button is not usable (message
   „nicht verfügbar“ (not available)); the portal itself keeps running.
 
-### 11a.2 Register the redirect URI with the provider
+#### 11a.2 Register the redirect URI with the provider
 
 The redirect URI is fixed and is derived from `public_url` and the provider's name:
 
@@ -1406,7 +2439,7 @@ Enter exactly this URI as the „Authorized redirect URI“ (or „Valid redirec
 scheme, host and path. The login uses the authorization code flow with PKCE; for this, a client secret must be
 created at the provider as a „Web-Anwendung“ (web application).
 
-### 11a.3 What is accepted
+#### 11a.3 What is accepted
 
 - **Only verified email addresses.** The provider must deliver `email` and `email_verified = true` in the ID token.
   Without a confirmed address, there is no sign-in (audit reason `email_unverified`). Check this for each provider
@@ -1440,7 +2473,7 @@ created at the provider as a „Web-Anwendung“ (web application).
 - **Only asymmetrically signed tokens** (RS256, PS256, ES256, EdDSA, among others). `alg: none` and HMAC tokens are
   rejected.
 
-### 11a.4 One account, two ways to sign in
+#### 11a.4 One account, two ways to sign in
 
 An account belongs to one email address, regardless of how one signs in:
 
@@ -1454,7 +2487,7 @@ An account belongs to one email address, regardless of how one signs in:
 - The binding is never stored in plain text, but as a keyed hash (BLAKE3 with its own key context). An audit entry
   with provider and reason, but without the address, records every rejected sign-in.
 
-### 11a.5 Verify operation
+#### 11a.5 Verify operation
 
 - The sign-in page shows one link per configured provider; without entries there are none.
 - `curl` test of the discovery document: `curl -fsS https://accounts.google.com/.well-known/openid-configuration`.
@@ -1462,35 +2495,52 @@ An account belongs to one email address, regardless of how one signs in:
   entry `access.oidc_rejected` (field `reason`, e.g. `email_unverified`, `disposable`, `subject_bound_elsewhere`,
   `domain_not_allowed`, `state_unknown`, `token_exchange`).
 
-### 11a.6 Lift a ban
+#### 11a.6 Lift a ban
 
 An admin lifts a ban with `swarmblockctl access unban --identity-file <file|->`; the address comes from a file or
 from stdin, never as an argument. The command removes the ban entry together with all OIDC accounts attached to it,
 and writes the lifting to the audit log without the address (`access.ban_removed`). Afterwards the address can
 register again, provided no waiting period after a self-deletion is still running.
 
+
 ## 12. Troubleshooting
 
-| Symptom | Cause / solution |
-|---|---|
-| Master does not start: passphrase | `passphrase_file` is missing, wrong permissions (must be 0600, owned by root/the master user, no symlink), fewer than 16 characters, or, with systemd, the path differs from `/run/credentials/swarmblock-master.service/keystore_passphrase` |
-| Master: `NotInitialized` | `init` is missing; `data_dir`/`master_id` do not match the initialized database (error "master_id in configuration differs …") |
-| `init` aborts, marker `.init-incomplete` | `init --force-cleanup` |
-| Startup error of admin/metrics listener | Non-loopback address is not in `admin_allowed_networks` (metrics additionally need `metrics_token_file`) |
-| ctl: certificate error | wrong/old CA (run `ca-export` again), URL host not in `server_names`, system time |
-| ctl: "token file … must not be accessible by group or others" | `chmod 600` of the token file |
-| Panel: login/write returns 403 | `admin_allowed_origins` does not match the origin exactly; behind a proxy, check `admin_trusted_proxies`/`admin_allowed_sources` |
-| Panel: cookie is not set | No HTTPS, or CA not trusted (the `__Host-` cookie requires Secure) |
-| Enrollment fails | token expired or already used (create a new one); endpoint `enroll_public_endpoint` not reachable from outside; rate limit (`enroll_per_minute`); fingerprint mismatch (wrong master/MITM). Only generic errors are shown to the outside; details are in the master log |
-| Client: "missing pinned … run `swarmblock-client enroll` first" | `enroll` was not run (successfully), or a different `state_dir` is used |
-| Client stays `pending` | `swarmblockctl client approve --zone … <id>` |
-| Daemon: "cannot read scenario package" | `scenario_package` is missing or invalid (see 8.5) |
-| Enforcer rejects configuration/key | Owner/permissions: `enforcer.toml` and `master.pub` owned by root, not writable by group or others, no symlinks, not owned by `ipc.peer_uid`; `enroll` as root |
-| Enforcer: `master_endpoints must list at least one master address` | Enter the master's IP address(es); the enforcer accepts only IP addresses. The client daemon protects the master hostname from `client.toml` automatically |
-| nft set stays empty | Dry run active (local, client, zone or master) or no control frame yet (fail-safe); check enforcer log/status |
-| Daemon cannot reach the enforcer socket | Socket 0660 in group `swarmblock`, wrong `ipc.peer_uid`, enforcer not running |
-| Bouncer does not start: version file missing/corrupt | `run --reset-rollback-state` (deliberately) |
-| AWS target aborts: foreign entries | `take_ownership = true` after checking them |
-| Peer does not connect | both sides imported? `peer_listen`/port reachable; `public_endpoint`/`tls_server_name` match; peer `enabled`; time in sync (envelopes have validity windows); only the side with the smaller `master_id` initiates |
-| Peer decisions are not adopted | `receive_mode`, `accept_policy` (scenarios, `target_zones`), `min_trust_level`, quorum `k_peer`/`t_peer`, source limits; metrics `swarmblock_peer_decisions_received_total{result}` |
-| Logs | Master/client/bouncer log to stderr (journald); master optionally `--log-json`; level via `RUST_LOG` (master: `EnvFilter`, default `info`) |
+Find the message you see in the left column. The middle column names the usual cause. The right column says what to do.
+Messages are quoted as the programs print them. Text after `...` varies.
+
+| Message or symptom | Cause | Fix |
+|---|---|---|
+| `unknown key in <file>: <key>` (master) or `unknown key <key>` (client, enforcer) | a misspelled or moved key | compare with the tables in 3.3, 6.2 and 6.4; a key in the wrong table is also unknown |
+| `passphrase must be at least 16 characters` | the passphrase is too short | create a new passphrase (3.2.1 or 3.1.1) before `init`; an initialised master cannot change it in this version |
+| `no passphrase: set passphrase_file or use a systemd credential` | `master.toml` has no `passphrase_file`, and no credential is passed | set `passphrase_file` (3.2.2, 3.1.2) |
+| `read passphrase: ...` with a mode or owner message | the file is readable by group or others, or not owned by the user that runs the master | `sudo chown swarmblock-master:swarmblock-master` and `chmod 0600` on the file |
+| `master already initialised` | `init` ran a second time | normal; do not run `init` again |
+| `token file: file ...: mode 644 is too permissive` (`swarmblockctl`) | the token file is readable by others | `chmod 0600 <file>`; create it with `install -m 0600` |
+| `user create ... mode 644 is too permissive` | the password file has the same problem | `chmod 0600` on the password file |
+| `422 unprocessable: invalid policy: ... allow_single_client: max_trust * per_client_cap (1.8) must reach t_local (3)` | `allow_single_client` is on, but one client cannot reach the threshold | set `per_client_cap` to 4 (5.3) or give up the single-client mode |
+| `307 Temporary Redirect` on `client approve` | the client ID is empty, so the path has no ID | take the ID from the first column of `client list --zone default` (5.4) |
+| `client list` shows no rows after enrollment | the token was not used, or the enrollment failed | repeat 6.3 with a new token; read the output of `enroll` |
+| `error: service user swarmblock: ... unknown user swarmblock` (enroll as root) | the packages' users were not created | run 2.1 or the `sysusers` step of 3.2.1 |
+| `client status` ... `cannot reach the enforcer at /run/swarmblock/enforcer.sock` | the enforcer is not running, or the command runs as another user | start `swarmblock-enforcer.service`; run the status command with `sudo -u swarmblock` |
+| `the enforcer needs CAP_NET_ADMIN` | the enforcer was started without the capability | start it through `swarmblock-enforcer.service` (its unit sets `CAP_NET_ADMIN`) |
+| enforcer does not start, `master_endpoints` error | `master_endpoints` is missing or lists a host name | list the master's IP address literal (6.4) |
+| `scenario package: open ... permission denied` (client log) | the package file is mode `0600` (for example written under `umask 077`) | `sudo chmod 0644 /etc/swarmblock/scenarios.pkg`, then restart the daemon |
+| `scenario package: open ... (symlinks are refused)` | the path is a symbolic link | put a regular file at the path |
+| `master.pub` present, enforcer reports an error reading the key | the file is mode `0600` | `sudo chmod 0644 /etc/swarmblock/master.pub` (6.3) |
+| client log: `master reachable`, then `enforcer did not accept the addresses` and a reconnect loop | the enforcer is missing, so the daemon cannot protect the master's addresses | start the enforcer first (6.6) |
+| client log: `heartbeat: /v1/heartbeat: HTTP 429` | the master's rate limit for heartbeats; it follows a reconnect loop | fix the loop first; the limit is per client (`[limits]`) |
+| client log: HTTP `401` against the master, repeated | the client is pending approval | normal until the approval (5.4) |
+| the test lines are in the file, but no decision appears | the file was written before the daemon started (the daemon reads a log from its end); or the policy blocks | write the lines after the daemon starts (8.2, 8.7); check the policy (8.3) |
+| `refused: unknown scenario` (or reason `unknown` in the audit log) | the scenario name is not in the zone policy | rename the scenario, or add the name to the policy (7.2) |
+| `decision list` is empty after the second burst | the policy: the score is under `t_local`, the trust is under 0.3, or the span is under `min_span_secs`, or the zone has more than one client with k above one | check the four conditions of 5.2 with `zone policy get` and `client list` |
+| `alarm` in `client list` (ALARM column) | an open alarm | read 9.2 for the name in `audit`; the first action is in the table |
+| `enforcer_unreachable`, `enforcer_list_expired` | the enforcer or the connection to the master is down | check `systemctl status` of both services and the network to port 7443 |
+| `dry_run_unrequested` | the client's enforcer runs in dry run, the master did not ask | set `dry_run = false` in `enforcer.toml`, restart the enforcer (9.3) |
+| `known_service_failed` | the vendor list cannot be read | check the URL from the master host with `curl -I` (9.4) |
+| `docker-reader`: `216/GROUP` | Docker is not installed, so the group `docker` does not exist | install Docker, then start the reader again (2.1) |
+| `ss -ltn` shows no `:7443` or `:7444` listener | the master did not start, or it stopped at start | `journalctl -u swarmblock-master.service -n 50 --no-pager`; the usual cause is one of the messages above |
+| `admin listen ... is not loopback and not inside admin_allowed_networks` | the admin address is outside the admin networks, or it is `0.0.0.0` | give the interface address inside `admin_allowed_networks` (4.3) |
+| `admin listen ... without certificate: plain HTTP is allowed on loopback only` | a non-loopback admin address without certificate | set `admin_cert_file` and `admin_key_file`, or use `127.0.0.1` |
+| `enroll_public_endpoint host ... must be one of server_names` | the host of the endpoint is not in the certificate names | add the host to `server_names` and restart the master |
+| `swarmblockctl` TLS error or `X25519MLKEM768` refusal | the admin server does not negotiate post-quantum key exchange | use the current Go-built server; the client refuses classical TLS by design |
+| `docker compose` cannot read the passphrase | the secret file belongs to another user than 65532 | `sudo chown 65532:65532` on the secret file (3.1.1) |
