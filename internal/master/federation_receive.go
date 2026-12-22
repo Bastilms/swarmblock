@@ -1,0 +1,520 @@
+package master
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/netip"
+	"slices"
+	"time"
+
+	"git.ar21.de/sebleh/swarmblock/internal/netset"
+	"git.ar21.de/sebleh/swarmblock/internal/peer"
+	"git.ar21.de/sebleh/swarmblock/internal/scoring"
+	"git.ar21.de/sebleh/swarmblock/internal/sign"
+	"git.ar21.de/sebleh/swarmblock/internal/store"
+	"git.ar21.de/sebleh/swarmblock/internal/wire"
+	"golang.org/x/time/rate"
+)
+
+// ReceivePeerBatch processes the messages that the peer from sent. A message refused for its own reason is
+// dropped and the batch goes on. A transient failure (a store error, a spent check budget, a cooldown) stops
+// the batch: the caller keeps its cursor and the batch comes again, and repeats are harmless. The caller stores
+// the cursor only after a nil return.
+func (m *Master) ReceivePeerBatch(ctx context.Context, from string, b wire.PeerBatch) error {
+	p, err := m.st.Peer(ctx, from)
+	if err != nil {
+		return err
+	}
+	now := m.Now()
+	if len(b.Messages) > wire.MaxPeerMessages {
+		// Our own senders never send more; the rest is dropped and counted against the sender.
+		b.Messages = b.Messages[:wire.MaxPeerMessages]
+		if _, err := m.countFault(ctx, from); err != nil {
+			return err
+		}
+	}
+	if p.Receive == "none" {
+		m.fed.messages.Add(float64(len(b.Messages)), "discarded")
+		return nil
+	}
+	if m.fed.cooling(from, now) {
+		return peer.ErrRetry
+	}
+	msgs, budget := m.fed.peerLimiters(from)
+	if len(b.Messages) > 0 && !msgs.AllowN(time.Now(), len(b.Messages)) {
+		return peer.ErrRetry
+	}
+	for _, msg := range b.Messages {
+		err := m.receiveMessage(ctx, p, msg, budget)
+		var rej *peer.Rejected
+		switch {
+		case err == nil:
+			m.fed.messages.Inc("accepted")
+		case errors.As(err, &rej):
+			m.fed.messages.Inc(string(rej.Reason))
+			m.fed.reject(from, string(rej.Reason))
+			cooling := false
+			if rej.Reason.Counted() {
+				if cooling, err = m.countFault(ctx, from); err != nil {
+					return err
+				}
+			}
+			if m.fed.shouldAudit(from+"/"+string(rej.Reason), now) {
+				detail := rej.Detail[:min(len(rej.Detail), 200)]
+				audit := m.audit("peer:"+from, "peer.reject", from, map[string]any{"reason": rej.Reason, "detail": detail})
+				if _, err := m.st.AppendAudit(ctx, *audit); err != nil {
+					return err
+				}
+			}
+			if cooling {
+				return peer.ErrRetry
+			}
+		case errors.Is(err, peer.ErrBudget):
+			return peer.ErrRetry
+		default:
+			return err
+		}
+	}
+	return nil
+}
+
+// receiveMessage checks one message. Directory and dispute messages are accepted and not used yet: the
+// community master, which reads them, is the next task (seam).
+func (m *Master) receiveMessage(ctx context.Context, p store.Peer, msg wire.PeerMessage, budget *rate.Limiter) error {
+	n := 0
+	for _, set := range []bool{msg.Decision != nil, msg.Revocation != nil, msg.Directory != nil,
+		msg.Dispute != nil, len(msg.Aggregates) > 0} {
+		if set {
+			n++
+		}
+	}
+	if n != 1 {
+		return peer.Reject(peer.ReasonMalformed, "%d kinds in one message", n)
+	}
+	switch {
+	case msg.Decision != nil:
+		return m.receiveDecision(ctx, p, *msg.Decision, budget)
+	case msg.Revocation != nil:
+		return m.receiveRevocation(ctx, p, *msg.Revocation, budget)
+	case len(msg.Aggregates) > 0:
+		return m.receiveAggregates(ctx, p, msg.Aggregates)
+	}
+	return nil
+}
+
+// receiveDecision evaluates a relayed decision for the zones of the accept policy. The checks that need no
+// signature run first, then the chain is verified, then the decide lock is taken and the peer is checked again
+// against the snapshot p: a peer that changed since p was read writes nothing.
+func (m *Master) receiveDecision(ctx context.Context, p store.Peer, rd wire.RelayedDecision, budget *rate.Limiter) error {
+	if len(rd.Origin.Payload) > peer.MaxDecisionBytes {
+		return peer.Reject(peer.ReasonTooLarge, "decision %d bytes", len(rd.Origin.Payload))
+	}
+	var u wire.Decision
+	if err := json.Unmarshal(rd.Origin.Payload, &u); err != nil {
+		return peer.Reject(peer.ReasonMalformed, "decision: %v", err)
+	}
+	now := m.Now()
+	if err := peer.CheckBody(u, now, clockSkewMs); err != nil {
+		return err
+	}
+	ap, err := peer.ParseAccept(string(p.AcceptPolicy))
+	if err != nil {
+		return err
+	}
+	switch {
+	case len(ap.TargetZones) == 0:
+		return peer.Reject(peer.ReasonNoTargetZone, "accept policy names no zone")
+	case !ap.AllowsDecision(u.Scenarios):
+		return peer.Reject(peer.ReasonScenario, "scenarios %v", u.Scenarios)
+	case u.Score < ap.MinScore:
+		return peer.Reject(peer.ReasonScore, "score %g", u.Score)
+	}
+	t, tombed, err := m.st.Tombstone(ctx, u.ID)
+	if err != nil {
+		return err
+	}
+	if tombed && t.UntilMs > now {
+		return peer.Reject(peer.ReasonTombstone, "decision %s was revoked", u.ID)
+	}
+	pins, err := m.pins(ctx)
+	if err != nil {
+		return err
+	}
+	d, chain, err := peer.VerifyChain(pins, rd, p.MasterID, budget.Allow)
+	if err != nil {
+		return err
+	}
+	if slices.Contains(chain, m.cfg.MasterID) {
+		return peer.Reject(peer.ReasonLoop, "our master is in the chain")
+	}
+	d.Source = wire.Peer
+	relay, err := peer.EncodeRelay(rd)
+	if err != nil {
+		return err
+	}
+
+	m.decide.Lock()
+	defer m.decide.Unlock()
+	cur, err := m.st.Peer(ctx, p.MasterID)
+	if err != nil {
+		return err
+	}
+	origin, err := m.st.PeerByKeyID(ctx, rd.Origin.KeyID)
+	if err != nil {
+		return err
+	}
+	if !cur.Enabled || cur.Receive != p.Receive || !origin.Enabled {
+		return peer.Reject(peer.ReasonDisabled, "peer %s or its origin changed", p.MasterID)
+	}
+	if !peer.TrustAtLeast(peer.MinTrustLevel(cur.TrustLevel, origin.TrustLevel), ap.MinTrustLevel) {
+		return peer.Reject(peer.ReasonTrust, "trust level %s", cur.TrustLevel)
+	}
+	// Vote weight: the lower trust of sender and origin (reference); single sources are capped.
+	base := max(0, min(cur.Trust, origin.Trust))
+	voter := voterKey(origin)
+	originKey, senderKey := identityKey(origin), identityKey(cur)
+	var rejected error
+	handled := false
+	for _, zone := range ap.TargetZones {
+		zr, err := m.zone(ctx, zone)
+		if errors.Is(err, ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		pol := zr.policy.Peer
+		ttl := d.ExpiresAtMs - d.CreatedAtMs
+		if ttl > int64(pol.MaxTTLSecs)*1000 || (ap.MaxTTLSecs > 0 && ttl > int64(ap.MaxTTLSecs)*1000) {
+			rejected = peer.Reject(peer.ReasonTooLong, "ttl %d ms", ttl)
+			continue
+		}
+		if reason, ok, err := m.shieldReason(ctx, zone, d.Target); err != nil {
+			return err
+		} else if ok {
+			if shieldPenalized(reason) {
+				if err := m.penalize(ctx, cur.MasterID, reason); err != nil {
+					return err
+				}
+			}
+			rejected = peer.Reject(peer.ReasonProtected, "%s", reason)
+			continue
+		}
+		if _, known, err := m.st.DecisionAny(ctx, zone, d.ID); err != nil {
+			return err
+		} else if known {
+			// Adopted or withdrawn before: a repeat adds nothing, but a running resync must still list it.
+			if err := m.stageRun(ctx, cur, d.ID); err != nil {
+				return err
+			}
+			handled = true
+			continue
+		}
+		allows, err := m.activeDecisions(ctx, zone, wire.Allow)
+		if err != nil {
+			return err
+		}
+		if slices.ContainsFunc(allows, func(a wire.Decision) bool { return a.Target.Overlaps(d.Target) }) {
+			if err := m.penalize(ctx, cur.MasterID, "local_allow"); err != nil {
+				return err
+			}
+			rejected = peer.Reject(peer.ReasonProtected, "local allow")
+			continue
+		}
+		blocks, err := m.activeDecisions(ctx, zone, wire.Block)
+		if err != nil {
+			return err
+		}
+		if i := slices.IndexFunc(blocks, func(b wire.Decision) bool { return covers(b.Target, d.Target) }); i >= 0 {
+			// Covered by an own block: a confirmation, not a new decision. Covered by a peer block: nothing.
+			handled = true
+			if blocks[i].Source == wire.Local {
+				if err := m.confirmPeerDecision(ctx, zone, d.ID, cur.MasterID, origin.MasterID); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		handled = true
+		if cur.Receive == "observe" {
+			obs := d
+			obs.Action = wire.Observe
+			if err := m.adoptLocked(ctx, zone, obs, cur, relay); err != nil {
+				if !isRejected(err) {
+					return err
+				}
+				rejected = err
+			}
+			continue
+		}
+		if err := m.sourceAllows(ctx, cur.MasterID, zone, d, now); err != nil {
+			if !isRejected(err) {
+				return err
+			}
+			rejected = err
+			continue
+		}
+		weight := base
+		if d.SingleSource {
+			weight = min(weight, pol.SingleSourceWeight)
+		}
+		target := netset.Normalize(d.Target)
+		rep := store.Report{Zone: zone, Target: target, Voter: voter, ID: d.ID, Origin: origin.MasterID,
+			Sender: cur.MasterID, OriginKey: originKey, SenderKey: senderKey, Weight: weight, Single: d.SingleSource,
+			ExpiresMs: d.ExpiresAtMs, SeenMs: now, Relay: relay}
+		if err := m.st.AddReport(ctx, rep, now-peerWindow(pol), reportLimits(pol)); err != nil {
+			if errors.Is(err, store.ErrReportLimit) {
+				rejected = peer.Reject(peer.ReasonSenderLimit, "votes of %s at the zone limit", cur.MasterID)
+				continue
+			}
+			return err
+		}
+		reports, err := m.st.Reports(ctx, zone, target, now, now-peerWindow(pol))
+		if err != nil {
+			return err
+		}
+		if reports, err = m.countedVotes(ctx, reports); err != nil {
+			return err
+		}
+		lead, ok := peerVerdict(reports, pol)
+		if !ok {
+			continue
+		}
+		if err := m.adoptVote(ctx, zone, lead); err != nil {
+			if !isRejected(err) {
+				return err
+			}
+			rejected = err
+		}
+	}
+	if !handled && rejected != nil {
+		return rejected
+	}
+	return nil
+}
+
+// adoptVote adopts the decision of the lead vote of a quorum with its signed chain, then clears the votes of the
+// target: the quorum is spent (reference quorum.rs). The decision keeps the expiry its origin signed. The caller
+// holds the decide lock.
+func (m *Master) adoptVote(ctx context.Context, zone string, lead store.Report) error {
+	var rd wire.RelayedDecision
+	if err := json.Unmarshal(lead.Relay, &rd); err != nil {
+		return err
+	}
+	var d wire.Decision
+	if err := json.Unmarshal(rd.Origin.Payload, &d); err != nil {
+		return err
+	}
+	d.Source = wire.Peer
+	from, err := m.st.Peer(ctx, lead.Sender)
+	if errors.Is(err, store.ErrNotFound) {
+		return peer.Reject(peer.ReasonDisabled, "peer %s of the lead vote is gone", lead.Sender)
+	}
+	if err != nil {
+		return err
+	}
+	if !from.Enabled || from.Receive != "apply" {
+		return peer.Reject(peer.ReasonDisabled, "peer %s no longer applies", from.MasterID)
+	}
+	if err := m.adoptLocked(ctx, zone, d, from, lead.Relay); err != nil {
+		return err
+	}
+	return m.st.ClearReports(ctx, zone, lead.Target)
+}
+
+// adoptLocked stores a decision adopted from a peer as the next version of the zone, with its chain. The caller
+// holds the decide lock and has checked the peer. It refuses the decision if a local allow overlaps it or a
+// protection applies now, and it applies the source limits.
+func (m *Master) adoptLocked(ctx context.Context, zone string, d wire.Decision, from store.Peer, relay []byte) error {
+	allows, err := m.activeDecisions(ctx, zone, wire.Allow)
+	if err != nil {
+		return err
+	}
+	for _, a := range allows {
+		if a.Target.Overlaps(d.Target) {
+			return peer.Reject(peer.ReasonProtected, "local allow %s", a.Target)
+		}
+	}
+	if reason, ok, err := m.shieldReason(ctx, zone, d.Target); err != nil {
+		return err
+	} else if ok {
+		return peer.Reject(peer.ReasonProtected, "%s", reason)
+	}
+	if err := m.sourceAllows(ctx, from.MasterID, zone, d, m.Now()); err != nil {
+		return err
+	}
+	audit := m.audit("peer:"+from.MasterID, "decision.adopt", zone+"/"+d.Target.String(), map[string]any{
+		"decision_id": d.ID, "origin": d.Origin, "from": from.MasterID, "action": d.Action,
+	})
+	stored, err := m.st.AdoptPeerDecision(ctx, zone, d, from.MasterID, relay, *audit)
+	if err != nil {
+		return err
+	}
+	if err := m.stageRun(ctx, from, d.ID); err != nil {
+		return err
+	}
+	if stored {
+		m.fed.countAdopted(from.MasterID, m.Now())
+		m.notify(zone)
+		m.fed.adopted.Inc(zone)
+	}
+	return nil
+}
+
+// stageRun marks a decision that the peer delivers while its resync run is active, so the end of the run does not
+// withdraw it: the run lists the peer's decisions as they were when its listing ran, and a decision created later
+// reaches us through the outbox instead.
+func (m *Master) stageRun(ctx context.Context, from store.Peer, id string) error {
+	if from.RxRun == "" {
+		return nil
+	}
+	return m.st.StageResync(ctx, from.MasterID, []string{id})
+}
+
+// receiveRevocation withdraws the decisions of the origin that it revokes. The steps run in this order, each
+// repeatable: tombstone, votes, then the withdrawal of each decision, which forwards the revocation in the same
+// transaction that removes it (ADR-0023). A failed step returns an error and the batch comes again.
+func (m *Master) receiveRevocation(ctx context.Context, p store.Peer, rs wire.Signed, budget *rate.Limiter) error {
+	if len(rs.Payload) > peer.MaxRevocationBytes {
+		return peer.Reject(peer.ReasonTooLarge, "revocation %d bytes", len(rs.Payload))
+	}
+	pins, err := m.pins(ctx)
+	if err != nil {
+		return err
+	}
+	pin, ok := pins[rs.KeyID]
+	if !ok {
+		return peer.Reject(peer.ReasonUnknownOrigin, "revocation key %.16s", rs.KeyID)
+	}
+	if !budget.Allow() {
+		return peer.ErrBudget
+	}
+	var rev wire.Revocation
+	if err := (sign.KeySet{rs.KeyID: pin.Key}).Verify(sign.ContextRevocation, rs, peer.MaxRevocationBytes, &rev); err != nil {
+		return peer.Reject(peer.ReasonBadSignature, "revocation: %v", err)
+	}
+	if rev.Origin != pin.Master {
+		return peer.Reject(peer.ReasonKeyMismatch, "revocation of %s signed by %s", rev.Origin, pin.Master)
+	}
+	ds, err := m.st.ActiveByID(ctx, rev.DecisionID)
+	if errors.Is(err, store.ErrInvalid) {
+		return peer.Reject(peer.ReasonMalformed, "decision id %q", rev.DecisionID)
+	}
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(rs)
+	if err != nil {
+		return err
+	}
+	until, err := m.maxPeerTTLms(ctx)
+	if err != nil {
+		return err
+	}
+	if err := m.st.PutTombstone(ctx, rev.DecisionID, store.Tombstone{Revocation: raw, UntilMs: m.Now() + until}); err != nil {
+		return err
+	}
+	if _, err := m.st.DeleteReports(ctx, rev.Origin, rev.DecisionID); err != nil {
+		return err
+	}
+	for _, d := range ds {
+		if d.Origin != rev.Origin {
+			continue
+		}
+		if err := m.withdrawAdopted(ctx, d.Zone, d.ID, true, "revoked by "+p.MasterID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// reportLimits are the vote limits of a zone: no sender or voter may hold more than the zone's entries.
+func reportLimits(pol scoring.PeerPolicy) store.ReportLimits {
+	return store.ReportLimits{PerSender: reportPerSender, PerVoter: reportPerVoter, MaxEntries: pol.MaxEntries}
+}
+
+// isRejected reports whether err is a deterministic refusal of a message.
+func isRejected(err error) bool {
+	var rej *peer.Rejected
+	return errors.As(err, &rej)
+}
+
+// withdrawAdopted removes an active decision of a zone. With forward, the removal goes to the peers.
+func (m *Master) withdrawAdopted(ctx context.Context, zone, id string, forward bool, reason string) error {
+	m.decide.Lock()
+	defer m.decide.Unlock()
+	return m.withdrawLocked(ctx, zone, id, forward, reason)
+}
+
+// withdrawLocked is withdrawAdopted for callers that hold the decide lock.
+func (m *Master) withdrawLocked(ctx context.Context, zone, id string, forward bool, reason string) error {
+	audit := m.audit("system", "decision.withdraw", zone+"/"+id, map[string]any{"decision_id": id, "reason": reason})
+	done, err := m.st.WithdrawPeerDecision(ctx, zone, id, forward, m.Now(), *audit)
+	if err != nil {
+		return err
+	}
+	if done {
+		m.notify(zone)
+		m.fed.withdrawn.Inc(zone)
+	}
+	return nil
+}
+
+// maxPeerTTLms is the longest lifetime a peer decision may have in any zone; tombstones last that long.
+func (m *Master) maxPeerTTLms(ctx context.Context) (int64, error) {
+	zs, err := m.st.Zones(ctx)
+	if err != nil {
+		return 0, err
+	}
+	longest := uint64(24 * 3600)
+	for _, z := range zs {
+		pol, err := scoring.ParsePolicy(z.Policy)
+		if err != nil {
+			return 0, fmt.Errorf("zone %s policy: %w", z.ID, err)
+		}
+		longest = max(longest, pol.Peer.MaxTTLSecs)
+	}
+	return int64(longest) * 1000, nil
+}
+
+// receiveAggregates keeps the counts of a peer per target for the external score. Aggregates are used only when
+// the accept policy allows them and the peer is applied; they are not signed, so they weigh by the peer's trust
+// and are capped by the zone policy.
+func (m *Master) receiveAggregates(ctx context.Context, p store.Peer, aggs []wire.Aggregate) error {
+	ap, err := peer.ParseAccept(string(p.AcceptPolicy))
+	if err != nil {
+		return err
+	}
+	if !ap.AcceptAggregates || p.Receive != "apply" {
+		return nil
+	}
+	if len(aggs) > aggregateBatchMax {
+		return peer.Reject(peer.ReasonTooManyEntries, "%d aggregates", len(aggs))
+	}
+	for _, a := range aggs {
+		if !a.Target.IsValid() || a.Target != a.Target.Masked() || a.Count < 0 || a.Clients < 0 {
+			return peer.Reject(peer.ReasonMalformed, "aggregate of %s", a.Target)
+		}
+	}
+	now := m.Now()
+	f := m.fed
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.aggregateRoom(p.MasterID, ap.TargetZones, aggs, now) {
+		return peer.Reject(peer.ReasonSenderLimit, "aggregates of %s at the memory limit", p.MasterID)
+	}
+	for _, zone := range ap.TargetZones {
+		if f.agg[zone] == nil {
+			f.agg[zone] = map[netip.Prefix]map[string]aggEntry{}
+		}
+		for _, a := range aggs {
+			if f.agg[zone][a.Target] == nil {
+				f.agg[zone][a.Target] = map[string]aggEntry{}
+			}
+			f.agg[zone][a.Target][p.MasterID] = aggEntry{count: a.Count, trust: p.Trust, expires: now + aggregateTTLMs}
+		}
+	}
+	return nil
+}
