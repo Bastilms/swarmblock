@@ -1,0 +1,29 @@
+# nfpm configuration of the swarmblockctl packages (.deb and .rpm). build.sh fills the placeholders
+# @VERSION@ (packaging/VERSION), @ARCH@ (amd64 or arm64) and @BINARY@ (the static binary); nfpm does not
+# expand environment variables. Paths are relative to the repository root. Both formats get the same content.
+# Metadata is the same as in packaging/client/nfpm.yaml (test-packages.sh compares them).
+name: swarmblockctl
+arch: @ARCH@
+platform: linux
+version: @VERSION@
+release: "1"
+section: net
+priority: optional
+maintainer: "swarmblock project"
+description: |
+  swarmblock admin command line tool (swarmblockctl) for the admin API of a master
+homepage: https://git.ar21.de/sebleh/swarmblock
+license: "Apache-2.0 OR MIT"
+# No dependencies: the binary is static and needs no service, user or group.
+
+contents:
+  - src: @BINARY@
+    dst: /usr/bin/swarmblockctl
+    file_info:
+      mode: 0755
+      owner: root
+      group: root
+  - src: LICENSE-APACHE
+    dst: /usr/share/doc/swarmblockctl/LICENSE-APACHE
+  - src: LICENSE-MIT
+    dst: /usr/share/doc/swarmblockctl/LICENSE-MIT

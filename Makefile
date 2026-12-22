@@ -10,9 +10,9 @@
 #   make migrations                     applied SQL migrations unchanged since the last release tag (ADR-0020)
 #   make images                         master, master-panel and panel images (docker build, IMAGE_PLATFORM)
 #   make lint-ci                        Woodpecker lint, hadolint
-#   make client-packages                .deb and .rpm of swarmblock-client, x86_64 and aarch64
+#   make client-packages                .deb and .rpm of swarmblock-client and swarmblockctl, x86_64 and aarch64
 #   make client-packages-test           static checks of the packages
-#   make client-packages-install-test   install tests in debian:12-slim and rockylinux:9
+#   make client-packages-install-test   install tests in debian 12/13, ubuntu 24.04/26.04 and rockylinux:9
 #   make client-publish-test            publish.sh against the local Forgejo mock (alpine)
 #   make client-packages-repo-test      repository test: real Forgejo, guests install, upgrade and remove (slow)
 

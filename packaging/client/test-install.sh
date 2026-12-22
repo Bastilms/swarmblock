@@ -1,8 +1,12 @@
 #!/bin/sh
-# Install tests of the swarmblock-client packages in clean containers:
-#   .deb in debian:12-slim, .rpm in rockylinux:9.
-# Each format runs twice: with and without the group `docker` (the install must succeed and add no
-# membership in either case).
+# Install tests of the swarmblock-client and swarmblockctl packages in clean containers:
+#   .deb in debian:12-slim, debian:13-slim, ubuntu:24.04 and ubuntu:26.04,
+#   .rpm in rockylinux:9.
+# Per system, three containers run at the same time (one system after the other):
+#   - client and swarmblockctl installed together, with the group `docker` (no membership is added),
+#   - the same without the group `docker` (the install must succeed and add no membership either way),
+#   - swarmblockctl alone (no client files, no client users).
+# Each container runs `swarmblockctl --help` and removes the packages again.
 #
 # Needs only the docker CLI and a daemon, so it runs on the host (as `make client-packages-install-test`)
 # or in any CI step with Docker access. Packages are installed natively, so only packages of the
@@ -43,24 +47,57 @@ fi
 
 # The packages of the version in packaging/VERSION (the dist directory may hold older builds).
 VERSION=$(tr -d ' \n' < "$HERE/../VERSION")
-DEB_NAME="swarmblock-client_${VERSION}-1_${DEB_ARCH}.deb"
-RPM_NAME="swarmblock-client-${VERSION}-1.${ARCH}.rpm"
-[ -s "$DIST/$DEB_NAME" ] || fail "missing $DEB_NAME in $DIST"
-[ -s "$DIST/$RPM_NAME" ] || fail "missing $RPM_NAME in $DIST"
-
-for group in with-docker-group without-docker-group; do
-    echo "test-install: deb ($DEB_NAME) in debian:12-slim, $group"
-    docker run --rm --name swb-pkg-deb-test \
-        -v "$DIST":/pkgs:ro -v "$HERE/tests":/tests:ro \
-        debian:12-slim sh /tests/deb-install.sh "/pkgs/$DEB_NAME" "$group" \
-        || fail "deb install test ($group) failed"
-    echo "test-install: ok: deb install test ($group)"
-
-    echo "test-install: rpm ($RPM_NAME) in rockylinux:9, $group"
-    docker run --rm --name swb-pkg-rpm-test \
-        -v "$DIST":/pkgs:ro -v "$HERE/tests":/tests:ro \
-        rockylinux:9 sh /tests/rpm-install.sh "/pkgs/$RPM_NAME" "$group" \
-        || fail "rpm install test ($group) failed"
-    echo "test-install: ok: rpm install test ($group)"
+DEB_CLIENT="swarmblock-client_${VERSION}-1_${DEB_ARCH}.deb"
+DEB_CTL="swarmblockctl_${VERSION}-1_${DEB_ARCH}.deb"
+RPM_CLIENT="swarmblock-client-${VERSION}-1.${ARCH}.rpm"
+RPM_CTL="swarmblockctl-${VERSION}-1.${ARCH}.rpm"
+for name in "$DEB_CLIENT" "$DEB_CTL" "$RPM_CLIENT" "$RPM_CTL"; do
+    [ -s "$DIST/$name" ] || fail "missing $name in $DIST"
 done
+
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+FAILED=0
+
+# run_modes IMAGE SCRIPT CLIENT-PKG CTL-PKG: the three install modes of one system, at the same time.
+run_modes() {
+    image=$1
+    script=$2
+    client=$3
+    ctl=$4
+    kind=${script%-install.sh}
+    tag=$(printf '%s' "$image" | tr ':.' '--')
+    started=""
+    for mode in with-docker-group without-docker-group ctl-only; do
+        name="swb-pkg-$kind-$tag-$mode"
+        docker run --rm --name "$name" \
+            -v "$DIST":/pkgs:ro -v "$HERE/tests":/tests:ro \
+            "$image" sh "/tests/$script" "/pkgs/$client" "/pkgs/$ctl" "$mode" \
+            >"$WORK/$name.log" 2>&1 &
+        started="$started $!:$name"
+    done
+    for job in $started; do
+        pid=${job%%:*}
+        name=${job#*:}
+        rc=0
+        wait "$pid" || rc=$?
+        cat "$WORK/$name.log"
+        if [ "$rc" -eq 0 ]; then
+            echo "test-install: ok: $name"
+        else
+            echo "test-install: FAIL: $name" >&2
+            FAILED=1
+        fi
+    done
+}
+
+for image in debian:12-slim debian:13-slim ubuntu:24.04 ubuntu:26.04; do
+    echo "test-install: deb ($DEB_CLIENT, $DEB_CTL) in $image"
+    run_modes "$image" deb-install.sh "$DEB_CLIENT" "$DEB_CTL"
+done
+
+echo "test-install: rpm ($RPM_CLIENT, $RPM_CTL) in rockylinux:9"
+run_modes rockylinux:9 rpm-install.sh "$RPM_CLIENT" "$RPM_CTL"
+
+[ "$FAILED" -eq 0 ] || fail "install tests failed for $ARCH (see the FAIL lines above)"
 echo "test-install: all install tests passed for $ARCH"

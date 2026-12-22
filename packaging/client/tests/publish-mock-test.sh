@@ -3,7 +3,7 @@
 # Run inside an Alpine container with this folder mounted at /tests and packaging/client at /client:
 #   docker run --rm -v <repo>/packaging/client:/client:ro alpine:latest sh /client/tests/publish-mock-test.sh
 #
-# Checks: clean publish; re-run for the same tag with identical files (skipped, no duplicates); re-run
+# Checks: clean publish of the eight files; re-run for the same tag with identical files (skipped, no duplicates); re-run
 # with a registry package that differs and with a release asset that differs (both stop before any
 # upload); HTTP 4xx/5xx failures; plain http:// to a non-local host refused; a release asset URL on
 # another host refused; redirects never followed (no token sent to a redirect target); token only in the
@@ -28,9 +28,11 @@ apk add --no-cache -q curl coreutils jq python3 >/dev/null
 
 DEB=swarmblock-client_0.1.0-1_amd64.deb
 mkdir -p "$DIST"
-for f in swarmblock-client_0.1.0-1_amd64.deb swarmblock-client_0.1.0-1_arm64.deb \
-         swarmblock-client-0.1.0-1.x86_64.rpm swarmblock-client-0.1.0-1.aarch64.rpm; do
-    printf 'fake package content for %s\n' "$f" > "$DIST/$f"
+for pkg in swarmblock-client swarmblockctl; do
+    for f in ${pkg}_0.1.0-1_amd64.deb ${pkg}_0.1.0-1_arm64.deb \
+             ${pkg}-0.1.0-1.x86_64.rpm ${pkg}-0.1.0-1.aarch64.rpm; do
+        printf 'fake package content for %s\n' "$f" > "$DIST/$f"
+    done
 done
 # A rebuild of the same version: same file name, different bytes (builds are not bit-identical).
 mkdir -p "$REBUILT"
@@ -87,22 +89,22 @@ writes() {
 start_mock
 run_publish
 if [ "$RC" -eq 0 ]; then pass "clean publish exits 0"; else failt "clean publish exit $RC: $(cat "$OUT")"; fi
-expect_grep 2 "published to Debian registry" "$OUT" "two debs published"
-expect_grep 2 "published to RPM registry" "$OUT" "two rpms published"
+expect_grep 4 "published to Debian registry" "$OUT" "four debs published (client and swarmblockctl)"
+expect_grep 4 "published to RPM registry" "$OUT" "four rpms published (client and swarmblockctl)"
 expect_grep 1 "created release v0.1.0" "$OUT" "release created"
-expect_grep 5 "attached to release v0.1.0" "$OUT" "four packages and SHA256SUMS attached"
-expect_grep 4 "^PUT " "$LOG" "four registry uploads reached the server"
-expect_grep 5 "^POST /api/v1/repos/testowner/testrepo/releases/7/assets" "$LOG" "five asset uploads reached the server"
+expect_grep 9 "attached to release v0.1.0" "$OUT" "eight packages and SHA256SUMS attached"
+expect_grep 8 "^PUT " "$LOG" "eight registry uploads reached the server"
+expect_grep 9 "^POST /api/v1/repos/testowner/testrepo/releases/7/assets" "$LOG" "nine asset uploads reached the server"
 
 # 2. Re-run for the same tag, identical files: everything is compared and skipped, nothing is duplicated.
 run_publish
 if [ "$RC" -eq 0 ]; then pass "re-run with identical files exits 0"; else failt "re-run exit $RC: $(cat "$OUT")"; fi
-expect_grep 2 "already in Debian registry, skipped" "$OUT" "re-run: debs skipped (identical SHA-256)"
-expect_grep 2 "already in RPM registry, skipped" "$OUT" "re-run: rpms skipped (identical SHA-256)"
+expect_grep 4 "already in Debian registry, skipped" "$OUT" "re-run: debs skipped (identical SHA-256)"
+expect_grep 4 "already in RPM registry, skipped" "$OUT" "re-run: rpms skipped (identical SHA-256)"
 expect_grep 1 "already exists (id 7), reusing it" "$OUT" "re-run: release reused"
-expect_grep 5 "asset already attached, skipped" "$OUT" "re-run: five assets skipped (identical SHA-256)"
-expect_grep 4 "^PUT " "$LOG" "re-run: no registry re-upload"
-expect_grep 5 "^POST /api/v1/repos/testowner/testrepo/releases/7/assets" "$LOG" "re-run: no duplicate asset uploads"
+expect_grep 9 "asset already attached, skipped" "$OUT" "re-run: nine assets skipped (identical SHA-256)"
+expect_grep 8 "^PUT " "$LOG" "re-run: no registry re-upload"
+expect_grep 9 "^POST /api/v1/repos/testowner/testrepo/releases/7/assets" "$LOG" "re-run: no duplicate asset uploads"
 expect_grep 1 "^POST /api/v1/repos/testowner/testrepo/releases " "$LOG" "re-run: no second release created"
 
 # 3. Token: sent only as the Authorization header, never in a URL, never printed.
@@ -190,6 +192,17 @@ else
 fi
 
 # 10. Refusals before any upload.
+# A missing swarmblockctl package stops the publish before any request (the client packages are present).
+MISSING=$WORK/missing-ctl
+mkdir -p "$MISSING"
+cp "$DIST"/swarmblock-client_* "$DIST"/swarmblock-client-* "$MISSING"/
+start_mock
+run_publish v0.1.0 "$TOKEN" "$FORGE_LOCAL" "$MISSING"
+if [ "$RC" -ne 0 ] && grep -q 'missing package: .*swarmblockctl' "$OUT" && [ ! -s "$LOG" ]; then
+    pass "missing swarmblockctl package refused before any request"
+else
+    failt "missing swarmblockctl package not refused (rc=$RC): $(cat "$OUT")"
+fi
 start_mock
 run_publish v0.2.0
 if [ "$RC" -ne 0 ] && grep -q 'missing package' "$OUT" && [ ! -s "$LOG" ]; then

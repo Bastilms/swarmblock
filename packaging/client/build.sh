@@ -1,5 +1,6 @@
 #!/bin/sh
-# Builds the swarmblock-client binary for one Linux architecture and its .deb and .rpm packages.
+# Builds the swarmblock-client and swarmblockctl binaries for one Linux architecture and their .deb and
+# .rpm packages (four files).
 #
 # Usage: packaging/client/build.sh <x86_64|aarch64> [output-dir]
 #
@@ -8,8 +9,8 @@
 # Environment (all optional):
 #   RELEASE_TAG   release tag such as v0.2.0; when set it must match packaging/VERSION
 #
-# The binary is static (CGO_ENABLED=0): it needs no C library, so there is no glibc floor. Both packages
-# carry the same binary bytes (test-packages.sh checks this). nfpm runs at a pinned version through
+# The binaries are static (CGO_ENABLED=0): they need no C library, so there is no glibc floor. The .deb and
+# the .rpm of each package carry the same binary bytes (test-packages.sh checks this). nfpm runs at a pinned version through
 # `go run`, so it does not enter go.mod.
 set -eu
 
@@ -51,30 +52,44 @@ fi
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 BIN="$WORK/swarmblock-client"
+CTL_BIN="$WORK/swarmblockctl"
 
-echo "build-client-packages: building swarmblock-client $VERSION for linux/$DEB_ARCH (static)"
+echo "build-client-packages: building swarmblock-client and swarmblockctl $VERSION for linux/$DEB_ARCH (static)"
 CGO_ENABLED=0 GOOS=linux GOARCH=$DEB_ARCH \
     go build -trimpath -ldflags='-s -w' -o "$BIN" ./cmd/swarmblock-client
+CGO_ENABLED=0 GOOS=linux GOARCH=$DEB_ARCH \
+    go build -trimpath -ldflags='-s -w' -o "$CTL_BIN" ./cmd/swarmblockctl
 [ -x "$BIN" ] || fail "binary not built: $BIN"
+[ -x "$CTL_BIN" ] || fail "binary not built: $CTL_BIN"
 
 mkdir -p "$OUT"
-DEB_OUT="$OUT/swarmblock-client_${VERSION}-1_${DEB_ARCH}.deb"
-RPM_OUT="$OUT/swarmblock-client-${VERSION}-1.${ARCH}.rpm"
-rm -f "$DEB_OUT" "$RPM_OUT"
 
-# nfpm does not expand environment variables in its configuration: fill the placeholders here.
-CONF="$WORK/nfpm.yaml"
-sed -e "s|@VERSION@|$VERSION|" -e "s|@ARCH@|$DEB_ARCH|" -e "s|@BINARY@|$BIN|" \
-    packaging/client/nfpm.yaml > "$CONF"
+# package NAME CONFIG-DIR BINARY: the .deb and the .rpm of one package from packaging/<CONFIG-DIR>/nfpm.yaml.
+package() {
+    name=$1
+    dir=$2
+    bin=$3
+    DEB_OUT="$OUT/${name}_${VERSION}-1_${DEB_ARCH}.deb"
+    RPM_OUT="$OUT/${name}-${VERSION}-1.${ARCH}.rpm"
+    rm -f "$DEB_OUT" "$RPM_OUT"
 
-echo "build-client-packages: creating $DEB_OUT"
-go run "github.com/goreleaser/nfpm/v2/cmd/nfpm@$NFPM_VERSION" package \
-    --config "$CONF" --packager deb --target "$DEB_OUT"
-echo "build-client-packages: creating $RPM_OUT"
-go run "github.com/goreleaser/nfpm/v2/cmd/nfpm@$NFPM_VERSION" package \
-    --config "$CONF" --packager rpm --target "$RPM_OUT"
+    # nfpm does not expand environment variables in its configuration: fill the placeholders here.
+    CONF="$WORK/$name-nfpm.yaml"
+    sed -e "s|@VERSION@|$VERSION|" -e "s|@ARCH@|$DEB_ARCH|" -e "s|@BINARY@|$bin|" \
+        "packaging/$dir/nfpm.yaml" > "$CONF"
 
-[ -s "$DEB_OUT" ] || fail "missing package: $DEB_OUT"
-[ -s "$RPM_OUT" ] || fail "missing package: $RPM_OUT"
+    echo "build-client-packages: creating $DEB_OUT"
+    go run "github.com/goreleaser/nfpm/v2/cmd/nfpm@$NFPM_VERSION" package \
+        --config "$CONF" --packager deb --target "$DEB_OUT"
+    echo "build-client-packages: creating $RPM_OUT"
+    go run "github.com/goreleaser/nfpm/v2/cmd/nfpm@$NFPM_VERSION" package \
+        --config "$CONF" --packager rpm --target "$RPM_OUT"
+
+    [ -s "$DEB_OUT" ] || fail "missing package: $DEB_OUT"
+    [ -s "$RPM_OUT" ] || fail "missing package: $RPM_OUT"
+}
+
+package swarmblock-client client "$BIN"
+package swarmblockctl ctl "$CTL_BIN"
 echo "build-client-packages: done"
-ls -l "$DEB_OUT" "$RPM_OUT"
+ls -l "$OUT"/swarmblock-client_* "$OUT"/swarmblock-client-* "$OUT"/swarmblockctl_* "$OUT"/swarmblockctl-*

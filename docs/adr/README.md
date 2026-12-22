@@ -179,4 +179,4 @@ The chosen option is an allowed list of Go packages (everything else needs an AD
 
 ### ADR-0030: Packaging and CI for Go
 
-The chosen option is static Go binaries built by `GOOS` and `GOARCH` without zig or a glibc floor, `.deb` and `.rpm` packages for `x86_64` and `aarch64` built with nfpm (pinned, run through `go run`), Woodpecker images for `linux/amd64` and `linux/arm64`, and `govulncheck` as the vulnerability check. Amended 2026-12-22 with the package tool and the image platforms (ADR-0030). Amends ADR-0019.
+The chosen option is static Go binaries built by `GOOS` and `GOARCH` without zig or a glibc floor, `.deb` and `.rpm` packages of the client and of `swarmblockctl` for `x86_64` and `aarch64` built with nfpm (pinned, run through `go run`), Woodpecker images for `linux/amd64` and `linux/arm64`, and `govulncheck` as the vulnerability check. Amended 2026-12-22 with the package tool and the image platforms (ADR-0030). Amended 2026-12-23: `swarmblockctl` packages. Amends ADR-0019.

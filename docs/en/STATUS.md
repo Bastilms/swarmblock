@@ -34,7 +34,7 @@ architecture of the code in [ARCHITECTURE.md](ARCHITECTURE.md).
 | Admin CLI | `cmd/swarmblockctl/`, `internal/ctl/` | yes | `swarmblockctl` | zones, clients, decisions, allowlists, known services, stats, audit, API tokens, users |
 | Remote bouncer | `internal/bouncer/` (`engine.go`, `target.go`, `cloudflare.go`, `aws.go`, `opnsense.go`, `pull.go`, `metrics.go`) | yes | `swarmblock-bouncer run`, `enroll`, `status`, `agent-token`, `pull-token` | Cloudflare, AWS WAF, OPNsense; pull endpoint; loopback metrics |
 | Bouncer agent | `internal/bouncer/agent/`, `internal/bouncer/agentproto/`, `internal/bouncer/agentserve.go` | yes | `swarmblock-bouncer agent enroll`, `fetch`, `apply` | fetch and apply processes; pf (FreeBSD) and Windows backends |
-| Packaging | `packaging/`, `docker/`, `.woodpecker/`, `Makefile` | static checks, install tests | `make client-packages`, `make images`, `make check` | `.deb` and `.rpm` for the client, master, panel and bouncer images |
+| Packaging | `packaging/`, `docker/`, `.woodpecker/`, `Makefile` | static checks, install tests | `make client-packages`, `make images`, `make check` | `.deb` and `.rpm` for the client and `swarmblockctl`; images for master, panel and bouncer |
 
 ## 2. Partly built (code exists, a part is missing)
 

@@ -1,16 +1,16 @@
 #!/bin/sh
-# Repository test of the swarmblock-client packages, as users get them from the Forgejo package registry.
+# Repository test of the swarmblock-client and swarmblockctl packages, as users get them from the Forgejo package registry.
 #
 # What it does (all in Docker, all named swb-client-repo-*, everything removed at the end):
-#   1. builds the packages of packaging/VERSION (0.2.0) with packaging/client/build.sh, and a test-only 0.2.1
+#   1. builds the packages of packaging/VERSION with packaging/client/build.sh, and a test-only next patch version
 #      from a copy of the tree (the copy is never published outside the test),
 #   2. starts a real Forgejo (pinned image, SQLite) on an internal Docker network, behind a TLS front that
 #      answers for git.ar21.de with a test CA; creates a test owner "sebleh" and repository "swarmblock",
-#   3. publishes 0.2.0 with packaging/client/publish.sh (the real script, in the alpine image of the pipeline),
+#   3. publishes the version of the tree with packaging/client/publish.sh (the real script, in the alpine image of the pipeline),
 #   4. starts systemd guests (Debian 12, Ubuntu 24.04, Rocky Linux 9) that map git.ar21.de to the TLS front,
 #      and runs the repository and install commands of docs/en/SETUP.md, chapter 2.1, as the guide prints them,
-#   5. checks the install, the refusal of changed metadata and packages, publishes 0.2.1, upgrades the guests,
-#      removes the package (and purges it on Debian/Ubuntu).
+#   5. checks the install, the refusal of changed metadata and packages, publishes the next version,
+#      upgrades the guests, removes the packages (and purges the client on Debian/Ubuntu).
 #
 # Nothing is published outside this test. The publish container and Forgejo are on an internal network
 # (no route out); guests also join the default bridge, but only for the distribution mirrors.
@@ -33,8 +33,8 @@ NET=$PFX-int
 WORK=$ROOT/dist/client-repo-test
 REGISTRY_OWNER=sebleh
 REGISTRY_REPO=swarmblock
-OLD=0.2.0
-NEW=0.2.1
+OLD=$(tr -d ' \n' < "$ROOT/packaging/VERSION")
+NEW=${OLD%.*}.$((${OLD##*.} + 1))
 GUESTS="deb12 ubu2404 rocky9"
 
 fail() {
@@ -82,7 +82,7 @@ build() {
         -v swarmblock-gomod:/go/pkg/mod -v swarmblock-gocache:/root/.cache/go-build \
         "$GO_IMAGE" sh -c 'sh packaging/client/build.sh x86_64 /out && sh packaging/client/build.sh aarch64 /out' \
         >"$WORK/build-$(basename "$2").log" 2>&1 || { cat "$WORK/build-$(basename "$2").log" >&2; fail "build failed"; }
-    [ "$(ls "$2" | wc -l | tr -d ' ')" -eq 4 ] || fail "build produced other than four packages in $2"
+    [ "$(ls "$2" | wc -l | tr -d ' ')" -eq 8 ] || fail "build produced other than eight packages in $2"
 }
 
 say "building $OLD (from the tree) and $NEW (test copy)"
@@ -315,6 +315,7 @@ f_install() {
     fi
     say "$1: check the install"
     guest_check "$1" "$2" check-install "$OLD"
+    guest_check "$1" "$2" ctl-install "$OLD"
 }
 
 f_configure() {
@@ -330,6 +331,7 @@ f_upgrade() {
         guide_run "$1" '^#### Upgrade with dnf' 's/sudo //g'
     fi
     guest_check "$1" "$2" upgrade "$NEW"
+    guest_check "$1" "$2" ctl-upgrade "$NEW"
 }
 
 f_remove() {
@@ -341,6 +343,7 @@ f_remove() {
     fi
     grep -q 'were KEPT' "$WORK/$1-guide.log" || fail "$1: the removal does not say which files were kept"
     guest_check "$1" "$2" remove
+    guest_check "$1" "$2" ctl-remove "$NEW"
     if [ "$2" = deb ]; then
         say "$1: purge with the commands of the guide"
         guide_run "$1" '^#### Purge with apt' ''

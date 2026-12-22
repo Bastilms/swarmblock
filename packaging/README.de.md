@@ -56,6 +56,13 @@ brauchen daher keine C-Bibliothek und haben keine glibc-Untergrenze. Das Paket i
   `client/tmpfiles.conf`: nur die Benutzer und Pfade des Clients, nicht die von Master oder Bouncer),
 - Beispielkonfigurationen und Lizenzdateien in `/usr/share/doc/swarmblock-client/`.
 
+Das Admin-Werkzeug `swarmblockctl` (aus `cmd/swarmblockctl`) hat eigene Pakete, `swarmblockctl` in beiden Formaten, für
+dieselben Architekturen. Es ist ein statisches Binary ohne Abhängigkeiten. Daher installiert es sich allein auf einer
+Admin-Arbeitsstation ohne Client und neben `swarmblock-client`. Es installiert nur `/usr/bin/swarmblockctl` und die
+Lizenzdateien in `/usr/share/doc/swarmblockctl/`: kein Dienst, kein Benutzer, keine Konfiguration und kein
+Maintainer-Skript. Seine Metadaten (Version, Release, Maintainer, Homepage, Lizenz) sind die des Clients. Die Pakete
+kommen mit dem ersten Release-Tag nach `v0.2.0`; `v0.2.0` hat kein `swarmblockctl`-Paket.
+
 Es installiert keine fertige `/etc/swarmblock/client.toml` oder `enforcer.toml`. Das Installationsskript legt die Benutzer
 (`systemd-sysusers`) und Verzeichnisse (`systemd-tmpfiles`) an und führt `daemon-reload` aus. Es aktiviert und startet keinen
 Dienst. Upgrades starten nur bereits laufende Dienste neu (`try-restart`). Die Entfernung stoppt und deaktiviert die Dienste
@@ -67,23 +74,26 @@ Backends iptables/ipset und ufw brauchen weitere Werkzeuge und sind nicht deklar
 
 ### Dateien in `client/`
 
-- `build.sh <x86_64|aarch64> [Ausgabeverzeichnis]`: baut das statische Binary (`go build -trimpath -ldflags "-s -w"`) und
-  danach `.deb` und `.rpm` mit nfpm. nfpm ist fest versioniert (`NFPM_VERSION` in `build.sh`) und läuft als
-  `go run github.com/goreleaser/nfpm/v2/cmd/nfpm@<Version>`, daher gelangt es nicht in `go.mod`. Die Platzhalter in
-  `nfpm.yaml` setzt das Skript, weil nfpm Umgebungsvariablen nicht expandiert. Standardausgabe:
-  `dist/client-packages/` (von Git ignoriert). Ist `RELEASE_TAG` gesetzt, muss es `v<packaging/VERSION>` sein.
+- `build.sh <x86_64|aarch64> [Ausgabeverzeichnis]`: baut die statischen Binaries von `swarmblock-client` und `swarmblockctl`
+  (`go build -trimpath -ldflags "-s -w"`) und danach von jedem `.deb` und `.rpm` mit nfpm, insgesamt vier Dateien.
+  nfpm ist fest versioniert (`NFPM_VERSION` in `build.sh`) und läuft als
+  `go run github.com/goreleaser/nfpm/v2/cmd/nfpm@<Version>`, daher gelangt es nicht in `go.mod`. Die Konfigurationen sind
+  `client/nfpm.yaml` und `ctl/nfpm.yaml`. Die Platzhalter setzt das Skript, weil nfpm Umgebungsvariablen nicht expandiert.
+  Standardausgabe: `dist/client-packages/` (von Git ignoriert). Ist `RELEASE_TAG` gesetzt, muss es `v<packaging/VERSION>` sein.
 - `install-tools.sh`: installiert `rpm`, `rpm2cpio` und `cpio` für die statischen Prüfungen. Zum Bauen ist nichts weiter nötig.
-- `test-packages.sh <Paketverzeichnis> <Architektur>`: statische Prüfungen: Metadaten von Control-Datei und RPM-Header, genaue
-  Dateiliste, nichts unterhalb von `/etc` in den Paketen, das Binary ist statisch (kein Interpreter, keine `NEEDED`-Bibliothek),
-  ELF-Maschinentyp und dasselbe Binary (MD5) in `.deb` und `.rpm`. Das RPM darf weder `group(docker)` noch eine C-Bibliothek
-  als Abhängigkeit haben.
-- `test-install.sh <Paketverzeichnis> <Architektur>`: Installationstests nur mit der Docker-CLI: `.deb` in `debian:12-slim`,
-  `.rpm` in `rockylinux:9`, jeweils mit und ohne Gruppe `docker`. Geprüft werden Benutzer, Gruppen, Verzeichnisse und Modi,
-  die Units, die Beispiele, das Fehlen einer fertigen Konfiguration, der Exit-Status der Nutzungsausgabe (2, ohne Argumente),
-  Neuinstallation und Entfernung. Konfigurations- und Zustandsmarker müssen die Entfernung überstehen. Kein Test braucht
-  einen laufenden systemd.
-  Nur Pakete der Host-Architektur laufen (aarch64 auf einem aarch64-Host; x86_64 wird dort übersprungen).
-- `publish.sh <Paketverzeichnis>`: lädt die Pakete hoch und hängt sie mit `SHA256SUMS` an das Release (siehe unten).
+- `test-packages.sh <Paketverzeichnis> <Architektur>`: statische Prüfungen beider Pakete: Metadaten von Control-Datei und
+  RPM-Header, genaue Dateiliste, nichts unterhalb von `/etc` in den Paketen, das Binary ist statisch (kein Interpreter, keine
+  `NEEDED`-Bibliothek), ELF-Maschinentyp, dasselbe Binary (MD5) in `.deb` und `.rpm` sowie dieselben Angaben zu Maintainer,
+  Homepage, Version und Lizenz in beiden Paketen. Das RPM darf weder `group(docker)` noch eine C-Bibliothek als Abhängigkeit
+  haben. `swarmblockctl` hat gar keine Abhängigkeiten.
+- `test-install.sh <Paketverzeichnis> <Architektur>`: Installationstests nur mit der Docker-CLI. `.deb` in `debian:12-slim`,
+  `debian:13-slim`, `ubuntu:24.04` und `ubuntu:26.04`; `.rpm` in `rockylinux:9`. Pro System laufen drei Container gleichzeitig:
+  Client und `swarmblockctl` zusammen mit Gruppe `docker`, dasselbe ohne sie und `swarmblockctl` allein. Geprüft werden Benutzer,
+  Gruppen, Verzeichnisse und Modi, die Units, die Beispiele, das Fehlen einer fertigen Konfiguration, der Exit-Status der
+  Nutzungsausgabe (2, ohne Argumente), `swarmblockctl --help` (Exit-Status 0), Neuinstallation und Entfernung. Konfigurations-
+  und Zustandsmarker müssen die Entfernung überstehen. Kein Test braucht einen laufenden systemd. Nur Pakete der Host-Architektur
+  laufen (aarch64 auf einem aarch64-Host; x86_64 wird dort übersprungen).
+- `publish.sh <Paketverzeichnis>`: lädt die acht Pakete hoch und hängt sie mit `SHA256SUMS` an das Release (siehe unten).
 - `scripts/postinst`, `scripts/prerm`, `scripts/postrm`: Maintainer-Skripte. Sie dienen als Debian-Maintainer-Skripte und als
   RPM-Scriptlets (beide Aufrufkonventionen werden behandelt).
 - `sysusers.conf`, `tmpfiles.conf`: die Benutzer, Gruppen und Verzeichnisse des Clients (unter den oben genannten Namen
@@ -99,7 +109,7 @@ Auf dem Host wird außer Docker nichts installiert. Das Makefile führt den Bau 
 der Makefile-Variable `GO_IMAGE`):
 
 ```sh
-make client-packages                # .deb und .rpm für x86_64 und aarch64 nach dist/client-packages/
+make client-packages                # .deb und .rpm von swarmblock-client und swarmblockctl, x86_64 und aarch64, nach dist/client-packages/
 make client-packages-test           # statische Prüfungen für beide Architekturen
 make client-packages-install-test   # Installationstests in Containern (aarch64 auf einem aarch64-Host)
 make client-publish-test            # publish.sh gegen den lokalen Mock
@@ -131,7 +141,8 @@ Die Pipeline nutzt die eingebauten Woodpecker-Variablen `CI_FORGE_URL`, `CI_REPO
 Phase 1 prüft und lädt nichts hoch:
 
 1. Jedes `.deb` und `.rpm` wird in seinem Register gesucht: `GET /api/packages/<Eigentümer>/debian/pool/stable/main/<Datei>`
-   und `GET /api/packages/<Eigentümer>/rpm/package/swarmblock-client/<Version>-1/<Architektur>` (Routen aus dem
+   und `GET /api/packages/<Eigentümer>/rpm/package/<Name>/<Version>-1/<Architektur>`, `<Name>` ist `swarmblock-client` oder
+   `swarmblockctl` (Routen aus dem
    Forgejo-Quelltext, nicht aus der Benutzerdokumentation). Fehlende Dateien werden zum Hochladen vorgemerkt; vorhandene
    werden geladen und ihr SHA-256 wird mit der lokalen Datei verglichen.
 2. Das Release zum Tag wird abgefragt (`GET /api/v1/repos/<Eigentümer>/<Repository>/releases/tags/<Tag>`). Seine Assets
@@ -146,7 +157,7 @@ Phase 2 lädt hoch und hängt an, was fehlt:
 3. Die `.deb`-Dateien nach `PUT /api/packages/<Eigentümer>/debian/pool/stable/main/upload`.
 4. Die `.rpm`-Dateien nach `PUT /api/packages/<Eigentümer>/rpm/upload` (keine RPM-Gruppe).
 5. Das Release, falls es noch nicht existiert (`POST /api/v1/repos/<Eigentümer>/<Repository>/releases`).
-6. Die vier Pakete und `SHA256SUMS` als Release-Assets (`POST .../releases/<id>/assets?name=...`).
+6. Die acht Pakete und `SHA256SUMS` als Release-Assets (`POST .../releases/<id>/assets?name=...`).
 
 Erneute Läufe mit identischen Dateien überspringen alles („identischer SHA-256“) und erzeugen keine Duplikate. Ein
 fehlgeschlagener Aufruf (4xx oder 5xx) stoppt das Skript mit dem HTTP-Status. Ein 409 beim Hochladen bedeutet, dass während
@@ -161,11 +172,11 @@ das Token darf keine Steuerzeichen enthalten. Beides wird vor jeder Anfrage gepr
 
 `make client-packages-repo-test` (`tests/repo-test.sh`) prüft den Weg, auf dem Nutzer die Pakete bekommen, nur in Docker:
 
-1. Es baut `packaging/VERSION` (0.2.0) und ein nur für den Test gebautes 0.2.1 aus einer Kopie des Baums.
+1. Es baut `packaging/VERSION` und eine nur für den Test gebaute nächste Patch-Version aus einer Kopie des Baums.
 2. Es startet Forgejo 15.0.14 (festes Image, SQLite) in einem internen Docker-Netz, hinter einem TLS-Front, das für
    `git.ar21.de` antwortet, mit einer Test-CA. Es legt den Test-Besitzer `sebleh` und das Repository `swarmblock` nur in
    dieser Forgejo an. Nichts geht an git.ar21.de oder an einen anderen externen Dienst.
-3. Es veröffentlicht 0.2.0 mit `publish.sh` im Alpine-Image der Pipeline.
+3. Es veröffentlicht die Version des Baums mit `publish.sh` im Alpine-Image der Pipeline.
 4. Es startet Gäste mit Debian 12, Ubuntu 24.04 und Rocky Linux 9 (systemd als PID 1). Jeder Gast vertraut der Test-CA und
    bildet `git.ar21.de` auf das TLS-Front ab. Die Befehle stammen zur Laufzeit aus der englischen Anleitung
    (`docs/en/SETUP.md`, Kapitel 2.1), der Test führt also aus, was die Anleitung ausgibt. Die deutsche Anleitung muss dieselben
@@ -202,6 +213,8 @@ jedes Skript im Repository ausführen und das Token verwenden lassen. Dagegen:
 
 - Forgejo: das Tag-Muster `v*` schützen (Repository-Einstellungen, geschützte Tags), damit nur vertrauenswürdige Benutzer solche
   Tags anlegen oder ändern können.
+- Jeder mit Schreibrecht auf das Repository kann an das Token kommen: Ein gepushter Branch kann eine geänderte Pipeline
+  enthalten, die das Geheimnis anfordert. Schreibrecht daher nur vertrauenswürdigen Personen geben.
 - Woodpecker: das Geheimnis `forgejo_token` auf die Ereignisse `tag` und `push` beschränken. Den Image-Filter leer lassen:
   Der Schritt `publish` führt Befehle aus und ist kein Plugin, ein Filter würde ihm das Geheimnis vorenthalten.
 - Ein Token eines eigenen Benutzers verwenden, der nur Paket- und Repository-Schreibrechte hat, keine weiteren und keine

@@ -8,6 +8,9 @@
 #   configure       example configuration, one service started, snapshot for the upgrade check
 #   upgrade         checks after the upgrade to <version> (run with the guide's commands); against the snapshot
 #   remove          checks after the removal (guide's commands); config, state and users are kept
+#   ctl-install     installs swarmblockctl <version> from the registry and runs its help
+#   ctl-upgrade     upgrades swarmblockctl to <version>
+#   ctl-remove      swarmblockctl <version> outlived the removal of the client; removes it
 #   purge           checks after the purge (deb only, guide's commands); config, state and users are still kept
 #
 # Each check prints "guest: ok: ..."; the first failure prints "guest: FAIL: ..." and exits 1.
@@ -42,14 +45,16 @@ check() {
     fi
 }
 
+# installed_version [PACKAGE]: version of the installed package, empty if it is not installed.
 installed_version() {
+    pkg=${1:-swarmblock-client}
     if [ "$FAMILY" = deb ]; then
-        dpkg-query -W -f='${Status} ${Version}\n' swarmblock-client 2>/dev/null \
+        dpkg-query -W -f='${Status} ${Version}\n' "$pkg" 2>/dev/null \
             | sed -n 's/^install ok installed //p'
     else
         # rpm -q prints "not installed" on stdout when the package is absent: print the version only if present.
-        if rpm -q swarmblock-client >/dev/null 2>&1; then
-            rpm -q --qf '%{VERSION}-%{RELEASE}\n' swarmblock-client
+        if rpm -q "$pkg" >/dev/null 2>&1; then
+            rpm -q --qf '%{VERSION}-%{RELEASE}\n' "$pkg"
         fi
     fi
 }
@@ -58,10 +63,18 @@ package_installed() {
     [ -n "$(installed_version)" ]
 }
 
+# expect_version [PACKAGE]
 expect_version() {
-    got=$(installed_version)
-    [ "$got" = "$VERSION-1" ] || fail "installed version is '$got', expected $VERSION-1"
-    ok "installed version $got"
+    got=$(installed_version "$@")
+    [ "$got" = "$VERSION-1" ] || fail "installed version of ${1:-swarmblock-client} is '$got', expected $VERSION-1"
+    ok "installed version of ${1:-swarmblock-client}: $got"
+}
+
+# ctl_pkg COMMAND: installs, upgrades or removes swarmblockctl with the package manager of the guest.
+ctl_pkg() {
+    if [ "$FAMILY" = deb ]; then tool=apt-get; else tool=dnf; fi
+    DEBIAN_FRONTEND=noninteractive $tool -y "$1" swarmblockctl >/tmp/ctl.log 2>&1 \
+        || { cat /tmp/ctl.log >&2; fail "$tool $1 swarmblockctl"; }
 }
 
 stat_line() {
@@ -327,6 +340,18 @@ case "$PHASE" in
         ok "no swarmblock service active or enabled after remove"
         check_files_kept
         check_users
+        ;;
+    ctl-install|ctl-upgrade)
+        # apt-get upgrades an installed package with install; dnf needs upgrade for that.
+        if [ "$PHASE" = ctl-upgrade ] && [ "$FAMILY" = rpm ]; then ctl_pkg upgrade; else ctl_pkg install; fi
+        expect_version swarmblockctl
+        check "swarmblockctl prints its help" sh -c 'swarmblockctl --help | grep -q "^usage: swarmblockctl"'
+        ;;
+    ctl-remove)
+        expect_version swarmblockctl
+        ctl_pkg remove
+        [ -z "$(installed_version swarmblockctl)" ] || fail "swarmblockctl still installed after remove"
+        check "swarmblockctl binary removed" test ! -e /usr/bin/swarmblockctl
         ;;
     purge)
         [ "$FAMILY" = deb ] || fail "purge is a dpkg command; rpm has no purge"

@@ -1,8 +1,8 @@
 #!/bin/sh
-# Publishes the swarmblock-client packages of one release tag to Forgejo:
-#   1. the two .deb files to the Debian registry (distribution stable, component main),
-#   2. the two .rpm files to the RPM registry (no group),
-#   3. a Forgejo release for the tag with the four packages and SHA256SUMS attached.
+# Publishes the swarmblock-client and swarmblockctl packages of one release tag to Forgejo (eight files):
+#   1. the four .deb files to the Debian registry (distribution stable, component main),
+#   2. the four .rpm files to the RPM registry (no group),
+#   3. a Forgejo release for the tag with the eight packages and SHA256SUMS attached.
 #
 # Every file that already exists is checked BEFORE anything is uploaded: the existing registry package
 # or release asset is downloaded and its SHA-256 is compared with the local file. An identical file is
@@ -90,24 +90,34 @@ for name_value in "owner:$OWNER" "repository:$REPO"; do
 done
 
 API="$FORGE/api/v1/repos/$OWNER/$REPO"
-PKG_NAME=swarmblock-client
 RPM_VERSION="${VERSION}-1"
 DEB_POOL="$FORGE/api/packages/$OWNER/debian/pool/stable/main"
 RPM_REPO="$FORGE/api/packages/$OWNER/rpm"
+PACKAGES="swarmblock-client swarmblockctl"
 
-DEB_AMD64="${PKG_NAME}_${RPM_VERSION}_amd64.deb"
-DEB_ARM64="${PKG_NAME}_${RPM_VERSION}_arm64.deb"
-RPM_X86_64="${PKG_NAME}-${RPM_VERSION}.x86_64.rpm"
-RPM_AARCH64="${PKG_NAME}-${RPM_VERSION}.aarch64.rpm"
+# package_names PKG: sets the four file names of PKG (.deb and .rpm, amd64/arm64, x86_64/aarch64).
+package_names() {
+    DEB_AMD64="${1}_${RPM_VERSION}_amd64.deb"
+    DEB_ARM64="${1}_${RPM_VERSION}_arm64.deb"
+    RPM_X86_64="${1}-${RPM_VERSION}.x86_64.rpm"
+    RPM_AARCH64="${1}-${RPM_VERSION}.aarch64.rpm"
+}
 
-for name in "$DEB_AMD64" "$DEB_ARM64" "$RPM_X86_64" "$RPM_AARCH64"; do
+FILES=""
+for PKG_NAME in $PACKAGES; do
+    package_names "$PKG_NAME"
+    FILES="$FILES $DEB_AMD64 $DEB_ARM64 $RPM_X86_64 $RPM_AARCH64"
+done
+
+for name in $FILES; do
     [ -s "$DIST/$name" ] || fail "missing package: $DIST/$name"
 done
 
-# SHA256SUMS is generated here from exactly the four packages, then verified.
+# SHA256SUMS is generated here from exactly the eight packages, then verified.
 (
     cd "$DIST"
-    sha256sum "$DEB_AMD64" "$DEB_ARM64" "$RPM_X86_64" "$RPM_AARCH64" > SHA256SUMS
+    # shellcheck disable=SC2086 # FILES is a list of file names without spaces
+    sha256sum $FILES > SHA256SUMS
     sha256sum -c SHA256SUMS
 )
 
@@ -181,10 +191,13 @@ check_registry() {
     esac
 }
 
-check_registry deb "Debian registry" "$DEB_AMD64" "$DEB_POOL/$DEB_AMD64"
-check_registry deb "Debian registry" "$DEB_ARM64" "$DEB_POOL/$DEB_ARM64"
-check_registry rpm "RPM registry" "$RPM_X86_64" "$RPM_REPO/package/$PKG_NAME/$RPM_VERSION/x86_64"
-check_registry rpm "RPM registry" "$RPM_AARCH64" "$RPM_REPO/package/$PKG_NAME/$RPM_VERSION/aarch64"
+for PKG_NAME in $PACKAGES; do
+    package_names "$PKG_NAME"
+    check_registry deb "Debian registry" "$DEB_AMD64" "$DEB_POOL/$DEB_AMD64"
+    check_registry deb "Debian registry" "$DEB_ARM64" "$DEB_POOL/$DEB_ARM64"
+    check_registry rpm "RPM registry" "$RPM_X86_64" "$RPM_REPO/package/$PKG_NAME/$RPM_VERSION/x86_64"
+    check_registry rpm "RPM registry" "$RPM_AARCH64" "$RPM_REPO/package/$PKG_NAME/$RPM_VERSION/aarch64"
+done
 
 # Release: reuse an existing release for the tag, otherwise it is created after the uploads.
 RELEASE_ID=""
@@ -233,7 +246,7 @@ check_asset() {
     fi
 }
 
-for name in "$DEB_AMD64" "$DEB_ARM64" "$RPM_X86_64" "$RPM_AARCH64" SHA256SUMS; do
+for name in $FILES SHA256SUMS; do
     check_asset "$name"
 done
 

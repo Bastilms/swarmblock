@@ -1,5 +1,5 @@
-# Woodpecker 3.x pipeline: builds and tests the swarmblock-client .deb and .rpm packages (x86_64 and
-# aarch64). Tags v* also publish them. Pushes to branches go and dev build and test only.
+# Woodpecker 3.x pipeline: builds and tests the swarmblock-client and swarmblockctl .deb and .rpm packages
+# (x86_64 and aarch64). Tags v* also publish them. Pushes to branches go and dev build and test only.
 #
 # Images are pinned by tag and by digest (multi-arch index digest, read from the registry).
 # The logic lives in packaging/client/*.sh (CI-neutral); this file only wires the steps together.

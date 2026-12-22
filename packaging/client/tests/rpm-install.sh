@@ -1,12 +1,15 @@
 #!/bin/sh
-# Install test for the swarmblock-client .rpm inside a clean rockylinux:9 container.
-# Run by test-packages.sh (container mounted read-only at /pkgs and this folder at /tests).
+# Install test for the swarmblock-client and swarmblockctl .rpm files inside a clean rockylinux:9 container.
+# Run by test-install.sh (container mounted read-only at /pkgs and this folder at /tests).
 #
-# Usage: rpm-install.sh <path-to-rpm> <with-docker-group|without-docker-group>
+# Usage: rpm-install.sh <client-rpm> <swarmblockctl-rpm> <with-docker-group|without-docker-group|ctl-only>
+#   with-docker-group, without-docker-group: client and swarmblockctl are installed together
+#   ctl-only:                                swarmblockctl alone (no client files, no client users)
 set -eu
 
 RPM_FILE=$1
-MODE=$2
+CTL_RPM=$2
+MODE=$3
 LOG=/tmp/swb-install.log
 
 log() {
@@ -30,16 +33,43 @@ check() {
     fi
 }
 
+# swarmblockctl is a static binary without dependencies; it checks only its own files and its help output.
+check_ctl() {
+    check "swarmblockctl binary is executable" test -x /usr/bin/swarmblockctl
+    check "swarmblockctl --help exits 0" sh -c '/usr/bin/swarmblockctl --help >/dev/null 2>&1'
+    check "swarmblockctl --help prints usage" sh -c '/usr/bin/swarmblockctl --help 2>/dev/null | head -n 1 | grep -q "^usage: swarmblockctl"'
+    check "swarmblockctl license APACHE installed" test -f /usr/share/doc/swarmblockctl/LICENSE-APACHE
+    check "swarmblockctl license MIT installed" test -f /usr/share/doc/swarmblockctl/LICENSE-MIT
+}
+
 # rockylinux:9 minimal images may set tsflags=nodocs; remove it so the documentation is installed.
 sed -i "/^tsflags=nodocs/d" /etc/dnf/dnf.conf 2>/dev/null || true
+if [ "$MODE" = ctl-only ]; then
+    log "installing $CTL_RPM ($MODE)"
+    dnf install -y --setopt=install_weak_deps=False "$CTL_RPM" >"$LOG" 2>&1 || fail "dnf install of swarmblockctl failed"
+    check_ctl
+    check "no client binary installed" test ! -e /usr/bin/swarmblock-client
+    check "no client configuration directory created" test ! -e /etc/swarmblock
+    check "no swarmblock user created" sh -c '! getent passwd swarmblock'
+    check "no service unit installed" test ! -e /usr/lib/systemd/system/swarmblock-client.service
+
+    log "removing swarmblockctl"
+    dnf remove -y swarmblockctl >"$LOG" 2>&1 || fail "dnf remove of swarmblockctl failed"
+    check "swarmblockctl binary removed" test ! -e /usr/bin/swarmblockctl
+    check "swarmblockctl not installed" sh -c '! rpm -q swarmblockctl >/dev/null 2>&1'
+    log "all checks passed ($MODE)"
+    exit 0
+fi
+
 if [ "$MODE" = with-docker-group ]; then
     # The docker package creates this group; the user swarmblock-docker needs it (see sysusers.d).
     groupadd --system docker
 fi
 
-log "installing $RPM_FILE ($MODE)"
+# The client and swarmblockctl are installed together: swarmblockctl must install next to the client.
+log "installing $RPM_FILE and $CTL_RPM ($MODE)"
 # Weak dependencies (nftables) are not pulled in: the package must work without them.
-dnf install -y --setopt=install_weak_deps=False "$RPM_FILE" >"$LOG" 2>&1 || fail "dnf install failed"
+dnf install -y --setopt=install_weak_deps=False "$RPM_FILE" "$CTL_RPM" >"$LOG" 2>&1 || fail "dnf install failed"
 grep 'swarmblock-client: warning' "$LOG" | sed 's/^/rpm-install: /' || true
 # The post-install script neither warns about a missing group docker nor adds a membership, in either mode.
 if grep -q 'swarmblock-client: warning' "$LOG"; then
@@ -47,6 +77,7 @@ if grep -q 'swarmblock-client: warning' "$LOG"; then
 fi
 log "ok: no warning from the post-install script ($MODE)"
 
+check_ctl
 check "binary is executable" test -x /usr/bin/swarmblock-client
 # No arguments: usage on stderr and exit status 2 (no --version or --help exists in the client).
 check "binary prints usage and exits 2" sh -c '/usr/bin/swarmblock-client >/dev/null 2>&1; test $? -eq 2'
@@ -109,5 +140,11 @@ check "config marker survives removal" test -f /etc/swarmblock/client.toml
 check "state marker survives removal" test -f /var/lib/swarmblock/state.db
 check "user swarmblock kept" getent passwd swarmblock
 check "package not installed" sh -c '! rpm -q swarmblock-client >/dev/null 2>&1'
+check "swarmblockctl survives the removal of the client" test -x /usr/bin/swarmblockctl
+
+log "removing swarmblockctl"
+dnf remove -y swarmblockctl >"$LOG" 2>&1 || fail "dnf remove of swarmblockctl failed"
+check "swarmblockctl binary removed" test ! -e /usr/bin/swarmblockctl
+check "swarmblockctl not installed" sh -c '! rpm -q swarmblockctl >/dev/null 2>&1'
 
 log "all checks passed ($MODE)"

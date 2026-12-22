@@ -55,6 +55,13 @@ the packages need no C library and have no glibc floor. The package installs:
   `client/tmpfiles.conf`: only the client's users and paths, not those of the master or the bouncer),
 - example configurations and the license files in `/usr/share/doc/swarmblock-client/`.
 
+The admin CLI `swarmblockctl` (from `cmd/swarmblockctl`) has its own packages, `swarmblockctl` in both formats, for
+the same architectures. It is a static binary without dependencies, so it installs alone on an admin workstation
+without the client, and next to `swarmblock-client`. It installs only `/usr/bin/swarmblockctl` and the license files in
+`/usr/share/doc/swarmblockctl/`: no service, no user, no configuration and no maintainer script. Its metadata (version,
+release, maintainer, homepage, license) is the same as the client's. The packages come with the first release tag
+after `v0.2.0`; `v0.2.0` has no `swarmblockctl` package.
+
 It does not install a live `/etc/swarmblock/client.toml` or `enforcer.toml`. The install script creates the users
 (`systemd-sysusers`) and directories (`systemd-tmpfiles`) and runs `daemon-reload`. It enables and starts no service.
 Upgrades restart only services that are already running (`try-restart`). Removal stops and disables the services and
@@ -66,21 +73,26 @@ iptables/ipset and ufw backends need further tools and are not declared; see `do
 
 ### Files in `client/`
 
-- `build.sh <x86_64|aarch64> [output-dir]`: builds the static binary (`go build -trimpath -ldflags "-s -w"`) and then
-  the `.deb` and the `.rpm` with nfpm. nfpm is pinned (`NFPM_VERSION` in `build.sh`) and runs as
-  `go run github.com/goreleaser/nfpm/v2/cmd/nfpm@<version>`, so it does not enter `go.mod`. The placeholders of
-  `nfpm.yaml` are filled in by the script, because nfpm does not expand environment variables. Default output:
-  `dist/client-packages/` (git-ignored). If `RELEASE_TAG` is set, it must equal `v<packaging/VERSION>`.
+- `build.sh <x86_64|aarch64> [output-dir]`: builds the static binaries of `swarmblock-client` and `swarmblockctl`
+  (`go build -trimpath -ldflags "-s -w"`) and then the `.deb` and the `.rpm` of each, four files in all, with nfpm.
+  nfpm is pinned (`NFPM_VERSION` in `build.sh`) and runs as
+  `go run github.com/goreleaser/nfpm/v2/cmd/nfpm@<version>`, so it does not enter `go.mod`. The configurations are
+  `client/nfpm.yaml` and `ctl/nfpm.yaml`. The placeholders are filled in by the script, because nfpm does not expand
+  environment variables. Default output: `dist/client-packages/` (git-ignored). If `RELEASE_TAG` is set, it must equal
+  `v<packaging/VERSION>`.
 - `install-tools.sh`: installs `rpm`, `rpm2cpio` and `cpio` for the static checks. Nothing else is needed to build.
-- `test-packages.sh <dist-dir> <arch>`: static checks: control and header metadata, exact file list, nothing below
-  `/etc` in the packages, the binary is static (no interpreter, no `NEEDED` library), ELF machine type, and the same
-  binary (MD5) in `.deb` and `.rpm`. The rpm must not require `group(docker)` or a shared C library.
-- `test-install.sh <dist-dir> <arch>`: install tests with the Docker CLI only: `.deb` in `debian:12-slim`, `.rpm` in
-  `rockylinux:9`, each with and without the group `docker`. They check users, groups, directories and modes, the
-  units, the examples, the absence of live configuration, the usage exit status (2, no arguments), reinstall and
-  remove. The config and state markers must survive removal. No test needs a running systemd.
-  Only packages of the host architecture run (aarch64 on an aarch64 host; x86_64 is skipped there).
-- `publish.sh <dist-dir>`: uploads the packages and attaches them with `SHA256SUMS` to the release (see below).
+- `test-packages.sh <dist-dir> <arch>`: static checks of both packages: control and header metadata, exact file list,
+  nothing below `/etc` in the packages, the binary is static (no interpreter, no `NEEDED` library), ELF machine type,
+  the same binary (MD5) in `.deb` and `.rpm`, and the same maintainer, homepage, version and license in both packages.
+  The rpm must not require `group(docker)` or a shared C library. `swarmblockctl` has no dependencies at all.
+- `test-install.sh <dist-dir> <arch>`: install tests with the Docker CLI only. `.deb` in `debian:12-slim`,
+  `debian:13-slim`, `ubuntu:24.04` and `ubuntu:26.04`; `.rpm` in `rockylinux:9`. Per system three containers run at
+  the same time: client and `swarmblockctl` together with the group `docker`, the same without it, and `swarmblockctl`
+  alone. They check users, groups, directories and modes, the units, the examples, the absence of live configuration,
+  the usage exit status (2, no arguments), `swarmblockctl --help` (exit 0), reinstall, and removal. The config and
+  state markers must survive removal. No test needs a running systemd. Only packages of the host architecture run
+  (aarch64 on an aarch64 host; x86_64 is skipped there).
+- `publish.sh <dist-dir>`: uploads the eight packages and attaches them with `SHA256SUMS` to the release (see below).
 - `scripts/postinst`, `scripts/prerm`, `scripts/postrm`: maintainer scripts. They serve as Debian maintainer scripts
   and as RPM scriptlets (both argument conventions are handled).
 - `sysusers.conf`, `tmpfiles.conf`: the client's users, groups and directories (installed under the names above).
@@ -95,7 +107,7 @@ Nothing is installed on the host beyond Docker. The Makefile runs the build in `
 tag of the Makefile variable `GO_IMAGE`):
 
 ```sh
-make client-packages                # .deb and .rpm for x86_64 and aarch64 into dist/client-packages/
+make client-packages                # .deb and .rpm of swarmblock-client and swarmblockctl, x86_64 and aarch64, into dist/client-packages/
 make client-packages-test           # static checks for both architectures
 make client-packages-install-test   # install tests in containers (aarch64 on an aarch64 host)
 make client-publish-test            # publish.sh against the local mock
@@ -127,7 +139,8 @@ The pipeline uses Woodpecker built-in variables: `CI_FORGE_URL`, `CI_REPO_OWNER`
 Phase 1 is a check and uploads nothing:
 
 1. Each `.deb` and `.rpm` is looked up in its registry: `GET /api/packages/<owner>/debian/pool/stable/main/<file>`
-   and `GET /api/packages/<owner>/rpm/package/swarmblock-client/<version>-1/<arch>` (routes from the Forgejo source,
+   and `GET /api/packages/<owner>/rpm/package/<name>/<version>-1/<arch>`, `<name>` being `swarmblock-client` or
+   `swarmblockctl` (routes from the Forgejo source,
    not from the user docs). Missing files are queued for upload; existing files are downloaded and their SHA-256 is
    compared with the local file.
 2. The release for the tag is looked up (`GET /api/v1/repos/<owner>/<repo>/releases/tags/<tag>`). Its assets are
@@ -142,7 +155,7 @@ Phase 2 uploads and attaches what is missing:
 3. The `.deb` files to `PUT /api/packages/<owner>/debian/pool/stable/main/upload`.
 4. The `.rpm` files to `PUT /api/packages/<owner>/rpm/upload` (no RPM group).
 5. The release, if it does not exist yet (`POST /api/v1/repos/<owner>/<repo>/releases`).
-6. The four packages and `SHA256SUMS` as release assets (`POST .../releases/<id>/assets?name=...`).
+6. The eight packages and `SHA256SUMS` as release assets (`POST .../releases/<id>/assets?name=...`).
 
 Re-runs with identical files skip everything ("identical SHA-256") and create no duplicates. A failed request (4xx or
 5xx) stops the script with the HTTP status. A 409 during an upload means that a file appeared during the run and was
@@ -157,11 +170,11 @@ token must not contain control characters. Both are checked before any request.
 
 `make client-packages-repo-test` (`tests/repo-test.sh`) tests the way users get the packages, in Docker only:
 
-1. It builds `packaging/VERSION` (0.2.0) and a test-only 0.2.1 from a copy of the tree.
+1. It builds `packaging/VERSION` and a test-only next patch version from a copy of the tree.
 2. It starts Forgejo 15.0.14 (pinned image, SQLite) on an internal Docker network, behind a TLS front that answers for
    `git.ar21.de` with a test CA. It creates a test owner `sebleh` and the repository `swarmblock`, both only in that
    Forgejo. Nothing is sent to git.ar21.de or any other outside service.
-3. It publishes 0.2.0 with `publish.sh`, in the alpine image of the pipeline.
+3. It publishes the version of the tree with `publish.sh`, in the alpine image of the pipeline.
 4. It starts Debian 12, Ubuntu 24.04 and Rocky Linux 9 guests (systemd as PID 1). Each guest trusts the test CA and
    maps `git.ar21.de` to the TLS front. The commands are taken from the English guide (`docs/en/SETUP.md`, chapter 2.1) at
    run time, so the test runs what the guide prints. The German guide must print the same commands; the test checks that.
@@ -197,6 +210,8 @@ any script in the repository and use the token. Protect this:
 
 - Forgejo: protect the tag pattern `v*` (repository settings, protected tags) so that only trusted users can create or
   change such tags.
+- Everyone with write access to the repository can get the token: a pushed branch may contain a changed pipeline that asks
+  for the secret. Give write access only to people you trust with the token.
 - Woodpecker: limit the secret `forgejo_token` to the events `tag` and `push`. Leave its image filter empty: the step
   `publish` runs commands and is not a plugin, so a filter would keep the secret from it.
 - Use a token of a dedicated user that has only package write and repository write access, with no other rights and no

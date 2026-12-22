@@ -114,6 +114,7 @@ Es gibt vier Wege, die Software zu beschaffen. Wähle einen:
 | Weg | Wofür | Abschnitt |
 |---|---|---|
 | Pakete `swarmblock-client` (`.deb`, `.rpm`) | jeder Client-Host | 2.1 |
+| Pakete `swarmblockctl` (`.deb`, `.rpm`) | Admin-Arbeitsstation, mit oder ohne Client | 2.1 |
 | Container-Images | Master mit Docker Compose | 2.2 |
 | Binaries aus `make build` | Master mit systemd, Bouncer oder Client ohne Pakete | 2.3 |
 | Client-Pakete aus dem Quellcode | eigenes Paket-Repository | 2.4 |
@@ -328,6 +329,28 @@ Erwartete Ausgabe: zwei Zeilen mit `uid=` und `gid=`. Die Zeile des Enforcers en
 Der Docker-Log-Leser braucht die Gruppe `docker`. Installiere Docker, bevor du diese Unit startest. Ohne Docker schlägt die
 Unit mit dem Status `216/GROUP` fehl.
 
+#### swarmblockctl auf einer Admin-Arbeitsstation
+
+`swarmblockctl` hat ein eigenes Paket. Installiere es auf der Arbeitsstation, die den Master verwaltet, mit oder ohne Client.
+Es ist ab dem Release nach `v0.2.0` verfügbar; `v0.2.0` hat kein `swarmblockctl`-Paket. Bis zu diesem Release baue es selbst
+(2.3). Mit dem oben eingerichteten Repository:
+
+```sh
+sudo apt-get install swarmblockctl     # Debian, Ubuntu
+sudo dnf install swarmblockctl         # Rocky, Alma, RHEL 9
+```
+
+Das Paket installiert nur `/usr/bin/swarmblockctl` und die Lizenzdateien in `/usr/share/doc/swarmblockctl/`. Es hat keine
+Abhängigkeiten, startet keinen Dienst und legt keinen Benutzer an. Prüfe:
+
+```sh
+swarmblockctl --help | head -n 1
+```
+
+Erwartete Ausgabe: `usage: swarmblockctl [options] <command> [arguments] [options]`.
+
+Die Installationstests decken Debian 12, Debian 13, Ubuntu 24.04, Ubuntu 26.04 und Rocky Linux 9 ab.
+
 ### 2.2 Container-Images
 
 Die Images werden nach `git.ar21.de/sebleh/` übertragen, wenn ein Release-Tag gebaut wird. Es gibt zwei Varianten des Masters:
@@ -395,7 +418,7 @@ sudo install -m 0755 dist/bin/swarmblock-master /usr/bin/swarmblock-master
 sudo install -m 0755 dist/bin/swarmblock-client /usr/bin/swarmblock-client
 ```
 
-Der Master hat kein Paket. Installiere seine Unit ebenfalls aus dem Repository (3.2.4). Bouncer und Admin-CLI entstehen im selben Lauf: `make build` baut `swarmblock-bouncer` und `swarmblockctl` mit.
+Der Master hat kein Paket. Installiere seine Unit ebenfalls aus dem Repository (3.2.4). Der Bouncer entsteht im selben Lauf: `make build` baut `swarmblock-bouncer` und auch `swarmblockctl`. Auf einer Admin-Arbeitsstation installiere `swarmblockctl` stattdessen aus den Paketen (2.1).
 
 ### 2.4 Client-Pakete aus dem Quellcode
 
@@ -408,8 +431,10 @@ make client-packages-test
 ls dist/client-packages
 ```
 
-Erwartete Ausgabe des letzten Befehls: vier Dateien mit den Namen `swarmblock-client_<VERSION>-1_<arch>.deb` und
-`swarmblock-client-<VERSION>-1.<arch>.rpm` für `x86_64` und `aarch64`. Die Tests geben keine Zeile `FAIL` aus.
+Erwartete Ausgabe des letzten Befehls: acht Dateien, die `.deb` und die `.rpm` von `swarmblock-client` und von
+`swarmblockctl`, mit den Namen `swarmblock-client_<VERSION>-1_<arch>.deb`, `swarmblock-client-<VERSION>-1.<arch>.rpm`,
+`swarmblockctl_<VERSION>-1_<arch>.deb` und `swarmblockctl-<VERSION>-1.<arch>.rpm`, für `x86_64` und `aarch64`. Die Tests
+geben keine Zeile `FAIL` aus.
 
 Installiere eine Paketdatei auf einem Test-Host. Anders als `dpkg -i` und `rpm -i` installieren diese Befehle auch die
 Abhängigkeiten (`systemd` und das empfohlene `nftables`):
@@ -691,7 +716,7 @@ Die Docker-Variante veröffentlicht nur 7443 und 7444; Metriken bleiben im Conta
 
 ## 4. Administration
 
-Die Admin-API läuft auf dem Master. `swarmblockctl` und das Webpanel nutzen sie. Die Datenbank liegt nur auf dem Master, daher
+Die Admin-API läuft auf dem Master. `swarmblockctl` und das Webpanel nutzen sie. Installiere `swarmblockctl` zuerst auf dem Arbeitsplatz (2.1). Die Datenbank liegt nur auf dem Master, daher
 wird das erste API-Token auf dem Master-Host mit dem eigenen Befehl des Masters erzeugt. Jede weitere Administration läuft über die API.
 
 ### 4.1 Erster API-Token (auf dem Master-Host)
