@@ -256,8 +256,8 @@ Auslöser:
 Plattformen: `linux/amd64,linux/arm64` (ein Eintrag im Block `variables`, `&platform`). Die Bau-Stufen laufen auf der
 Build-Plattform und kreuzkompilieren, daher ist keine QEMU-Emulation nötig.
 
-Builder: das offizielle Plugin `woodpeckerci/plugin-docker-buildx`, auf Version 6.1.2 und auf den Digest seines Multi-Arch-Index
-(aus der Registry-API gelesen) festgelegt.
+Builder: das offizielle Plugin `woodpeckerci/plugin-docker-buildx`, ohne Version, damit es zum Eintrag in der Server-Liste
+der privilegierten Plugins passt (unten).
 
 Was der Betreiber einrichten muss:
 
@@ -266,11 +266,10 @@ Was der Betreiber einrichten muss:
 - Das Token braucht `write:package`.
 - In Forgejo den Branch `dev` und die Tags `v*` schützen. Wer dorthin pushen darf, kann Images unter dem Konto des Eigentümers
   veröffentlichen.
-- Das Plugin läuft im privilegierten Modus (es startet `dockerd`). Woodpecker erlaubt den privilegierten Modus nur für vertrauens-
-  würdige Repositories, daher muss das Repository in den Woodpecker-Projekteinstellungen als vertrauenswürdig markiert sein.
-  Auch reine Bau-Läufe laufen privilegiert, daher sollten nur vertrauenswürdige Benutzer auf Branches pushen dürfen. Hat der
-  Administrator die Liste der privilegierten Plugins (`WOODPECKER_PLUGINS_PRIVILEGED`) geändert, `woodpeckerci/plugin-docker-buildx:6.1.2`
-  ergänzen; der Eintrag muss die Image-Referenz einschließlich Tag genau treffen.
+- Das Plugin braucht den privilegierten Modus (es startet `dockerd`). Ein Server-Admin erlaubt das einmal für alle
+  Repositories in der Liste `WOODPECKER_PLUGINS_PRIVILEGED`, mit dem Eintrag `woodpeckerci/plugin-docker-buildx`. Der Eintrag muss
+  zum Image in der Pipeline passen. Das Repository muss nicht als vertrauenswürdig markiert sein. Auch reine Bau-Läufe
+  laufen privilegiert, daher sollten nur vertrauenswürdige Benutzer auf Branches pushen dürfen.
 
 ## Prüfungen vor einem Release
 

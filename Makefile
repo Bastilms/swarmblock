@@ -85,7 +85,7 @@ images:
 
 lint-ci:
 	$(DOCKER) run --rm -v "$(CURDIR)":/w -w /w $(WOODPECKER_IMAGE) lint --strict .woodpecker/client-packages.yml
-	$(DOCKER) run --rm -v "$(CURDIR)":/w -w /w $(WOODPECKER_IMAGE) lint --strict .woodpecker/docker-images.yml
+	$(DOCKER) run --rm -v "$(CURDIR)":/w -w /w $(WOODPECKER_IMAGE) lint --strict --plugins-privileged woodpeckerci/plugin-docker-buildx .woodpecker/docker-images.yml
 	$(DOCKER) run --rm -i $(HADOLINT_IMAGE) < docker/master.Dockerfile
 	$(DOCKER) run --rm -i $(HADOLINT_IMAGE) < docker/bouncer.Dockerfile
 

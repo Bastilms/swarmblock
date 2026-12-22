@@ -18,7 +18,9 @@
 #
 # The tag is validated in step prepare-tags before any use. The push steps read the validated tags
 # from files (plugin setting tags_file), so the tag is never templated into a setting.
-# The plugin runs in privileged mode (it starts dockerd). Its image is pinned by tag and index digest.
+# The plugin starts dockerd, so it needs privileged mode. The server grants it through its list of privileged plugins
+# (WOODPECKER_PLUGINS_PRIVILEGED). The steps do not set `privileged: true`: that would need a trusted repository. The
+# image has no version, because it must match the entry of the server list.
 #
 # Secret: forgejo_token (needs write:package), only in the push steps, never in build-only steps.
 # YAML cannot concatenate strings, so the repository names below repeat the registry host and owner.
@@ -31,8 +33,7 @@ when:
 
 variables:
   - &alpine alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
-  # Multi-arch index digest of woodpeckerci/plugin-docker-buildx 6.1.2, read from the registry API.
-  - &buildx woodpeckerci/plugin-docker-buildx:6.1.2@sha256:d26b69cbe748b8a219c707e7889d5ffb3f9214bc3c480c30fe857ff85954267c
+  - &buildx woodpeckerci/plugin-docker-buildx
   - &registry git.ar21.de
   - &owner sebleh
   - &platform linux/amd64,linux/arm64
@@ -93,7 +94,6 @@ steps:
   # Build only: pushes to branches other than dev (go included). No registry login, no secret.
   build-master:
     image: *buildx
-    privileged: true
     when:
       - event: push
         branch:
@@ -109,7 +109,6 @@ steps:
 
   build-master-panel:
     image: *buildx
-    privileged: true
     when:
       - event: push
         branch:
@@ -125,7 +124,6 @@ steps:
 
   build-panel:
     image: *buildx
-    privileged: true
     when:
       - event: push
         branch:
@@ -142,7 +140,6 @@ steps:
   # Push: dev branch (tags dev, dev-panel) and release tags v* (tags from prepare-tags).
   push-master:
     image: *buildx
-    privileged: true
     when:
       - event: push
         branch: dev
@@ -162,7 +159,6 @@ steps:
 
   push-master-panel:
     image: *buildx
-    privileged: true
     when:
       - event: push
         branch: dev
@@ -182,7 +178,6 @@ steps:
 
   build-bouncer:
     image: *buildx
-    privileged: true
     when:
       - event: push
         branch:
@@ -198,7 +193,6 @@ steps:
 
   push-panel:
     image: *buildx
-    privileged: true
     when:
       - event: push
         branch: dev
@@ -218,7 +212,6 @@ steps:
 
   push-bouncer:
     image: *buildx
-    privileged: true
     when:
       - event: push
         branch: dev

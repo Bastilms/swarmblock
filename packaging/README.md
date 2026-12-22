@@ -250,8 +250,8 @@ Triggers:
 Platforms: `linux/amd64,linux/arm64` (one `variables` entry, `&platform`). The build stages run on the build platform
 and cross-compile, so no QEMU emulation is needed.
 
-Builder: the official plugin `woodpeckerci/plugin-docker-buildx`, pinned to version 6.1.2 and to the digest of its
-multi-arch index (read from the registry API).
+Builder: the official plugin `woodpeckerci/plugin-docker-buildx`, without a version, so that it matches the entry in the
+server's list of privileged plugins (below).
 
 What the operator must configure:
 
@@ -259,11 +259,10 @@ What the operator must configure:
   permissions" above).
 - The token needs `write:package`.
 - Protect the branch `dev` and the tags `v*` in Forgejo. Whoever can push to them can publish images under the owner's account.
-- The plugin runs in privileged mode (it starts `dockerd`). Woodpecker allows privileged mode only for trusted
-  repositories, so the repository must be trusted in the Woodpecker project settings. Build-only runs also run
-  privileged, so only trusted users should be allowed to push branches. If the admin has changed the list of privileged
-  plugins (`WOODPECKER_PLUGINS_PRIVILEGED`), add `woodpeckerci/plugin-docker-buildx:6.1.2`; the entry must match the
-  image reference including the tag.
+- The plugin needs privileged mode (it starts `dockerd`). A server admin allows it once for all repositories in the list
+  `WOODPECKER_PLUGINS_PRIVILEGED`, with the entry `woodpeckerci/plugin-docker-buildx`. The entry must match the image in the
+  pipeline. The repository does not have to be trusted. Build-only runs are privileged too, so only trusted users
+  should be allowed to push branches.
 
 ## Checks before a release
 
