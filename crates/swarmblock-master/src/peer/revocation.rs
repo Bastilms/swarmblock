@@ -291,30 +291,16 @@ impl<S: MasterStore> MasterState<S> {
         let mut forward_body: Option<Vec<u8>> = None;
         let mut expires = 0;
         let mut enforced = false;
+        // Withdrawn only after the forward entry is stored (below): a failed write then leaves
+        // everything active, so the sender's resend still finds the rows and forwards the revocation.
+        let mut withdraw: Vec<&PeerDecisionRecord> = Vec::new();
         for r in &rows {
             let body = DecisionBody::decode(r.body.as_slice()).ok();
             if !matches!(&body, Some(b) if b.version == rev.version) {
                 continue;
             }
-            if !self
-                .store
-                .mark_peer_decision_removed(r.id, now, "revoked")
-                .await
-                .map_err(|e| internal(&e))?
-            {
-                continue;
-            }
+            withdraw.push(r);
             revoked += 1;
-            if let Some(id) = &r.local_decision_id {
-                if let Some(version) = self
-                    .store
-                    .remove_decision(&r.zone_id, id, now)
-                    .await
-                    .map_err(|e| internal(&e))?
-                {
-                    self.publish_remove(&r.zone_id, id.clone(), version).await;
-                }
-            }
             if r.enforced {
                 enforced = true;
                 exclude.extend(r.contributors.iter().cloned());
@@ -345,20 +331,6 @@ impl<S: MasterStore> MasterState<S> {
         if revoked == 0 && quorum_removed == 0 {
             return Ok("unknown");
         }
-        if revoked > 0 {
-            self.audit(
-                "system",
-                "peer.decision_revoked",
-                Some(hex(&rev.origin_decision_id)),
-                serde_json::json!({
-                    "origin": rev.origin_master_id,
-                    "via": peer_id,
-                    "removed": revoked,
-                    "reason": rev.reason,
-                }),
-            )
-            .await;
-        }
         if enforced {
             // Mark for forwarding (unchanged origin signature).
             let row = NewPeerRevocation {
@@ -380,6 +352,38 @@ impl<S: MasterStore> MasterState<S> {
             {
                 self.peers.request_forward();
             }
+        }
+        for r in withdraw {
+            // Local decision first: if its removal fails, the peer row stays active and the
+            // sender's resend finds it again. `remove_decision` returns None when it is gone.
+            if let Some(id) = &r.local_decision_id {
+                if let Some(version) = self
+                    .store
+                    .remove_decision(&r.zone_id, id, now)
+                    .await
+                    .map_err(|e| internal(&e))?
+                {
+                    self.publish_remove(&r.zone_id, id.clone(), version).await;
+                }
+            }
+            self.store
+                .mark_peer_decision_removed(r.id, now, "revoked")
+                .await
+                .map_err(|e| internal(&e))?;
+        }
+        if revoked > 0 {
+            self.audit(
+                "system",
+                "peer.decision_revoked",
+                Some(hex(&rev.origin_decision_id)),
+                serde_json::json!({
+                    "origin": rev.origin_master_id,
+                    "via": peer_id,
+                    "removed": revoked,
+                    "reason": rev.reason,
+                }),
+            )
+            .await;
         }
         Ok("revoked")
     }

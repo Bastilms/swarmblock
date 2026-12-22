@@ -3784,6 +3784,7 @@ dependencies = [
  "ipnet",
  "prost",
  "rcgen",
+ "rustix",
  "rustls",
  "serde",
  "swarmblock-proto",
@@ -3795,6 +3796,7 @@ dependencies = [
  "tonic",
  "tower",
  "tracing",
+ "uuid",
  "x509-parser",
  "zeroize",
 ]
@@ -3816,6 +3818,7 @@ dependencies = [
  "http-body-util",
  "hyper-util",
  "idna",
+ "if-addrs",
  "ipnet",
  "lettre",
  "metrics",

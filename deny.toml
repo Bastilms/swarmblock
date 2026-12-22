@@ -9,12 +9,17 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
+# Unmaintained crates are checked in the whole graph (default scope: workspace crates only).
+unmaintained = "all"
 ignore = [
     # RSA timing side channel (Marvin attack) on private-key operations. `rsa` is reached only
     # through `openidconnect`, which verifies OIDC ID token signatures with the provider's public
     # key (crates/swarmblock-master/src/access/portal/oidc.rs). This project holds no RSA private
     # key and performs no RSA signing or decryption.
     { id = "RUSTSEC-2023-0071", reason = "rsa is used only by openidconnect to verify OIDC ID token signatures with public keys; no RSA private-key operations" },
+    # chrono is unmaintained, reached via syslog_loose (swarmblock-client) and openidconnect/oauth2
+    # (swarmblock-master). No safe upgrade is available. Any other unmaintained crate is reported.
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained (syslog_loose, openidconnect/oauth2); no safe upgrade is available" },
 ]
 
 [licenses]

@@ -28,7 +28,7 @@ use serde_json::{json, Value};
 use super::http::Http;
 use super::{entry_text, parse_entry, Applied, Target};
 use crate::error::TargetError;
-use crate::fsutil::read_secret_file;
+use swarmblock_core::fsutil::read_secret_file;
 
 /// Entries per page when reading.
 const PAGE_SIZE: usize = 500;

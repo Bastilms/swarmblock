@@ -44,3 +44,12 @@ pub enum TargetError {
     #[error("timeout: {0}")]
     Timeout(String),
 }
+
+impl From<swarmblock_core::fsutil::FsError> for BouncerError {
+    fn from(e: swarmblock_core::fsutil::FsError) -> Self {
+        match e {
+            swarmblock_core::fsutil::FsError::Config(m) => Self::Config(m),
+            swarmblock_core::fsutil::FsError::Io(e) => Self::Io(e),
+        }
+    }
+}

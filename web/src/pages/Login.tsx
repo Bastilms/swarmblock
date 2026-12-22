@@ -41,67 +41,69 @@ export function Login({ error, onError }: { error: string | null; onError: (m: s
   const ready = mode === 'token' ? token.trim() !== '' : name.trim() !== '' && password !== '' && /^\d{6}$/.test(totp.trim());
 
   return (
-    <main className="login">
-      <h1>swarmblock Webpanel</h1>
-      <div className="tabs" role="tablist" aria-label="Anmeldeart">
-        <button type="button" role="tab" aria-selected={mode === 'user'} onClick={() => setMode('user')}>
-          Benutzer
-        </button>
-        <button type="button" role="tab" aria-selected={mode === 'token'} onClick={() => setMode('token')}>
-          API-Token
-        </button>
+    <main className="login-page">
+      <div className="login-card">
+        <h1>swarmblock Webpanel</h1>
+        <div className="segmented" role="tablist" aria-label="Anmeldeart">
+          <button type="button" role="tab" aria-selected={mode === 'user'} onClick={() => setMode('user')}>
+            Benutzer
+          </button>
+          <button type="button" role="tab" aria-selected={mode === 'token'} onClick={() => setMode('token')}>
+            API-Token
+          </button>
+        </div>
+        <form onSubmit={submit}>
+          {mode === 'token' ? (
+            <>
+              <label className="field">
+                <span>API-Token</span>
+                <input
+                  type="password"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={token}
+                  onChange={(e) => setToken(e.target.value)}
+                  placeholder="swbt1.…"
+                  required
+                />
+              </label>
+              <p className="meta">Das Token wird nur im Arbeitsspeicher gehalten und beim Abmelden oder Neuladen verworfen.</p>
+            </>
+          ) : (
+            <>
+              <label className="field">
+                <span>Benutzername</span>
+                <input autoComplete="username" spellCheck={false} value={name} onChange={(e) => setName(e.target.value)} required />
+              </label>
+              <label className="field">
+                <span>Passwort</span>
+                <input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
+              </label>
+              <label className="field">
+                <span>TOTP-Code</span>
+                <input
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  pattern="[0-9]{6}"
+                  maxLength={6}
+                  value={totp}
+                  onChange={(e) => setTotp(e.target.value)}
+                  required
+                />
+              </label>
+              <p className="meta">Die Sitzung liegt in einem HttpOnly-Cookie und läuft nach 30 Minuten Inaktivität bzw. 8 Stunden ab.</p>
+            </>
+          )}
+          {error && (
+            <div className="notice error" role="alert">
+              {error}
+            </div>
+          )}
+          <button type="submit" className="primary" disabled={busy || !ready}>
+            Anmelden
+          </button>
+        </form>
       </div>
-      <form onSubmit={submit}>
-        {mode === 'token' ? (
-          <>
-            <label className="field">
-              <span>API-Token</span>
-              <input
-                type="password"
-                autoComplete="off"
-                spellCheck={false}
-                value={token}
-                onChange={(e) => setToken(e.target.value)}
-                placeholder="swbt1.…"
-                required
-              />
-            </label>
-            <p className="muted">Das Token wird nur im Arbeitsspeicher gehalten und beim Abmelden oder Neuladen verworfen.</p>
-          </>
-        ) : (
-          <>
-            <label className="field">
-              <span>Benutzername</span>
-              <input autoComplete="username" spellCheck={false} value={name} onChange={(e) => setName(e.target.value)} required />
-            </label>
-            <label className="field">
-              <span>Passwort</span>
-              <input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
-            </label>
-            <label className="field">
-              <span>TOTP-Code</span>
-              <input
-                inputMode="numeric"
-                autoComplete="one-time-code"
-                pattern="[0-9]{6}"
-                maxLength={6}
-                value={totp}
-                onChange={(e) => setTotp(e.target.value)}
-                required
-              />
-            </label>
-            <p className="muted">Die Sitzung liegt in einem HttpOnly-Cookie und laeuft nach 30 Minuten Inaktivitaet bzw. 8 Stunden ab.</p>
-          </>
-        )}
-        {error && (
-          <div className="alert error" role="alert">
-            {error}
-          </div>
-        )}
-        <button type="submit" disabled={busy || !ready}>
-          Anmelden
-        </button>
-      </form>
     </main>
   );
 }

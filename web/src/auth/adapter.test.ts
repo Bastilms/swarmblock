@@ -46,7 +46,7 @@ describe('CookieSessionAdapter', () => {
   });
 
   it('meldet Fehler generisch und bleibt abgemeldet', async () => {
-    for (const [status, re] of [[401, /ungueltig/], [403, /Origin/], [429, /Zu viele/]] as const) {
+    for (const [status, re] of [[401, /ungültig/], [403, /Origin/], [429, /Zu viele/]] as const) {
       const a = new CookieSessionAdapter(vi.fn().mockResolvedValue(jsonRes(status, { error: 'x' })) as unknown as typeof fetch);
       await expect(a.login(creds)).rejects.toThrow(re);
       expect(a.isAuthenticated()).toBe(false);

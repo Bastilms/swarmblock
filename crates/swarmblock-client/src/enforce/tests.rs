@@ -966,6 +966,282 @@ async fn state_file_for_other_zone_is_ignored_and_corrupt_one_fails() {
     assert!(core.set_state_file(state).is_err());
 }
 
+/// Core on `state` after a restart: same master key, no control frame yet.
+fn restarted(key: &HybridKeyPair, state: &std::path::Path) -> EnforcerCore<MockEnforcer> {
+    let mut core = EnforcerCore::new(MockEnforcer::new(), cfg(), key.public_key().clone());
+    core.set_state_file(state.to_path_buf()).unwrap();
+    core
+}
+
+async fn send_control_frame(
+    core: &mut EnforcerCore<MockEnforcer>,
+    key: &HybridKeyPair,
+    now: Now,
+) -> Response {
+    let signed = sign_control(key, &control(0, false, now)).unwrap();
+    core.handle(Request::forward(ForwardKind::Control, signed), now)
+        .await
+}
+
+fn write_entries_file(dir: &std::path::Path, zone: &str, valid_until_ms: i64, nets: &[&str]) {
+    let entries: Vec<serde_json::Value> = nets
+        .iter()
+        .map(|n| serde_json::json!({"net": n, "expires_ms": valid_until_ms, "score": 5.0}))
+        .collect();
+    let text =
+        serde_json::json!({"zone": zone, "valid_until_ms": valid_until_ms, "entries": entries });
+    std::fs::write(dir.join(ENTRIES_FILE), text.to_string()).unwrap();
+}
+
+#[tokio::test]
+async fn restart_restores_last_valid_blocks_once_control_arrives() {
+    use crate::testutil::TempDir;
+    let dir = TempDir::new();
+    let state = dir.path().join("blocklist-state");
+    let key = HybridKeyPair::generate().unwrap();
+    let now = Now::current();
+    let mut before = restarted(&key, &state);
+    assert!(send_control_frame(&mut before, &key, now).await.outcome() == Outcome::Applied);
+    let s = sign_snapshot(
+        &key,
+        &snapshot(
+            1,
+            vec![body(1, "192.0.2.10/32", Action::Block, 5.0, now)],
+            now,
+        ),
+    )
+    .unwrap();
+    let r = before
+        .handle(Request::forward(ForwardKind::Snapshot, s), now)
+        .await;
+    assert_eq!(r.outcome(), Outcome::Applied, "{}", r.detail);
+    drop(before);
+
+    // restart: no control frame yet, so the fail-safe dry run adds nothing.
+    let mut after = restarted(&key, &state);
+    after.tick(now).await;
+    assert!(after.backend().entries().is_empty());
+    assert!(send_control_frame(&mut after, &key, now).await.outcome() == Outcome::Applied);
+    let nets: Vec<String> = after
+        .backend()
+        .entries()
+        .keys()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(nets, vec!["192.0.2.10/32"]);
+    assert!(after.status(now).fallback_active);
+}
+
+#[tokio::test]
+async fn persisted_list_is_written_at_most_once_per_interval() {
+    use crate::testutil::TempDir;
+    let dir = TempDir::new();
+    let state = dir.path().join("blocklist-state");
+    let path = dir.path().join(ENTRIES_FILE);
+    let key = HybridKeyPair::generate().unwrap();
+    let now = Now::current();
+    let mut core = restarted(&key, &state);
+    assert!(send_control_frame(&mut core, &key, now).await.outcome() == Outcome::Applied);
+
+    // the first list after a start is written at once.
+    let first = snapshot(
+        1,
+        vec![body(1, "192.0.2.10/32", Action::Block, 5.0, now)],
+        now,
+    );
+    let r = core
+        .handle(
+            Request::forward(ForwardKind::Snapshot, sign_snapshot(&key, &first).unwrap()),
+            now,
+        )
+        .await;
+    assert_eq!(r.outcome(), Outcome::Applied, "{}", r.detail);
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("192.0.2.10/32"), "{text}");
+
+    // a second list inside the interval stays in memory: the file keeps the first one.
+    let second = BlocklistSnapshot {
+        valid_until_ms: now.wall_ms + 120_000,
+        ..snapshot(
+            2,
+            vec![body(2, "192.0.2.20/32", Action::Block, 5.0, now)],
+            now,
+        )
+    };
+    let r = core
+        .handle(
+            Request::forward(ForwardKind::Snapshot, sign_snapshot(&key, &second).unwrap()),
+            now,
+        )
+        .await;
+    assert_eq!(r.outcome(), Outcome::Applied, "{}", r.detail);
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        text.contains("192.0.2.10") && !text.contains("192.0.2.20"),
+        "{text}"
+    );
+
+    // the periodic tick writes it once the interval has passed, without any new list.
+    core.tick(now.after(Duration::from_secs(61))).await;
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        text.contains("192.0.2.20") && !text.contains("192.0.2.10"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn restart_keeps_kernel_block_during_fail_safe_dry_run() {
+    use crate::testutil::TempDir;
+    let dir = TempDir::new();
+    let state = dir.path().join("blocklist-state");
+    let key = HybridKeyPair::generate().unwrap();
+    let now = Now::current();
+    let until = now.wall_ms + 60_000;
+    write_entries_file(dir.path(), ZONE, until, &["192.0.2.10/32"]);
+    let mock = MockEnforcer::new();
+    mock.preload(net("192.0.2.10/32"), until);
+    let mut core = EnforcerCore::new(mock.clone(), cfg(), key.public_key().clone());
+    core.set_state_file(state).unwrap();
+    // no control frame: the fail-safe dry run must not remove the entry the kernel holds.
+    core.tick(now).await;
+    assert!(mock.entries().contains_key(&net("192.0.2.10/32")));
+}
+
+#[tokio::test]
+async fn restored_blocks_end_with_their_list_valid_until() {
+    use crate::testutil::TempDir;
+    let dir = TempDir::new();
+    let state = dir.path().join("blocklist-state");
+    let key = HybridKeyPair::generate().unwrap();
+    let now = Now::current();
+    // The list is valid for one minute, but the block itself lasts ten minutes.
+    let text = serde_json::json!({
+        "zone": ZONE,
+        "valid_until_ms": now.wall_ms + 60_000,
+        "entries": [{"net": "192.0.2.10/32", "expires_ms": now.wall_ms + 600_000, "score": 5.0}],
+    });
+    std::fs::write(dir.path().join(ENTRIES_FILE), text.to_string()).unwrap();
+    let mut core = restarted(&key, &state);
+    assert!(send_control_frame(&mut core, &key, now).await.outcome() == Outcome::Applied);
+    core.tick(now.after(Duration::from_secs(30))).await;
+    assert!(core.backend().entries().contains_key(&net("192.0.2.10/32")));
+    core.tick(now.after(Duration::from_secs(61))).await;
+    assert!(core.backend().entries().is_empty());
+}
+
+#[tokio::test]
+async fn expired_persisted_list_starts_empty() {
+    use crate::testutil::TempDir;
+    let dir = TempDir::new();
+    let state = dir.path().join("blocklist-state");
+    let key = HybridKeyPair::generate().unwrap();
+    let now = Now::current();
+    write_entries_file(dir.path(), ZONE, now.wall_ms - 1, &["192.0.2.10/32"]);
+    let mut core = restarted(&key, &state);
+    assert!(send_control_frame(&mut core, &key, now).await.outcome() == Outcome::Applied);
+    assert!(core.backend().entries().is_empty());
+    assert!(!core.status(now).fallback_active);
+}
+
+#[tokio::test]
+async fn corrupt_or_foreign_entries_file_starts_empty() {
+    use crate::testutil::TempDir;
+    let dir = TempDir::new();
+    let state = dir.path().join("blocklist-state");
+    let key = HybridKeyPair::generate().unwrap();
+    let now = Now::current();
+    let until = now.wall_ms + 60_000;
+    let path = dir.path().join(ENTRIES_FILE);
+    for text in [
+        "garbage".to_owned(),
+        format!(
+            r#"{{"zone":"{ZONE}","valid_until_ms":{until},"entries":[{{"net":"999.0.0.0/8","expires_ms":{until},"score":1.0}}]}}"#
+        ),
+    ] {
+        std::fs::write(&path, text).unwrap();
+        let mut core = restarted(&key, &state);
+        assert!(send_control_frame(&mut core, &key, now).await.outcome() == Outcome::Applied);
+        assert!(core.backend().entries().is_empty());
+    }
+    write_entries_file(dir.path(), "other-zone", until, &["192.0.2.10/32"]);
+    let mut core = restarted(&key, &state);
+    assert!(send_control_frame(&mut core, &key, now).await.outcome() == Outcome::Applied);
+    assert!(core.backend().entries().is_empty());
+}
+
+#[tokio::test]
+async fn new_protected_address_removes_restored_entry() {
+    use crate::testutil::TempDir;
+    let dir = TempDir::new();
+    let state = dir.path().join("blocklist-state");
+    let key = HybridKeyPair::generate().unwrap();
+    let now = Now::current();
+    let until = now.wall_ms + 60_000;
+    write_entries_file(dir.path(), ZONE, until, &["192.0.2.10/32", "192.0.2.11/32"]);
+    let mut core = restarted(&key, &state);
+    assert!(send_control_frame(&mut core, &key, now).await.outcome() == Outcome::Applied);
+    assert_eq!(core.backend().entries().len(), 2);
+    let r = core
+        .handle(
+            Request::extra_protected(ExtraProtected {
+                addrs: vec![extra_host("192.0.2.10")],
+            }),
+            now,
+        )
+        .await;
+    assert_eq!(r.outcome(), Outcome::Applied, "{}", r.detail);
+    let nets: Vec<String> = core
+        .backend()
+        .entries()
+        .keys()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(nets, vec!["192.0.2.11/32"]);
+}
+
+#[tokio::test]
+async fn new_valid_list_replaces_persisted_state() {
+    use crate::testutil::TempDir;
+    let dir = TempDir::new();
+    let state = dir.path().join("blocklist-state");
+    let key = HybridKeyPair::generate().unwrap();
+    let now = Now::current();
+    write_entries_file(dir.path(), ZONE, now.wall_ms + 60_000, &["192.0.2.10/32"]);
+    let mut core = restarted(&key, &state);
+    assert!(send_control_frame(&mut core, &key, now).await.outcome() == Outcome::Applied);
+    let s = sign_snapshot(
+        &key,
+        &snapshot(
+            1,
+            vec![body(2, "192.0.2.20/32", Action::Block, 5.0, now)],
+            now,
+        ),
+    )
+    .unwrap();
+    let r = core
+        .handle(Request::forward(ForwardKind::Snapshot, s), now)
+        .await;
+    assert_eq!(r.outcome(), Outcome::Applied, "{}", r.detail);
+    assert!(!core.status(now).fallback_active);
+    let text = std::fs::read_to_string(dir.path().join(ENTRIES_FILE)).unwrap();
+    assert!(
+        text.contains("192.0.2.20/32") && !text.contains("192.0.2.10"),
+        "{text}"
+    );
+    drop(core);
+
+    let mut after = restarted(&key, &state);
+    assert!(send_control_frame(&mut after, &key, now).await.outcome() == Outcome::Applied);
+    let nets: Vec<String> = after
+        .backend()
+        .entries()
+        .keys()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(nets, vec!["192.0.2.20/32"]);
+}
+
 #[tokio::test]
 async fn snapshot_without_control_frame_writes_nothing_until_control_arrives() {
     let mut f = fx_awaiting_control_with(cfg());

@@ -38,7 +38,7 @@ describe('api client', () => {
     expect(err).toBeInstanceOf(ApiError);
     expect(err.status).toBe(422);
     expect(err.protectedNets).toEqual(['10.0.0.0/8']);
-    expect(describeError(err)).toMatch(/geschuetzt/);
+    expect(describeError(err)).toMatch(/geschützt/);
   });
 
   it('ruft bei 401 onUnauthorized', async () => {

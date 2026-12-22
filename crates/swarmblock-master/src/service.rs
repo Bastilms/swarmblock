@@ -922,41 +922,84 @@ impl<S: MasterStore> SubscribeTask<S> {
         }
     }
 
-    async fn send_snapshot(&mut self) -> Result<(), End> {
-        let slot = self.snapshots.slot(&self.zone_id);
-        let mut cached = slot.lock().await;
-        let (snapshot, omitted) = self
+    /// Zone version and allowlist of the snapshot, read without the decision list.
+    async fn snapshot_key(&self) -> Result<(u64, Vec<IpPrefix>), End> {
+        let _allow_guard = self.state.allowlist_lock.read().await;
+        let zone = self
             .state
-            .build_snapshot(&self.zone_id)
+            .store
+            .get_zone(&self.zone_id)
             .await
             .map_err(|e| {
                 tracing::error!(error = %e, "snapshot failed");
                 End
-            })?;
+            })?
+            .ok_or(End)?;
+        let allowlist = zone_allowlist(&self.state.allow(), &self.zone_id);
+        Ok((zone.version, allowlist))
+    }
+
+    async fn send_snapshot(&mut self) -> Result<(), End> {
+        let slot = self.snapshots.slot(&self.zone_id);
+        let mut cached = slot.lock().await;
         let now = self.state.now();
-        let reusable = cached.as_ref().is_some_and(|c| {
-            c.snapshot.version == snapshot.version
-                && c.snapshot.decisions == snapshot.decisions
-                && c.snapshot.allowlist == snapshot.allowlist
-                && c.omitted == omitted
-                && now.saturating_sub(c.built_at_ms) < SNAPSHOT_REUSE_MS
-                && now >= c.built_at_ms
-        });
-        let signed = if let (true, Some(c)) = (reusable, cached.as_ref()) {
-            c.signed.clone()
-        } else {
-            let to_sign = snapshot.clone();
-            let signed = sign_blocking(&self.state.identity.signing_key, "snapshot", move |k| {
-                sign_snapshot(k, &to_sign)
+        // Cheap check first: while the zone version and the allowlist are unchanged and the cached
+        // snapshot is young, its signed copy goes out again without reading the decisions. A
+        // decision that expires in between is not a problem: clients drop expired entries themselves.
+        let (key_version, key_allowlist) = self.snapshot_key().await?;
+        let cheap = cached
+            .as_ref()
+            .filter(|c| {
+                c.snapshot.version == key_version
+                    && c.snapshot.allowlist == key_allowlist
+                    && now >= c.built_at_ms
+                    && now.saturating_sub(c.built_at_ms) < SNAPSHOT_REUSE_MS
             })
-            .await?;
-            *cached = Some(CachedSnapshot {
-                snapshot: snapshot.clone(),
-                omitted,
-                signed: signed.clone(),
-                built_at_ms: now,
+            .map(|c| {
+                (
+                    c.snapshot.version,
+                    c.snapshot.allowlist.clone(),
+                    c.omitted,
+                    c.signed.clone(),
+                )
             });
-            signed
+        let (version, allowlist, omitted, signed) = if let Some(hit) = cheap {
+            hit
+        } else {
+            let (snapshot, omitted) =
+                self.state
+                    .build_snapshot(&self.zone_id)
+                    .await
+                    .map_err(|e| {
+                        tracing::error!(error = %e, "snapshot failed");
+                        End
+                    })?;
+            let reusable = cached.as_ref().is_some_and(|c| {
+                c.snapshot.version == snapshot.version
+                    && c.snapshot.decisions == snapshot.decisions
+                    && c.snapshot.allowlist == snapshot.allowlist
+                    && c.omitted == omitted
+                    && now.saturating_sub(c.built_at_ms) < SNAPSHOT_REUSE_MS
+                    && now >= c.built_at_ms
+            });
+            let signed = if let (true, Some(c)) = (reusable, cached.as_ref()) {
+                c.signed.clone()
+            } else {
+                let to_sign = snapshot.clone();
+                let signed =
+                    sign_blocking(&self.state.identity.signing_key, "snapshot", move |k| {
+                        sign_snapshot(k, &to_sign)
+                    })
+                    .await?;
+                *cached = Some(CachedSnapshot {
+                    snapshot: snapshot.clone(),
+                    omitted,
+                    signed: signed.clone(),
+                    built_at_ms: now,
+                });
+                signed
+            };
+            (snapshot.version, snapshot.allowlist, omitted, signed)
         };
         drop(cached);
         if omitted > 0 {
@@ -974,8 +1017,6 @@ impl<S: MasterStore> SubscribeTask<S> {
                     .await;
             }
         }
-        let version = snapshot.version;
-        let allowlist = snapshot.allowlist;
         self.send(sync_message::Message::Snapshot(signed)).await?;
         crate::metrics::snapshot_sent(&self.zone_id);
         self.cursor = version;

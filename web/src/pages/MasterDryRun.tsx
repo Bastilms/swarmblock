@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useApi } from '../api/ApiProvider';
-import { DryRunForm, ErrorView, Loading, Notice } from '../components/common';
+import { DryRunForm, ErrorView, Loading, Notice, PageHeader } from '../components/common';
 import { canMaster } from '../lib/permissions';
 import { useMe } from '../lib/queries';
 import { fmtTime } from '../lib/format';
@@ -17,7 +17,7 @@ export function MasterDryRun() {
   const s = status.data;
   return (
     <>
-      <h2>Master-Dry-Run</h2>
+      <PageHeader title="Master-Dry-Run" />
       <Loading q={status} />
       {s && (
         <Notice kind={s.enabled ? 'warn' : 'ok'}>
@@ -28,13 +28,13 @@ export function MasterDryRun() {
       )}
       {canMaster(me.data, 'admin') ? (
         <>
-          <Notice kind="warn">Gilt fuer den gesamten Master (alle Zonen).</Notice>
+          <Notice kind="warn">Gilt für den gesamten Master (alle Zonen).</Notice>
           <DryRunForm current={s?.enabled} pending={m.isPending} onSubmit={(enabled, until) => m.mutate({ enabled, until })} />
           <ErrorView error={m.error} />
           {m.isSuccess && <Notice kind="ok">Gespeichert.</Notice>}
         </>
       ) : (
-        <p className="muted">Umschalten erfordert admin mit Geltungsbereich master.</p>
+        <p className="meta">Umschalten erfordert admin mit Geltungsbereich master.</p>
       )}
     </>
   );

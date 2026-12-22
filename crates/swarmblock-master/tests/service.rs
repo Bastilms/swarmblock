@@ -911,6 +911,53 @@ async fn many_allowlist_hits_cost_trust_and_are_audited() {
 }
 
 #[tokio::test]
+async fn failed_trust_write_back_is_retried_by_the_next_flush() {
+    let env = Env::start().await;
+    let a = env.active(ClientKind::Client).await;
+    let trust_of = |env: &Env| {
+        let store = env.store.clone();
+        let client_id = a.client_id.clone();
+        async move {
+            store
+                .get_client(ZONE, &client_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .trust
+        }
+    };
+    let before = trust_of(&env).await;
+    let now = env.now();
+    let signals: Vec<Signal> = (0..12)
+        .map(|i| sig(&format!("10.0.0.{}", i + 1), "ssh-bruteforce", now))
+        .collect();
+    let ack = env
+        .api(&a)
+        .await
+        .push_signals(a.sign(&batch(now, signals)))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!((ack.accepted, ack.rejected), (0, 12));
+
+    // The write fails (injected database error): nothing is written, the client stays marked.
+    raw_sql(
+        &env,
+        "CREATE TRIGGER fail_trust BEFORE UPDATE OF trust ON clients \
+         BEGIN SELECT RAISE(ABORT, 'injected failure'); END",
+    )
+    .await;
+    assert_eq!(env.state.run_trust_flush().await.unwrap(), 0);
+    assert_eq!(trust_of(&env).await, before);
+
+    // The next flush, with the database working again, writes the changed trust.
+    raw_sql(&env, "DROP TRIGGER fail_trust").await;
+    assert_eq!(env.state.run_trust_flush().await.unwrap(), 1);
+    let after = trust_of(&env).await;
+    assert!(after < before, "{after} < {before}");
+}
+
+#[tokio::test]
 async fn independent_confirmation_raises_trust_of_earlier_reporter() {
     let env = Env::start().await;
     let a = env.active(ClientKind::Client).await;
@@ -2433,4 +2480,104 @@ async fn suspended_and_removed_clients_lose_their_enforcer_state() {
             .snapshot(&c.zone_id, &c.client_id)
             .is_none());
     }
+}
+
+#[tokio::test]
+async fn failed_strike_write_keeps_the_stored_decision_audited_and_published() {
+    let env = Env::start().await;
+    let a = env.active(ClientKind::Client).await;
+    let b = env.active(ClientKind::Client).await;
+    let sub_c = env.active(ClientKind::Bouncer).await;
+    let mut sub = env.subscribe(&sub_c, ClientKind::Bouncer).await;
+    sub.until(|s| s.snapshots == 1 && s.controls == 1).await;
+    let now = env.now();
+    let mut api_a = env.api(&a).await;
+    let mut api_b = env.api(&b).await;
+    api_a
+        .push_signals(a.sign(&batch(
+            now,
+            vec![sig(BAD_IP, "ssh-bruteforce", now - 5_000)],
+        )))
+        .await
+        .unwrap();
+
+    // Every strike write fails (injected database error) after the decision is stored.
+    raw_sql(
+        &env,
+        "CREATE TRIGGER fail_strikes BEFORE INSERT ON strikes \
+         BEGIN SELECT RAISE(ABORT, 'injected failure'); END",
+    )
+    .await;
+    let ack = api_b
+        .push_signals(b.sign(&batch(now, vec![sig(BAD_IP, "ssh-bruteforce", now)])))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!((ack.accepted, ack.rejected), (1, 0));
+
+    // Stored, audited and published: the subscriber receives the block.
+    assert_eq!(
+        env.store.active_decisions(ZONE, now).await.unwrap().len(),
+        1
+    );
+    let audit = env.store.list(1000, None).await.unwrap();
+    assert!(audit.iter().any(|e| e.action == "decision.create"));
+    sub.until(|s| !s.blocks().is_empty()).await;
+}
+
+/// Signed payload of the first snapshot a new subscriber of `c` receives.
+async fn first_snapshot(env: &Env, c: &TestClient) -> Vec<u8> {
+    let mut api = env.api(c).await;
+    let mut stream = api
+        .subscribe(SubscribeRequest { from_version: 0 })
+        .await
+        .unwrap()
+        .into_inner();
+    loop {
+        let msg = tokio::time::timeout(Duration::from_secs(10), stream.message())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        if let Some(sync_message::Message::Snapshot(s)) = msg.message {
+            return s.payload;
+        }
+    }
+}
+
+#[tokio::test]
+async fn snapshot_is_reused_until_the_zone_version_or_the_allowlist_changes() {
+    let env = Env::start().await;
+    let c = env.active(ClientKind::Bouncer).await;
+    let first = first_snapshot(&env, &c).await;
+    // Same version and allowlist, young: the cached signed snapshot goes out again.
+    assert_eq!(first_snapshot(&env, &c).await, first);
+
+    // A new decision changes the zone version: a new snapshot.
+    let a = env.active(ClientKind::Client).await;
+    let b = env.active(ClientKind::Client).await;
+    let now = env.now();
+    let mut api_a = env.api(&a).await;
+    let mut api_b = env.api(&b).await;
+    api_a
+        .push_signals(a.sign(&batch(
+            now,
+            vec![sig(BAD_IP, "ssh-bruteforce", now - 5_000)],
+        )))
+        .await
+        .unwrap();
+    api_b
+        .push_signals(b.sign(&batch(now, vec![sig(BAD_IP, "ssh-bruteforce", now)])))
+        .await
+        .unwrap();
+    let second = first_snapshot(&env, &c).await;
+    assert_ne!(second, first);
+    assert_eq!(first_snapshot(&env, &c).await, second);
+
+    // An allowlist change with the same zone version: a new snapshot as well.
+    env.state
+        .replace_allowlist(None, vec![net("198.51.100.0/24")]);
+    env.state.bump_allowlist_versions(None).await.unwrap();
+    env.state.bump_control();
+    assert_ne!(first_snapshot(&env, &c).await, second);
 }

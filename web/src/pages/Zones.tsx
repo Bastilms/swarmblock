@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useApi } from '../api/ApiProvider';
-import { DryRunForm, ErrorView, Field, Loading, Notice } from '../components/common';
+import { DryRunForm, ErrorView, Field, Loading, Notice, PageHeader, Time } from '../components/common';
 import { useMe, useZones } from '../lib/queries';
 import { canMaster, canZone } from '../lib/permissions';
 import { fmtTime } from '../lib/format';
@@ -29,29 +29,32 @@ export function Zones() {
   });
   return (
     <>
-      <h2>Zonen</h2>
+      <PageHeader title="Zonen" />
       {canMaster(me, 'admin') && (
+        <section className="card">
         <form className="inline-form" onSubmit={(e) => { e.preventDefault(); create.mutate(); }}>
           <Field label="Neue Zone (a-z, 0-9, -)">
             <input value={newId} onChange={(e) => setNewId(e.target.value)} />
           </Field>
-          <button type="submit" disabled={!ZONE_RE.test(newId) || create.isPending}>Zone anlegen (Standard-Policy)</button>
+          <button type="submit" className="primary" disabled={!ZONE_RE.test(newId) || create.isPending}>Zone anlegen (Standard-Policy)</button>
         </form>
+        </section>
       )}
       <ErrorView error={create.error ?? dry.error} />
       <Loading q={zones} />
+      <div className="stack">
       {zones.data?.map((z) => (
-        <section key={z.zone_id} className="card">
+        <section key={z.zone_id} className="card stack-tight">
           <h3>
             {z.zone_id} {z.dry_run && <span className="badge warn">Dry-Run{z.dry_run_until ? ` bis ${fmtTime(z.dry_run_until)}` : ''}</span>}
           </h3>
-          <p className="muted">Angelegt {fmtTime(z.created_at)} · Version {z.version}</p>
+          <p className="meta">Angelegt <Time ms={z.created_at} /> · Version {z.version}</p>
           {canZone(me, z.zone_id, 'admin') && (
             <>
               <h4>Zonen-Dry-Run</h4>
               <DryRunForm current={z.dry_run} pending={dry.isPending} onSubmit={(enabled, until) => dry.mutate({ zone: z.zone_id, enabled, until })} />
               <button type="button" onClick={() => setOpen(open === z.zone_id ? null : z.zone_id)}>
-                {open === z.zone_id ? 'Policy schliessen' : 'Policy bearbeiten'}
+                {open === z.zone_id ? 'Policy schließen' : 'Policy bearbeiten'}
               </button>
               {open === z.zone_id && <PolicyEditor zone={z.zone_id} />}
             </>
@@ -59,6 +62,7 @@ export function Zones() {
         </section>
       ))}
       {zones.data?.length === 0 && <Notice>Noch keine Zonen.</Notice>}
+      </div>
     </>
   );
 }

@@ -34,7 +34,7 @@ use super::sigv4::{self, Credentials, SignInput};
 use super::{parse_entry, Applied, Target};
 use crate::config::IpSetRef;
 use crate::error::TargetError;
-use crate::fsutil::read_secret_file;
+use swarmblock_core::fsutil::read_secret_file;
 
 const SERVICE: &str = "wafv2";
 const TARGET_PREFIX: &str = "AWSWAF_20190729";

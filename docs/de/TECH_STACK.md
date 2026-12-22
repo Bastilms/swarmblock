@@ -248,8 +248,8 @@ Hinweis PQ: `async-nats` bindet über `rustls` an und bietet nur X25519MLKEM768 
 | Lasttests | `criterion` (Mikro), `ghz` (externes gRPC-Lasttool) bzw. eigener Lastgenerator für Stream-Fan-out | Signaldurchsatz und Stream-Fan-out messen. |
 | DB-/Bus-Tests | `testcontainers` (PostgreSQL, NATS, Valkey) | Reale Backends in CI. |
 | Frontend-Tests | `vitest` (Unit), Playwright `@playwright/test` (E2E) | Webpanel-Tests; Lint mit `eslint` (2.11). |
-| Lint/Sicherheit | `clippy`, `rustfmt`, `cargo-deny`, `cargo-audit` | Lizenz-/CVE-Prüfung der Abhängigkeiten. |
-| CI | Woodpecker für die Client-Pakete (`.woodpecker/`); die übrigen Pipelines laufen noch auf GitHub Actions (`.github/workflows/`) | Entscheidung Nr. 18. |
+| Lint/Sicherheit | `clippy`, `rustfmt`, `cargo-deny` | Lizenz-/CVE-Prüfung der Abhängigkeiten (inklusive Advisories). |
+| CI | Woodpecker für die Client-Pakete und die Container-Images (`.woodpecker/`); die übrigen Pipelines laufen noch auf GitHub Actions (`.github/workflows/`) | Entscheidung Nr. 18, ADR-0019. |
 
 ### 2.10 Remote-Bouncer
 
@@ -456,7 +456,7 @@ decision  = score >= T  AND  distinct_clients >= k  AND  not allowlisted(ip)
 
 | Objekt | Mechanismus |
 |---|---|
-| Client | Startet mit niedrigem `trust` (z. B. 0,1). Steigt langsam mit nachträglich „bestätigten“ Signalen (andere unabhängige Clients melden dieselbe IP später), sinkt bei widerlegten/allowlist-getroffenen Signalen. Obergrenze, damit kein Client allein entscheiden kann. Für den Trust-Zuwachs zählen nur Bestätigungen aus einem anderen Subnetz (anderes /24 bei IPv4, /48 bei IPv6) **oder** anderen ASN als der bestätigte Client (konfigurierbar strenger: beides). Bestätigungen von einem anderen Betreiber (andere `operator_id`) zählen stärker, gedeckelt pro bestätigender Quelle; Bestätigungen aus einer anderen Zone desselben Betreibers zählen wie innerhalb der Zone. Trust wächst auch in Ein-Betreiber-Zonen, sofern die Clients in verschiedenen Subnetzen liegen; gegenseitige Bestätigungen aus demselben Subnetz/ASN bringen keinen Trust. |
+| Client | Startet mit niedrigem `trust` (z. B. 0,1). Steigt langsam mit nachträglich „bestätigten“ Signalen (andere unabhängige Clients melden dieselbe IP später), sinkt bei widerlegten/allowlist-getroffenen Signalen. Obergrenze, damit kein Client allein entscheiden kann. Für den Trust-Zuwachs zählen nur Bestätigungen aus einem anderen Subnetz (anderes /24 bei IPv4, /48 bei IPv6) **oder** anderen ASN als der bestätigte Client. Eine strengere Einstellung, die beides verlangt (`require_both`), lehnt die Policy-Validierung ab, da es keine ASN-Quelle gibt. Bestätigungen von einem anderen Betreiber (andere `operator_id`) zählen stärker, gedeckelt pro bestätigender Quelle; Bestätigungen aus einer anderen Zone desselben Betreibers zählen wie innerhalb der Zone. Trust wächst auch in Ein-Betreiber-Zonen, sofern die Clients in verschiedenen Subnetzen liegen; gegenseitige Bestätigungen aus demselben Subnetz/ASN bringen keinen Trust. |
 | Trust-Zuwachs | Pro Zeitraum gedeckelt (maximaler Anstieg pro Zeiteinheit, konfigurierbar). Nach Anomalien (Fehlalarm, Rate-Limit-Verstoß) gilt eine Sperrfrist (konfigurierbar), in der der Trust nicht steigen kann. |
 | Peer-Master | Eigene Trust-Stufe je Peer (z. B. `untrusted` / `observer` / `trusted` / `core`), manuell vergeben (Operator-Entscheidung) und automatisch angepasst (Bestätigungs- vs. Fehlalarm-Quote). |
 | Neue Teilnehmer | Gewicht niedrig; Signale neuer Teilnehmer allein können keine Decision auslösen (Sybil-Schutz: viele neue Identitäten ≠ viele unabhängige Beobachter). Neue Sub-Master werden auf Community-Ebene per Vouching durch einen bestehenden Teilnehmer und Freigabe durch den Community-Betreiber (vergibt die `operator_id`) aufgenommen und starten mit niedrigem Trust. Self-Service-Aufnahme gibt es nur bei einem Access-Master (Login, Enrollment-Token, niedriger Start-Trust, keine manuelle Freigabe; 2.12), nicht direkt bei Community-Mastern. |
@@ -716,7 +716,7 @@ Stand: 2026-12-18.
 | 15 | PKI | Eigene interne CA pro Master für dessen Clients und Bouncer (klassische Ed25519-Zertifikate, Nr. 27); Master-zu-Master per gepinntem Zertifikat und hybridem Schlüssel; keine gemeinsame Root-CA. |
 | 16 | IPv6-Präfixlogik | Pro Szenario konfigurierbar; Zählung standardmäßig pro /64; das Szenario legt fest, ob Einzeladresse oder /64 gesperrt wird. |
 | 17 | Szenario-Verteilung | Signierte Standard-Szenarien im Release; eigene Szenarien legt der Admin am Master ab, der sie signiert an seine Clients verteilt. Kein Hub. |
-| 18 | CI-Plattform | Woodpecker für die Client-Pakete (`.woodpecker/`), seit 2026-12-21; die übrigen Pipelines laufen noch auf GitHub Actions. Die Pakete können später auf GitHub Actions wechseln. |
+| 18 | CI-Plattform | Woodpecker für die Client-Pakete (seit 2026-12-21) und die Container-Images (seit 2026-12-22) (`.woodpecker/`); die übrigen Pipelines laufen noch auf GitHub Actions. Pakete und Images können später auf GitHub Actions wechseln. |
 | 19 | Log-Tailing | `notify` + eigener Offset-Tracker. |
 | 20 | journald-Anbindung | `journalctl -o json --follow` als Subprozess. |
 | 21 | Lokaler Client-Zustand | `sqlx` (SQLite). |

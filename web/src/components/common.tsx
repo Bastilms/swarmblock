@@ -1,18 +1,32 @@
 import { useState, type ReactNode } from 'react';
 import { ApiError, describeError } from '../api/client';
-import { localToMs } from '../lib/format';
+import { fmtTime, fmtTimeFull, localToMs } from '../lib/format';
 import { useMe } from '../lib/queries';
 import type { Me } from '../api/types';
+
+export function PageHeader({ title, children }: { title: string; children?: ReactNode }) {
+  return (
+    <header className="page-head">
+      <h1>{title}</h1>
+      {children && <div className="page-tools">{children}</div>}
+    </header>
+  );
+}
+
+/** Date and time; the exact value with seconds is in `title`. */
+export function Time({ ms }: { ms: number | null | undefined }) {
+  return <time title={ms == null ? undefined : fmtTimeFull(ms)}>{fmtTime(ms)}</time>;
+}
 
 export function ErrorView({ error }: { error: unknown }) {
   if (!error) return null;
   const prot = error instanceof ApiError ? error.protectedNets : [];
   return (
-    <div className="alert error" role="alert">
+    <div className="notice error" role="alert">
       <strong>{describeError(error)}</strong>
       {prot.length > 0 && (
         <div>
-          Geschuetzte Netze: <code>{prot.join(', ')}</code>
+          Geschützte Netze: <code>{prot.join(', ')}</code>
         </div>
       )}
     </div>
@@ -21,40 +35,42 @@ export function ErrorView({ error }: { error: unknown }) {
 
 export function Notice({ children, kind = 'info' }: { children: ReactNode; kind?: 'info' | 'warn' | 'ok' }) {
   return (
-    <div className={`alert ${kind}`} role={kind === 'warn' ? 'alert' : 'status'}>
+    <div className={`notice ${kind}`} role={kind === 'warn' ? 'alert' : 'status'}>
       {children}
     </div>
   );
 }
 
 export function Loading({ q }: { q: { isLoading: boolean; error: unknown } }) {
-  if (q.isLoading) return <p className="muted">Laedt …</p>;
+  if (q.isLoading) return <p className="muted">Lädt …</p>;
   return <ErrorView error={q.error} />;
 }
 
 /** Two-step confirmation without modal. */
 export function ConfirmButton({
   label,
-  confirmLabel = 'Ja, ausfuehren',
+  confirmLabel = 'Ja, ausführen',
   onConfirm,
   danger,
   disabled,
+  className,
 }: {
   label: string;
   confirmLabel?: string;
   onConfirm: () => void;
   danger?: boolean;
   disabled?: boolean;
+  className?: string;
 }) {
   const [asking, setAsking] = useState(false);
   if (!asking)
     return (
-      <button type="button" className={danger ? 'danger' : ''} disabled={disabled} onClick={() => setAsking(true)}>
+      <button type="button" className={[danger && 'danger', className].filter(Boolean).join(' ')} disabled={disabled} onClick={() => setAsking(true)}>
         {label}
       </button>
     );
   return (
-    <span className="confirm" role="group" aria-label={`${label} bestaetigen`}>
+    <span className="confirm" role="group" aria-label={`${label} bestätigen`}>
       <button
         type="button"
         className="danger"
@@ -84,7 +100,7 @@ export function SecretOnce({ label, value, onDismiss }: { label: string; value: 
     }
   };
   return (
-    <div className="alert ok">
+    <div className="notice ok">
       <strong>{label}</strong> – wird nur jetzt angezeigt und kann nicht erneut abgerufen werden.
       <div className="secret">
         <input readOnly value={value} aria-label={label} onFocus={(e) => e.currentTarget.select()} />
@@ -113,7 +129,7 @@ export function Pager({
   return (
     <div className="pager">
       <button type="button" onClick={onPrev} disabled={!hasPrev}>
-        Zurueck
+        Zurück
       </button>
       <button type="button" onClick={onNext} disabled={!hasNext}>
         Weiter
@@ -142,11 +158,18 @@ export function DryRunForm({
   };
   return (
     <div className="inline-form">
-      <label>
-        Ablauf (optional)
-        <input type="datetime-local" value={until} onChange={(e) => { setUntil(e.target.value); setBad(false); }} />
+      <label className="field">
+        <span>Ablauf (optional)</span>
+        <input
+          type="datetime-local"
+          value={until}
+          onChange={(e) => {
+            setUntil(e.target.value);
+            setBad(false);
+          }}
+        />
       </label>
-      <button type="button" disabled={pending} onClick={enable}>
+      <button type="button" className="primary" disabled={pending} onClick={enable}>
         Dry-Run einschalten
       </button>
       <button type="button" disabled={pending || current === false} onClick={() => onSubmit(false)}>
@@ -170,10 +193,10 @@ export function Field({ label, children }: { label: string; children: ReactNode 
 /** binding check). */
 export function RequirePerm({ allowed, children }: { allowed: (me: Me) => boolean; children: ReactNode }) {
   const me = useMe();
-  if (me.isLoading) return <p className="muted">Laedt …</p>;
+  if (me.isLoading) return <p className="muted">Lädt …</p>;
   if (me.error) return <ErrorView error={me.error} />;
   if (!me.data || !allowed(me.data)) {
-    return <Notice kind="warn">Fehlende Berechtigung: Rolle oder Geltungsbereich reicht fuer diese Seite nicht aus.</Notice>;
+    return <Notice kind="warn">Fehlende Berechtigung: Rolle oder Geltungsbereich reicht für diese Seite nicht aus.</Notice>;
   }
   return <>{children}</>;
 }

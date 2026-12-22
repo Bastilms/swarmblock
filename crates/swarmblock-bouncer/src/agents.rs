@@ -30,7 +30,8 @@ use swarmblock_core::pki::{cert_serial, cert_validity, CertificateAuthority, Ide
 use swarmblock_core::tls::ReloadableServerCert;
 
 use crate::error::{BouncerError, Result};
-use crate::fsutil::{ensure_private_dir, file_signature, with_lock, write_atomic};
+use crate::fsutil::{file_signature, with_lock};
+use swarmblock_core::fsutil::{ensure_private_dir_root_any_owner, write_atomic};
 
 /// Validity of the server certificate of the agent listener.
 const SERVER_CERT_VALIDITY: Duration = Duration::from_secs(90 * 86_400);
@@ -180,7 +181,7 @@ impl AgentPki {
             ));
         }
         let dir = Self::dir_of(state_dir);
-        ensure_private_dir(&dir)?;
+        ensure_private_dir_root_any_owner(&dir)?;
         if !Self::pki_path(&dir).exists() {
             Self::create_file(&dir, server_names)?;
         }
@@ -204,7 +205,7 @@ impl AgentPki {
             file.server_names = server_names.to_vec();
             let data = serde_json::to_vec_pretty(&file).map_err(|e| cfg_err("encoding", e))?;
             with_lock(&dir.join("pki.lock"), || {
-                write_atomic(&Self::pki_path(&dir), &data, 0o600)
+                write_atomic(&Self::pki_path(&dir), &data, 0o600).map_err(BouncerError::from)
             })?;
             cert = c;
             key = k;
@@ -264,7 +265,7 @@ impl AgentPki {
             file.server_cert = b64(&c);
             file.server_key = b64(&k);
             let data = serde_json::to_vec_pretty(&file).map_err(|e| cfg_err("encoding", e))?;
-            write_atomic(&Self::pki_path(&self.dir), &data, 0o600)
+            write_atomic(&Self::pki_path(&self.dir), &data, 0o600).map_err(BouncerError::from)
         })?;
         self.server_cert
             .replace(&c, &k)
@@ -422,7 +423,7 @@ impl Registry {
     /// Register under `<state_dir>/agents/agents.json`.
     pub fn open(state_dir: &Path) -> Result<Self> {
         let dir = AgentPki::dir_of(state_dir);
-        ensure_private_dir(&dir)?;
+        ensure_private_dir_root_any_owner(&dir)?;
         Ok(Self {
             path: dir.join("agents.json"),
             lock_path: dir.join("agents.lock"),
@@ -443,7 +444,7 @@ impl Registry {
     fn write_file(&self, f: &mut RegistryFile) -> Result<()> {
         f.version = 1;
         let data = serde_json::to_vec_pretty(f).map_err(|e| cfg_err("encoding", e))?;
-        write_atomic(&self.path, &data, 0o600)
+        write_atomic(&self.path, &data, 0o600).map_err(BouncerError::from)
     }
 
     /// Creates a one-time enrollment token and returns the secret.

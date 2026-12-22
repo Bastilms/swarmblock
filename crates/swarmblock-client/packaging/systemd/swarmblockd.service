@@ -31,6 +31,7 @@ ProtectControlGroups=yes
 ProtectClock=yes
 ProtectHostname=yes
 StateDirectory=swarmblock
+StateDirectoryMode=0700
 ConfigurationDirectory=swarmblock
 UMask=0077
 

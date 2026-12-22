@@ -1,13 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Fragment, useState } from 'react';
 import { useApi } from '../api/ApiProvider';
-import { ConfirmButton, DryRunForm, ErrorView, Loading } from '../components/common';
+import { ConfirmButton, DryRunForm, ErrorView, Loading, PageHeader, Time } from '../components/common';
 import { ZoneSelect } from '../components/ZoneSelect';
 import { EnforcerCell } from '../components/EnforcerReport';
 import { useMe, useZoneSelection } from '../lib/queries';
 import { canZone } from '../lib/permissions';
-import { fmtTime } from '../lib/format';
+import { fmtTime, STATUS_LABEL } from '../lib/format';
 import { maxTrustOf, parseStartTrust } from '../lib/trust';
-import { useState } from 'react';
 
 /**
  * Approval for admins: same confirmation as `ConfirmButton`, plus an optional starting trust.
@@ -19,7 +19,7 @@ function ApproveButton({ maxTrust, onConfirm }: { maxTrust: number | undefined; 
   const [error, setError] = useState<string | null>(null);
   if (!asking)
     return (
-      <button type="button" onClick={() => setAsking(true)}>
+      <button type="button" className="approve" onClick={() => setAsking(true)}>
         Freigeben
       </button>
     );
@@ -38,9 +38,9 @@ function ApproveButton({ maxTrust, onConfirm }: { maxTrust: number | undefined; 
     onConfirm(r.value);
   };
   return (
-    <span className="confirm" role="group" aria-label="Freigeben bestaetigen">
-      <label>
-        Start-Vertrauen (optional)
+    <span className="confirm" role="group" aria-label="Freigeben bestätigen">
+      <label className="field">
+        <span>Start-Vertrauen (optional)</span>
         <input
           type="number"
           inputMode="decimal"
@@ -55,13 +55,13 @@ function ApproveButton({ maxTrust, onConfirm }: { maxTrust: number | undefined; 
           }}
         />
       </label>
-      <small className="muted">
+      <small className="meta">
         {maxTrust === undefined
-          ? 'Groesser als 0, hoechstens der max. Trust der Zone. Leer = Standard der Zone.'
-          : `Groesser als 0, hoechstens ${maxTrust}. Leer = Standard der Zone. Ein hoeherer Start-Wert gibt dem Client von Anfang an mehr Gewicht.`}
+          ? 'Größer als 0, höchstens der max. Trust der Zone. Leer = Standard der Zone.'
+          : `Größer als 0, höchstens ${maxTrust}. Leer = Standard der Zone. Ein höherer Start-Wert gibt dem Client von Anfang an mehr Gewicht.`}
       </small>
-      {error && <small role="alert">{error}</small>}
-      <button type="button" className="danger" onClick={submit}>
+      {error && <small role="alert" className="field-error">{error}</small>}
+      <button type="button" className="primary" onClick={submit}>
         Ja, freigeben
       </button>
       <button type="button" onClick={reset}>
@@ -98,70 +98,112 @@ export function Clients() {
     onSuccess: () => setDryFor(null),
     onSettled: () => qc.invalidateQueries({ queryKey: ['clients', zone] }),
   });
+  const cols = canOperate ? 9 : 7;
   return (
     <>
-      <h2>Clients</h2>
-      <ZoneSelect sel={sel} />
+      <PageHeader title="Clients">
+        <ZoneSelect sel={sel} />
+      </PageHeader>
       {zone && <Loading q={list} />}
       <ErrorView error={act.error ?? dry.error} />
       {list.data && (
-        <table>
-          <thead>
-            <tr><th>ID</th><th>Art</th><th>Status</th><th>Trust</th><th>Dry-Run</th><th>Zuletzt gesehen</th><th>Adresse</th>{canOperate && <th>Enforcer</th>}{canOperate && <th>Aktionen</th>}</tr>
-          </thead>
-          <tbody>
-            {list.data.length === 0 && <tr><td colSpan={canOperate ? 9 : 7} className="muted">Keine Clients.</td></tr>}
-            {list.data.map((c) => (
-              <tr key={c.client_id}>
-                <td><code>{c.client_id}</code></td>
-                <td>{c.kind}</td>
-                <td><span className={`badge ${c.status}`}>{c.status}</span></td>
-                <td>{c.trust.toFixed(2)}</td>
-                <td>{c.dry_run ? `an${c.dry_run_until ? ` bis ${fmtTime(c.dry_run_until)}` : ''}` : 'aus'}</td>
-                <td>{fmtTime(c.last_seen)}</td>
-                <td>
-                  {c.last_addr ?? '–'}
-                  {c.status !== 'active' && c.last_addr && <div className="muted">Freigabe gilt nur fuer diese Adresse.</div>}
-                  {c.address_alarm_open && (
-                    <div className="muted">Adresse geändert: bestehende Blöcke bleiben, bis die Adresse bestätigt wird.</div>
-                  )}
-                </td>
-                {canOperate && <td><EnforcerCell client={c} /></td>}
-                {canOperate && (
-                <td className="actions">
-                  {c.status !== 'active' && (canAdmin ? (
-                    <ApproveButton maxTrust={maxTrust} onConfirm={(trust) => act.mutate({ op: 'approve', id: c.client_id, trust, expected: c.last_addr ?? undefined })} />
-                  ) : (
-                    <ConfirmButton label="Freigeben" confirmLabel="Ja, freigeben" onConfirm={() => act.mutate({ op: 'approve', id: c.client_id, expected: c.last_addr ?? undefined })} />
-                  ))}
-                  {c.address_alarm_open && c.last_addr && (
-                    <>
-                      <ConfirmButton
-                        label="Adresse bestätigen"
-                        confirmLabel="Ja, Adresse bestätigen"
-                        onConfirm={() => act.mutate({ op: 'protect', id: c.client_id, address: c.last_addr ?? undefined })}
-                      />
-                      <div className="muted">
-                        Bisher bestätigt: {c.confirmed_address ?? 'keine'}. Blöcke, die {c.last_addr} abdecken: {c.covering_blocks ?? 0}.
-                      </div>
-                    </>
-                  )}
-                  {c.status !== 'suspended' && (
-                    <ConfirmButton label="Sperren" confirmLabel="Ja, sperren" danger onConfirm={() => act.mutate({ op: 'suspend', id: c.client_id })} />
-                  )}
-                  <ConfirmButton label="Entfernen" confirmLabel="Ja, entfernen" danger onConfirm={() => act.mutate({ op: 'remove', id: c.client_id })} />
-                  {canAdmin && (
-                    <button type="button" onClick={() => setDryFor(dryFor === c.client_id ? null : c.client_id)}>Dry-Run</button>
-                  )}
-                  {canAdmin && dryFor === c.client_id && (
-                    <DryRunForm current={c.dry_run} pending={dry.isPending} onSubmit={(enabled, until) => dry.mutate({ id: c.client_id, enabled, until })} />
-                  )}
-                </td>
-                )}
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Art</th>
+                <th>Status</th>
+                <th className="num">Trust</th>
+                <th className="nowrap">Dry-Run</th>
+                <th>Zuletzt gesehen</th>
+                <th>Adresse</th>
+                {canOperate && <th>Enforcer</th>}
+                {canOperate && <th>Aktionen</th>}
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {list.data.length === 0 && (
+                <tr>
+                  <td colSpan={cols} className="cell-empty">
+                    Keine Clients.
+                  </td>
+                </tr>
+              )}
+              {list.data.map((c) => (
+                <Fragment key={c.client_id}>
+                  <tr>
+                    <td>
+                      <code>{c.client_id}</code>
+                    </td>
+                    <td>{c.kind}</td>
+                    <td>
+                      <span className={`badge ${c.status}`}>{STATUS_LABEL[c.status] ?? c.status}</span>
+                    </td>
+                    <td className="num">{c.trust.toFixed(2)}</td>
+                    <td>{c.dry_run ? `an${c.dry_run_until ? ` bis ${fmtTime(c.dry_run_until)}` : ''}` : 'aus'}</td>
+                    <td className="nowrap">
+                      <Time ms={c.last_seen} />
+                    </td>
+                    <td>
+                      {c.last_addr ? <code>{c.last_addr}</code> : '–'}
+                      {c.status === 'pending' && c.last_addr && <small className="meta">Freigabe gilt nur für diese Adresse.</small>}
+                    </td>
+                    {canOperate && (
+                      <td>
+                        <EnforcerCell client={c} />
+                      </td>
+                    )}
+                    {canOperate && (
+                      <td>
+                        <div className="row-actions">
+                          {/* The master approves only clients that are pending */}
+                          {c.status === 'pending' &&
+                            (canAdmin ? (
+                              <ApproveButton maxTrust={maxTrust} onConfirm={(trust) => act.mutate({ op: 'approve', id: c.client_id, trust, expected: c.last_addr ?? undefined })} />
+                            ) : (
+                              <ConfirmButton label="Freigeben" className="approve" confirmLabel="Ja, freigeben" onConfirm={() => act.mutate({ op: 'approve', id: c.client_id, expected: c.last_addr ?? undefined })} />
+                            ))}
+                          {c.status !== 'suspended' && (
+                            <ConfirmButton label="Sperren" confirmLabel="Ja, sperren" danger onConfirm={() => act.mutate({ op: 'suspend', id: c.client_id })} />
+                          )}
+                          <ConfirmButton label="Entfernen" confirmLabel="Ja, entfernen" danger onConfirm={() => act.mutate({ op: 'remove', id: c.client_id })} />
+                          {canAdmin && (
+                            <button type="button" onClick={() => setDryFor(dryFor === c.client_id ? null : c.client_id)}>
+                              Dry-Run
+                            </button>
+                          )}
+                        </div>
+                        {canAdmin && dryFor === c.client_id && (
+                          <DryRunForm current={c.dry_run} pending={dry.isPending} onSubmit={(enabled, until) => dry.mutate({ id: c.client_id, enabled, until })} />
+                        )}
+                      </td>
+                    )}
+                  </tr>
+                  {c.address_alarm_open && (
+                    <tr className="alarm-row">
+                      <td colSpan={cols}>
+                        <div className="alarm">
+                          <span>
+                            Adresse geändert: bestehende Blöcke bleiben, bis die Adresse bestätigt wird. Bisher bestätigt: {c.confirmed_address ?? 'keine'}. Blöcke, die{' '}
+                            {c.last_addr} abdecken: {c.covering_blocks ?? 0}.
+                          </span>
+                          {canOperate && c.last_addr && (
+                            <ConfirmButton
+                              label="Adresse bestätigen"
+                              confirmLabel="Ja, Adresse bestätigen"
+                              onConfirm={() => act.mutate({ op: 'protect', id: c.client_id, address: c.last_addr ?? undefined })}
+                            />
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
     </>
   );

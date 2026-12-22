@@ -23,6 +23,7 @@ pub mod init;
 pub mod jobs;
 pub mod keystore;
 pub mod metrics;
+pub mod own_addresses;
 pub mod peer;
 pub mod resolver;
 pub mod run;

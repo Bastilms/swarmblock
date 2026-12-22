@@ -12,8 +12,8 @@ use super::protect::{derive, ProtectSources};
 use super::{CoreHandler, EnforcerCore, Now};
 use crate::enforcer::{Backend, IpsetBackend, NftBackend, UfwBackend};
 use crate::error::{ClientError, Result};
-use crate::fsutil::ensure_private_dir;
 use crate::ipc::Server;
+use swarmblock_core::fsutil::ensure_private_dir;
 
 /// Name of the state file in the enforcer's state directory.
 pub const STATE_FILE: &str = "blocklist-state";

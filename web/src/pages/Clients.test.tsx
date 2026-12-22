@@ -1,0 +1,62 @@
+import { describe, expect, it, vi } from 'vitest';
+import { render, screen } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { AuthProvider } from '../auth/AuthProvider';
+import { MemoryTokenAdapter } from '../auth/adapter';
+import { ApiProvider } from '../api/ApiProvider';
+import { Clients } from './Clients';
+import type { ClientView, Me } from '../api/types';
+
+const ME: Me = { kind: 'token', name: 'root', role: 'admin', scope: 'master', expires_at: 1, idle_timeout_secs: null, csrf_token: null };
+const client = (id: string, status: ClientView['status']): ClientView => ({
+  client_id: id,
+  kind: 'client',
+  status,
+  trust: 1,
+  dry_run: false,
+  dry_run_until: null,
+  enrolled_at: 1,
+  last_seen: 1,
+  last_addr: '203.0.113.7',
+  address_alarm_open: false,
+  confirmed_address: null,
+  covering_blocks: null,
+  enforcer_report: null,
+  enforcer_unreachable: null,
+});
+
+describe('Clients', () => {
+  it('bietet Freigeben nur für wartende Clients an', async () => {
+    const f = vi.fn().mockImplementation(async (url: string) => {
+      const path = url.split('?')[0]!.replace('/api/v1', '');
+      const body =
+        path === '/me'
+          ? ME
+          : path === '/zones'
+            ? [{ zone_id: 'z1', dry_run: false, dry_run_until: null, created_at: 1, version: 1 }]
+            : path === '/zones/z1/clients'
+              ? [client('pending1', 'pending'), client('susp1', 'suspended'), client('act1', 'active')]
+              : [];
+      return new Response(JSON.stringify(body), { status: 200 });
+    });
+    const a = new MemoryTokenAdapter();
+    a.login('swbt1.ok');
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <AuthProvider adapter={a}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <ApiProvider options={{ fetchImpl: f as unknown as typeof fetch }}>
+              <Clients />
+            </ApiProvider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </AuthProvider>,
+    );
+    expect(await screen.findByText('pending1')).toBeInTheDocument();
+    expect(screen.getByText('susp1')).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Freigeben' })).toHaveLength(1);
+    expect(screen.getAllByText('Freigabe gilt nur für diese Adresse.')).toHaveLength(1);
+  });
+});

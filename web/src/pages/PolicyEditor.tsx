@@ -65,21 +65,21 @@ function Editor({ zone, initial }: { zone: string; initial: Obj }) {
       setJsonErr(null);
       setTab('form');
     } catch (e) {
-      setJsonErr(e instanceof Error ? e.message : 'Ungueltiges JSON');
+      setJsonErr(e instanceof Error ? e.message : 'Ungültiges JSON');
     }
   };
 
   return (
     <div>
-      <div className="tabs" role="tablist">
+      <div className="segmented" role="tablist">
         <button type="button" role="tab" aria-selected={tab === 'form'} onClick={() => switchTab('form')}>Formular</button>
         <button type="button" role="tab" aria-selected={tab === 'json'} onClick={() => switchTab('json')}>JSON</button>
       </div>
       {tab === 'json' ? (
         <div>
           <textarea rows={22} value={jsonText} onChange={(e) => setJsonText(e.target.value)} spellCheck={false} aria-label="Policy-JSON" />
-          {jsonErr && <div className="alert error">{jsonErr}</div>}
-          <button type="button" onClick={applyJson}>Uebernehmen</button>
+          {jsonErr && <div className="notice error">{jsonErr}</div>}
+          <button type="button" onClick={applyJson}>Übernehmen</button>
         </div>
       ) : (
         <div>
@@ -88,8 +88,8 @@ function Editor({ zone, initial }: { zone: string; initial: Obj }) {
             <input type="checkbox" checked={policy.allow_single_client === true} onChange={(e) => set(['allow_single_client'], e.target.checked)} /> Einzel-Client-Modus (ein Client darf allein sperren)
           </label>
           {policy.allow_single_client === true && (
-            <div className="alert warn">
-              Nur fuer Setups mit einem einzigen Host gedacht. Decisions verlassen die Zone nie. Der Modus verringert den Schutz gegen einen kompromittierten oder fehlkonfigurierten Client.
+            <div className="notice warn">
+              Nur für Setups mit einem einzigen Host gedacht. Decisions verlassen die Zone nie. Der Modus verringert den Schutz gegen einen kompromittierten oder fehlkonfigurierten Client.
             </div>
           )}
           <h4>k-Stufen (ab Clients, k)</h4>
@@ -100,9 +100,9 @@ function Editor({ zone, initial }: { zone: string; initial: Obj }) {
               <button type="button" onClick={() => set(['k_tiers'], tiers.filter((_, j) => j !== i))}>Entfernen</button>
             </div>
           ))}
-          <button type="button" onClick={() => set(['k_tiers'], [...tiers, [(tiers[tiers.length - 1]?.[0] ?? 0) + 1, 1]])}>Stufe hinzufuegen</button>
+          <button type="button" onClick={() => set(['k_tiers'], [...tiers, [(tiers[tiers.length - 1]?.[0] ?? 0) + 1, 1]])}>Stufe hinzufügen</button>
           <h4>Szenarien</h4>
-          <table>
+          <div className="table-wrap"><table>
             <thead><tr><th>Name</th><th>Gewicht</th><th>Halbwertszeit (s)</th><th>Sperrumfang</th><th /></tr></thead>
             <tbody>
               {Object.entries(scenarios).map(([name, s]) => (
@@ -120,26 +120,25 @@ function Editor({ zone, initial }: { zone: string; initial: Obj }) {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
           <NewScenario existing={Object.keys(scenarios)} onAdd={(n) => set(['scenarios'], { ...scenarios, [n]: { weight: 1, half_life_secs: 3600, block_scope: 'single' } })} />
           <h4>Trust</h4>
           <NumInputs fields={TRUST_FIELDS} value={trust} prefix="trust." onChange={(k, v) => set(['trust', k], v)} />
-          <label className="check"><input type="checkbox" checked={trust.require_both === true} onChange={(e) => set(['trust', 'require_both'], e.target.checked)} /> Bestaetigung nur bei anderem Subnetz UND ASN</label>
           <h4>Peer-Quorum</h4>
           <NumInputs fields={PEER_FIELDS} value={peer} prefix="peer." onChange={(k, v) => set(['peer', k], v)} />
           <label className="check"><input type="checkbox" checked={peer.include_local_score === true} onChange={(e) => set(['peer', 'include_local_score'], e.target.checked)} /> Lokalen Score zur Summe addieren</label>
           <label className="check"><input type="checkbox" checked={peer.community_counts_as_quorum === true} onChange={(e) => set(['peer', 'community_counts_as_quorum'], e.target.checked)} /> Community-Quorum als Peer-Quorum gelten lassen</label>
-          <p className="muted">Vertraut dem Quorum des Community-Masters statt dem eigenen Peer-Quorum: Eine vom Community-Master bestaetigte Decision wird dann allein uebernommen. Annahme-Policy und alle uebrigen Pruefungen gelten weiter.</p>
+          <p className="muted">Vertraut dem Quorum des Community-Masters statt dem eigenen Peer-Quorum: Eine vom Community-Master bestätigte Decision wird dann allein übernommen. Annahme-Policy und alle übrigen Prüfungen gelten weiter.</p>
         </div>
       )}
       {errs.length > 0 && (
-        <div className="alert warn" role="alert">
+        <div className="notice warn" role="alert">
           <ul>{errs.map((e) => <li key={e}>{e}</li>)}</ul>
         </div>
       )}
       <ErrorView error={save.error} />
       {save.isSuccess && <Notice kind="ok">Policy gespeichert.</Notice>}
-      <button type="button" disabled={errs.length > 0 || save.isPending} onClick={() => save.mutate()}>Policy speichern</button>
+      <button type="button" className="primary" disabled={errs.length > 0 || save.isPending} onClick={() => save.mutate()}>Policy speichern</button>
     </div>
   );
 }
@@ -150,7 +149,7 @@ function NewScenario({ existing, onAdd }: { existing: string[]; onAdd: (n: strin
   return (
     <div className="inline-form">
       <input aria-label="Neues Szenario" value={name} onChange={(e) => setName(e.target.value)} placeholder="neues-szenario" />
-      <button type="button" disabled={!n || existing.includes(n)} onClick={() => { onAdd(n); setName(''); }}>Szenario hinzufuegen</button>
+      <button type="button" disabled={!n || existing.includes(n)} onClick={() => { onAdd(n); setName(''); }}>Szenario hinzufügen</button>
     </div>
   );
 }

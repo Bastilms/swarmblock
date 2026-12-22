@@ -24,7 +24,7 @@ describe('ConfirmButton', () => {
     render(<ConfirmButton label="Entfernen" onConfirm={on} />);
     await userEvent.click(screen.getByText('Entfernen'));
     expect(on).not.toHaveBeenCalled();
-    await userEvent.click(screen.getByText('Ja, ausfuehren'));
+    await userEvent.click(screen.getByText('Ja, ausführen'));
     expect(on).toHaveBeenCalledOnce();
   });
   it('Abbrechen verwirft', async () => {
@@ -95,7 +95,7 @@ describe('Login', () => {
     await userEvent.click(screen.getByRole('tab', { name: 'API-Token' }));
     await userEvent.type(screen.getByLabelText('API-Token'), 'swbt1.bad');
     await userEvent.click(screen.getByText('Anmelden'));
-    expect(await screen.findByRole('alert')).toHaveTextContent(/Token\/Sitzung ungueltig/);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Token\/Sitzung ungültig/);
     expect(adapter.isAuthenticated()).toBe(false);
   });
 });
@@ -151,7 +151,7 @@ describe('Benutzer-Login (Cookie-Session)', () => {
     await userEvent.type(screen.getByLabelText('Passwort'), 'x');
     await userEvent.type(screen.getByLabelText('TOTP-Code'), '123456');
     await userEvent.click(screen.getByText('Anmelden'));
-    expect(await screen.findByRole('alert')).toHaveTextContent(/Benutzer, Passwort oder TOTP-Code ungueltig/);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Benutzer, Passwort oder TOTP-Code ungültig/);
     expect(adapter.isAuthenticated()).toBe(false);
   });
 });
@@ -239,7 +239,7 @@ describe('Community', () => {
     expect(await screen.findByText('198.51.100.7')).toBeInTheDocument();
     expect(screen.getByText('1.25')).toBeInTheDocument();
     expect(screen.getByText('203.0.113.0/24')).toBeInTheDocument();
-    expect(screen.getByText('canary')).toBeInTheDocument();
+    expect(screen.getByText('Canary')).toBeInTheDocument();
     expect(screen.getByText('falsch positiv')).toBeInTheDocument();
   });
 
@@ -273,7 +273,7 @@ describe('Dispute und Endpunkte', () => {
     expect(send).toBeDisabled();
     await userEvent.type(screen.getByLabelText(/Ziel/), '203.0.113.5');
     await userEvent.type(screen.getByLabelText(/Community-Decision-ID/), 'a'.repeat(32));
-    await userEvent.type(screen.getByLabelText(/Begruendung/), 'irrtum');
+    await userEvent.type(screen.getByLabelText(/Begründung/), 'irrtum');
     await userEvent.click(send);
     expect(await screen.findByRole('alert')).toHaveTextContent(/Konflikt/);
     const call = f.mock.calls.find((c) => String(c[0]).endsWith('/peers/up1/dispute'))!;

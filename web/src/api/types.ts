@@ -222,7 +222,7 @@ export interface DisputeRequest {
   target: string;
   /** decision_id of the community decision (32 hex characters). */
   community_decision_id: string;
-  /** hoechstens 256 Zeichen */
+  /** höchstens 256 Zeichen */
   reason?: string;
 }
 

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use ipnet::IpNet;
 use prost::Message;
-use swarmblock_core::blocklist::{ip_prefix_to_net, validate_decision};
+use swarmblock_core::blocklist::{ip_prefix_to_net, validate_decision, DecisionError};
 use swarmblock_core::net::normalize_net;
 use swarmblock_core::provenance::{verify_chain, ProvenanceError, VerifiedDecision};
 use swarmblock_core::scoring::PeerPolicy;
@@ -65,38 +65,46 @@ impl<S: MasterStore> FederationInbox<S> {
 #[async_trait]
 impl<S: MasterStore> PeerInbox for FederationInbox<S> {
     async fn deliver(&self, msg: InboundMessage) -> Result<(), MasterError> {
-        let keep_payload = match &msg.body {
-            PeerBody::Decision(d) => matches!(
-                self.state
+        let (label, keep_payload) = match &msg.body {
+            PeerBody::Decision(d) => {
+                let label = self
+                    .state
                     .handle_peer_decision(self.directory.as_ref(), &msg.peer_id, d.clone())
-                    .await,
-                "applied" | "observed"
-            ),
-            PeerBody::Aggregates(a) => {
+                    .await;
+                (label, matches!(label, "applied" | "observed"))
+            }
+            PeerBody::Aggregates(a) => (
                 self.state
                     .handle_peer_aggregates(&msg.peer_id, a.clone())
-                    .await;
-                false
-            }
-            PeerBody::Revocation(r) => {
+                    .await,
+                false,
+            ),
+            PeerBody::Revocation(r) => (
                 self.state
                     .handle_peer_revocation(self.directory.as_ref(), &msg.peer_id, r.clone())
-                    .await;
-                false
-            }
-            PeerBody::KeyDirectory(k) => {
+                    .await,
+                false,
+            ),
+            PeerBody::KeyDirectory(k) => (
                 self.state
                     .handle_peer_key_directory(&msg.peer_id, k.clone())
-                    .await;
-                false
-            }
-            PeerBody::Dispute(d) => {
+                    .await,
+                false,
+            ),
+            PeerBody::Dispute(d) => (
                 self.state
                     .handle_peer_dispute(self.directory.as_ref(), &msg.peer_id, d.clone())
-                    .await;
-                false
-            }
+                    .await,
+                false,
+            ),
         };
+        // A store error is not stored as processed: the session ends, and the sender resends
+        // the message in its next session (with a new sequence number).
+        if label == "internal" {
+            return Err(MasterError::Invalid(
+                "internal error while delivering a peer message".into(),
+            ));
+        }
         self.raw.store(msg, keep_payload).await
     }
 }
@@ -598,11 +606,17 @@ impl<S: MasterStore> MasterState<S> {
         // The master discards addresses from the name resolution of a peer endpoint as well,
         // without penalizing the sender: the DNS operator can set them freely.
         if let Some(kind) = self.infra_hit_kind(&inc.net) {
+            // Own addresses of the master host are named as such: the peer cannot know them.
+            let (alarm, reason) = if kind == InfraKind::Own {
+                ("decision_own_address", "own_address")
+            } else {
+                ("decision_never_block", "never_block")
+            };
             self.peers
                 .alarm(
                     self.store.as_ref(),
                     &inc.sender.peer_id,
-                    "decision_never_block",
+                    alarm,
                     serde_json::json!({ "zone": zone, "target": inc.net.to_string(), "origin": inc.origin }),
                 )
                 .await;
@@ -611,7 +625,7 @@ impl<S: MasterStore> MasterState<S> {
                     .await;
                 self.auto_dispute(inc, "allowlisted").await;
             }
-            return Err("never_block");
+            return Err(reason);
         }
         let own_hit = self
             .known_client_ips()
@@ -883,7 +897,19 @@ impl<S: MasterStore> MasterState<S> {
         local.expires_at_ms = v.expires_at;
         local.strike = 0;
         local.origin_master_id = v.lead.origin.clone();
-        validate_decision(&local, &self.limits).map_err(|e| internal(&e))?;
+        // Input-dependent: the local prefix limits may be stricter than the sender's. Not
+        // a store error and not the sender's fault (ADR-0022): never `internal`, which would
+        // end the session and resend the same message forever.
+        validate_decision(&local, &self.limits).map_err(|e| match e {
+            DecisionError::Prefix(_) | DecisionError::WideWithoutAdminWide => {
+                tracing::info!(zone, error = %e, "peer decision rejected by local prefix limits");
+                "prefix_too_wide"
+            }
+            _ => {
+                tracing::warn!(zone, error = %e, "peer decision rejected by local validation");
+                "relayed_invalid"
+            }
+        })?;
         let row = self.new_row(
             &lead_inc,
             zone,

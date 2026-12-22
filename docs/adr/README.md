@@ -33,6 +33,7 @@ An Architectural Decision Record (ADR) captures an important architectural decis
 | [0021](0021-size-and-count-limits-before-decoding-and-expensive-work.md) | Size and count limits apply before decoding and before expensive work | accepted | 2026-12-22 |
 | [0022](0022-penalties-and-block-lifting-only-for-accountable-data.md) | Penalties and block lifting only for data the actor is accountable for | accepted | 2026-12-22 |
 | [0023](0023-revocation-before-removal-and-atomic-retried-state-changes.md) | Revocation before removal; multi-step state changes are atomic and retried | accepted | 2026-12-22 |
+| [0024](0024-design-rules-for-the-web-panel.md) | Design rules for the web panel | accepted | 2026-12-22 |
 
 ## Status Legend
 
@@ -145,3 +146,7 @@ The chosen option is to penalize a peer only for its own signature, origin or me
 ### ADR-0023: Revocation before removal; multi-step state changes are atomic and retried
 
 The chosen option is to store the revocation before any local removal (fail-closed), to apply a local multi-step change in one store transaction, and to record failed steps and retry them with backoff.
+
+### ADR-0024: Design rules for the web panel
+
+The chosen option is own design rules for every visual change of the web panel: one neutral graphite ramp, teal as the only accent for the primary action, focus and time lines, a thin time-left line for blocks, tokens in `web/src/styles.css`, no external resources, and no new component library.

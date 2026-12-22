@@ -1,8 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useApi } from '../api/ApiProvider';
-import { ConfirmButton, ErrorView, Field, Loading, SecretOnce } from '../components/common';
-import { fmtTime } from '../lib/format';
+import { ConfirmButton, ErrorView, Field, Loading, PageHeader, SecretOnce, Time } from '../components/common';
 import { useMe, useZones } from '../lib/queries';
 
 const NAME_RE = /^[a-z0-9._-]{1,64}$/;
@@ -36,10 +35,10 @@ export function Users() {
   const remove = useMutation({ mutationFn: (n: string) => api.deleteUser(n), onSettled: refresh });
   return (
     <>
-      <h2>Benutzer</h2>
-      <p className="muted">Lokale Panel-Benutzer (Passwort + TOTP). Erfordert admin mit Geltungsbereich master.</p>
+      <PageHeader title="Benutzer" />
+      <p className="meta">Lokale Panel-Benutzer (Passwort + TOTP). Erfordert admin mit Geltungsbereich master.</p>
       <form
-        className="inline-form"
+        className="card inline-form"
         onSubmit={(e) => {
           e.preventDefault();
           setSecret(null);
@@ -78,7 +77,7 @@ export function Users() {
             ))}
           </select>
         </Field>
-        <button type="submit" disabled={!valid || create.isPending}>Benutzer anlegen</button>
+        <button type="submit" className="primary" disabled={!valid || create.isPending}>Benutzer anlegen</button>
         {name && !NAME_RE.test(name) && <span className="field-error">Name: [a-z0-9._-]{'{1,64}'}</span>}
       </form>
       <ErrorView error={createError ?? disable.error ?? remove.error} />
@@ -90,6 +89,7 @@ export function Users() {
       )}
       <Loading q={list} />
       {list.data && (
+        <div className="table-wrap">
         <table>
           <thead><tr><th>Name</th><th>Rolle</th><th>Scope</th><th>Letzter Login</th><th>Status</th><th /></tr></thead>
           <tbody>
@@ -98,9 +98,10 @@ export function Users() {
                 <td>{u.name}</td>
                 <td>{u.role}</td>
                 <td>{u.scope}</td>
-                <td>{fmtTime(u.last_login)}</td>
+                <td><Time ms={u.last_login} /></td>
                 <td>{u.disabled ? 'gesperrt' : 'aktiv'}</td>
-                <td className="actions">
+                <td>
+                  <div className="row-actions">
                   <ConfirmButton
                     label={u.disabled ? 'Entsperren' : 'Sperren'}
                     confirmLabel="Ja"
@@ -109,17 +110,19 @@ export function Users() {
                     onConfirm={() => disable.mutate({ name: u.name, disabled: !u.disabled })}
                   />
                   <ConfirmButton
-                    label="Loeschen"
-                    confirmLabel="Ja, loeschen"
+                    label="Löschen"
+                    confirmLabel="Ja, löschen"
                     danger
                     disabled={u.name === me.data?.name}
                     onConfirm={() => remove.mutate(u.name)}
                   />
+                  </div>
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
+        </div>
       )}
     </>
   );

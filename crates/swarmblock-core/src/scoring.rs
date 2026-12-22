@@ -366,11 +366,23 @@ fn check_secs(name: &str, v: u64) -> Result<(), ScoringError> {
 }
 
 impl ZonePolicy {
-    /// Checks all invariants.
+    /// Checks all invariants of a new policy.
     ///
     /// # Errors
     /// [`ScoringError::InvalidPolicy`] or [`ScoringError::NonFinite`].
     pub fn validate(&self) -> Result<(), ScoringError> {
+        // No ASN source exists, so `require_both` can never be met and no client could gain trust.
+        if self.trust.require_both {
+            return Err(invalid(
+                "trust.require_both is not supported: no ASN source exists, so no client could ever gain trust",
+            ));
+        }
+        self.check_invariants()
+    }
+
+    /// All invariants except `require_both`. Boards and ledgers are built from this check, so a
+    /// zone whose stored policy contains `require_both` still loads (the master logs a warning).
+    fn check_invariants(&self) -> Result<(), ScoringError> {
         check_pos("t_local", self.t_local)?;
         check_pos("per_client_cap", self.per_client_cap)?;
         check_pos("max_trust", self.max_trust)?;
@@ -793,7 +805,7 @@ impl ScoreBoard {
     /// # Errors
     /// If the policy is invalid.
     pub fn new(policy: ZonePolicy) -> Result<Self, ScoringError> {
-        policy.validate()?;
+        policy.check_invariants()?;
         let ktracker = KTracker::new(policy.k_tiers.clone(), policy.k_hysteresis)?;
         Ok(Self {
             policy,
@@ -1382,7 +1394,7 @@ impl TrustLedger {
     /// # Errors
     /// If the policy is invalid.
     pub fn new(policy: &ZonePolicy) -> Result<Self, ScoringError> {
-        policy.validate()?;
+        policy.check_invariants()?;
         Ok(Self {
             policy: policy.clone(),
             clients: HashMap::new(),
@@ -2346,6 +2358,16 @@ mod tests {
         assert_eq!(l.confirm(&a, &c, 0), ConfirmOutcome::NotIndependent);
         let d = ci("d", "10.0.8.0/24", Some(3), "op");
         assert!(matches!(l.confirm(&a, &d, 0), ConfirmOutcome::Gained(_)));
+    }
+
+    #[test]
+    fn require_both_is_rejected_for_new_policies_but_loads_as_stored() {
+        let mut p = ZonePolicy::default();
+        p.trust.require_both = true;
+        let err = p.validate().unwrap_err().to_string();
+        assert!(err.contains("require_both"), "{err}");
+        assert!(TrustLedger::new(&p).is_ok());
+        assert!(ScoreBoard::new(p).is_ok());
     }
 
     #[test]

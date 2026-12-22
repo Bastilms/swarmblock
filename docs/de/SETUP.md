@@ -198,6 +198,8 @@ Wichtige weitere Schlüssel (alle aus `examples/master.toml`; per Umgebung über
 | `[service]` | Zonen-Dienst: Batch-/Push-Limits, `blocklist_valid_for`, `snapshot_max_entries`, `manual_max_ttl`, `admin_wide_max_ttl`, Intervalle, Aufbewahrung, Stream-Limits |
 | `[allowlist]` | globale/zonenweise Allowlists (`global`, `[allowlist.zones]`) |
 
+**Eigene Adressen und Container.** Der Master sperrt nie die Adressen seiner eigenen Netzwerkschnittstellen und seiner Standard-Gateways; er liest sie beim Start und alle 10 Minuten (siehe [ARCHITECTURE 6.6](ARCHITECTURE.md)). Innerhalb eines Containers sind die Schnittstellen jedoch die des Containers, nicht die des Hosts. Der Master kennt die öffentliche Adresse des Hosts daher nicht. Tragen Sie diese öffentliche Adresse selbst unter `[allowlist] global` (oder unter `[allowlist.zones]` für eine Zone) ein; sonst wird eine Sperre auf sie nicht abgelehnt.
+
 Nach dem Anlegen prüft jeder Befehl die Konfiguration; Syntaxfehler und unbekannte Werte führen zu
 einem Startfehler.
 

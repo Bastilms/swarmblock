@@ -38,8 +38,8 @@ use swarmblock_core::tls;
 use zeroize::Zeroizing;
 
 use crate::error::{AgentError, Result};
-use crate::fsutil::{ensure_private_dir, read_secret_bytes, write_atomic};
 use crate::http::exchange;
+use swarmblock_core::fsutil::{ensure_private_dir_root_any_owner, read_secret_bytes, write_atomic};
 
 const FILE: &str = "identity.bin";
 const MAX_RESPONSE: usize = 64 * 1024;
@@ -144,7 +144,7 @@ impl AgentIdentity {
 
     /// Stores the identity atomically (0600).
     pub fn store(&self, state_dir: &Path) -> Result<()> {
-        ensure_private_dir(state_dir)?;
+        ensure_private_dir_root_any_owner(state_dir)?;
         let seed = self
             .hybrid
             .to_seed()
@@ -231,7 +231,7 @@ pub async fn enroll(
             token.zone_id
         )));
     }
-    ensure_private_dir(state_dir)?;
+    ensure_private_dir_root_any_owner(state_dir)?;
     if AgentIdentity::exists(state_dir) {
         return Err(AgentError::Config(format!(
             "already enrolled (state in {}); remove {FILE} to enroll again",

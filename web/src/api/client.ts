@@ -88,14 +88,14 @@ export function describeError(e: unknown): string {
   const m = e.message !== e.code ? ` (${e.message})` : '';
   switch (e.status) {
     case 0: return 'Master nicht erreichbar.';
-    case 400: return `Ungueltige Eingabe${m}.`;
-    case 401: return 'Nicht angemeldet oder Token/Sitzung ungueltig/abgelaufen.';
-    case 403: return 'Keine Berechtigung: Rolle oder Geltungsbereich reicht fuer diese Aktion nicht aus.';
+    case 400: return `Ungültige Eingabe${m}.`;
+    case 401: return 'Nicht angemeldet oder Token/Sitzung ungültig/abgelaufen.';
+    case 403: return 'Keine Berechtigung: Rolle oder Geltungsbereich reicht für diese Aktion nicht aus.';
     case 404: return 'Nicht gefunden (oder ausserhalb des Geltungsbereichs).';
     case 409: return `Konflikt${m}.`;
     case 422:
       return e.code === 'target_protected'
-        ? 'Ziel ist vollstaendig durch Allowlists geschuetzt.'
+        ? 'Ziel ist vollständig durch Allowlists geschützt.'
         : `Nicht verarbeitbar${m}.`;
     case 429: return 'Zu viele Anfragen (Rate-Limit). Bitte kurz warten und erneut versuchen.';
     default: return e.status >= 500 ? 'Interner Fehler des Masters.' : `Fehler ${e.status}${m}.`;

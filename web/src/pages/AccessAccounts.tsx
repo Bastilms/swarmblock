@@ -2,9 +2,9 @@ import { useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useApi } from '../api/ApiProvider';
 import { ApiError } from '../api/client';
-import { ConfirmButton, ErrorView, Field, Loading, Notice, SecretOnce } from '../components/common';
-import { fmtTime } from '../lib/format';
+import { ConfirmButton, ErrorView, Field, Loading, Notice, PageHeader, SecretOnce, Time } from '../components/common';
 import { canMaster } from '../lib/permissions';
+import { STATUS_LABEL } from '../lib/format';
 import { useMe } from '../lib/queries';
 import type { AccessTokenResponse } from '../api/types';
 
@@ -36,13 +36,13 @@ function CreateForm({ onDone }: { onDone: () => void }) {
     <section className="card">
       <h3>Account anlegen</h3>
       <form onSubmit={submit} className="inline-form">
-        <Field label="Login-Identitaet (optional, wird nur gehasht gespeichert)">
+        <Field label="Login-Identität (optional, wird nur gehasht gespeichert)">
           <input value={identity} onChange={(e) => setIdentity(e.target.value)} autoComplete="off" />
         </Field>
         <label className="check">
           <input type="checkbox" checked={banned} onChange={(e) => setBanned(e.target.checked)} /> Trotz Sperreintrag freigeben
         </label>
-        <button type="submit" disabled={m.isPending}>Anlegen</button>
+        <button type="submit" className="primary" disabled={m.isPending}>Anlegen</button>
       </form>
       <ErrorView error={m.error} />
       {m.isSuccess && <Notice kind="ok">Account angelegt.</Notice>}
@@ -93,50 +93,50 @@ function Detail({ id, canWrite, onGone }: { id: string; canWrite: boolean; onGon
       {secret && (
         <>
           <SecretOnce label="Access-Token" value={secret.token} onDismiss={() => setSecret(null)} />
-          <p className="muted">Laeuft ab: {fmtTime(secret.expires_at)}</p>
+          <p className="muted">Läuft ab: <Time ms={secret.expires_at} /></p>
         </>
       )}
       {info && <Notice kind="ok">{info}</Notice>}
       {a && (
         <>
           <dl>
-            <dt>Identitaet (maskiert)</dt><dd>{a.login_identity ?? '–'}</dd>
-            <dt>Trust / Status</dt><dd>{a.trust} / <span className={`badge ${a.status === 'active' ? 'active' : 'suspended'}`}>{a.status}</span></dd>
-            <dt>Erstellt</dt><dd>{fmtTime(a.created_at)}</dd>
-            {a.removed_at !== null && <><dt>Entfernt</dt><dd>{fmtTime(a.removed_at)}</dd></>}
+            <dt>Identität (maskiert)</dt><dd>{a.login_identity ?? '–'}</dd>
+            <dt>Trust / Status</dt><dd>{a.trust} / <span className={`badge ${a.status === 'active' ? 'active' : 'suspended'}`}>{STATUS_LABEL[a.status] ?? a.status}</span></dd>
+            <dt>Erstellt</dt><dd><Time ms={a.created_at} /></dd>
+            {a.removed_at !== null && <><dt>Entfernt</dt><dd><Time ms={a.removed_at} /></dd></>}
             <dt>Offene Tokens</dt><dd>{a.open_tokens}</dd>
           </dl>
-          <h4>Schluessel</h4>
+          <h4>Schlüssel</h4>
           {a.keys.length === 0 ? (
-            <p className="muted">Keine Schluessel registriert.</p>
+            <p className="muted">Keine Schlüssel registriert.</p>
           ) : (
-            <table>
+            <div className="table-wrap"><table>
               <thead><tr><th>Fingerprint</th><th>Registriert</th><th>Karenz bis</th><th>Widerrufen</th><th>Verbunden</th>{canWrite && <th />}</tr></thead>
               <tbody>
                 {a.keys.map((k) => (
                   <tr key={k.key_id}>
                     <td><code>{k.key_id}</code></td>
-                    <td>{fmtTime(k.registered_at)}</td>
-                    <td>{fmtTime(k.grace_until)}</td>
-                    <td>{k.revoked_at === null ? '–' : fmtTime(k.revoked_at)}</td>
+                    <td><Time ms={k.registered_at} /></td>
+                    <td><Time ms={k.grace_until} /></td>
+                    <td><Time ms={k.revoked_at} /></td>
                     <td>{k.connected ? 'ja' : 'nein'}</td>
                     {canWrite && (
                       <td>
                         {k.revoked_at === null && (
-                          <ConfirmButton label="Widerrufen" confirmLabel="Ja, Schluessel widerrufen" danger onConfirm={() => revoke.mutate(k.key_id)} />
+                          <ConfirmButton label="Widerrufen" confirmLabel="Ja, Schlüssel widerrufen" danger onConfirm={() => revoke.mutate(k.key_id)} />
                         )}
                       </td>
                     )}
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </table></div>
           )}
           <h4>Statistik</h4>
           <dl>
             <dt>Angenommene Meldungen</dt><dd>{a.stats.accepted}</dd>
             <dt>Decisions</dt><dd>{a.stats.decisions}</dd>
-            <dt>Letzte angenommene Meldung</dt><dd>{fmtTime(a.stats.last_accepted_at)}</dd>
+            <dt>Letzte angenommene Meldung</dt><dd><Time ms={a.stats.last_accepted_at} /></dd>
             <dt>Verworfen (nach Grund)</dt>
             <dd>
               {Object.keys(a.stats.rejected).length === 0
@@ -155,7 +155,7 @@ function Detail({ id, canWrite, onGone }: { id: string; canWrite: boolean; onGon
                 <ConfirmButton label="Freigeben" confirmLabel="Ja, freigeben" onConfirm={() => resume.mutate()} />
               )}
               <label className="check">
-                <input type="checkbox" checked={banOnRemove} onChange={(e) => setBanOnRemove(e.target.checked)} /> Mit Sperreintrag (Identitaet kann sich nicht erneut registrieren)
+                <input type="checkbox" checked={banOnRemove} onChange={(e) => setBanOnRemove(e.target.checked)} /> Mit Sperreintrag (Identität kann sich nicht erneut registrieren)
               </label>
               <ConfirmButton
                 label="Account entfernen"
@@ -179,7 +179,7 @@ export function AccessAccounts() {
   const [sel, setSel] = useState<string | null>(null);
   return (
     <>
-      <h2>Access-Accounts</h2>
+      <PageHeader title="Access-Accounts" />
       {!canWrite && <p className="muted">Schreibende Aktionen erfordern admin mit Geltungsbereich master.</p>}
       {list.isLoading ? <Loading q={list} /> : <RoleInactive error={list.error} />}
       {canWrite && !list.error && <CreateForm onDone={() => qc.invalidateQueries({ queryKey: ['access-accounts'] })} />}
@@ -187,21 +187,21 @@ export function AccessAccounts() {
         list.data.length === 0 ? (
           <Notice>Keine Accounts.</Notice>
         ) : (
-          <table>
-            <thead><tr><th>Account-ID</th><th>Identitaet</th><th>Trust</th><th>Status</th><th>Erstellt</th><th /></tr></thead>
+          <div className="table-wrap"><table>
+            <thead><tr><th>Account-ID</th><th>Identität</th><th>Trust</th><th>Status</th><th>Erstellt</th><th /></tr></thead>
             <tbody>
               {list.data.map((a) => (
                 <tr key={a.account_id}>
                   <td><code>{a.account_id}</code></td>
                   <td>{a.login_identity ?? '–'}</td>
                   <td>{a.trust}</td>
-                  <td><span className={`badge ${a.status === 'active' ? 'active' : 'suspended'}`}>{a.status}</span></td>
-                  <td>{fmtTime(a.created_at)}</td>
+                  <td><span className={`badge ${a.status === 'active' ? 'active' : 'suspended'}`}>{STATUS_LABEL[a.status] ?? a.status}</span></td>
+                  <td><Time ms={a.created_at} /></td>
                   <td><button type="button" onClick={() => setSel(sel === a.account_id ? null : a.account_id)}>Details</button></td>
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
         )
       )}
       {sel && <Detail key={sel} id={sel} canWrite={canWrite} onGone={() => setSel(null)} />}

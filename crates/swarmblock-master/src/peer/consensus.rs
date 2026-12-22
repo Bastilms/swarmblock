@@ -215,6 +215,9 @@ impl<S: MasterStore> MasterState<S> {
         if self.active_client_overlaps_any_zone(net) {
             return Some("own_client");
         }
+        if self.own_overlaps(net) {
+            return Some("own_address");
+        }
         if self.infra_overlaps(net) {
             return Some("never_block");
         }
@@ -365,11 +368,17 @@ impl<S: MasterStore> MasterState<S> {
         // peer endpoint's DNS name also drops the contribution, but does not penalise the
         // sender: whoever controls the DNS name can set that address freely.
         if let Some(kind) = self.infra_hit_kind(&inc.net) {
+            // Own addresses of the master host are named as such: the sender cannot know them.
+            let (alarm, reason) = if kind == InfraKind::Own {
+                ("community_own_address", "own_address")
+            } else {
+                ("community_never_block", "never_block")
+            };
             self.peers
                 .alarm(
                     self.store.as_ref(),
                     &inc.sender.peer_id,
-                    "community_never_block",
+                    alarm,
                     serde_json::json!({ "target": inc.net.to_string(), "origin": inc.origin }),
                 )
                 .await;
@@ -377,7 +386,7 @@ impl<S: MasterStore> MasterState<S> {
                 self.peer_trust_penalty_limited(&inc.sender.peer_id, "allowlisted")
                     .await;
             }
-            return Err("never_block");
+            return Err(reason);
         }
         let _guard = self.peers.community_lock.lock().await;
         // Emergency stop/removal/deactivation may have run since the sender was read

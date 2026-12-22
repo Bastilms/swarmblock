@@ -24,7 +24,7 @@ use swarmblock_proto::v1::{
 };
 
 use crate::error::{BouncerError, Result};
-use crate::fsutil::write_atomic;
+use swarmblock_core::fsutil::write_atomic;
 
 /// Maximum number of entries that the receiver holds.
 const RECEIVER_MAX_ENTRIES: usize = 1_000_000;

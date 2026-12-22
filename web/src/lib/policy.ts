@@ -12,26 +12,26 @@ export const TOP_FIELDS: NumField[] = [
   { key: 'min_span_secs', label: 'Mindestverteilung (s)', int: true, min: 0 },
   { key: 'per_client_cap', label: 'Deckel je Client', gtZero: true },
   { key: 'dedup_bucket_secs', label: 'Dedup-Bucket (s)', int: true, min: 1 },
-  { key: 'max_count_per_bucket', label: 'Max. Zaehlung je Bucket', int: true, min: 1 },
+  { key: 'max_count_per_bucket', label: 'Max. Zählung je Bucket', int: true, min: 1 },
   { key: 'ttl_base_secs', label: 'Basis-TTL (s)', int: true, min: 1 },
   { key: 'ttl_max_secs', label: 'Max. TTL (s)', int: true, min: 1 },
   { key: 'backoff_factor', label: 'Backoff-Faktor (>= 2)', int: true, min: 2 },
   { key: 'new_client_trust_threshold', label: 'Trust-Schwelle "nicht neu"', min: 0 },
   { key: 'max_trust', label: 'Max. Trust', gtZero: true },
-  { key: 'min_distinct_ips_per_prefix', label: 'Min. IPs je Praefix', int: true, min: 1 },
-  { key: 'prefix_threshold_factor', label: 'Praefix-Schwellenfaktor', gtZero: true },
-  { key: 'max_keys', label: 'Max. Schluessel', int: true, min: 1 },
+  { key: 'min_distinct_ips_per_prefix', label: 'Min. IPs je Präfix', int: true, min: 1 },
+  { key: 'prefix_threshold_factor', label: 'Präfix-Schwellenfaktor', gtZero: true },
+  { key: 'max_keys', label: 'Max. Schlüssel', int: true, min: 1 },
   { key: 'full_quorum_k', label: 'Volles Quorum k (>= 2)', int: true, min: 2 },
-  { key: 'max_targets_per_key', label: 'Max. Ziele je Schluessel', int: true, min: 1 },
+  { key: 'max_targets_per_key', label: 'Max. Ziele je Schlüssel', int: true, min: 1 },
 ];
 
 export const TRUST_FIELDS: NumField[] = [
   { key: 'initial_trust', label: 'Start-Trust', min: 0 },
-  { key: 'gain_per_confirmation', label: 'Zuwachs je Bestaetigung', min: 0 },
+  { key: 'gain_per_confirmation', label: 'Zuwachs je Bestätigung', min: 0 },
   { key: 'other_operator_factor', label: 'Faktor anderer Betreiber', min: 0 },
   { key: 'gain_cap_per_period', label: 'Max. Zuwachs je Zeitraum', min: 0 },
   { key: 'period_secs', label: 'Zeitraum (s)', int: true, min: 1 },
-  { key: 'max_confirmations_per_source', label: 'Max. Bestaetigungen je Quelle', int: true, min: 0 },
+  { key: 'max_confirmations_per_source', label: 'Max. Bestätigungen je Quelle', int: true, min: 0 },
   { key: 'lockout_secs', label: 'Sperrfrist (s)', int: true, min: 0 },
   { key: 'penalty', label: 'Abzug je Anomalie', min: 0 },
 ];
@@ -42,7 +42,7 @@ export const PEER_FIELDS: NumField[] = [
   { key: 'single_source_weight', label: 'Gewicht single_source', min: 0 },
   { key: 'window_secs', label: 'Fenster (s)', int: true, min: 1 },
   { key: 'max_ttl_secs', label: 'Max. TTL (s)', int: true, min: 1 },
-  { key: 'max_entries', label: 'Max. Eintraege', int: true, min: 1 },
+  { key: 'max_entries', label: 'Max. Einträge', int: true, min: 1 },
 ];
 
 function checkNum(v: unknown, f: NumField, path: string, errs: string[]): void {
@@ -94,7 +94,7 @@ export function validatePolicy(p: unknown): string[] {
     }
   } else if (p.scenarios !== undefined) errs.push('scenarios: Objekt erforderlich');
   if (typeof p.ttl_base_secs === 'number' && typeof p.ttl_max_secs === 'number' && p.ttl_base_secs > p.ttl_max_secs)
-    errs.push('ttl_base_secs darf ttl_max_secs nicht uebersteigen');
+    errs.push('ttl_base_secs darf ttl_max_secs nicht übersteigen');
   if (p.allow_single_client !== undefined) {
     if (typeof p.allow_single_client !== 'boolean') errs.push('allow_single_client: true oder false erforderlich');
     else if (p.allow_single_client) {
@@ -102,7 +102,7 @@ export function validatePolicy(p: unknown): string[] {
       const num = (k: string, d: number) => (typeof p[k] === 'number' ? (p[k] as number) : d);
       const single = num('max_trust', 0.9) * num('per_client_cap', 2.0);
       if (single < num('t_local', 3.0))
-        errs.push(`allow_single_client: max_trust * per_client_cap (${single}) muss >= t_local sein; per_client_cap oder max_trust erhoehen bzw. t_local senken`);
+        errs.push(`allow_single_client: max_trust * per_client_cap (${single}) muss >= t_local sein; per_client_cap oder max_trust erhöhen bzw. t_local senken`);
     }
   }
   return errs;

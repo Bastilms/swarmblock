@@ -29,8 +29,9 @@ use crate::backend::Backend;
 use crate::config::{AgentConfig, BackendConfig};
 use crate::error::{AgentError, Result};
 use crate::fetch::{endpoint_addrs, Source};
-use crate::fsutil::{read_trusted_file, write_atomic};
+use crate::fsutil::read_trusted_file;
 use crate::ipc::{ForwardKind, ListState, Outcome, StatusInfo};
+use swarmblock_core::fsutil::write_atomic;
 
 /// Current time in Unix milliseconds.
 #[must_use]

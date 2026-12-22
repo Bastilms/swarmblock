@@ -199,6 +199,8 @@ with the prefix `SWARMBLOCK_`, using `__` for nesting):
 | `[service]` | zone service: batch and push limits, `blocklist_valid_for`, `snapshot_max_entries`, `manual_max_ttl`, `admin_wide_max_ttl`, intervals, retention, stream limits |
 | `[allowlist]` | global and per-zone allowlists (`global`, `[allowlist.zones]`) |
 
+**Own addresses and containers.** The master never blocks the addresses of its own network interfaces and its default gateways; it reads them at startup and every 10 minutes (see [ARCHITECTURE 6.6](ARCHITECTURE.md)). Inside a container, however, the interfaces are those of the container, not of the host, so the master does not know the host's public address. Add that public address yourself to `[allowlist] global` (or to `[allowlist.zones]` for one zone); otherwise a block on it is not refused.
+
 After you create the file, every command checks the configuration; syntax errors and unknown values lead
 to a startup error.
 

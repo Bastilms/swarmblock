@@ -56,7 +56,7 @@ make test         # cargo test --workspace
 make nft-test     # nftables tests (requires CAP_NET_ADMIN in the container)
 make web          # web panel: typecheck, lint, test, build, npm audit
 make images       # Docker images: swarmblock-master, swarmblock-panel, swarmblock-master:panel, swarmblock-bouncer
-make deny         # cargo-deny and cargo-audit
+make deny         # cargo-deny
 ```
 
 The GitHub workflow `.github/workflows/release.yml` builds the release binaries and pushes the images to GHCR

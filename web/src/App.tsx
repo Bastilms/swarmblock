@@ -34,7 +34,7 @@ export function App() {
       alive = false;
     };
   }, [adapter]);
-  if (!restored) return <p className="muted">Laedt …</p>;
+  if (!restored) return <p className="muted">Lädt …</p>;
   if (!authenticated) return <Login error={loginError} onError={setLoginError} />;
   return (
     <Routes>

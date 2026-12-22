@@ -41,10 +41,18 @@ A user such as `admin@master` is created on the page „Benutzer“, with `swarm
 
 ## Pages
 
-Dashboard, Zonen (policy as a validated form + JSON, zone dry run, create), Clients, Enrollment-Tokens,
+Übersicht (Dashboard), Zonen (policy as a validated form + JSON, zone dry run, create), Clients, Enrollment-Tokens,
 Decisions (filter, paging, block/allow, remove), Allowlists (global/zone), Community (candidates, community decisions, disputes), Peers (import with fingerprint display and a mandatory checkbox, edit, enable/disable, withdraw, remove, objection/dispute to community peers; `admin@master` on the small master: join an access master with a token field (password field, cleared after submission, never stored), send/receive mode, and leave with confirmation), Access-Accounts (only master-wide roles; list, detail with keys/open tokens/statistics; `admin@master`: create, issue a token once, invalidate open tokens, block/unblock, revoke keys, remove optionally with a block entry; if the access role is inactive, a notice appears), API-Tokens, Benutzer (admin@master), Audit-Log (server-side filters), Master-Dry-Run (current state with deadline).
 
 The labels „Zonen“ and „Benutzer“ are kept as they appear in the panel's user interface (`web/src/components/Layout.tsx`), which is still in German.
+
+## Design tokens and shared components
+
+`src/styles.css` holds every token as a custom property: `--c-*` colors (light by default, dark through `prefers-color-scheme`), `--s-*` spacing on a 4px grid, `--r-*` radius, `--ease` and `--dur` for motion. The accent `--c-accent` is reserved for the primary action, the focus ring, the selection mark and the time lines.
+
+Shared pieces: `PageHeader`, `Time` (date without seconds, exact value in `title`), `ConfirmButton`, `Notice` and `ErrorView` in `src/components/common.tsx`; `TimeLeft` (remaining time with a 2 px share line) in `src/components/TimeLeft.tsx`. The timeline and signal data are pure functions in `src/lib/dashboard.ts`.
+
+The panel is served under a strict CSP (`style-src 'self'`): do not add inline `<style>` or `style` attributes. Dynamic lengths use SVG attributes or `<progress>`.
 
 ## Delivery directly by the master
 

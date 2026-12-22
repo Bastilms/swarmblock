@@ -764,11 +764,22 @@ impl PortalState {
             Err(StoreError::Banned) => return Ok(None),
             // A parallel login has already created the account.
             Err(StoreError::AlreadyExists) => {
-                return Ok(self
+                let existing = self
                     .master
                     .store
                     .find_access_account_by_identity(hash)
-                    .await?);
+                    .await?;
+                // The intent entry above names an account that was never created: record why.
+                self.master
+                    .audit_checked(
+                        "portal",
+                        "access.portal_registration_dropped",
+                        existing.as_ref().map(|a| a.account_id.clone()),
+                        serde_json::json!({ "identity": masked, "dropped_account": account_id }),
+                    )
+                    .await
+                    .map_err(PortalError::from)?;
+                return Ok(existing);
             }
             Err(e) => return Err(e.into()),
         }

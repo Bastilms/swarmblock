@@ -68,6 +68,7 @@ Legend: **Implemented** · **Partial** · **Partly built** (code exists, a part 
 | Report through the heartbeat: clients report their enforcer state to the master (memory only on the master); shown in the API client list, `swarmblockctl client show` and the panel Clients page | Implemented | `swarmblock-proto/proto/swarmblock/v1/client.proto` (`EnforcerReport`), `swarmblock-client/src/report.rs`, `swarmblock-master/src/enforcer_report.rs`, `daemon.rs`, `enforce/cases.rs` |
 | E-mail canonicalization state check: the access portal refuses to start if the stored state of the canonicalization rules does not match the implementation or the configured rules; the rest of the master keeps running | Implemented | `swarmblock-master/src/access/identity.rs` (`check_canonical_email_state`), `access/portal/mod.rs` (`portal_may_start`) |
 | Operator-confirmed client addresses: `protect-address` confirms a client's address and protects the blocks that cover it; `approve --expect-address` does the same at approval. A later address change raises `alarm.client_address_changed` (at most one per client and hour) and does not adjust existing blocks | Implemented | `swarmblock-master/src/state.rs` (`set_confirmed_address`, `alarm.client_address_changed`), `admin.rs`, `api/handlers.rs` (`protect-address`), `swarmblock-cli/src/commands.rs` (`--expect-address`) |
+| Self-protection of the master (own interface addresses and default gateways are never blocked) | Implemented | `swarmblock-master/src/own_addresses.rs`, `state.rs` (`never_block_reason`), `jobs.rs` |
 
 ## 2. Partly built (code exists, a part is missing)
 
@@ -83,7 +84,6 @@ Legend: **Implemented** · **Partial** · **Partly built** (code exists, a part 
 | Concept item (TECH_STACK.md) | Status | Location / note |
 |---|---|---|
 | Lists of known services (for example of well-known providers) | Planned | not present |
-| Self-protection of the master (the master does not block its own addresses) | Planned | not present |
 | Download of the community allowlist (for members) | Planned | The master allowlist is in the signed payload, but there is no separate download for community members. |
 | Revocation of certificates and keys to peers | Planned | see section 2 |
 | OIDC login for the admin panel | Planned | The panel uses password + TOTP (`users.rs`). OIDC exists only for the access portal. |

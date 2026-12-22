@@ -63,7 +63,7 @@ export class MemoryTokenAdapter extends Emitter implements AuthAdapter {
     if (typeof input !== 'string') throw new Error('Erwartet ein API-Token.');
     const t = input.trim();
     if (!isPlausibleToken(t)) {
-      throw new Error('Ungueltiges Token-Format (erwartet swbt1.…).');
+      throw new Error('Ungültiges Token-Format (erwartet swbt1.…).');
     }
     this.token = t;
     this.emit();
@@ -79,7 +79,7 @@ const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 function loginError(status: number): Error {
   switch (status) {
-    case 401: return new Error('Anmeldung fehlgeschlagen: Benutzer, Passwort oder TOTP-Code ungueltig.');
+    case 401: return new Error('Anmeldung fehlgeschlagen: Benutzer, Passwort oder TOTP-Code ungültig.');
     case 403: return new Error('Anmeldung nicht erlaubt: Origin des Panels ist nicht in admin_allowed_origins eingetragen.');
     case 429: return new Error('Zu viele Anmeldeversuche. Bitte einige Minuten warten.');
     case 0: return new Error('Master nicht erreichbar.');

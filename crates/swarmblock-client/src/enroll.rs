@@ -34,8 +34,9 @@ use swarmblock_proto::v1::EnrollRequest;
 
 use crate::config::{resolve_addrs, ClientConfig};
 use crate::error::{ClientError, Result};
-use crate::fsutil::{ensure_private_dir, process_euid, sync_dir, write_atomic};
+use crate::fsutil::process_euid;
 use crate::state::{PinnedItem, Store};
+use swarmblock_core::fsutil::{ensure_private_dir_root_any_owner, sync_dir, write_atomic};
 
 const HYBRID_SEED_FILE: &str = "hybrid.seed";
 const TLS_KEY_FILE: &str = "tls.key.der";
@@ -110,7 +111,7 @@ fn read_optional(path: &Path) -> Result<Option<Vec<u8>>> {
 
 fn rename_synced(from: &Path, to: &Path, dir: &Path) -> Result<()> {
     std::fs::rename(from, to)?;
-    sync_dir(dir)
+    sync_dir(dir).map_err(ClientError::from)
 }
 
 fn remove_synced(path: &Path, dir: &Path) -> Result<()> {
@@ -119,7 +120,7 @@ fn remove_synced(path: &Path, dir: &Path) -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
     }
-    sync_dir(dir)
+    sync_dir(dir).map_err(ClientError::from)
 }
 
 /// Completes an interrupted exchange. Only a pair
@@ -249,9 +250,9 @@ pub async fn enroll(
         .map_err(|e| ClientError::Config(format!("invalid enrollment token: {e}")))?;
 
     // Prepare before the token is consumed.
-    ensure_private_dir(&cfg.state_dir)?;
+    ensure_private_dir_root_any_owner(&cfg.state_dir)?;
     let keys_dir = cfg.keys_dir();
-    ensure_private_dir(&keys_dir)?;
+    ensure_private_dir_root_any_owner(&keys_dir)?;
     if let Some(parent) = cfg.master_key_file.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -448,6 +449,7 @@ mod tests {
     use super::*;
     use crate::testutil::TempDir;
     use std::os::unix::fs::MetadataExt;
+    use swarmblock_core::fsutil::ensure_private_dir;
 
     /// Matching (certificate, key) pair.
     fn pair() -> (Vec<u8>, Vec<u8>) {

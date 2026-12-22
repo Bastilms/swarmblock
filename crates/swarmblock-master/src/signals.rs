@@ -19,7 +19,7 @@ use swarmblock_proto::v1::{
 
 use crate::error::MasterError;
 use crate::state::{MasterState, MasterStore, Reporter, MAX_REPORTERS_PER_KEY};
-use crate::store::{ClientStatus, Millis, Strike};
+use crate::store::{Millis, Strike};
 use crate::util::uuid_v7;
 
 /// Bound for counter values in the evidence.
@@ -27,6 +27,12 @@ const MAX_EVIDENCE_COUNT: u32 = 1_000_000;
 /// Length limits.
 const MAX_SCENARIO_LEN: usize = 64;
 const MAX_PROTOCOL_LEN: usize = 32;
+
+/// True if `blocked` holds `target` or one of its supernets (a block covers its sub-prefixes).
+fn covered_by_block(blocked: &BTreeSet<IpNet>, target: &IpNet) -> bool {
+    (0..=target.prefix_len())
+        .any(|len| IpNet::new(target.addr(), len).is_ok_and(|net| blocked.contains(&net.trunc())))
+}
 
 /// Authenticated sender of a batch (only from identity and store).
 #[derive(Debug, Clone)]
@@ -201,7 +207,7 @@ impl<S: MasterStore> MasterState<S> {
         );
 
         // Signals on IPs of own active clients (also of other zones): audit + alarm.
-        let own_hits = self.own_ip_hits(valid.iter().map(|(ip, _)| *ip)).await;
+        let own_hits = self.own_ip_hits(valid.iter().map(|(ip, _)| *ip));
         if !own_hits.is_empty() {
             tracing::error!(
                 zone,
@@ -377,7 +383,7 @@ impl<S: MasterStore> MasterState<S> {
     }
 
     /// Addresses from `ips` that belong to an active client (of any zone).
-    async fn own_ip_hits(&self, ips: impl Iterator<Item = IpAddr>) -> Vec<IpAddr> {
+    fn own_ip_hits(&self, ips: impl Iterator<Item = IpAddr>) -> Vec<IpAddr> {
         let known = self.known_client_ips();
         if known.is_empty() {
             return Vec::new();
@@ -385,13 +391,8 @@ impl<S: MasterStore> MasterState<S> {
         let wanted: BTreeSet<IpAddr> = ips.collect();
         let mut hits = BTreeSet::new();
         for (zone, client, ip) in known {
-            if !wanted.contains(&ip) {
-                continue;
-            }
-            if let Ok(Some(rec)) = self.store.get_client(&zone, &client).await {
-                if rec.status == ClientStatus::Active {
-                    hits.insert(ip);
-                }
+            if wanted.contains(&ip) && self.client_is_active(&zone, &client) {
+                hits.insert(ip);
             }
         }
         hits.into_iter().collect()
@@ -410,36 +411,40 @@ impl<S: MasterStore> MasterState<S> {
         let _allow_guard = self.allowlist_lock.read().await;
         let policy = self.zone_policy(zone).await?;
         let active = self.store.active_decisions(zone, now_ms).await?;
-        let own_ips: Vec<(String, IpAddr)> = {
-            let mut v = Vec::new();
-            for (z, c, ip) in self.known_client_ips() {
-                if z != zone {
-                    continue;
-                }
-                if let Ok(Some(rec)) = self.store.get_client(&z, &c).await {
-                    if rec.status == ClientStatus::Active {
-                        v.push((c, ip));
-                    }
-                }
+        // Parsed once per call: blocks as a set (a target is covered by a block that is the
+        // target or one of its supernets), allows as a list for the overlap check.
+        let mut blocked: BTreeSet<IpNet> = BTreeSet::new();
+        let mut allowed: Vec<IpNet> = Vec::new();
+        for d in &active {
+            let Some(net) = d
+                .target
+                .as_ref()
+                .and_then(|t| swarmblock_core::blocklist::ip_prefix_to_net(t).ok())
+            else {
+                continue;
+            };
+            if d.action == i32::from(Action::Allow) {
+                allowed.push(net);
+            } else {
+                blocked.insert(net.trunc());
             }
-            v
-        };
+        }
+        let own_ips: Vec<(String, IpAddr)> = self
+            .known_client_ips()
+            .into_iter()
+            .filter(|(z, c, _)| z == zone && self.client_is_active(z, c))
+            .map(|(_, c, ip)| (c, ip))
+            .collect();
         let ttl_max_ms = i64::try_from(policy.ttl_max_secs)
             .unwrap_or(i64::MAX)
             .saturating_mul(1000);
         for proposal in proposals {
             let mut issued = None;
             for target in &proposal.targets {
-                let covered = active.iter().any(|d| {
-                    d.target
-                        .as_ref()
-                        .and_then(|t| swarmblock_core::blocklist::ip_prefix_to_net(t).ok())
-                        .is_some_and(|net| {
-                            let allow = d.action == i32::from(Action::Allow);
-                            (allow && (net.contains(target) || target.contains(&net)))
-                                || (!allow && net.contains(target))
-                        })
-                });
+                let covered = covered_by_block(&blocked, target)
+                    || allowed
+                        .iter()
+                        .any(|net| net.contains(target) || target.contains(net));
                 if covered {
                     continue;
                 }
@@ -465,6 +470,16 @@ impl<S: MasterStore> MasterState<S> {
                         "decision.suppressed_own_client",
                         Some(format!("{zone}/{target}")),
                         serde_json::json!({ "client_id": client, "score": proposal.score }),
+                    )
+                    .await;
+                    continue;
+                }
+                if self.own_overlaps(target) {
+                    self.audit(
+                        "system",
+                        "decision.suppressed_own_address",
+                        Some(format!("{zone}/{target}")),
+                        serde_json::json!({ "score": proposal.score }),
                     )
                     .await;
                     continue;
@@ -520,8 +535,11 @@ impl<S: MasterStore> MasterState<S> {
                     continue;
                 }
                 let saved = self.store.put_decision(zone, body).await?;
+                blocked.insert(target.trunc());
                 crate::metrics::decision_created(zone);
-                self.store
+                // The decision is stored, so it is audited and published even if the strike fails.
+                let strike_stored = self
+                    .store
                     .set_strike(
                         &prefix,
                         Strike {
@@ -529,7 +547,10 @@ impl<S: MasterStore> MasterState<S> {
                             last_expires_at: expires,
                         },
                     )
-                    .await?;
+                    .await;
+                if let Err(e) = strike_stored {
+                    tracing::error!(zone, %target, error = %e, "strike not stored; decision kept");
+                }
                 self.audit(
                     "system",
                     "decision.create",
@@ -559,5 +580,178 @@ impl<S: MasterStore> MasterState<S> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod covered_tests {
+    use super::*;
+
+    fn net(s: &str) -> IpNet {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn block_covers_its_sub_prefixes_and_itself_only() {
+        let blocked: BTreeSet<IpNet> = [net("10.1.0.0/16"), net("2001:db8::/32")]
+            .into_iter()
+            .collect();
+        // Supernet of the target blocks it, also when the target is not truncated.
+        assert!(covered_by_block(&blocked, &net("10.1.2.0/24")));
+        assert!(covered_by_block(&blocked, &net("10.1.2.7/32")));
+        assert!(covered_by_block(&blocked, &net("10.1.0.0/16")));
+        // A wider target and a sibling are not covered.
+        assert!(!covered_by_block(&blocked, &net("10.0.0.0/8")));
+        assert!(!covered_by_block(&blocked, &net("10.2.0.0/24")));
+        // Other family.
+        assert!(covered_by_block(&blocked, &net("2001:db8:1::/48")));
+        // A target that is not truncated is matched by its network.
+        assert!(covered_by_block(&blocked, &net("10.1.2.7/24")));
+    }
+}
+
+#[cfg(test)]
+mod issue_decisions_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    use crate::clock::SystemClock;
+    use crate::config::MasterConfig;
+    use crate::identity::MasterIdentity;
+    use crate::init::{init, open_initialized_store, open_keystore};
+    use crate::store::{DecisionStore, SqliteStore, ZoneStore};
+    use swarmblock_core::blocklist::ip_prefix_to_net;
+    use swarmblock_core::scoring::ZonePolicy;
+    use swarmblock_proto::v1::{DecisionSource, IpPrefix};
+
+    /// Removes the temporary data directory when the test ends.
+    struct TempDir(std::path::PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Master with zone `z`, set up as in `tests/never_block_adjust.rs`.
+    async fn master() -> (TempDir, Arc<MasterState<SqliteStore>>, Arc<SqliteStore>) {
+        let mut r = [0u8; 8];
+        aws_lc_rs::rand::fill(&mut r).unwrap();
+        let hex: String = r.iter().map(|b| format!("{b:02x}")).collect();
+        let tmp = TempDir(std::env::temp_dir().join(format!("swb-signals-{hex}")));
+        // `for_tests` writes the passphrase file next to the data directory.
+        std::fs::create_dir_all(&tmp.0).unwrap();
+        let cfg = MasterConfig::for_tests("m1", tmp.0.join("data"));
+        init(&cfg).await.unwrap();
+        let store = Arc::new(open_initialized_store(&cfg).await.unwrap());
+        let identity = Arc::new(
+            MasterIdentity::load(&open_keystore(&cfg), store.as_ref())
+                .await
+                .unwrap(),
+        );
+        let state = MasterState::new(store.clone(), identity, &cfg, Arc::new(SystemClock)).unwrap();
+        store
+            .create_zone(
+                "z",
+                &serde_json::to_string(&ZonePolicy::default()).unwrap(),
+                crate::util::now_millis(),
+            )
+            .await
+            .unwrap();
+        (tmp, state, store)
+    }
+
+    fn net(s: &str) -> IpNet {
+        s.parse().unwrap()
+    }
+
+    fn proposal(targets: &[&str]) -> DecisionProposal {
+        DecisionProposal {
+            targets: targets.iter().map(|t| net(t)).collect(),
+            targets_truncated: false,
+            scenarios: vec!["ssh-bruteforce".into()],
+            score: 3.0,
+            confidence: 1.0,
+            ttl_secs: 0,
+            strike: 0,
+            shareable: true,
+            single_source: false,
+        }
+    }
+
+    /// Target networks of the active block decisions of zone `z`.
+    async fn active_blocks(store: &SqliteStore) -> Vec<IpNet> {
+        let now = crate::util::now_millis();
+        store
+            .active_decisions("z", now)
+            .await
+            .unwrap()
+            .iter()
+            .filter(|d| d.action == i32::from(Action::Block))
+            .filter_map(|d| d.target.as_ref().and_then(|t| ip_prefix_to_net(t).ok()))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_block_created_earlier_in_the_batch_covers_later_targets() {
+        let (_tmp, state, store) = master().await;
+        let now = crate::util::now_millis();
+        state
+            .issue_decisions(
+                "z",
+                vec![
+                    // A /24 first, then a /32 inside it.
+                    proposal(&["45.67.89.0/24"]),
+                    proposal(&["45.67.89.7/32"]),
+                    // The same address twice, in one proposal and in another.
+                    proposal(&["45.67.90.1/32", "45.67.90.1/32"]),
+                    proposal(&["45.67.90.1/32"]),
+                ],
+                now,
+            )
+            .await
+            .unwrap();
+        let mut blocks = active_blocks(&store).await;
+        blocks.sort();
+        assert_eq!(blocks, vec![net("45.67.89.0/24"), net("45.67.90.1/32")]);
+    }
+
+    #[tokio::test]
+    async fn an_active_allow_decision_overlapping_a_target_prevents_the_block() {
+        let (_tmp, state, store) = master().await;
+        let now = crate::util::now_millis();
+        // Active allow for 45.67.91.0/24.
+        store
+            .put_decision(
+                "z",
+                DecisionBody {
+                    decision_id: vec![3u8; 16],
+                    zone_id: "z".into(),
+                    target: Some(IpPrefix {
+                        addr: vec![45, 67, 91, 0],
+                        prefix_len: 24,
+                    }),
+                    action: Action::Allow.into(),
+                    source: DecisionSource::Local.into(),
+                    created_at_ms: now,
+                    expires_at_ms: now + 3_600_000,
+                    origin_master_id: "m1".into(),
+                    ..DecisionBody::default()
+                },
+            )
+            .await
+            .unwrap();
+        state
+            .issue_decisions(
+                "z",
+                vec![
+                    // Inside the allowed network, and a wider target that contains it.
+                    proposal(&["45.67.91.5/32"]),
+                    proposal(&["45.67.0.0/16"]),
+                ],
+                now,
+            )
+            .await
+            .unwrap();
+        assert!(active_blocks(&store).await.is_empty());
     }
 }

@@ -1,17 +1,19 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useApi } from '../api/ApiProvider';
-import { ConfirmButton, ErrorView, Field, Loading, Notice, Pager } from '../components/common';
+import { ConfirmButton, ErrorView, Field, Loading, Notice, Pager, PageHeader } from '../components/common';
+import { TimeLeft } from '../components/TimeLeft';
 import { ZoneSelect } from '../components/ZoneSelect';
-import { useMe, useZoneSelection } from '../lib/queries';
+import { useMe, useNow, useZoneSelection } from '../lib/queries';
 import { canZone } from '../lib/permissions';
-import { fmtTime, ttlSecs, type TtlUnit } from '../lib/format';
+import { ttlSecs, type TtlUnit } from '../lib/format';
 import type { AllowResponse, BlockResponse, DecisionFilter } from '../api/types';
 
 export function Decisions() {
   const api = useApi();
   const qc = useQueryClient();
   const sel = useZoneSelection();
+  const now = useNow();
   const zone = sel.zone;
   const me = useMe().data;
   const canOperate = canZone(me, zone, 'operator');
@@ -51,10 +53,11 @@ export function Decisions() {
 
   return (
     <>
-      <h2>Decisions</h2>
-      <ZoneSelect sel={sel} />
+      <PageHeader title="Decisions">
+        <ZoneSelect sel={sel} />
+      </PageHeader>
       {canOperate && (
-      <section>
+      <section className="card">
         <h3>Manuell sperren / freigeben</h3>
         <form
           className="inline-form"
@@ -82,10 +85,10 @@ export function Decisions() {
               <option value="d">Tage</option>
             </select>
           </Field>
-          <Field label="Begruendung (Pflicht bei breiten Netzen)">
+          <Field label="Begründung (Pflicht bei breiten Netzen)">
             <input value={reason} onChange={(e) => setReason(e.target.value)} />
           </Field>
-          <button type="submit" disabled={!zone || !target.trim() || secs === null || create.isPending}>
+          <button type="submit" className="primary" disabled={!zone || !target.trim() || secs === null || create.isPending}>
             {kind === 'block' ? 'Sperren' : 'Freigeben'}
           </button>
         </form>
@@ -93,13 +96,13 @@ export function Decisions() {
         {create.isSuccess && (
           <Notice kind="ok">
             Gespeichert.
-            {cutOut.length > 0 && <> Geschuetzte Bereiche ausgeschnitten: <code>{cutOut.join(', ')}</code>.</>}
+            {cutOut.length > 0 && <> Geschützte Bereiche ausgeschnitten: <code>{cutOut.join(', ')}</code>.</>}
             {removed.length > 0 && <> Entfernte Blocks: {removed.length}.</>}
           </Notice>
         )}
       </section>
       )}
-      <section>
+      <section className="card">
         <h3>Aktive Decisions</h3>
         <div className="inline-form">
           <Field label="Quelle">
@@ -122,9 +125,10 @@ export function Decisions() {
         {zone && <Loading q={q} />}
         <ErrorView error={remove.error} />
         {q.data && (
+          <div className="table-wrap">
           <table>
             <thead>
-              <tr><th>Ziel</th><th>Aktion</th><th>Quelle</th><th>Score</th><th>Szenarien</th><th>Ablauf</th><th>Durchgesetzt</th><th>Version</th>{canOperate && <th />}</tr>
+              <tr><th>Ziel</th><th>Aktion</th><th>Quelle</th><th>Score</th><th>Szenarien</th><th>Ablauf</th><th>Durchgesetzt</th><th className="num">Version</th>{canOperate && <th />}</tr>
             </thead>
             <tbody>
               {q.data.decisions.length === 0 && <tr><td colSpan={canOperate ? 9 : 8} className="muted">Keine Decisions.</td></tr>}
@@ -133,11 +137,11 @@ export function Decisions() {
                   <td><code>{d.target}</code></td>
                   <td>{d.action}{d.override_class === 'admin_wide' ? ' (breit)' : ''}</td>
                   <td>{d.source}</td>
-                  <td>{d.score.toFixed(2)}</td>
+                  <td className="num">{d.score.toFixed(2)}</td>
                   <td>{d.scenarios.join(', ')}</td>
-                  <td>{fmtTime(d.expires_at_ms)}</td>
+                  <td><TimeLeft createdMs={d.created_at_ms} expiresMs={d.expires_at_ms} now={now} /></td>
                   <td>{d.enforced ? 'ja' : 'nein'}</td>
-                  <td>{d.version}</td>
+                  <td className="num">{d.version}</td>
                   {canOperate && (
                     <td><ConfirmButton label="Entfernen" confirmLabel="Ja, entfernen" danger onConfirm={() => remove.mutate(d.decision_id)} /></td>
                   )}
@@ -145,6 +149,7 @@ export function Decisions() {
               ))}
             </tbody>
           </table>
+          </div>
         )}
         <Pager
           hasPrev={cursors.length > 1}

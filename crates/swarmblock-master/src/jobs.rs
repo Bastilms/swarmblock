@@ -184,7 +184,12 @@ impl<S: MasterStore> MasterState<S> {
                 Ok(()) => written += 1,
                 // Client was removed in the meantime.
                 Err(crate::store::StoreError::NotFound) => {}
-                Err(e) => tracing::error!(error = %e, "trust write-back failed"),
+                Err(e) => {
+                    tracing::error!(error = %e, "trust write-back failed; retried at the next flush");
+                    if let Some(z) = self.zones().get_mut(&zone) {
+                        z.dirty.insert(client);
+                    }
+                }
             }
         }
         Ok(written)
@@ -209,6 +214,13 @@ pub fn spawn_jobs<S: MasterStore>(state: Arc<MasterState<S>>) -> JoinHandle<()> 
         let mut server_cert = mk(cfg.server_cert_check_interval);
         // The first tick fires immediately: resolution happens at startup.
         let mut peer_addr = mk(PEER_ADDR_REFRESH);
+        // The own addresses are read at startup (`restore_runtime`), so their first refresh
+        // comes one period later: a rogue gateway announced at boot must not be confirmed at once.
+        let mut own_addr = tokio::time::interval_at(
+            tokio::time::Instant::now() + PEER_ADDR_REFRESH,
+            PEER_ADDR_REFRESH,
+        );
+        own_addr.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut peers_changed = state.peers.registry.subscribe();
         let mut shutdown = state.shutdown_watch();
         loop {
@@ -219,9 +231,10 @@ pub fn spawn_jobs<S: MasterStore>(state: Arc<MasterState<S>>) -> JoinHandle<()> 
                     spawn_never_block_retry(&state);
                     spawn_peer_addr_refresh(&state);
                 }
+                _ = own_addr.tick() => spawn_own_address_refresh(&state),
                 Ok(()) = peers_changed.changed() => spawn_peer_addr_refresh(&state),
                 _ = compact.tick() => timed("compact", state.run_compact()).await,
-                _ = prune.tick() => timed("prune", state.run_prune()).await,
+                _ = prune.tick() => spawn_prune(&state),
                 _ = forward.tick() => timed("peer_forward", state.run_peer_forward()).await,
                 () = state.peers.forward_requested() => timed("peer_forward", state.run_peer_forward()).await,
                 _ = server_cert.tick() => timed("server_cert", state.run_server_cert_check()).await,
@@ -231,6 +244,20 @@ pub fn spawn_jobs<S: MasterStore>(state: Arc<MasterState<S>>) -> JoinHandle<()> 
         }
         timed("trust_flush", state.run_trust_flush()).await;
     })
+}
+
+/// Runs the prune in its own task, so that a long delete does not block the job loop. If a run
+/// is still going, this tick is skipped.
+fn spawn_prune<S: MasterStore>(state: &Arc<MasterState<S>>) {
+    let Some(guard) = state.try_begin_prune() else {
+        tracing::debug!("prune still running; skipping this tick");
+        return;
+    };
+    let st = Arc::clone(state);
+    tokio::spawn(async move {
+        let _guard = guard;
+        timed("prune", st.run_prune()).await;
+    });
 }
 
 /// Runs the due retries of the pending adjustments in their own task, so that a long pass
@@ -245,6 +272,15 @@ fn spawn_never_block_retry<S: MasterStore>(state: &Arc<MasterState<S>>) {
     tokio::spawn(async move {
         let _guard = guard;
         timed("never_block_retry", st.retry_pending_adjustments()).await;
+    });
+}
+
+/// Re-reads the own addresses (interfaces, default gateways) in its own task. Newly admitted
+/// networks adjust existing blocks (see [`MasterState::refresh_own_addresses`]).
+fn spawn_own_address_refresh<S: MasterStore>(state: &Arc<MasterState<S>>) {
+    let st = Arc::clone(state);
+    tokio::spawn(async move {
+        timed("own_addresses", st.refresh_own_addresses()).await;
     });
 }
 

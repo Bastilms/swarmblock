@@ -36,7 +36,7 @@
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use prost::Message;
 use swarmblock_core::crypto::{HybridKeyPair, CTX_SIGNAL_BATCH};
@@ -78,6 +78,8 @@ use swarmblock_scenario::ScenarioSet;
 pub const MAX_DECODING_MESSAGE_SIZE: usize = 32 * 1024 * 1024;
 /// Maximum number of signals in the outbox (the oldest are evicted).
 const OUTBOX_MAX_ENTRIES: usize = 100_000;
+/// Minimum interval between two warnings about evicted outbox signals.
+const EVICT_WARN_INTERVAL: Duration = Duration::from_secs(60);
 /// Queue between sources and detection.
 const LINE_QUEUE: usize = 4096;
 /// Timeout for requests to the enforcer.
@@ -97,6 +99,7 @@ const RENEW_RECHECK: Duration = Duration::from_secs(3_600);
 pub struct DaemonStatus {
     master_reachable: AtomicBool,
     dropped_invalid: AtomicU64,
+    outbox_evicted: AtomicU64,
     cert_renewals: AtomicU64,
     cert_renewal_failures: AtomicU64,
     scenario_reloads: AtomicU64,
@@ -116,6 +119,12 @@ impl DaemonStatus {
     #[must_use]
     pub fn dropped_invalid_signals(&self) -> u64 {
         self.dropped_invalid.load(Ordering::Relaxed)
+    }
+
+    /// Number of oldest signals evicted from the full outbox (not sent to the master).
+    #[must_use]
+    pub fn outbox_evicted_signals(&self) -> u64 {
+        self.outbox_evicted.load(Ordering::Relaxed)
     }
 
     /// Number of successful certificate renewals since startup.
@@ -359,6 +368,8 @@ async fn run_inner(
             ttl_secs: cfg.immediate.ttl_secs,
             batch_max: cfg.batch_max,
             flush: flush.clone(),
+            status: status.clone(),
+            evict_warned: None,
         };
         tasks.spawn(async move {
             p.run(line_rx, reload_rx, detector).await;
@@ -518,11 +529,13 @@ struct Pipeline {
     ttl_secs: u32,
     batch_max: usize,
     flush: Arc<Notify>,
+    status: Arc<DaemonStatus>,
+    evict_warned: Option<Instant>,
 }
 
 impl Pipeline {
     async fn run(
-        self,
+        mut self,
         mut rx: mpsc::Receiver<LogLine>,
         mut reload: mpsc::Receiver<ScenarioSet>,
         mut detector: Detector,
@@ -540,14 +553,31 @@ impl Pipeline {
         }
     }
 
-    async fn handle(&self, d: &Detection) {
+    async fn handle(&mut self, d: &Detection) {
         let signal = d.to_signal();
         match self
             .store
             .enqueue_signal(&signal, now_ms(), OUTBOX_MAX_ENTRIES)
             .await
         {
-            Ok(()) => {
+            Ok(evicted) => {
+                if evicted > 0 {
+                    let total = self
+                        .status
+                        .outbox_evicted
+                        .fetch_add(evicted, Ordering::Relaxed)
+                        + evicted;
+                    if self
+                        .evict_warned
+                        .is_none_or(|t| t.elapsed() >= EVICT_WARN_INTERVAL)
+                    {
+                        self.evict_warned = Some(Instant::now());
+                        warn!(
+                            "outbox full: dropped {evicted} oldest signals, not sent to the \
+                             master ({total} dropped so far)"
+                        );
+                    }
+                }
                 if self
                     .store
                     .outbox_len()

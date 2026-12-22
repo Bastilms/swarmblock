@@ -9,7 +9,7 @@ use swarmblock_proto::v1::Signed;
 use tonic::Streaming;
 
 use super::hub::PeerSession;
-use super::receive::{handle_message, PeerInbox, ReceiveState};
+use super::receive::{handle_message, Outcome, PeerInbox, ReceiveState};
 use crate::state::{MasterState, MasterStore};
 use crate::store::PeerRecord;
 
@@ -37,7 +37,14 @@ pub(crate) async fn run_session<S: MasterStore>(
             () = async { let _ = shutdown.wait_for(|s| *s).await; } => break,
             msg = inbound.message() => match msg {
                 Ok(Some(signed)) => {
-                    handle_message(&hub, state.store.as_ref(), inbox.as_ref(), &mut st, signed).await;
+                    let outcome =
+                        handle_message(&hub, state.store.as_ref(), inbox.as_ref(), &mut st, signed)
+                            .await;
+                    // Not processed (internal error, not abuse): end the session, so that the
+                    // sender resends it in a new session after the dialer's backoff.
+                    if matches!(outcome, Outcome::Dropped("inbox_error")) {
+                        break;
+                    }
                     // Too many invalid messages: disconnect (deduction, alarm, block time).
                     if state.enforce_abuse(&peer.peer_id).await {
                         break;

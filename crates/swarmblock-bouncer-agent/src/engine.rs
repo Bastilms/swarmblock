@@ -17,7 +17,8 @@ use swarmblock_core::net::{check_prefix, PrefixClass, PrefixLimits, ProtectedSet
 use swarmblock_proto::v1::{Action, BlocklistDelta, BlocklistSnapshot, Signed};
 
 use crate::error::{AgentError, Result};
-use crate::fsutil::{read_state_file, write_atomic};
+use crate::fsutil::read_state_file;
+use swarmblock_core::fsutil::write_atomic;
 
 /// Maximum number of entries that the receiver holds.
 const RECEIVER_MAX_ENTRIES: usize = 1_000_000;

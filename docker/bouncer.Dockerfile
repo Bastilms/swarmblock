@@ -9,7 +9,7 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 RUN cargo build --release --locked -p swarmblock-bouncer \
- && mkdir -p /rootfs/var/lib/swarmblock-bouncer
+ && mkdir -p -m 0700 /rootfs/var/lib/swarmblock-bouncer
 
 FROM gcr.io/distroless/cc-debian12:nonroot
 COPY --from=build --chown=65532:65532 /rootfs/var/lib/swarmblock-bouncer /var/lib/swarmblock-bouncer

@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import { useApi } from '../api/ApiProvider';
@@ -28,4 +29,14 @@ export function useZoneSelection() {
       return n;
     });
   return { zones, zone, setZone };
+}
+
+/** Current time, refreshed every 30 seconds for relative times such as "noch 7 h". */
+export function useNow(intervalMs = 30_000): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), intervalMs);
+    return () => clearInterval(id);
+  }, [intervalMs]);
+  return now;
 }

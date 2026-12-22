@@ -31,13 +31,14 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::net::IpAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ipnet::IpNet;
 use prost::Message;
+use serde::{Deserialize, Serialize};
 use swarmblock_core::blocklist::{
     BlocklistError, BlocklistReceiver, ControlReceiver, DecisionLimits, DryRunAlarm, DryRunSource,
     ListStatus, LocalDryRun, TargetRef,
@@ -49,12 +50,12 @@ use swarmblock_proto::v1::{Action, BlocklistDelta, BlocklistSnapshot, Signed};
 use crate::detect::builtin_protected;
 use crate::enforcer::{Desired, Enforcer};
 use crate::error::{ClientError, Result};
-use crate::fsutil::write_atomic;
 use crate::ipc::{
     request, BlockScope, CaseKind, Counters, DryRunSourceKind, ExtraProtected, ForwardKind,
     ForwardSigned, Handler, ImmediateBlock, ListState, Outcome, ProtectedAddr, Request, Response,
     StatusInfo,
 };
+use swarmblock_core::fsutil::write_atomic;
 
 pub mod cases;
 pub mod config;
@@ -70,6 +71,27 @@ type CaseKey = (CaseKind, IpNet, Vec<u8>);
 
 /// Maximum number of master addresses reported by the daemon.
 pub const MAX_EXTRA_PROTECTED: usize = 64;
+
+/// File next to the version state file: the last valid list's blocks, for a restart.
+const ENTRIES_FILE: &str = "blocklist-entries.json";
+
+/// Minimum time between two writes of [`ENTRIES_FILE`].
+const STORE_INTERVAL: Duration = Duration::from_secs(60);
+
+/// On-disk form of the last valid list (see [`EnforcerCore::set_state_file`]).
+#[derive(Serialize, Deserialize)]
+struct StoredValid {
+    zone: String,
+    valid_until_ms: i64,
+    entries: Vec<StoredEntry>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredEntry {
+    net: String,
+    expires_ms: i64,
+    score: f32,
+}
 
 /// Single address from a [`ProtectedAddr`]; `None` for a wrong length or
 /// a prefix that does not correspond to exactly one host (/32 or /128).
@@ -180,7 +202,7 @@ pub struct CoreConfig {
     pub immediate: ImmediateConfig,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct Cand {
     net: IpNet,
     expires_ms: i64,
@@ -214,6 +236,17 @@ pub struct EnforcerCore<B: Enforcer> {
     peers_rejected: Option<Arc<AtomicU64>>,
     dry: DryState,
     last_valid: Vec<Cand>,
+    /// `valid_until` of the list that produced `last_valid`.
+    last_valid_until: i64,
+    /// `last_valid` was restored from the file and no valid list has replaced it yet;
+    /// it then yields no blocks once `last_valid_until` has passed.
+    restored: bool,
+    /// Where `last_valid` is persisted (next to the version state file).
+    entries_file: Option<PathBuf>,
+    /// Time of the last write of `entries_file`.
+    last_store: Option<Instant>,
+    /// `last_valid` differs from the file and waits for the next write slot.
+    store_pending: bool,
     fallback: bool,
     last_master_msg: Option<Instant>,
     applied: Option<Vec<Desired>>,
@@ -286,6 +319,11 @@ impl<B: Enforcer> EnforcerCore<B> {
             peers_rejected: None,
             dry: DryState::default(),
             last_valid: Vec::new(),
+            last_valid_until: 0,
+            restored: false,
+            entries_file: None,
+            last_store: None,
+            store_pending: false,
             fallback: false,
             last_master_msg: None,
             applied: None,
@@ -329,8 +367,137 @@ impl<B: Enforcer> EnforcerCore<B> {
                 )))
             }
         }
+        let entries = path.with_file_name(ENTRIES_FILE);
+        self.load_last_valid(&entries, Now::current().wall_ms);
+        self.entries_file = Some(entries);
         self.state_file = Some(path);
         Ok(())
+    }
+
+    /// Restores the last valid list's blocks for the fallback path, as long as its
+    /// `valid_until` has not passed. Any problem starts empty with a warning.
+    fn load_last_valid(&mut self, path: &Path, now_ms: i64) {
+        let limit = self.cfg.max_payload_bytes as u64;
+        let data = match std::fs::metadata(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Ok(m) if m.len() > limit => {
+                tracing::warn!(
+                    "{} is larger than {limit} bytes; not restoring it",
+                    path.display()
+                );
+                return;
+            }
+            _ => match std::fs::read(path) {
+                Ok(d) => d,
+                Err(e) => {
+                    tracing::warn!("cannot read {}: {e}; not restoring it", path.display());
+                    return;
+                }
+            },
+        };
+        let stored: StoredValid = match serde_json::from_slice(&data) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!("{} is invalid ({e}); not restoring it", path.display());
+                return;
+            }
+        };
+        if stored.zone != self.cfg.zone_id {
+            tracing::warn!("{} is for another zone; not restoring it", path.display());
+            return;
+        }
+        if stored.valid_until_ms <= now_ms {
+            tracing::info!("persisted blocklist has expired; starting without it");
+            return;
+        }
+        let parsed: std::result::Result<Vec<Cand>, ipnet::AddrParseError> = stored
+            .entries
+            .iter()
+            .map(|e| {
+                e.net.parse().map(|net| Cand {
+                    net,
+                    expires_ms: e.expires_ms,
+                    score: e.score,
+                })
+            })
+            .collect();
+        match parsed {
+            Ok(cands) if cands.len() <= self.cfg.max_set_entries => {
+                if !cands.is_empty() {
+                    tracing::info!("restored {} blocks of the last valid list", cands.len());
+                    self.fallback = true;
+                    self.restored = true;
+                }
+                self.last_valid = cands;
+                self.last_valid_until = stored.valid_until_ms;
+            }
+            Ok(cands) => tracing::warn!(
+                "{} has {} entries, more than the limit of {}; not restoring it",
+                path.display(),
+                cands.len(),
+                self.cfg.max_set_entries
+            ),
+            Err(e) => tracing::warn!(
+                "{} has an invalid entry ({e}); not restoring it",
+                path.display()
+            ),
+        }
+    }
+
+    /// Keeps the blocks of an accepted list for a restart. A change is written at most
+    /// once per [`STORE_INTERVAL`]; otherwise it stays pending until a later call (the
+    /// periodic reconcile) finds the interval passed. An older file is removed if the
+    /// write fails.
+    // shortcut: a crash loses up to 60 s of new blocks from the file, store deltas if that matters
+    fn store_last_valid(&mut self, cands: &[Cand], valid_until_ms: i64, mono: Instant) {
+        if cands != self.last_valid.as_slice() || valid_until_ms != self.last_valid_until {
+            self.last_valid = cands.to_vec();
+            self.last_valid_until = valid_until_ms;
+            self.store_pending = true;
+        }
+        if !self.store_pending {
+            return;
+        }
+        let Some(path) = self.entries_file.clone() else {
+            return;
+        };
+        if self
+            .last_store
+            .is_some_and(|t| mono.saturating_duration_since(t) < STORE_INTERVAL)
+        {
+            return;
+        }
+        self.last_store = Some(mono);
+        // Same order as the eviction at the set limit: the file must stay loadable.
+        let mut keep = cands.to_vec();
+        keep.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then(b.expires_ms.cmp(&a.expires_ms))
+        });
+        keep.truncate(self.cfg.max_set_entries);
+        let stored = StoredValid {
+            zone: self.cfg.zone_id.clone(),
+            valid_until_ms,
+            entries: keep
+                .iter()
+                .map(|c| StoredEntry {
+                    net: c.net.to_string(),
+                    expires_ms: c.expires_ms,
+                    score: c.score,
+                })
+                .collect(),
+        };
+        let written = serde_json::to_vec(&stored)
+            .map_err(|e| ClientError::Malformed(e.to_string()))
+            .and_then(|data| write_atomic(&path, &data, 0o600).map_err(ClientError::from));
+        match written {
+            Ok(()) => self.store_pending = false,
+            Err(e) => {
+                tracing::error!("cannot persist the blocks of the last valid list: {e}");
+                let _ = std::fs::remove_file(&path);
+            }
+        }
     }
 
     /// Persisted (most recently accepted) list version.
@@ -812,6 +979,7 @@ impl<B: Enforcer> EnforcerCore<B> {
         let list_valid = self.receiver.status(now.wall_ms) == ListStatus::Valid;
         if list_valid {
             self.fallback = false;
+            self.restored = false;
         }
         let mut cands: Vec<Cand> = Vec::new();
         let mut shield = self.receiver.protected_with_allowlist(&self.protected);
@@ -879,8 +1047,10 @@ impl<B: Enforcer> EnforcerCore<B> {
                     score,
                 });
             }
-            self.last_valid = cands.clone();
-        } else if self.fallback {
+            let valid_until = self.receiver.valid_until_ms().unwrap_or(0);
+            self.store_last_valid(&cands, valid_until, now.mono);
+        } else if self.fallback && !(self.restored && now.wall_ms >= self.last_valid_until) {
+            // A restored set ends with its list's valid_until, like an expired list.
             let protected = self.receiver.protected_with_allowlist(&self.protected);
             cands = self
                 .last_valid

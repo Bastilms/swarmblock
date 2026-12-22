@@ -22,8 +22,8 @@ use swarmblock_master::config::{MasterConfig, PeerConfig};
 use swarmblock_master::identity::MasterIdentity;
 use swarmblock_master::init::{init, open_initialized_store, open_keystore};
 use swarmblock_master::peer::{
-    export_peer_offer, serve_peer, spawn_dialers, FederationInbox, ImportParams, PeerInbox,
-    PeerTableDirectory,
+    export_peer_offer, serve_peer, spawn_dialers, FederationInbox, ImportParams, InboundMessage,
+    PeerBody, PeerInbox, PeerTableDirectory,
 };
 use swarmblock_master::peer::{DirectoryEntry, KeyDirectory};
 use swarmblock_master::signals::ClientCtx;
@@ -2054,6 +2054,125 @@ async fn forged_or_mismatching_revocations_are_rejected() {
 }
 
 #[tokio::test]
+async fn revocation_store_failure_is_returned_by_deliver_and_a_resend_applies_it() {
+    let (a, b, _c) = trio(2, default_params).await;
+    b.set_peer_policy(1, 0.4).await;
+    local_decision(&a, body("fed-a", 1, [45, 67, 89, 9], 32)).await;
+    forward_until(&a, 1).await;
+    eventually("applied", || async { b.active().await.len() == 1 }).await;
+    let trust_before = b.trust("fed-a").await;
+    let rev = sign_revocation(&a.key, &revocation_of("fed-a", 1, 0)).unwrap();
+    let message = |sequence: u64| InboundMessage {
+        peer_id: "fed-a".into(),
+        role: PeerRole::Peer,
+        receive_mode: ReceiveMode::Apply,
+        sequence,
+        received_at: now_ms(),
+        body: PeerBody::Revocation(rev.clone()),
+    };
+    let inbox = FederationInbox::new(b.state.clone());
+    // The tombstone of the revocation cannot be stored.
+    let db = raw_db(&b).await;
+    exec_raw(
+        &db,
+        format!(
+            "CREATE TRIGGER fail_inbox_revocation BEFORE INSERT ON peer_revocations \
+             WHEN NEW.remote_decision_id = X'{}' \
+             BEGIN SELECT RAISE(ABORT, 'injected revocation failure'); END",
+            hex_of(&id_for(1))
+        ),
+    )
+    .await;
+    // The store error is returned (the session ends), and it is not counted as abuse.
+    assert!(inbox.deliver(message(10)).await.is_err());
+    assert_eq!(b.results("fed-a", "internal"), 1);
+    assert_eq!(b.active().await.len(), 1, "decision stays active");
+    assert_eq!(b.trust("fed-a").await, trust_before, "no penalty");
+    // Trigger removed; the sender's next session delivers the revocation again.
+    exec_raw(&db, "DROP TRIGGER fail_inbox_revocation".to_owned()).await;
+    inbox.deliver(message(11)).await.unwrap();
+    assert!(b.active().await.is_empty(), "revocation applied");
+    // The entry that forwards it on to the other peers is queued.
+    assert_eq!(
+        b.store
+            .active_peer_revocations(now_ms())
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "forward of the revocation queued"
+    );
+}
+
+#[tokio::test]
+async fn local_removal_failure_keeps_the_peer_row_so_a_resend_withdraws_it() {
+    let (a, b, _c) = trio(2, default_params).await;
+    b.set_peer_policy(1, 0.4).await;
+    local_decision(&a, body("fed-a", 1, [45, 67, 89, 9], 32)).await;
+    forward_until(&a, 1).await;
+    eventually("applied", || async { b.active().await.len() == 1 }).await;
+    let rev = sign_revocation(&a.key, &revocation_of("fed-a", 1, 0)).unwrap();
+    let message = |sequence: u64| InboundMessage {
+        peer_id: "fed-a".into(),
+        role: PeerRole::Peer,
+        receive_mode: ReceiveMode::Apply,
+        sequence,
+        received_at: now_ms(),
+        body: PeerBody::Revocation(rev.clone()),
+    };
+    let inbox = FederationInbox::new(b.state.clone());
+    // The local decision cannot be removed: the error is returned and the peer row stays active.
+    let db = raw_db(&b).await;
+    exec_raw(
+        &db,
+        "CREATE TRIGGER fail_local_removal BEFORE UPDATE OF removed_at ON decisions \
+         WHEN NEW.removed_at IS NOT NULL \
+         BEGIN SELECT RAISE(ABORT, 'injected removal failure'); END"
+            .to_owned(),
+    )
+    .await;
+    assert!(inbox.deliver(message(10)).await.is_err());
+    assert_eq!(b.results("fed-a", "internal"), 1);
+    assert_eq!(b.active().await.len(), 1, "local decision stays active");
+    // Trigger removed; the resend finds the peer row again and withdraws the decision.
+    exec_raw(&db, "DROP TRIGGER fail_local_removal".to_owned()).await;
+    inbox.deliver(message(11)).await.unwrap();
+    assert!(b.active().await.is_empty(), "resend withdraws the decision");
+    assert_eq!(b.results("fed-a", "revoked"), 1);
+}
+
+#[tokio::test]
+async fn peer_decision_too_wide_for_local_limits_is_dropped_and_later_messages_still_arrive() {
+    let a = Node::start("fed-a", 2).await;
+    // B accepts only /32 (`prefix_width_v4 = 32`), so A's /24 is too wide for B's limits.
+    let b = Node::start_full("fed-b", 2, |_| {}, |cfg| cfg.service.prefix_width_v4 = 32).await;
+    for (x, y) in [(&a, &b), (&b, &a)] {
+        x.import(y, default_params(x.id(), y.id())).await;
+    }
+    eventually("connected", || async {
+        a.state.peers.is_connected("fed-b") && b.state.peers.is_connected("fed-a")
+    })
+    .await;
+    b.set_peer_policy(1, 0.4).await;
+    local_decision(&a, body("fed-a", 1, [45, 67, 89, 0], 24)).await;
+    forward_until(&a, 1).await;
+    eventually("too wide", || async {
+        b.results("fed-a", "prefix_too_wide") == 1
+    })
+    .await;
+    assert!(b.active().await.is_empty());
+    assert_eq!(b.results("fed-a", "internal"), 0, "not an internal error");
+    // The session stayed up: a following /32 is adopted and its revocation is processed.
+    let narrow = local_decision(&a, body("fed-a", 2, [45, 67, 89, 9], 32)).await;
+    forward_until(&a, 1).await;
+    eventually("narrow applied", || async { b.active().await.len() == 1 }).await;
+    admin_remove(&a, &narrow.decision_id).await;
+    forward_until(&a, 1).await;
+    eventually("revoked", || async { b.results("fed-a", "revoked") == 1 }).await;
+    assert!(b.active().await.is_empty());
+}
+
+#[tokio::test]
 async fn revocation_removes_the_contribution_from_the_quorum() {
     let (a, b, c) = trio(2, default_params).await;
     b.set_peer_policy(2, 1.0).await;
@@ -3031,5 +3150,43 @@ fn community_quorum_option_defaults_to_off_in_stored_zone_policy() {
     assert!(
         serde_json::from_str::<ZonePolicy>(r#"{"peer":{"community_counts_as_quorum":"yes"}}"#)
             .is_err()
+    );
+}
+
+#[tokio::test]
+async fn decision_on_own_address_is_rejected_as_own_address_without_penalty() {
+    /// Interface table with one fixed address; no default gateway.
+    struct OneAddress(std::net::IpAddr);
+    impl swarmblock_master::own_addresses::OwnAddressSource for OneAddress {
+        fn interface_addrs(&self) -> std::io::Result<Vec<std::net::IpAddr>> {
+            Ok(vec![self.0])
+        }
+        fn route_table_v4(&self) -> std::io::Result<String> {
+            Ok(String::new())
+        }
+        fn route_table_v6(&self) -> std::io::Result<String> {
+            Ok(String::new())
+        }
+    }
+
+    let (a, b, _c) = trio(2, default_params).await;
+    b.state
+        .set_own_address_source(Arc::new(OneAddress("45.67.89.79".parse().unwrap())));
+    b.state.refresh_own_addresses().await.unwrap();
+
+    let before = b.trust("fed-a").await;
+    let dir = PeerTableDirectory::new(b.state.peers.registry.clone());
+    let dec = Decision {
+        origin: Some(sign_origin(&a.key, &body("fed-a", 1, [45, 67, 89, 79], 32)).unwrap()),
+        provenance: Vec::new(),
+    };
+    assert_eq!(
+        b.state.handle_peer_decision(&dir, "fed-a", dec).await,
+        "own_address"
+    );
+    assert!(b.active().await.is_empty());
+    assert!(
+        (b.trust("fed-a").await - before).abs() < 1e-9,
+        "no penalty for own addresses"
     );
 }

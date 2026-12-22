@@ -60,3 +60,12 @@ pub enum BackendError {
     #[error("target limit exceeded: {0}")]
     Limit(String),
 }
+
+impl From<swarmblock_core::fsutil::FsError> for AgentError {
+    fn from(e: swarmblock_core::fsutil::FsError) -> Self {
+        match e {
+            swarmblock_core::fsutil::FsError::Config(m) => Self::Config(m),
+            swarmblock_core::fsutil::FsError::Io(e) => Self::Io(e),
+        }
+    }
+}

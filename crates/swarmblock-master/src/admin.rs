@@ -240,6 +240,9 @@ impl<S: MasterStore> Admin<S> {
         const ADDRESS_CHANGED: &str =
             "the client address changed; review the current address and approve again";
         let st = &self.state;
+        // Taken first and held to the end: the status is read under the lock, so a concurrent
+        // suspension or removal cannot be overwritten by `Active`.
+        let _allow_guard = st.allowlist_lock.write().await;
         let rec = st
             .store
             .get_client(zone_id, client_id)
@@ -277,7 +280,6 @@ impl<S: MasterStore> Admin<S> {
         // side of `allowlist_lock`, which is taken before the intent is written, so the audited
         // address is the one that gets confirmed. A client whose address is not known yet has no
         // confirmed address; its first address needs `protect-address`.
-        let _allow_guard = st.allowlist_lock.write().await;
         let current = st.client_ip(zone_id, client_id);
         if let Some(expected) = expected {
             if current.map(normalize_ip) != Some(normalize_ip(expected)) {
@@ -399,6 +401,7 @@ impl<S: MasterStore> Admin<S> {
         actor: &Actor,
     ) -> Result<(), AdminError> {
         let st = &self.state;
+        let _allow_guard = st.allowlist_lock.write().await;
         self.audit_intent(
             actor,
             "client.suspend",
@@ -425,6 +428,7 @@ impl<S: MasterStore> Admin<S> {
         actor: &Actor,
     ) -> Result<(), AdminError> {
         let st = &self.state;
+        let _allow_guard = st.allowlist_lock.write().await;
         let rec = st
             .store
             .get_client(zone_id, client_id)
@@ -839,5 +843,96 @@ impl<S: MasterStore> Admin<S> {
             st.peers.request_forward();
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod approval_race_tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use swarmblock_core::crypto::HybridKeyPair;
+    use swarmblock_core::scoring::ZonePolicy;
+
+    use crate::clock::SystemClock;
+    use crate::config::MasterConfig;
+    use crate::identity::MasterIdentity;
+    use crate::init::{init, open_initialized_store, open_keystore};
+    use crate::store::{ClientStore, NewClient, SqliteStore, ZoneStore};
+
+    /// Removes the temporary data directory when the test ends.
+    struct TempDir(std::path::PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Master with zone `z` and one pending client `c1`, set up as in `tests/never_block_adjust.rs`.
+    async fn master_with_pending_client(
+    ) -> (TempDir, Arc<MasterState<SqliteStore>>, Arc<SqliteStore>) {
+        let mut r = [0u8; 8];
+        aws_lc_rs::rand::fill(&mut r).unwrap();
+        let hex: String = r.iter().map(|b| format!("{b:02x}")).collect();
+        let tmp = TempDir(std::env::temp_dir().join(format!("swb-approval-{hex}")));
+        // `for_tests` writes the passphrase file next to the data directory.
+        std::fs::create_dir_all(&tmp.0).unwrap();
+        let cfg = MasterConfig::for_tests("m1", tmp.0.join("data"));
+        init(&cfg).await.unwrap();
+        let store = Arc::new(open_initialized_store(&cfg).await.unwrap());
+        let identity = Arc::new(
+            MasterIdentity::load(&open_keystore(&cfg), store.as_ref())
+                .await
+                .unwrap(),
+        );
+        let now = crate::util::now_millis();
+        let state = MasterState::new(store.clone(), identity, &cfg, Arc::new(SystemClock)).unwrap();
+        store
+            .create_zone(
+                "z",
+                &serde_json::to_string(&ZonePolicy::default()).unwrap(),
+                now,
+            )
+            .await
+            .unwrap();
+        store
+            .add_client(&NewClient {
+                zone_id: "z".into(),
+                client_id: "c1".into(),
+                kind: ClientKind::Client,
+                hybrid_public_key: HybridKeyPair::generate().unwrap().public_key().to_bytes(),
+                cert_serial: None,
+                enrolled_at: now,
+            })
+            .await
+            .unwrap();
+        (tmp, state, store)
+    }
+
+    #[tokio::test]
+    async fn a_suspension_committed_while_an_approval_waits_is_not_overwritten() {
+        let (_tmp, state, store) = master_with_pending_client().await;
+        // Hold the lock, so that the approval waits before it reads the client's status.
+        let held = state.allowlist_lock.write().await;
+        let st = state.clone();
+        let approval = tokio::spawn(async move {
+            Admin::new(st)
+                .approve_client("z", "c1", &Actor::admin("root"))
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        store
+            .set_client_status("z", "c1", ClientStatus::Suspended)
+            .await
+            .unwrap();
+        drop(held);
+        let result = approval.await.unwrap();
+        assert!(
+            matches!(result, Err(AdminError::InvalidState(_))),
+            "approval must fail on the suspended client"
+        );
+        let rec = store.get_client("z", "c1").await.unwrap().unwrap();
+        assert_eq!(rec.status, ClientStatus::Suspended);
     }
 }

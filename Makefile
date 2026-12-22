@@ -30,10 +30,10 @@ web:
 	$(DOCKER) run --rm -v "$(CURDIR)/web":/web -w /web node:22-bookworm \
 	  sh -c 'npm ci && npm run typecheck && npm run lint && npm test && npm run build && npm audit --omit=dev'
 
-# cargo-deny/cargo-audit are installed once into the volume $(TOOLS_VOLUME) (not on the host).
+# cargo-deny is installed once into the volume $(TOOLS_VOLUME) (not on the host).
 deny:
 	$(RUN) -v $(TOOLS_VOLUME):/tools -e CARGO_INSTALL_ROOT=/tools -e PATH=/tools/bin:/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin $(DEV_IMAGE) \
-	  sh -c 'command -v cargo-deny >/dev/null || cargo install --locked cargo-deny cargo-audit; cargo deny --locked check && cargo audit --deny warnings --ignore RUSTSEC-2023-0071 --ignore RUSTSEC-2026-0543'
+	  sh -c 'command -v cargo-deny >/dev/null || cargo install --locked cargo-deny; cargo deny --locked check'
 
 images:
 	$(DOCKER) build -f docker/master.Dockerfile -t swarmblock-master:latest .

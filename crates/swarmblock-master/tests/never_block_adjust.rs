@@ -1511,3 +1511,208 @@ async fn dropped_skipped_addresses_are_counted_in_the_aggregated_entry() {
         "the second hour's entry reports the 14 dropped addresses"
     );
 }
+
+// ------------------------------------------------------------ Own addresses (interfaces, gateway)
+
+use swarmblock_master::admin::Actor as OwnActor;
+use swarmblock_master::own_addresses::OwnAddressSource;
+
+/// Own-address source with injectable data. A `None` part makes that read fail.
+#[derive(Default)]
+struct FakeOwnSource {
+    interfaces: std::sync::Mutex<Option<Vec<IpAddr>>>,
+    route_v4: std::sync::Mutex<Option<String>>,
+}
+
+impl FakeOwnSource {
+    fn with(interfaces: Option<Vec<IpAddr>>, route_v4: Option<String>) -> Arc<Self> {
+        Arc::new(Self {
+            interfaces: std::sync::Mutex::new(interfaces),
+            route_v4: std::sync::Mutex::new(route_v4),
+        })
+    }
+
+    fn set(&self, interfaces: Option<Vec<IpAddr>>, route_v4: Option<String>) {
+        *self.interfaces.lock().unwrap() = interfaces;
+        *self.route_v4.lock().unwrap() = route_v4;
+    }
+}
+
+impl OwnAddressSource for FakeOwnSource {
+    fn interface_addrs(&self) -> std::io::Result<Vec<IpAddr>> {
+        self.interfaces
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| std::io::Error::other("simulated read failure"))
+    }
+    fn route_table_v4(&self) -> std::io::Result<String> {
+        self.route_v4
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| std::io::Error::other("simulated read failure"))
+    }
+    fn route_table_v6(&self) -> std::io::Result<String> {
+        Ok(String::new())
+    }
+}
+
+/// `/proc/net/route` text with one default route via `gateway` (little-endian hex, as the kernel writes it).
+fn default_route(gateway: [u8; 4]) -> String {
+    let raw = u32::from_le_bytes(gateway);
+    format!(
+        "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\n\
+         eth0\t00000000\t{raw:08X}\t0003\t0\t0\t100\t00000000\t0\t0\t0\n"
+    )
+}
+
+/// Attempt to block one address manually; `true` if the master refused it as protected.
+async fn manual_block_refused(a: &Node, target: &str) -> bool {
+    let ttl = std::time::Duration::from_secs(600);
+    matches!(
+        a.admin()
+            .add_manual_block(
+                "z",
+                target.parse().unwrap(),
+                ttl,
+                &OwnActor::operator("op"),
+                "test"
+            )
+            .await,
+        Err(AdminError::FullyProtected(_))
+    )
+}
+
+#[tokio::test]
+async fn own_interface_address_is_never_blocked_until_it_is_removed() {
+    let a = Node::start("nb-a", "45.67.90.1:7445").await;
+    let src = FakeOwnSource::with(Some(vec![ip("45.67.89.9")]), Some(String::new()));
+    a.state.set_own_address_source(src.clone());
+    a.state.refresh_own_addresses().await.unwrap();
+    assert!(manual_block_refused(&a, "45.67.89.9/32").await);
+
+    // Removed from the interfaces: it leaves the set and can be blocked again.
+    src.set(Some(vec![]), Some(String::new()));
+    a.state.refresh_own_addresses().await.unwrap();
+    assert!(!manual_block_refused(&a, "45.67.89.9/32").await);
+}
+
+#[tokio::test]
+async fn own_address_that_appears_cuts_the_existing_block_with_its_own_trigger() {
+    let a = Node::start("nb-a", "45.67.90.1:7445").await;
+    put(&a, local_block(40, [45, 67, 89, 0], 24)).await;
+    let src = FakeOwnSource::with(Some(vec![]), Some(String::new()));
+    a.state.set_own_address_source(src.clone());
+    a.state.refresh_own_addresses().await.unwrap();
+    assert!(a
+        .active_blocks()
+        .await
+        .iter()
+        .any(|n| n.contains(&ip("45.67.89.9"))));
+
+    // A DHCP renewal brings the address.
+    src.set(Some(vec![ip("45.67.89.9")]), Some(String::new()));
+    a.state.refresh_own_addresses().await.unwrap();
+    let blocks = a.active_blocks().await;
+    assert!(!blocks.iter().any(|n| n.contains(&ip("45.67.89.9"))));
+    assert!(blocks.iter().any(|n| n.contains(&ip("45.67.89.10"))));
+    assert_eq!(
+        audit_with(
+            &a.audit().await,
+            "never_block.adjust_decisions",
+            "own_address_changed"
+        ),
+        1
+    );
+}
+
+#[tokio::test]
+async fn gateway_protects_new_blocks_at_once_but_cuts_existing_ones_only_after_two_reads() {
+    let gateway = [198, 51, 100, 1];
+    let a = Node::start("nb-a", "45.67.90.1:7445").await;
+    put(&a, local_block(41, gateway, 32)).await;
+    let src = FakeOwnSource::with(Some(vec![]), Some(default_route(gateway)));
+    a.state.set_own_address_source(src);
+
+    // First read: the existing block stays, but a new block on the gateway is refused.
+    a.state.refresh_own_addresses().await.unwrap();
+    assert!(a
+        .active_blocks()
+        .await
+        .iter()
+        .any(|n| n.contains(&ip("198.51.100.1"))));
+    assert!(manual_block_refused(&a, "198.51.100.1/32").await);
+
+    // Second consecutive read: the existing block is withdrawn.
+    a.state.refresh_own_addresses().await.unwrap();
+    assert!(!a
+        .active_blocks()
+        .await
+        .iter()
+        .any(|n| n.contains(&ip("198.51.100.1"))));
+}
+
+#[tokio::test]
+async fn admin_wide_block_on_own_address_is_kept_and_alarmed_as_in_adr_0016() {
+    let a = Node::start("nb-a", "45.67.90.1:7445").await;
+    let mut admin_block = local_block(42, [45, 67, 89, 9], 32);
+    admin_block.override_class = OverrideClass::AdminWide.into();
+    admin_block.source = DecisionSource::Manual.into();
+    admin_block.shareable = false;
+    put(&a, admin_block).await;
+    a.state.set_own_address_source(FakeOwnSource::with(
+        Some(vec![ip("45.67.89.9")]),
+        Some(String::new()),
+    ));
+    a.state.refresh_own_addresses().await.unwrap();
+
+    assert!(a
+        .active_blocks()
+        .await
+        .iter()
+        .any(|n| n.contains(&ip("45.67.89.9"))));
+    assert_eq!(
+        count_action(&a.audit().await, "alarm.admin_wide_block_kept"),
+        1
+    );
+}
+
+#[tokio::test]
+async fn failed_read_keeps_the_last_known_own_set() {
+    let a = Node::start("nb-a", "45.67.90.1:7445").await;
+    let src = FakeOwnSource::with(Some(vec![ip("45.67.89.9")]), Some(String::new()));
+    a.state.set_own_address_source(src.clone());
+    a.state.refresh_own_addresses().await.unwrap();
+
+    src.set(None, None);
+    a.state
+        .refresh_own_addresses()
+        .await
+        .expect("a failed read never fails the job");
+    assert!(manual_block_refused(&a, "45.67.89.9/32").await);
+}
+
+#[tokio::test]
+async fn startup_reads_own_addresses_before_the_startup_pass() {
+    let a = Node::start("nb-a", "45.67.90.1:7445").await;
+    put(&a, local_block(43, [45, 67, 89, 9], 32)).await;
+    let restarted = MasterState::new(
+        a.store.clone(),
+        a.state.identity.clone(),
+        &a.cfg,
+        Arc::new(SystemClock),
+    )
+    .unwrap();
+    restarted.set_own_address_source(FakeOwnSource::with(
+        Some(vec![ip("45.67.89.9")]),
+        Some(String::new()),
+    ));
+    restarted.restore_runtime().await.unwrap();
+
+    assert!(a.active_blocks().await.is_empty());
+    assert_eq!(
+        audit_with(&a.audit().await, "never_block.adjust_decisions", "startup"),
+        1
+    );
+}

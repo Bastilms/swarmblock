@@ -1,61 +1,14 @@
-//! Filesystem helpers: private directories and atomic writing.
+//! Client-specific filesystem helpers: trusted and private key files, process UID.
+//! Private directories, atomic writes and `O_NOFOLLOW` live in `swarmblock_core::fsutil`.
 
-use std::io::{Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::io::Read;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 use rustix::fs::OFlags;
+use swarmblock_core::fsutil::o_nofollow;
 
 use crate::error::{ClientError, Result};
-
-/// Creates `path` (recursively) and sets the directory permissions to 0700.
-pub(crate) fn ensure_private_dir(path: &Path) -> Result<()> {
-    std::fs::create_dir_all(path)?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
-    Ok(())
-}
-
-/// Writes `data` atomically (temporary file in the same directory, `fsync`,
-/// `rename`); the file gets the permissions `mode`.
-pub(crate) fn write_atomic(path: &Path, data: &[u8], mode: u32) -> Result<()> {
-    let dir = path.parent().ok_or_else(|| {
-        ClientError::Config(format!("{} has no parent directory", path.display()))
-    })?;
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| ClientError::Config(format!("{} has no file name", path.display())))?;
-    let tmp = dir.join(format!(".{name}.tmp-{}", uuid::Uuid::now_v7()));
-    let result = (|| -> std::io::Result<()> {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(mode)
-            .open(&tmp)?;
-        f.write_all(data)?;
-        f.sync_all()?;
-        std::fs::rename(&tmp, path)
-    })();
-    if let Err(e) = result {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e.into());
-    }
-    if let Ok(d) = std::fs::File::open(dir) {
-        let _ = d.sync_all();
-    }
-    Ok(())
-}
-
-/// `fsync` on the directory, so that renames and deletions are durable.
-pub(crate) fn sync_dir(dir: &Path) -> Result<()> {
-    std::fs::File::open(dir)?.sync_all()?;
-    Ok(())
-}
-
-/// `O_NOFOLLOW` as an `open(2)` flag.
-pub(crate) fn o_nofollow() -> i32 {
-    i32::try_from(OFlags::NOFOLLOW.bits()).unwrap_or(0)
-}
 
 /// `O_NOFOLLOW | O_NONBLOCK` as `open(2)` flags.
 pub(crate) fn o_nofollow_nonblock() -> i32 {
@@ -227,6 +180,7 @@ pub(crate) fn read_private_key(path: &Path) -> Result<Vec<u8>> {
 mod tests {
     use super::*;
     use crate::testutil::TempDir;
+    use std::os::unix::fs::PermissionsExt;
 
     fn trusted_dir() -> TempDir {
         let t = TempDir::new();
@@ -296,28 +250,6 @@ mod tests {
             let e = read_trusted(&p).unwrap_err().to_string();
             assert!(e.contains("directory") && e.contains("writable"), "{e}");
         }
-    }
-
-    #[test]
-    fn atomic_write_sets_mode_and_replaces() {
-        let t = TempDir::new();
-        let p = t.path().join("f");
-        write_atomic(&p, b"one", 0o600).unwrap();
-        write_atomic(&p, b"two", 0o600).unwrap();
-        assert_eq!(std::fs::read(&p).unwrap(), b"two");
-        let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
-        // no leftovers
-        assert_eq!(std::fs::read_dir(t.path()).unwrap().count(), 1);
-    }
-
-    #[test]
-    fn private_dir_is_0700() {
-        let t = TempDir::new();
-        let d = t.path().join("a").join("b");
-        ensure_private_dir(&d).unwrap();
-        let mode = std::fs::metadata(&d).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o700);
     }
 
     #[test]

@@ -30,6 +30,7 @@ use crate::clock::Clock;
 use crate::config::{MasterConfig, ServiceConfig};
 use crate::error::MasterError;
 use crate::identity::MasterIdentity;
+use crate::own_addresses::{OwnAddressState, SystemOwnAddresses};
 use crate::peer::PeerHub;
 use crate::sessions::SessionRegistry;
 use crate::store::{
@@ -623,6 +624,10 @@ pub(crate) const PEER_LOOKUP_TIMEOUT: std::time::Duration = std::time::Duration:
 /// Origin of a hit in the infrastructure set (never-block without allowlist).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InfraKind {
+    /// Own address of the master host (interface address or default gateway). Takes precedence
+    /// over the other kinds, so that rejections name it as "own address". The peer cannot know
+    /// it, so no trust is deducted.
+    Own,
     /// Admin/management network or IP literal of a peer endpoint: configured by the master itself.
     Configured,
     /// Address from the name resolution of a peer endpoint: can be influenced by the DNS operator.
@@ -776,6 +781,8 @@ pub struct MasterState<S> {
     pub(crate) pending_adjust: Mutex<PendingAdjust>,
     /// Is a retry run of the pending adjustments currently running (no overlap)?
     pub(crate) retry_busy: Arc<AtomicBool>,
+    /// Is a prune run currently running (no overlap)?
+    pub(crate) prune_busy: Arc<AtomicBool>,
     /// Clients in status `active` (zone, client).
     active_client_keys: Mutex<HashSet<(String, String)>>,
     /// Latest enforcer report per client, from heartbeats (memory only).
@@ -786,6 +793,9 @@ pub struct MasterState<S> {
     return_cuts: Arc<ReturnCutMap>,
     /// Discarded client addresses (for the throttled report).
     client_ip_overflow: Mutex<ClientIpOverflow>,
+    /// Own addresses of the master host (interfaces and default gateways), never blocked in
+    /// any zone. See [`crate::own_addresses`].
+    pub(crate) own_addresses: Mutex<OwnAddressState>,
     signal_stats: Mutex<SignalStats>,
     pub(crate) push_limiter: KeyedLimiter,
     pub(crate) verify_limiter: KeyedLimiter,
@@ -888,10 +898,12 @@ impl<S: MasterStore> MasterState<S> {
             kept_alarms: Mutex::new(HashSet::new()),
             pending_adjust: Mutex::new(PendingAdjust::default()),
             retry_busy: Arc::new(AtomicBool::new(false)),
+            prune_busy: Arc::new(AtomicBool::new(false)),
             active_client_keys: Mutex::new(HashSet::new()),
             enforcer_reports: crate::enforcer_report::EnforcerReports::new(),
             return_cuts: Arc::new(Mutex::new(HashMap::new())),
             client_ip_overflow: Mutex::new(ClientIpOverflow::default()),
+            own_addresses: Mutex::new(OwnAddressState::new(Arc::new(SystemOwnAddresses))),
             signal_stats: Mutex::new(HashMap::new()),
             push_limiter,
             verify_limiter,
@@ -1612,6 +1624,7 @@ impl<S: MasterStore> MasterState<S> {
     pub(crate) fn infra_nets(&self) -> Vec<IpNet> {
         let (mut out, resolved) = self.infra_parts();
         out.extend(resolved);
+        out.extend(self.own_protected_nets());
         out
     }
 
@@ -1642,6 +1655,9 @@ impl<S: MasterStore> MasterState<S> {
 
     /// Where does a hit of the infrastructure set come from? `None`: no hit.
     pub(crate) fn infra_hit_kind(&self, net: &IpNet) -> Option<InfraKind> {
+        if self.own_overlaps(net) {
+            return Some(InfraKind::Own);
+        }
         let (configured, resolved) = self.infra_parts();
         classify_infra_hit(net, &configured, &resolved)
     }
@@ -1652,6 +1668,9 @@ impl<S: MasterStore> MasterState<S> {
     pub(crate) fn never_block_reason(&self, zone_id: &str, net: &IpNet) -> Option<&'static str> {
         if self.allow().overlaps(zone_id, net) {
             return Some("allowlisted");
+        }
+        if self.own_overlaps(net) {
+            return Some("own_address");
         }
         if self.infra_overlaps(net) {
             return Some("never_block");
@@ -1699,6 +1718,7 @@ impl<S: MasterStore> MasterState<S> {
     pub(crate) fn adjust_nets_for(&self, allow: &Allowlists, zone_id: &str) -> Vec<IpNet> {
         let mut out = allow.protected_nets(zone_id);
         out.extend(self.infra_parts().0);
+        out.extend(self.own_adjust_nets());
         out.extend(self.dns_adjusted_nets());
         out.extend(self.confirmed_client_nets(zone_id));
         out
@@ -1786,6 +1806,11 @@ impl<S: MasterStore> MasterState<S> {
     /// Starts a retry run of the pending adjustments, if none is running.
     pub(crate) fn try_begin_retry(&self) -> Option<PeerRefreshGuard> {
         begin_peer_refresh(&self.retry_busy)
+    }
+
+    /// Starts a prune run, if none is running.
+    pub(crate) fn try_begin_prune(&self) -> Option<PeerRefreshGuard> {
+        begin_peer_refresh(&self.prune_busy)
     }
 
     /// Renews the cache of the resolved peer host names. A failed resolution
@@ -2081,6 +2106,9 @@ impl<S: MasterStore> MasterState<S> {
         // The peer table is needed for the never-block set (endpoints of the peers); the
         // startup pass below runs before the caller loads it.
         self.reload_peers().await?;
+        // Own addresses (interfaces, default gateways) are read before the startup passes. A
+        // failed read keeps the empty set and logs a warning; the start does not fail.
+        self.read_own_addresses();
         // A crash between saving and applying an allowlist change is repaired here:
         // check the existing decisions once, globally and per zone, against the loaded lists.
         let _allow_guard = self.allowlist_lock.write().await;
@@ -2270,6 +2298,12 @@ impl<S: MasterStore> MasterState<S> {
             .ok_or_else(|| MasterError::Invalid(format!("zone '{zone_id}' does not exist")))?;
         let policy: ZonePolicy = serde_json::from_str(&zone.policy_json)
             .map_err(|e| MasterError::Invalid(format!("zone '{zone_id}' policy invalid: {e}")))?;
+        if policy.trust.require_both {
+            tracing::warn!(
+                zone = zone_id,
+                "stored policy sets trust.require_both, which no client can meet; it is loaded as stored, set a new policy to fix it"
+            );
+        }
         let board = ScoreBoard::new(policy.clone())
             .map_err(|e| MasterError::Invalid(format!("zone '{zone_id}' policy invalid: {e}")))?;
         let ledger = TrustLedger::new(&policy)

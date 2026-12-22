@@ -1,8 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useApi } from '../api/ApiProvider';
-import { ConfirmButton, ErrorView, Field, Loading, Notice } from '../components/common';
-import { fmtTime } from '../lib/format';
+import { ConfirmButton, ErrorView, Field, Loading, Notice, PageHeader, Time } from '../components/common';
 import { parseOffer } from '../lib/offer';
 import { useMe } from '../lib/queries';
 import { canMaster } from '../lib/permissions';
@@ -11,6 +10,10 @@ import type { JoinRequest, JoinResponse, PeerView, UpdatePeerRequest } from '../
 const ROLES = ['peer', 'upstream_community', 'downstream_submaster'];
 const TRUST = ['untrusted', 'observer', 'trusted', 'core'];
 const MODES = ['none', 'observe', 'apply'];
+/* German labels for the API values, which stay unchanged */
+const ROLE_LABEL: Record<string, string> = { peer: 'Peer', upstream_community: 'Upstream-Community', downstream_submaster: 'Downstream-Sub-Master' };
+const TRUST_LABEL: Record<string, string> = { untrusted: 'unvertraut', observer: 'Beobachter', trusted: 'vertraut', core: 'Kern' };
+const MODE_LABEL: Record<string, string> = { none: 'keiner', observe: 'beobachten', apply: 'anwenden' };
 
 function Fingerprints({ p }: { p: Pick<PeerView, 'ca_fingerprint' | 'key_id' | 'cert_fingerprint'> }) {
   return (
@@ -52,18 +55,18 @@ function ImportForm() {
         <Field label="Angebot (base64 oder JSON, aus `swarmblock-master peer export`)">
           <textarea rows={4} value={offer} onChange={(e) => { setOffer(e.target.value); setChecked(false); }} spellCheck={false} />
         </Field>
-        {offer.trim() && !info && <div className="alert warn">Angebot nicht lesbar – der Master prueft es beim Import erneut.</div>}
+        {offer.trim() && !info && <div className="notice warn">Angebot nicht lesbar – der Master prüft es beim Import erneut.</div>}
         {info && (
-          <div className="alert info">
+          <div className="notice info">
             <p>Master <code>{info.master_id}</code> · {info.endpoint} · TLS-Name {info.tls_server_name}</p>
             <Fingerprints p={{ ca_fingerprint: info.ca_fingerprint, key_id: info.key_id, cert_fingerprint: info.cert_fingerprint ?? null }} />
             <p className="muted">Angaben aus dem Angebot; nach dem Import werden die vom Master gepinnten Werte angezeigt.</p>
           </div>
         )}
         <div className="grid">
-          <Field label="Rolle"><select value={role} onChange={(e) => setRole(e.target.value)}>{ROLES.map((r) => <option key={r}>{r}</option>)}</select></Field>
-          <Field label="Vertrauensstufe"><select value={trust} onChange={(e) => setTrust(e.target.value)}>{TRUST.map((r) => <option key={r}>{r}</option>)}</select></Field>
-          <Field label="Empfangsmodus"><select value={mode} onChange={(e) => setMode(e.target.value)}>{MODES.map((r) => <option key={r}>{r}</option>)}</select></Field>
+          <Field label="Rolle"><select value={role} onChange={(e) => setRole(e.target.value)}>{ROLES.map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}</select></Field>
+          <Field label="Vertrauensstufe"><select value={trust} onChange={(e) => setTrust(e.target.value)}>{TRUST.map((r) => <option key={r} value={r}>{TRUST_LABEL[r]}</option>)}</select></Field>
+          <Field label="Empfangsmodus"><select value={mode} onChange={(e) => setMode(e.target.value)}>{MODES.map((r) => <option key={r} value={r}>{MODE_LABEL[r]}</option>)}</select></Field>
           <Field label="Betreiber-ID (empfohlen bei apply)"><input value={operator} onChange={(e) => setOperator(e.target.value)} /></Field>
         </div>
         <label className="check"><input type="checkbox" checked={send} onChange={(e) => setSend(e.target.checked)} /> Senden an den Peer</label>
@@ -71,14 +74,14 @@ function ImportForm() {
         <label className="check">
           <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} /> Fingerprints out-of-band abgeglichen
         </label>
-        <button type="submit" disabled={!offer.trim() || !checked || imp.isPending}>Importieren</button>
+        <button type="submit" className="primary" disabled={!offer.trim() || !checked || imp.isPending}>Importieren</button>
       </form>
       <ErrorView error={imp.error} />
       {imp.data && (
         <Notice kind={mismatch ? 'warn' : 'ok'}>
           Peer <code>{imp.data.peer_id}</code> importiert. Gepinnte Werte des Masters:
           <Fingerprints p={imp.data} />
-          {mismatch && <strong>Abweichung zum Angebot! Peer entfernen und Angebot neu pruefen.</strong>}
+          {mismatch && <strong>Abweichung zum Angebot! Peer entfernen und Angebot neu prüfen.</strong>}
           {imp.data.warnings?.map((w) => <div key={w}>Hinweis: {w}</div>)}
         </Notice>
       )}
@@ -121,20 +124,20 @@ function JoinForm() {
           <input type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" spellCheck={false} />
         </Field>
         <div className="grid">
-          <Field label="Empfangsmodus (Access-Master)"><select value={mode} onChange={(e) => setMode(e.target.value as JoinRequest['receive_mode'])}>{MODES.map((r) => <option key={r}>{r}</option>)}</select></Field>
+          <Field label="Empfangsmodus (Access-Master)"><select value={mode} onChange={(e) => setMode(e.target.value as JoinRequest['receive_mode'])}>{MODES.map((r) => <option key={r} value={r}>{MODE_LABEL[r]}</option>)}</select></Field>
         </div>
         {mode !== 'none' && (
           <Notice>
-            Nach dem Beitritt ist die Annahme-Policy leer: Auch bei <code>{mode}</code> wird nichts uebernommen, bis in den Peer-Einstellungen unter <code>accept_policy</code> Zielzonen (<code>target_zones</code>) und Szenarien (<code>scenarios</code>) gesetzt sind.
+            Nach dem Beitritt ist die Annahme-Policy leer: Auch bei <code>{mode}</code> wird nichts übernommen, bis in den Peer-Einstellungen unter <code>accept_policy</code> Zielzonen (<code>target_zones</code>) und Szenarien (<code>scenarios</code>) gesetzt sind.
           </Notice>
         )}
         <label className="check"><input type="checkbox" checked={send} onChange={(e) => setSend(e.target.checked)} /> Senden an den Access-Master</label>
-        <button type="submit" disabled={!token.trim() || join.isPending}>Beitreten</button>
+        <button type="submit" className="primary" disabled={!token.trim() || join.isPending}>Beitreten</button>
       </form>
       <ErrorView error={error ?? leave.error} />
       {result && (
         <Notice kind="ok">
-          Beigetreten: Account <code>{result.account_id}</code> bei Access-Master <code>{result.access_master_id}</code> (Community-Master <code>{result.community_master_id}</code>), Karenz bis {fmtTime(result.grace_until_ms)}.
+          Beigetreten: Account <code>{result.account_id}</code> bei Access-Master <code>{result.access_master_id}</code> (Community-Master <code>{result.community_master_id}</code>), Karenz bis <Time ms={result.grace_until_ms} />.
         </Notice>
       )}
       {left && <Notice kind="ok">Access-Master verlassen.</Notice>}
@@ -172,7 +175,7 @@ function PeerEditor({ peer, onDone }: { peer: PeerView; onDone: () => void }) {
       forward = JSON.parse(f.forward);
       rates = JSON.parse(f.rates);
     } catch {
-      return setJsonErr('Policy-Felder muessen gueltiges JSON sein');
+      return setJsonErr('Policy-Felder müssen gültiges JSON sein');
     }
     setJsonErr(null);
     upd.mutate({
@@ -186,23 +189,23 @@ function PeerEditor({ peer, onDone }: { peer: PeerView; onDone: () => void }) {
       <div className="grid">
         <Field label="Endpoint"><input value={f.endpoint} onChange={(e) => set('endpoint', e.target.value)} /></Field>
         <Field label="TLS-Servername"><input value={f.tls} onChange={(e) => set('tls', e.target.value)} /></Field>
-        <Field label="Betreiber-ID (leer = loeschen)"><input value={f.operator} onChange={(e) => set('operator', e.target.value)} /></Field>
-        <Field label="Rolle"><select value={f.role} onChange={(e) => set('role', e.target.value)}>{ROLES.map((r) => <option key={r}>{r}</option>)}</select></Field>
-        <Field label="Vertrauensstufe"><select value={f.trust} onChange={(e) => set('trust', e.target.value)}>{TRUST.map((r) => <option key={r}>{r}</option>)}</select></Field>
+        <Field label="Betreiber-ID (leer = löschen)"><input value={f.operator} onChange={(e) => set('operator', e.target.value)} /></Field>
+        <Field label="Rolle"><select value={f.role} onChange={(e) => set('role', e.target.value)}>{ROLES.map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}</select></Field>
+        <Field label="Vertrauensstufe"><select value={f.trust} onChange={(e) => set('trust', e.target.value)}>{TRUST.map((r) => <option key={r} value={r}>{TRUST_LABEL[r]}</option>)}</select></Field>
         <Field label="Trust-Wert"><input value={f.score} onChange={(e) => set('score', e.target.value)} /></Field>
-        <Field label="Empfangsmodus"><select value={f.mode} onChange={(e) => set('mode', e.target.value)}>{MODES.map((r) => <option key={r}>{r}</option>)}</select></Field>
+        <Field label="Empfangsmodus"><select value={f.mode} onChange={(e) => set('mode', e.target.value)}>{MODES.map((r) => <option key={r} value={r}>{MODE_LABEL[r]}</option>)}</select></Field>
       </div>
       <label className="check"><input type="checkbox" checked={f.send} onChange={(e) => set('send', e.target.checked)} /> Senden an den Peer</label>
-      <label className="check"><input type="checkbox" checked={f.canary} onChange={(e) => set('canary', e.target.checked)} /> Canary-Teilmenge (nur Sub-Master: erhaelt neue Community-Decisions zuerst als observe)</label>
+      <label className="check"><input type="checkbox" checked={f.canary} onChange={(e) => set('canary', e.target.checked)} /> Canary-Teilmenge (nur Sub-Master: erhält neue Community-Decisions zuerst als observe)</label>
       <Field label="Annahme-Policy (JSON)"><textarea rows={5} value={f.accept} onChange={(e) => set('accept', e.target.value)} spellCheck={false} /></Field>
       <Field label="Weiterleitungs-Policy (JSON)"><textarea rows={5} value={f.forward} onChange={(e) => set('forward', e.target.value)} spellCheck={false} /></Field>
       <Field label="Rate-Limits (JSON)"><textarea rows={5} value={f.rates} onChange={(e) => set('rates', e.target.value)} spellCheck={false} /></Field>
-      {jsonErr && <div className="alert error" role="alert">{jsonErr}</div>}
+      {jsonErr && <div className="notice error" role="alert">{jsonErr}</div>}
       <ErrorView error={upd.error} />
       {upd.isSuccess && <Notice kind="ok">Gespeichert.</Notice>}
       {warnings.map((w) => <Notice key={w} kind="warn">Warnung: {w}</Notice>)}
-      <button type="button" disabled={upd.isPending} onClick={submit}>Speichern</button>
-      <button type="button" onClick={onDone}>Schliessen</button>
+      <button type="button" className="primary" disabled={upd.isPending} onClick={submit}>Speichern</button>
+      <button type="button" onClick={onDone}>Schließen</button>
     </div>
   );
 }
@@ -223,8 +226,8 @@ function DisputeForm({ peerId }: { peerId: string }) {
           <Field label="Ziel (IP oder CIDR)"><input value={target} onChange={(e) => setTarget(e.target.value)} /></Field>
           <Field label="Community-Decision-ID (32 Hex-Zeichen)"><input value={id} onChange={(e) => setId(e.target.value)} spellCheck={false} /></Field>
         </div>
-        <Field label="Begruendung (hoechstens 256 Zeichen)"><textarea rows={2} maxLength={256} value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
-        <button type="submit" disabled={!target.trim() || !/^[0-9a-fA-F]{32}$/.test(id.trim()) || send.isPending}>Einspruch senden</button>
+        <Field label="Begründung (höchstens 256 Zeichen)"><textarea rows={2} maxLength={256} value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
+        <button type="submit" className="primary" disabled={!target.trim() || !/^[0-9a-fA-F]{32}$/.test(id.trim()) || send.isPending}>Einspruch senden</button>
       </form>
       <ErrorView error={send.error} />
       {send.isSuccess && <Notice kind="ok">Einspruch gesendet.</Notice>}
@@ -244,13 +247,13 @@ export function Peers() {
   const enable = useMutation({ mutationFn: (a: { id: string; enabled: boolean }) => api.peerEnabled(a.id, a.enabled), onSettled: refresh });
   const withdraw = useMutation({
     mutationFn: (id: string) => api.withdrawPeer(id),
-    onSuccess: (r, id) => setWithdrawn(`${id}: ${r.withdrawn} Decisions zurueckgezogen`),
+    onSuccess: (r, id) => setWithdrawn(`${id}: ${r.withdrawn} Decisions zurückgezogen`),
     onSettled: refresh,
   });
   const remove = useMutation({ mutationFn: (id: string) => api.removePeer(id), onSettled: refresh });
   return (
     <>
-      <h2>Peers</h2>
+      <PageHeader title="Peers" />
       {!canWrite && <p className="muted">Schreibende Aktionen erfordern admin mit Geltungsbereich master.</p>}
       {canWrite && <ImportForm />}
       {canWrite && <JoinForm />}
@@ -264,7 +267,7 @@ export function Peers() {
           {p.warnings?.map((w) => <Notice key={w} kind="warn">{w}</Notice>)}
           <dl>
             <dt>Endpoint</dt><dd>{p.endpoint} ({p.tls_server_name})</dd>
-            <dt>Rolle / Vertrauen / Modus</dt><dd>{p.role} / {p.trust_level} ({p.trust_score}) / empfangen: {p.receive_mode}, senden: {p.send_enabled ? 'ja' : 'nein'}</dd>
+            <dt>Rolle / Vertrauen / Modus</dt><dd>{ROLE_LABEL[p.role] ?? p.role} / {TRUST_LABEL[p.trust_level] ?? p.trust_level} ({p.trust_score}) / empfangen: {MODE_LABEL[p.receive_mode] ?? p.receive_mode}, senden: {p.send_enabled ? 'ja' : 'nein'}</dd>
             <dt>Betreiber</dt><dd>{p.operator_id ?? '–'}</dd>
             {p.role === 'downstream_submaster' && <><dt>Canary</dt><dd>{p.canary ? 'ja' : 'nein'}</dd></>}
             <dt>Decisions aktiv (durchgesetzt / beobachtet)</dt><dd>{p.active_applied} / {p.active_observed}</dd>
@@ -277,8 +280,8 @@ export function Peers() {
             {p.role === 'upstream_community' && (
               <button type="button" onClick={() => setDisputing(disputing === p.peer_id ? null : p.peer_id)}>Einspruch (Dispute) senden</button>
             )}
-            <ConfirmButton label="Decisions zurueckziehen" confirmLabel="Ja, zurueckziehen" danger onConfirm={() => withdraw.mutate(p.peer_id)} />
-            <ConfirmButton label="Peer entfernen" confirmLabel="Ja, entfernen (Schluessel wird gesperrt)" danger onConfirm={() => remove.mutate(p.peer_id)} />
+            <ConfirmButton label="Decisions zurückziehen" confirmLabel="Ja, zurückziehen" danger onConfirm={() => withdraw.mutate(p.peer_id)} />
+            <ConfirmButton label="Peer entfernen" confirmLabel="Ja, entfernen (Schlüssel wird gesperrt)" danger onConfirm={() => remove.mutate(p.peer_id)} />
           </div>
           )}
           {canWrite && disputing === p.peer_id && <DisputeForm peerId={p.peer_id} />}

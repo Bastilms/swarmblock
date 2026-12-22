@@ -68,6 +68,7 @@ Legende: **Implementiert** · **Teilweise** · **Teilweise gebaut** (Code vorhan
 | Meldung über den Heartbeat: Clients melden ihren Enforcer-Zustand an den Master (auf dem Master nur im Speicher); sichtbar in der API-Client-Liste, `swarmblockctl client show` und der Panel-Seite Clients | Implementiert | `swarmblock-proto/proto/swarmblock/v1/client.proto` (`EnforcerReport`), `swarmblock-client/src/report.rs`, `swarmblock-master/src/enforcer_report.rs`, `daemon.rs`, `enforce/cases.rs` |
 | Prüfung des Zustands der E-Mail-Kanonisierung: das Zugangs-Portal startet nicht, wenn der gespeicherte Zustand der Kanonisierungsregeln nicht zur Implementierung oder zu den konfigurierten Regeln passt; der Rest des Masters läuft weiter | Implementiert | `swarmblock-master/src/access/identity.rs` (`check_canonical_email_state`), `access/portal/mod.rs` (`portal_may_start`) |
 | Vom Operator bestätigte Client-Adressen: `protect-address` bestätigt die Adresse eines Clients und schützt die Sperren, die sie abdecken; `approve --expect-address` tut dasselbe bei der Freigabe. Eine spätere Adressänderung löst `alarm.client_address_changed` aus (höchstens einer je Client und Stunde) und passt bestehende Sperren nicht an | Implementiert | `swarmblock-master/src/state.rs` (`set_confirmed_address`, `alarm.client_address_changed`), `admin.rs`, `api/handlers.rs` (`protect-address`), `swarmblock-cli/src/commands.rs` (`--expect-address`) |
+| Selbstschutz des Masters (eigene Netzwerkadressen und Standard-Gateways werden nie gesperrt) | Implementiert | `swarmblock-master/src/own_addresses.rs`, `state.rs` (`never_block_reason`), `jobs.rs` |
 
 ## 2. Teilweise gebaut (Code vorhanden, ein Teil fehlt)
 
@@ -83,7 +84,6 @@ Legende: **Implementiert** · **Teilweise** · **Teilweise gebaut** (Code vorhan
 | Konzeptpunkt (TECH_STACK.md) | Stand | Fundstelle / Hinweis |
 |---|---|---|
 | Listen bekannter Dienste (zum Beispiel bekannter Anbieter) | Geplant | nicht vorhanden |
-| Selbstschutz des Masters (der Master sperrt seine eigenen Adressen nicht) | Geplant | nicht vorhanden |
 | Download der Community-Allowlist (für Mitglieder) | Geplant | Die Master-Allowlist ist in der signierten Nutzlast, einen eigenen Download für Community-Mitglieder gibt es nicht. |
 | Widerruf von Zertifikaten und Schlüsseln an Peers | Geplant | siehe Abschnitt 2 |
 | OIDC-Login für das Admin-Panel | Geplant | Das Panel nutzt Passwort + TOTP (`users.rs`). OIDC gibt es nur für das Zugangsportal. |

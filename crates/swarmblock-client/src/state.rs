@@ -189,13 +189,13 @@ impl Store {
     // ------------------------------------------------------------ Outbox
 
     /// Puts a signal into the outbox (duplicates by `signal_id` are
-    /// ignored). Beyond `max_entries`, the oldest are evicted.
+    /// ignored). Beyond `max_entries`, the oldest are evicted; returns their number.
     pub async fn enqueue_signal(
         &self,
         signal: &Signal,
         created_at_ms: i64,
         max_entries: usize,
-    ) -> Result<()> {
+    ) -> Result<u64> {
         if max_entries == 0 {
             return Err(ClientError::Invalid("outbox max_entries must be > 0"));
         }
@@ -212,15 +212,16 @@ impl Store {
         .bind(created_at_ms)
         .execute(&mut *tx)
         .await?;
-        sqlx::query(
+        let evicted = sqlx::query(
             "DELETE FROM outbox WHERE seq <= \
              (SELECT seq FROM outbox ORDER BY seq DESC LIMIT 1 OFFSET ?)",
         )
         .bind(keep)
         .execute(&mut *tx)
-        .await?;
+        .await?
+        .rows_affected();
         tx.commit().await?;
-        Ok(())
+        Ok(evicted)
     }
 
     /// Number of entries in the outbox.
@@ -508,6 +509,23 @@ mod tests {
         assert_eq!(store.outbox_peek(1).await.unwrap()[0].attempts, 1);
         store.outbox_ack(&[entries[0].seq]).await.unwrap();
         assert_eq!(store.outbox_len().await.unwrap(), 2);
+    }
+
+    #[tokio::test]
+    async fn outbox_reports_number_of_evicted_signals() {
+        let store = Store::open_in_memory().await.unwrap();
+        let mut evicted = Vec::new();
+        for n in 1..=5 {
+            evicted.push(
+                store
+                    .enqueue_signal(&signal(n), i64::from(n), 3)
+                    .await
+                    .unwrap(),
+            );
+        }
+        assert_eq!(evicted, vec![0, 0, 0, 1, 1]);
+        // A duplicate evicts nothing.
+        assert_eq!(store.enqueue_signal(&signal(5), 9, 3).await.unwrap(), 0);
     }
 
     #[tokio::test]

@@ -61,9 +61,9 @@ use tokio_rustls::TlsAcceptor;
 use crate::config::{parse_nets, PullSection};
 use crate::engine::Published;
 use crate::error::{BouncerError, Result};
-use crate::fsutil::read_secret_file;
 use crate::metrics::Metrics;
 use crate::pull_tokens::{Denied, TokenStore};
+use swarmblock_core::fsutil::read_secret_file;
 
 pub(crate) const MAX_CONNECTIONS: usize = 256;
 pub(crate) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);

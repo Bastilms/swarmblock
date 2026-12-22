@@ -34,7 +34,8 @@
 //! their peer entries (uniqueness `zone, origin, remote_decision_id`).
 //!
 //! Never-block changes use the protected set [`MasterState::adjust_nets_for`]: allowlists,
-//! admin networks, literal peer endpoints, DNS-resolved peer addresses admitted by the DNS rule,
+//! admin networks, literal peer endpoints, own interface addresses and confirmed default gateways
+//! ([`crate::own_addresses`]), DNS-resolved peer addresses admitted by the DNS rule,
 //! and the CONFIRMED addresses of active clients. Unconfirmed client addresses (an IP change
 //! without administrator confirmation) never lift a block. Triggers that add specific networks
 //! (client approval, confirmed client address, peer endpoint, resolved peer address) plan only

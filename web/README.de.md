@@ -46,9 +46,17 @@ Benutzer legt ein `admin@master` über die Seite „Benutzer“, `swarmblockctl 
 
 ## Seiten
 
-Dashboard, Zonen (Policy als validiertes Formular + JSON, Zonen-Dry-Run, anlegen), Clients, Enrollment-Tokens,
+Übersicht (Dashboard), Zonen (Policy als validiertes Formular + JSON, Zonen-Dry-Run, anlegen), Clients, Enrollment-Tokens,
 Decisions (Filter, Paging, Block/Allow, Entfernen), Allowlists (global/Zone), Community (Kandidaten, Community-Decisions, Disputes), Peers (Import mit Fingerprint-Anzeige
 und Pflicht-Checkbox, Bearbeiten, enable/disable, withdraw, remove, Einspruch/Dispute an Community-Peers; `admin@master` am kleinen Master: Access-Master beitreten mit Token-Feld (Passwortfeld, wird nach dem Absenden geleert, nie gespeichert), Senden/Empfangsmodus, und verlassen mit Bestätigung), Access-Accounts (nur master-weite Rollen; Liste, Detail mit Schlüsseln/offenen Tokens/Statistik; `admin@master`: anlegen, Token einmalig ausstellen, offene Tokens invalidieren, sperren/freigeben, Schlüssel widerrufen, entfernen optional mit Sperreintrag; bei inaktiver Access-Rolle erscheint ein Hinweis), API-Tokens, Benutzer (admin@master), Audit-Log (serverseitige Filter), Master-Dry-Run (aktueller Zustand mit Frist).
+
+## Design-Tokens und gemeinsame Komponenten
+
+`src/styles.css` enthält alle Tokens als CSS-Custom-Properties: `--c-*` für Farben (hell als Standard, dunkel über `prefers-color-scheme`), `--s-*` für Abstände im 4-px-Raster, `--r-*` für Radien, `--ease` und `--dur` für Bewegung. Der Akzent `--c-accent` ist der primären Aktion, dem Fokusring, der Auswahlmarkierung und den Zeitlinien vorbehalten.
+
+Gemeinsame Bausteine: `PageHeader`, `Time` (Datum ohne Sekunden, exakter Wert im `title`), `ConfirmButton`, `Notice` und `ErrorView` in `src/components/common.tsx`; `TimeLeft` (Restzeit mit 2-px-Linie für den Restanteil) in `src/components/TimeLeft.tsx`. Die Daten für Zeitachse und Signale sind reine Funktionen in `src/lib/dashboard.ts`.
+
+Das Panel läuft unter einer strikten CSP (`style-src 'self'`): kein inline `<style>` und keine `style`-Attribute. Dynamische Längen werden über SVG-Attribute oder `<progress>` gesetzt.
 
 ## Auslieferung direkt durch den Master
 

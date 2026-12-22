@@ -16,8 +16,8 @@ export function parseStartTrust(text: string, maxTrust: number | undefined): Sta
   const t = text.trim();
   if (t === '') return { ok: true, value: undefined };
   const value = Number(t);
-  if (!Number.isFinite(value) || value <= 0) return { ok: false, error: 'Bitte eine Zahl groesser als 0 eingeben.' };
+  if (!Number.isFinite(value) || value <= 0) return { ok: false, error: 'Bitte eine Zahl größer als 0 eingeben.' };
   if (maxTrust === undefined) return { ok: false, error: 'Die Zonenrichtlinie ist noch nicht geladen.' };
-  if (value > maxTrust) return { ok: false, error: `Hoechstens ${maxTrust} (max. Trust der Zone).` };
+  if (value > maxTrust) return { ok: false, error: `Höchstens ${maxTrust} (max. Trust der Zone).` };
   return { ok: true, value };
 }

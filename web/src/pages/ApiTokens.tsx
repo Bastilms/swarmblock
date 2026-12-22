@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useApi } from '../api/ApiProvider';
-import { ConfirmButton, ErrorView, Field, Loading, SecretOnce } from '../components/common';
-import { fmtTime, ttlSecs } from '../lib/format';
-import { useZones } from '../lib/queries';
+import { ConfirmButton, ErrorView, Field, Loading, PageHeader, SecretOnce, Time } from '../components/common';
+import { TimeLeft } from '../components/TimeLeft';
+import { ttlSecs } from '../lib/format';
+import { useNow, useZones } from '../lib/queries';
 
 const NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
@@ -11,6 +12,7 @@ export function ApiTokens() {
   const api = useApi();
   const qc = useQueryClient();
   const zones = useZones();
+  const now = useNow();
   const list = useQuery({ queryKey: ['api-tokens'], queryFn: () => api.apiTokens() });
   const [name, setName] = useState('');
   const [role, setRole] = useState('viewer');
@@ -31,10 +33,10 @@ export function ApiTokens() {
   });
   return (
     <>
-      <h2>API-Tokens</h2>
-      <p className="muted">Erfordert die Rolle admin.</p>
+      <PageHeader title="API-Tokens" />
+      <p className="meta">Erfordert die Rolle admin.</p>
       <form
-        className="inline-form"
+        className="card inline-form"
         onSubmit={(e) => {
           e.preventDefault();
           setSecret(null);
@@ -59,16 +61,17 @@ export function ApiTokens() {
             ))}
           </select>
         </Field>
-        <Field label="Gueltigkeit (Tage, max. 365)">
+        <Field label="Gültigkeit (Tage, max. 365)">
           <input type="number" min="1" max="365" value={days} onChange={(e) => setDays(e.target.value)} />
         </Field>
-        <button type="submit" disabled={!valid || create.isPending}>Token erzeugen</button>
+        <button type="submit" className="primary" disabled={!valid || create.isPending}>Token erzeugen</button>
         {name && !NAME_RE.test(name) && <span className="field-error">Name: [a-z0-9][a-z0-9._-]{'{0,63}'}</span>}
       </form>
       <ErrorView error={create.error ?? revoke.error} />
       {secret && <SecretOnce label="API-Token" value={secret} onDismiss={() => setSecret(null)} />}
       <Loading q={list} />
       {list.data && (
+        <div className="table-wrap">
         <table>
           <thead><tr><th>Name</th><th>Rolle</th><th>Scope</th><th>Ablauf</th><th>Zuletzt genutzt</th><th>Status</th><th /></tr></thead>
           <tbody>
@@ -77,9 +80,9 @@ export function ApiTokens() {
                 <td>{t.name}</td>
                 <td>{t.role}</td>
                 <td>{t.scope}</td>
-                <td>{fmtTime(t.expires_at)}</td>
-                <td>{fmtTime(t.last_used_at)}</td>
-                <td>{t.revoked_at ? `widerrufen ${fmtTime(t.revoked_at)}` : 'aktiv'}</td>
+                <td><TimeLeft createdMs={t.created_at} expiresMs={t.expires_at} now={now} /></td>
+                <td><Time ms={t.last_used_at} /></td>
+                <td>{t.revoked_at ? <>widerrufen <Time ms={t.revoked_at} /></> : <span className="badge active">aktiv</span>}</td>
                 <td>
                   {!t.revoked_at && (
                     <ConfirmButton label="Widerrufen" confirmLabel="Ja, widerrufen" danger onConfirm={() => revoke.mutate(t.token_id)} />
@@ -89,6 +92,7 @@ export function ApiTokens() {
             ))}
           </tbody>
         </table>
+        </div>
       )}
     </>
   );

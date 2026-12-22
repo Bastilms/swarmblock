@@ -45,3 +45,12 @@ pub enum ClientError {
 
 /// Result alias.
 pub type Result<T> = std::result::Result<T, ClientError>;
+
+impl From<swarmblock_core::fsutil::FsError> for ClientError {
+    fn from(e: swarmblock_core::fsutil::FsError) -> Self {
+        match e {
+            swarmblock_core::fsutil::FsError::Config(m) => Self::Config(m),
+            swarmblock_core::fsutil::FsError::Io(e) => Self::Io(e),
+        }
+    }
+}

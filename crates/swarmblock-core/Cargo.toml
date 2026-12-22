@@ -27,6 +27,10 @@ async-trait = "0.1"
 tracing = "0.1"
 prost = "0.14"
 swarmblock-proto = { path = "../swarmblock-proto" }
+uuid = { version = "1", default-features = false, features = ["std", "v7"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", default-features = false, features = ["std", "fs", "process"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }

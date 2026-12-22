@@ -38,12 +38,13 @@ use crate::backend::{Backend, Report};
 use crate::config::AgentConfig;
 use crate::engine::{cap_entries, nets, Engine, EngineConfig, Entry, Handled, MsgKind};
 use crate::error::{AgentError, Result};
-use crate::fsutil::{ensure_owned_private_dir, read_state_file, write_atomic};
+use crate::fsutil::read_state_file;
 use crate::ipc::{
     request, ForwardKind, Handler, ListState, Outcome, Request, Response, StatusInfo,
     MAX_ENDPOINT_ADDRS,
 };
 use crate::protect::{Deriver, ProtectSources};
+use swarmblock_core::fsutil::{ensure_private_dir, write_atomic};
 
 /// Upper limit for `entries.json` (bytes).
 const MAX_STORED_BYTES: u64 = 256 * 1024 * 1024;
@@ -208,7 +209,7 @@ impl ApplyCore {
         let dir = cfg.apply_state_dir.clone().ok_or_else(|| {
             AgentError::Config("apply_state_dir is required for the privileged process".into())
         })?;
-        ensure_owned_private_dir(&dir)?;
+        ensure_private_dir(&dir)?;
         let engine = Engine::new(EngineConfig {
             zone_id: cfg.zone_id.clone(),
             master_key: crate::agent::load_master_key(cfg)?,

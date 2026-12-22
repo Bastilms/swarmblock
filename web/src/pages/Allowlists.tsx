@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useApi } from '../api/ApiProvider';
-import { ErrorView, Field, Loading, Notice } from '../components/common';
+import { ErrorView, Field, Loading, Notice, PageHeader } from '../components/common';
 import { ZoneSelect } from '../components/ZoneSelect';
 import { useMe, useZoneSelection } from '../lib/queries';
 import { canMaster, canZone } from '../lib/permissions';
@@ -33,7 +33,9 @@ export function Allowlists() {
   });
   return (
     <>
-      <h2>Allowlists</h2>
+      <PageHeader title="Allowlists">
+        {scope === 'zone' && <ZoneSelect sel={sel} />}
+      </PageHeader>
       <div className="inline-form">
         <Field label="Geltungsbereich">
           <select value={scope} onChange={(e) => setScope(e.target.value as 'zone' | 'global')}>
@@ -41,24 +43,24 @@ export function Allowlists() {
             {canMaster(me, 'admin') && <option value="global">Global</option>}
           </select>
         </Field>
-        {scope === 'zone' && <ZoneSelect sel={sel} />}
       </div>
-      {!allowed && <Notice kind="warn">Fehlende Berechtigung fuer diese Allowlist.</Notice>}
+      {!allowed && <Notice kind="warn">Fehlende Berechtigung für diese Allowlist.</Notice>}
       {enabled && <Loading q={q} />}
       {q.data && (
         <form
+          className="card stack-tight"
           onSubmit={(e) => {
             e.preventDefault();
             save.mutate();
           }}
         >
-          <Field label="Eintraege (IP oder CIDR, eine je Zeile)">
+          <Field label="Einträge (IP oder CIDR, eine je Zeile)">
             <textarea rows={10} value={text} onChange={(e) => setDraft({ key: keyStr, text: e.target.value })} spellCheck={false} />
           </Field>
-          <Field label="Begruendung (Pflicht fuer breite Eintraege, nur admin)">
+          <Field label="Begründung (Pflicht für breite Einträge, nur admin)">
             <input value={reason} onChange={(e) => setReason(e.target.value)} />
           </Field>
-          <button type="submit" disabled={save.isPending}>Speichern (ersetzt die Liste)</button>
+          <button type="submit" className="primary" disabled={save.isPending}>Speichern (ersetzt die Liste)</button>
         </form>
       )}
       <ErrorView error={save.error} />

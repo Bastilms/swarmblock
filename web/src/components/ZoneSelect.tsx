@@ -4,7 +4,7 @@ import { Loading } from './common';
 export function ZoneSelect({ sel }: { sel: ReturnType<typeof useZoneSelection> }) {
   const { zones, zone, setZone } = sel;
   if (zones.isLoading || zones.error) return <Loading q={zones} />;
-  if (!zones.data?.length) return <p className="muted">Keine Zonen sichtbar (Zonen anlegen oder Token-Scope pruefen).</p>;
+  if (!zones.data?.length) return <p className="muted">Keine Zonen sichtbar (Zonen anlegen oder Token-Scope prüfen).</p>;
   return (
     <label className="zone-select">
       Zone{' '}

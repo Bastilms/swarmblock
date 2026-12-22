@@ -135,7 +135,7 @@ describe('Access-Accounts Seite', () => {
   it('legt Account an', async () => {
     const f = mockFetch(ME);
     setup(<AccessAccounts />, f);
-    await userEvent.type(await screen.findByLabelText(/Login-Identitaet/), 'alice@example.org');
+    await userEvent.type(await screen.findByLabelText(/Login-Identität/), 'alice@example.org');
     await userEvent.click(screen.getByLabelText(/Trotz Sperreintrag/));
     await userEvent.click(screen.getByRole('button', { name: 'Anlegen' }));
     await vi.waitFor(() => expect(calls(f, 'POST', '/access/accounts')).toHaveLength(1));
@@ -203,7 +203,7 @@ describe('Access-Accounts Seite', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Details' }));
     const row = (await screen.findByText(KEY)).closest('tr')!;
     await userEvent.click(within(row).getByRole('button', { name: 'Widerrufen' }));
-    await userEvent.click(screen.getByRole('button', { name: 'Ja, Schluessel widerrufen' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Ja, Schlüssel widerrufen' }));
     await vi.waitFor(() => expect(calls(f, 'DELETE', `/access/accounts/acc1/keys/${KEY}`)).toHaveLength(1));
     await userEvent.click(screen.getByRole('button', { name: 'Offene Tokens invalidieren' }));
     await userEvent.click(screen.getByRole('button', { name: 'Ja, invalidieren' }));
@@ -248,7 +248,7 @@ describe('Beitritt zum Access-Master (Peers)', () => {
     const field = await screen.findByLabelText(/Access-Token/);
     await userEvent.type(field, TOKEN);
     await userEvent.click(screen.getByRole('button', { name: 'Beitreten' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent(/Ungueltige Eingabe/);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Ungültige Eingabe/);
     expect(field).toHaveValue('');
   });
 

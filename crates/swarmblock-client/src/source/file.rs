@@ -107,6 +107,9 @@ pub struct FileTailer<S: OffsetStore> {
     discarding: bool,
     initialized: bool,
     more_pending: bool,
+    /// Length of the old file when a rotation was detected; the switch waits at most
+    /// until this position is read, so lines appended later cannot postpone it.
+    rotated_end: Option<u64>,
     dropped_too_long: u64,
     dropped_too_old: u64,
     cri: Option<CriAssembler>,
@@ -199,6 +202,7 @@ impl<S: OffsetStore> FileTailer<S> {
             discarding: false,
             initialized: false,
             more_pending: false,
+            rotated_end: None,
             dropped_too_long: 0,
             dropped_too_old: 0,
             cri,
@@ -275,9 +279,27 @@ impl<S: OffsetStore> FileTailer<S> {
         match tokio::fs::symlink_metadata(&self.cfg.path).await {
             Ok(m) if m.is_file() => {
                 if self.file.is_some() && m.ino() != self.inode {
-                    // Rotation: read the rest of the old file, then the new one from the beginning.
+                    // Rotation: read the old file up to its length at detection, then the
+                    // new one from the beginning.
+                    let end = match self.rotated_end {
+                        Some(end) => end,
+                        None => {
+                            let end = match &self.file {
+                                Some(f) => f.metadata().await?.len(),
+                                None => 0,
+                            };
+                            self.rotated_end = Some(end);
+                            end
+                        }
+                    };
                     self.read_available(&mut out).await?;
+                    if self.more_pending && self.read_pos < end {
+                        // Old file still has unread data; the caller polls again at once.
+                        self.persist().await;
+                        return Ok(out);
+                    }
                     self.file = None;
+                    self.rotated_end = None;
                 }
                 if self.file.is_none() {
                     if let Some(opened) = open_regular(&self.cfg.path).await? {
@@ -543,6 +565,59 @@ mod tests {
         assert_eq!(texts(&l), ["before-rotate", "new1", "new2"]);
         append(&path, "new3\n");
         assert_eq!(texts(&t.poll_once().await.unwrap()), ["new3"]);
+    }
+
+    #[tokio::test]
+    async fn rotation_with_more_than_one_poll_unread_loses_no_lines() {
+        let dir = TempDir::new();
+        let path = dir.path().join("a.log");
+        append(&path, "");
+        let store = Arc::new(Store::open_in_memory().await.unwrap());
+        let mut t = tailer(&path, store, 100).await;
+        t.poll_once().await.unwrap();
+        // 100_000 lines of 91 bytes: more than MAX_BYTES_PER_POLL (8 MiB) unread at rotation.
+        let old: Vec<String> = (0..100_000).map(|i| format!("{i:0>90}")).collect();
+        append(&path, &format!("{}\n", old.join("\n")));
+        std::fs::rename(&path, dir.path().join("a.log.1")).unwrap();
+        append(&path, "new1\n");
+        let mut got = Vec::new();
+        loop {
+            let lines = t.poll_once().await.unwrap();
+            got.extend(lines.into_iter().map(|l| l.text));
+            if !t.more_pending {
+                break;
+            }
+        }
+        let mut expected = old;
+        expected.push("new1".to_owned());
+        assert_eq!(got.len(), expected.len());
+        assert!(got == expected, "lines lost or out of order");
+    }
+
+    #[tokio::test]
+    async fn lines_appended_to_rotated_file_do_not_postpone_the_switch() {
+        let dir = TempDir::new();
+        let path = dir.path().join("a.log");
+        let old_path = dir.path().join("a.log.1");
+        append(&path, "");
+        let store = Arc::new(Store::open_in_memory().await.unwrap());
+        let mut t = tailer(&path, store, 100).await;
+        t.poll_once().await.unwrap();
+        // 100_000 lines of 91 bytes: more than MAX_BYTES_PER_POLL unread at rotation.
+        let old: Vec<String> = (0..100_000).map(|i| format!("{i:0>90}")).collect();
+        append(&path, &format!("{}\n", old.join("\n")));
+        std::fs::rename(&path, &old_path).unwrap();
+        append(&path, "new1\n");
+        t.poll_once().await.unwrap();
+        assert!(t.more_pending, "the old file must still have unread data");
+        // The old file keeps growing faster than one poll reads it.
+        let late: Vec<String> = (0..100_000).map(|i| format!("late{i:0>86}")).collect();
+        append(&old_path, &format!("{}\n", late.join("\n")));
+        let second = t.poll_once().await.unwrap();
+        assert!(
+            texts(&second).contains(&"new1"),
+            "lines appended to the rotated file postponed the new file"
+        );
     }
 
     #[tokio::test]

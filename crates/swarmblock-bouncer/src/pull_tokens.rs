@@ -22,7 +22,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::parse_nets;
 use crate::error::{BouncerError, Result};
-use crate::fsutil::{file_signature, with_lock, write_atomic};
+use crate::fsutil::{file_signature, with_lock};
+use swarmblock_core::fsutil::write_atomic;
 
 /// Prefix of the text form.
 pub const TOKEN_PREFIX: &str = "swpt1.";
@@ -170,7 +171,7 @@ impl TokenStore {
     fn write_file(&self, f: &TokenFile) -> Result<()> {
         let data = serde_json::to_vec_pretty(f)
             .map_err(|e| BouncerError::Config(format!("cannot encode the token file: {e}")))?;
-        write_atomic(&self.path, &data, 0o600)
+        write_atomic(&self.path, &data, 0o600).map_err(BouncerError::from)
     }
 
     /// Creates a token and returns the text form and entry. The text form is stored

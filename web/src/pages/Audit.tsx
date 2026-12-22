@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useApi } from '../api/ApiProvider';
-import { Loading, Pager } from '../components/common';
-import { fmtTime, localToMs } from '../lib/format';
+import { Loading, Pager, PageHeader } from '../components/common';
+import { fmtTimeFull, localToMs } from '../lib/format';
 import { scopeZone } from '../lib/permissions';
 import { useMe, useZones } from '../lib/queries';
 import type { AuditFilter } from '../api/types';
@@ -33,9 +33,9 @@ export function Audit() {
   };
   return (
     <>
-      <h2>Audit-Log</h2>
+      <PageHeader title="Audit-Log" />
       <form
-        className="inline-form"
+        className="card inline-form"
         onSubmit={(e) => {
           e.preventDefault();
           apply();
@@ -54,19 +54,20 @@ export function Audit() {
         )}
         <label className="field"><span>Ab</span><input type="datetime-local" value={form.since} onChange={set('since')} /></label>
         <label className="field"><span>Bis</span><input type="datetime-local" value={form.until} onChange={set('until')} /></label>
-        <button type="submit">Filtern</button>
-        <button type="button" onClick={() => { setForm(EMPTY); setApplied(EMPTY); setCursors([undefined]); }}>Zuruecksetzen</button>
+        <button type="submit" className="primary">Filtern</button>
+        <button type="button" onClick={() => { setForm(EMPTY); setApplied(EMPTY); setCursors([undefined]); }}>Zurücksetzen</button>
       </form>
       <Loading q={q} />
       {q.data && (
+        <div className="table-wrap">
         <table>
           <thead><tr><th>ID</th><th>Zeit</th><th>Akteur</th><th>Aktion</th><th>Ziel</th><th>Details</th></tr></thead>
           <tbody>
-            {q.data.events.length === 0 && <tr><td colSpan={6} className="muted">Keine Eintraege.</td></tr>}
+            {q.data.events.length === 0 && <tr><td colSpan={6} className="muted">Keine Einträge.</td></tr>}
             {q.data.events.map((e) => (
               <tr key={e.id}>
                 <td>{e.id}</td>
-                <td>{fmtTime(e.at)}</td>
+                <td>{fmtTimeFull(e.at)}</td>
                 <td>{e.actor}</td>
                 <td><code>{e.action}</code></td>
                 <td>{e.target ?? '–'}</td>
@@ -75,6 +76,7 @@ export function Audit() {
             ))}
           </tbody>
         </table>
+        </div>
       )}
       <Pager
         hasPrev={cursors.length > 1}

@@ -1,10 +1,10 @@
 import { useState, type FormEvent } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { useApi } from '../api/ApiProvider';
-import { ErrorView, Field, SecretOnce } from '../components/common';
+import { ErrorView, Field, PageHeader, SecretOnce, Time } from '../components/common';
 import { ZoneSelect } from '../components/ZoneSelect';
 import { useZoneSelection } from '../lib/queries';
-import { fmtTime, ttlSecs, type TtlUnit } from '../lib/format';
+import { ttlSecs, type TtlUnit } from '../lib/format';
 
 export function Enrollment() {
   const api = useApi();
@@ -24,16 +24,17 @@ export function Enrollment() {
   };
   return (
     <>
-      <h2>Enrollment-Tokens</h2>
-      <ZoneSelect sel={sel} />
-      <form onSubmit={submit} className="inline-form">
+      <PageHeader title="Enrollment-Tokens">
+        <ZoneSelect sel={sel} />
+      </PageHeader>
+      <form onSubmit={submit} className="card inline-form">
         <Field label="Art">
           <select value={kind} onChange={(e) => setKind(e.target.value)}>
             <option value="client">client</option>
             <option value="bouncer">bouncer</option>
           </select>
         </Field>
-        <Field label="Gueltigkeit (max. 7 Tage)">
+        <Field label="Gültigkeit (max. 7 Tage)">
           <input type="number" min="1" value={ttl} onChange={(e) => setTtl(e.target.value)} />
         </Field>
         <Field label="Einheit">
@@ -43,14 +44,14 @@ export function Enrollment() {
             <option value="d">Tage</option>
           </select>
         </Field>
-        <button type="submit" disabled={!sel.zone || secs === null || tooLong || m.isPending}>Token erzeugen</button>
-        {tooLong && <span className="field-error">Hoechstens 7 Tage.</span>}
+        <button type="submit" className="primary" disabled={!sel.zone || secs === null || tooLong || m.isPending}>Token erzeugen</button>
+        {tooLong && <span className="field-error">Höchstens 7 Tage.</span>}
       </form>
       <ErrorView error={m.error} />
       {secret && (
         <>
           <SecretOnce label="Enrollment-Token" value={secret.token} onDismiss={() => setSecret(null)} />
-          <p className="muted">Laeuft ab: {fmtTime(secret.expires_at_ms)}</p>
+          <p className="meta">Läuft ab: <Time ms={secret.expires_at_ms} /></p>
         </>
       )}
     </>

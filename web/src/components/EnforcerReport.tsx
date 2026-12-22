@@ -1,6 +1,6 @@
 import type { ClientView } from '../api/types';
 import { caseKindLabel, counterRows, reportSummary } from '../lib/enforcer';
-import { fmtTime } from '../lib/format';
+import { Time } from './common';
 
 /**
  * Enforcer report of a client: a one-line summary, expandable to counters, state and the most
@@ -15,14 +15,14 @@ export function EnforcerCell({ client }: { client: ClientView }) {
       {r && (
         <div>
           <div className="muted">
-            Bericht vom Client {fmtTime(r.report_time_ms)}, beim Master empfangen {fmtTime(r.received_at_ms)}
+            Bericht vom Client <Time ms={r.report_time_ms} />, beim Master empfangen <Time ms={r.received_at_ms} />
           </div>
           <div>
             Backend <code>{r.state.backend}</code> · Dry-Run {r.state.dry_run_active ? 'an' : 'aus'} · Listenversion{' '}
             {r.state.list_version} · Fallback {r.state.fallback_active ? 'ja' : 'nein'} · Liste abgelaufen{' '}
             {r.state.list_expired ? 'ja' : 'nein'}
           </div>
-          <table>
+          <div className="table-wrap"><table>
             <tbody>
               {counterRows(r.counters).map((row) => (
                 <tr key={row.key}>
@@ -31,12 +31,12 @@ export function EnforcerCell({ client }: { client: ClientView }) {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
           <h4>Letzte Fälle (älteste zuerst)</h4>
           {r.cases.length === 0 ? (
             <div className="muted">Keine Fälle.</div>
           ) : (
-            <table>
+            <div className="table-wrap"><table>
               <thead>
                 <tr>
                   <th>Fall</th>
@@ -51,11 +51,11 @@ export function EnforcerCell({ client }: { client: ClientView }) {
                     <td>{caseKindLabel(cs.kind)}</td>
                     <td><code>{cs.target}</code></td>
                     <td>{cs.decision_id ? <code>{cs.decision_id}</code> : '–'}</td>
-                    <td>{fmtTime(cs.time_ms)}</td>
+                    <td><Time ms={cs.time_ms} /></td>
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </table></div>
           )}
         </div>
       )}

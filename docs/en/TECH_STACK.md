@@ -248,8 +248,8 @@ PQ note: `async-nats` connects via `rustls` and offers only X25519MLKEM768; the 
 | Load tests | `criterion` (micro), `ghz` (external gRPC load tool) or own load generator for stream fan-out | Measure signal throughput and stream fan-out. |
 | DB/bus tests | `testcontainers` (PostgreSQL, NATS, Valkey) | Real backends in CI. |
 | Frontend tests | `vitest` (unit), Playwright `@playwright/test` (E2E) | Web panel tests; lint with `eslint` (2.11). |
-| Lint/security | `clippy`, `rustfmt`, `cargo-deny`, `cargo-audit` | License/CVE checks of dependencies. |
-| CI | Woodpecker for the client packages (`.woodpecker/`); the other pipelines are still GitHub Actions (`.github/workflows/`) | Decision no. 18. |
+| Lint/security | `clippy`, `rustfmt`, `cargo-deny` | License/CVE checks of dependencies (advisories included). |
+| CI | Woodpecker for the client packages and the container images (`.woodpecker/`); the other pipelines are still GitHub Actions (`.github/workflows/`) | Decision no. 18, ADR-0019. |
 
 ### 2.10 Remote bouncer
 
@@ -456,7 +456,7 @@ decision  = score >= T  AND  distinct_clients >= k  AND  not allowlisted(ip)
 
 | Object | Mechanism |
 |---|---|
-| Client | Starts with low `trust` (e.g. 0.1). Rises slowly with subsequently "confirmed" signals (other independent clients later report the same IP); falls for refuted or allowlist-hit signals. Cap, so that no single client can decide alone. For trust gain, only confirmations from a different subnet (different /24 for IPv4, /48 for IPv6) **or** a different ASN than the confirmed client count (configurably stricter: both). Confirmations from a different operator (different `operator_id`) count more, capped per confirming source; confirmations from a different zone of the same operator count as within the zone. Trust also grows in single-operator zones, provided the clients are in different subnets; mutual confirmations from the same subnet/ASN bring no trust. |
+| Client | Starts with low `trust` (e.g. 0.1). Rises slowly with subsequently "confirmed" signals (other independent clients later report the same IP); falls for refuted or allowlist-hit signals. Cap, so that no single client can decide alone. For trust gain, only confirmations from a different subnet (different /24 for IPv4, /48 for IPv6) **or** a different ASN than the confirmed client count. A stricter setting that requires both (`require_both`) is rejected by the policy validation, since no ASN source exists. Confirmations from a different operator (different `operator_id`) count more, capped per confirming source; confirmations from a different zone of the same operator count as within the zone. Trust also grows in single-operator zones, provided the clients are in different subnets; mutual confirmations from the same subnet/ASN bring no trust. |
 | Trust gain | Capped per period (maximum increase per time unit, configurable). After anomalies (false alarm, rate-limit violation), a cool-down period (configurable) applies, during which trust cannot rise. |
 | Peer master | Own trust tier per peer (e.g. `untrusted` / `observer` / `trusted` / `core`), assigned manually (operator decision) and adjusted automatically (confirmation vs. false-alarm rate). |
 | New participants | Low weight; signals from new participants alone cannot trigger a decision (Sybil protection: many new identities ≠ many independent observers). New sub-masters are admitted at community level via vouching by an existing participant and approval by the community operator (who assigns the `operator_id`), and start with low trust. Self-service admission exists only via an access master (login, enrollment token, low starting trust, no manual approval; 2.12), not directly at community masters. |
@@ -716,7 +716,7 @@ As of: 2026-12-18.
 | 15 | PKI | Own internal CA per master for its clients and bouncers (classical Ed25519 certificates, no. 27); master-to-master via pinned certificate and hybrid key; no shared root CA. |
 | 16 | IPv6 prefix logic | Configurable per scenario; counting by default per /64; the scenario determines whether a single address or the /64 is blocked. |
 | 17 | Scenario distribution | Signed standard scenarios in the release; own scenarios are stored by the admin on the master, which distributes them signed to its clients. No hub. |
-| 18 | CI platform | Woodpecker for the client packages (`.woodpecker/`), since 2026-12-21; the other pipelines still run on GitHub Actions. GitHub Actions may take over the packages later. |
+| 18 | CI platform | Woodpecker for the client packages (since 2026-12-21) and the container images (since 2026-12-22) (`.woodpecker/`); the other pipelines still run on GitHub Actions. GitHub Actions may take over the packages and images later. |
 | 19 | Log tailing | `notify` + own offset tracker. |
 | 20 | journald connection | `journalctl -o json --follow` as subprocess. |
 | 21 | Local client state | `sqlx` (SQLite). |
