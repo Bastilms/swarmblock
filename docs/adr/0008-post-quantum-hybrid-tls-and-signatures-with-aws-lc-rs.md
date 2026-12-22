@@ -4,7 +4,7 @@ Date: 2026-12-21
 
 ## Status
 
-accepted
+superseded by [ADR-0028](0028-ml-dsa-65-certificates-and-signatures-for-relayed-data.md) (2026-12-22): connection authentication uses ML-DSA-65 certificates, and hybrid signatures stay only for relayed and persistent data. `aws-lc-rs` is no longer used.
 
 ## Context and Problem Statement
 

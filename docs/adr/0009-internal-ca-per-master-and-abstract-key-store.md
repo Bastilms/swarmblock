@@ -59,6 +59,10 @@ Chosen option: "Own internal CA per master, client and bouncer certificates issu
 
 _No pros and cons documented._ The source documents state only that no shared root CA is used (TECH_STACK.md §8 no. 15).
 
+## Amendment (2026-12-22)
+
+Amended 2026-12-22 for the Go version: the `KeyStore` interface stays, with the encrypted file as its one implementation for now. PKCS#11 (HSM/TPM) comes with the HSM work and its own ADR ([ADR-0029](0029-dependencies-and-storage-for-go.md)). Certificates carry ML-DSA-65 keys instead of Ed25519 keys, and the hybrid channel binding of enrollment is dropped ([ADR-0028](0028-ml-dsa-65-certificates-and-signatures-for-relayed-data.md)). The internal CA per master and the rule that no CA is shared stay.
+
 ## More Information
 
 Sources:

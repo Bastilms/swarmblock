@@ -87,3 +87,7 @@ Related ADRs:
 * ADR-0007: gRPC data path, REST admin API and signed blocklist distribution
 * ADR-0015: Admin authentication and role-based authorization
 * ADR-0017: Dry-run mode for clients, bouncers, zones and master
+
+## Amendment (2026-12-22, Go rewrite)
+
+The Go version logs with `log/slog` and writes the Prometheus text format itself, without a client library (see [ADR-0029](0029-dependencies-and-storage-for-go.md)). The metrics endpoint, the audit log and the panel stay as decided here. OpenTelemetry traces and Grafana dashboards stay in the plan.

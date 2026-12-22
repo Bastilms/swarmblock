@@ -83,3 +83,7 @@ Related ADRs:
 
 * ADR-0005: One master binary with small and large mode behind storage traits
 * ADR-0019: Deployment artifacts, packaging and CI (the planned check belongs to the CI pipeline)
+
+## Amendment (2026-12-22, Go rewrite)
+
+The Go version starts with a new database (see [ADR-0026](0026-rewrite-in-go-as-a-fresh-start.md)). For its migrations the rule counts from the first Go release on.

@@ -4,7 +4,7 @@ Date: 2026-12-21
 
 ## Status
 
-accepted
+superseded by [ADR-0026](0026-rewrite-in-go-as-a-fresh-start.md) (2026-12-22): the Go rewrite replaces the Rust crate stack. The Rust version is kept in the branch `rust`.
 
 ## Context and Problem Statement
 

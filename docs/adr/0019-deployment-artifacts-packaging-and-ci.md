@@ -65,6 +65,10 @@ The docs name this as a possible later option: GitHub Actions may take over the 
 
 _No pros and cons documented._
 
+## Amendment (2026-12-22, Go rewrite)
+
+Amended 2026-12-22 for the Go version ([ADR-0026](0026-rewrite-in-go-as-a-fresh-start.md)): binaries are static Go builds, cross-compiled by `GOOS` and `GOARCH` with `CGO_ENABLED=0`, so there is no `cargo-zigbuild`, no zig and no glibc floor. The package tool for `.deb` and `.rpm` is open and is decided with the implementation. The checks are `gofmt`, `go vet`, `go test` and `govulncheck`, which replace `clippy`, `rustfmt`, `cargo-deny` and `cargo-audit` ([ADR-0030](0030-packaging-and-ci-for-go.md)). Woodpecker images, signed releases, the bouncer agent platforms and the systemd hardening stay.
+
 ## More Information
 
 Sources:

@@ -74,6 +74,10 @@ No further drawbacks are documented.
 
 Amended 2026-12-22: the statement that receivers keep the last valid state until it expires no longer ends the enforcement of its blocks at `valid_until`. While the master is unreachable, a client, remote bouncer or bouncer agent keeps the blocks of the last valid list until each block's own expiry, also after `valid_until` and after a restart or reboot. New lists are still accepted only with a valid signature, version and `valid_until` (ADR-0025).
 
+## Amendment (2026-12-22, Go rewrite)
+
+Amended 2026-12-22 for the Go version ([ADR-0026](0026-rewrite-in-go-as-a-fresh-start.md)): the data path is no longer gRPC with Protobuf. It is JSON over HTTP/2, with a long-lived response per stream and a cursor per receiver ([ADR-0027](0027-json-over-http2-instead-of-grpc.md)). `Subscribe(from_version)`, server streaming and the Protobuf messages are replaced. The REST admin API, the hybrid-signed lists and the rollback protection stay. The mutual TLS with channel binding is replaced by ML-DSA-65 certificates; hybrid signatures stay for relayed data ([ADR-0028](0028-ml-dsa-65-certificates-and-signatures-for-relayed-data.md)).
+
 ## More Information
 
 * [TECH_STACK.md §3](../en/TECH_STACK.md)

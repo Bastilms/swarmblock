@@ -60,6 +60,10 @@ Dropped (§8 no. 6). Valkey serves exclusively as KV store (§2.5, §2.6).
 * Good, because counters, dedup sets and rate-limit state are shared across instances
 * Bad, because it must be built against OpenSSL ≥ 3.5 and configured with X25519MLKEM768
 
+## Amendment (2026-12-22)
+
+Amended 2026-12-22 for the Go version: NATS JetStream and Valkey stay the planned large-mode technologies. They are not built now, and their Go client packages need their own ADR, because they are not in the allowed list ([ADR-0029](0029-dependencies-and-storage-for-go.md)). The small mode keeps in-process fan-out and in-memory counters.
+
 ## More Information
 
 * [TECH_STACK.md §2.5 (Valkey row and PQ note), §2.6, §8 no. 6, no. 7, no. 30](../en/TECH_STACK.md)

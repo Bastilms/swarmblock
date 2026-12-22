@@ -11,13 +11,13 @@ An Architectural Decision Record (ADR) captures an important architectural decis
 | ID | Title | Status | Date |
 |----|-------|--------|------|
 | [0001](0001-use-madr-for-architecture-decision-records.md) | Use MADR for Architecture Decision Records | accepted | 2026-12-21 |
-| [0002](0002-rust-workspace-and-core-crate-stack.md) | Rust workspace and core crate stack | accepted | 2026-12-21 |
+| [0002](0002-rust-workspace-and-core-crate-stack.md) | Rust workspace and core crate stack | superseded by 0026 | 2026-12-21 |
 | [0003](0003-dual-license-apache-2-0-mit.md) | Dual license Apache-2.0 / MIT | accepted | 2026-12-21 |
 | [0004](0004-hierarchical-zones-and-federated-community.md) | Hierarchical zones and federated community without central operator | accepted | 2026-12-21 |
 | [0005](0005-one-master-binary-with-storage-traits.md) | One master binary with small and large mode behind storage traits | accepted | 2026-12-21 |
 | [0006](0006-nats-jetstream-bus-and-valkey-kv-store.md) | NATS JetStream as bus and Valkey as KV store in the large setup | accepted | 2026-12-21 |
 | [0007](0007-grpc-data-path-rest-admin-api-and-signed-blocklist-distribution.md) | gRPC data path, REST admin API and signed blocklist distribution | accepted | 2026-12-21 |
-| [0008](0008-post-quantum-hybrid-tls-and-signatures-with-aws-lc-rs.md) | Post-quantum hybrid TLS and signatures with aws-lc-rs | accepted | 2026-12-21 |
+| [0008](0008-post-quantum-hybrid-tls-and-signatures-with-aws-lc-rs.md) | Post-quantum hybrid TLS and signatures with aws-lc-rs | superseded by 0028 | 2026-12-21 |
 | [0009](0009-internal-ca-per-master-and-abstract-key-store.md) | Internal CA per master and abstract key store | accepted | 2026-12-21 |
 | [0010](0010-linux-client-with-privilege-separated-enforcer-and-remote-bouncer.md) | Linux client with privilege-separated enforcer and remote bouncer | accepted | 2026-12-21 |
 | [0011](0011-log-sources-detection-scenarios-and-ipv6-prefix-handling.md) | Log sources, detection scenarios and IPv6 prefix handling | accepted | 2026-12-21 |
@@ -35,6 +35,11 @@ An Architectural Decision Record (ADR) captures an important architectural decis
 | [0023](0023-revocation-before-removal-and-atomic-retried-state-changes.md) | Revocation before removal; multi-step state changes are atomic and retried | accepted | 2026-12-22 |
 | [0024](0024-design-rules-for-the-web-panel.md) | Design rules for the web panel | accepted | 2026-12-22 |
 | [0025](0025-keep-blocks-until-their-own-expiry-without-the-master.md) | Keep blocks until their own expiry when the master is unreachable | accepted | 2026-12-22 |
+| [0026](0026-rewrite-in-go-as-a-fresh-start.md) | Rewrite in Go as a fresh start | accepted | 2026-12-22 |
+| [0027](0027-json-over-http2-instead-of-grpc.md) | JSON over HTTP/2 instead of gRPC | accepted | 2026-12-22 |
+| [0028](0028-ml-dsa-65-certificates-and-signatures-for-relayed-data.md) | ML-DSA-65 certificates and signatures for relayed data | accepted | 2026-12-22 |
+| [0029](0029-dependencies-and-storage-for-go.md) | Dependencies and storage for Go | accepted | 2026-12-22 |
+| [0030](0030-packaging-and-ci-for-go.md) | Packaging and CI for Go | accepted | 2026-12-22 |
 
 ## Status Legend
 
@@ -62,7 +67,7 @@ Architectural decisions in swarmblock are recorded as Markdown ADRs in MADR (ful
 
 ### ADR-0002: Rust workspace and core crate stack
 
-The chosen option is the crate stack of TECH_STACK.md §2.1 with `aws-lc-rs` as the single crypto library.
+Superseded by ADR-0026 (2026-12-22). The chosen option was the crate stack of TECH_STACK.md §2.1 with `aws-lc-rs` as the single crypto library.
 
 ### ADR-0003: Dual license Apache-2.0 / MIT
 
@@ -74,23 +79,23 @@ The chosen option is a federated community of equal community masters from diffe
 
 ### ADR-0005: One master binary with small and large mode behind storage traits
 
-The chosen option is one master binary whose mode is selected by configuration and Cargo features, with storage and bus behind traits.
+The chosen option is one master binary whose mode is selected by configuration and Cargo features, with storage and bus behind traits. Amended 2026-12-22: in Go the traits stay, SQLite uses `modernc.org/sqlite`, and the large-mode backends come later (ADR-0029).
 
 ### ADR-0006: NATS JetStream as bus and Valkey as KV store in the large setup
 
-The chosen option is NATS JetStream via `async-nats` as the bus and Valkey as the KV store for counters and rate limits.
+The chosen option is NATS JetStream via `async-nats` as the bus and Valkey as the KV store for counters and rate limits. Amended 2026-12-22: both stay the planned large-mode technologies, not built now (ADR-0029).
 
 ### ADR-0007: gRPC data path, REST admin API and signed blocklist distribution
 
-The chosen option is gRPC server streaming with mTLS for the data path, a REST admin API, and hybrid-signed snapshots and deltas with rollback protection.
+The chosen option is gRPC server streaming with mTLS for the data path, a REST admin API, and hybrid-signed snapshots and deltas with rollback protection. Amended 2026-12-22: the data path is JSON over HTTP/2 with a cursor per receiver (ADR-0027); the mTLS channel binding gives way to ML-DSA-65 certificates (ADR-0028).
 
 ### ADR-0008: Post-quantum hybrid TLS and signatures with aws-lc-rs
 
-The chosen option is hybrid post-quantum TLS (`X25519MLKEM768` only) and hybrid signatures (Ed25519 AND ML-DSA-65) implemented with `aws-lc-rs`.
+Superseded by ADR-0028 (2026-12-22). The chosen option was hybrid post-quantum TLS (`X25519MLKEM768` only) and hybrid signatures (Ed25519 AND ML-DSA-65) implemented with `aws-lc-rs`.
 
 ### ADR-0009: Internal CA per master and abstract key store
 
-The chosen option is an own internal CA per master issuing client and bouncer certificates, with an abstract `KeyStore` trait for CA and signing keys.
+The chosen option is an own internal CA per master issuing client and bouncer certificates, with an abstract `KeyStore` trait for CA and signing keys. Amended 2026-12-22: the certificates carry ML-DSA-65 keys (ADR-0028); the `KeyStore` trait stays with one implementation for now (ADR-0029).
 
 ### ADR-0010: Linux client with privilege-separated enforcer and remote bouncer
 
@@ -130,7 +135,7 @@ The chosen option is an optional separate web panel alongside the CLI, REST API 
 
 ### ADR-0019: Deployment artifacts, packaging and CI
 
-The chosen option is Woodpecker for the client packages and GitHub Actions for the other pipelines, with glibc-linked Linux binaries (glibc ≥ 2.28; corrected from musl), `.deb`/`.rpm` packages and OCI images. Amended 2026-12-22: Woodpecker also builds the container images and pushes them to the Forgejo container registry.
+The chosen option is Woodpecker for the client packages and GitHub Actions for the other pipelines, with glibc-linked Linux binaries (glibc ≥ 2.28; corrected from musl), `.deb`/`.rpm` packages and OCI images. Amended 2026-12-22: Woodpecker also builds the container images and pushes them to the Forgejo container registry. Amended 2026-12-22 for Go: static Go binaries, `govulncheck` as the vulnerability check, package tool open (ADR-0030).
 
 ### ADR-0020: Applied database migrations are immutable
 
@@ -155,3 +160,23 @@ The chosen option is own design rules for every visual change of the web panel: 
 ### ADR-0025: Keep blocks until their own expiry when the master is unreachable
 
 The chosen option is to keep the blocks of the last valid list, each until its own expiry, while the master is unreachable, also after `valid_until` has passed and after a restart or reboot; after a reboot they are set without a control frame only if the master was not in dry run when they were stored.
+
+### ADR-0026: Rewrite in Go as a fresh start
+
+The chosen option is a fresh start of swarmblock in Go, with no compatibility with Rust installations, the Rust version kept in the branch `rust` (v0.1.2), the smallest complete solution, the standard library first, and the behaviour ADRs kept in force. Supersedes ADR-0002.
+
+### ADR-0027: JSON over HTTP/2 instead of gRPC
+
+The chosen option is JSON over HTTP/2 with `net/http` for all own paths, a long-lived response with one JSON message per line for the list, and cursor-based exchange between masters, where the receiver stores its cursor only after processing. Amends ADR-0007 in the data path only.
+
+### ADR-0028: ML-DSA-65 certificates and signatures for relayed data
+
+The chosen option is TLS 1.3 with `X25519MLKEM768` only, mutual TLS with ML-DSA-65 certificates from the internal CA, and hybrid signatures (Ed25519 AND ML-DSA-65) only for lists, control frames, scenario packages, decisions, revocations, the key directory and community messages. The self-made channel binding and the per-batch signatures are dropped; the security change is stated in the ADR. Supersedes ADR-0008.
+
+### ADR-0029: Dependencies and storage for Go
+
+The chosen option is an allowed list of Go packages (everything else needs an ADR), `CGO_ENABLED=0`, SQLite through `modernc.org/sqlite`, and the interfaces `Store`, `Bus` and `KeyStore` kept for the planned large mode. Amends ADR-0005, ADR-0006 and ADR-0009.
+
+### ADR-0030: Packaging and CI for Go
+
+The chosen option is static Go binaries built by `GOOS` and `GOARCH` without zig or a glibc floor, `.deb` and `.rpm` packages for `x86_64` and `aarch64` (package tool open), Woodpecker images, and `govulncheck` as the vulnerability check. Amends ADR-0019.
