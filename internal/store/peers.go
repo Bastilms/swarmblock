@@ -40,7 +40,10 @@ type Peer struct {
 	OutResync []byte
 	InResync  []byte
 	RxRun     string
-	AddedAtMs int64
+	// ConfirmedAddrs is the JSON list of the addresses the endpoint's host name resolved to when an administrator
+	// confirmed them; nil until then (see master federation_net.go).
+	ConfirmedAddrs []byte
+	AddedAtMs      int64
 }
 
 // Report is one vote for a foreign decision of a zone and target (reference quorum.rs). Voter is the operator of the
@@ -63,9 +66,11 @@ type Report struct {
 }
 
 // Chain is the origin and hop signatures of a decision adopted from a peer. Relay is the JSON of wire.RelayedDecision.
+// OriginID is the ID of the decision the origin signed: the decision itself, or the block it was cut from.
 type Chain struct {
-	From  string
-	Relay []byte
+	From     string
+	Relay    []byte
+	OriginID string
 }
 
 // DecisionRef names a decision by zone, ID and target.
@@ -74,25 +79,31 @@ type DecisionRef struct {
 	Target   netip.Prefix
 }
 
-// Tombstone is a revoked decision ID. Revocation is the JSON of the origin-signed wire.Signed revocation.
+// Tombstone is a revoked decision ID of an origin. Revocation is the JSON of the origin-signed wire.Signed
+// revocation. Sender delivered it; Pending means no decision of the origin with the ID was known to the receiver.
 type Tombstone struct {
 	Revocation []byte
 	UntilMs    int64
+	Sender     string
+	Pending    bool
 }
+
+// ErrTombstoneLimit means a pending tombstone was refused: its origin or its sender already holds the maximum.
+var ErrTombstoneLimit = errors.New("pending tombstone limit of origin or sender reached")
 
 const peerColumns = `master_id, operator_id, ca_der, public_key, key_id, endpoint, server_name, enabled,
 	send_enabled, receive_mode, trust, trust_level, role, canary, rate_limits, accept_policy, forward_policy,
-	in_cursor, out_cursor, out_due, in_due, out_resync, in_resync, rx_run, added_at_ms`
+	in_cursor, out_cursor, out_due, in_due, out_resync, in_resync, rx_run, confirmed_addrs, added_at_ms`
 
 type rowScan interface{ Scan(dest ...any) error }
 
 func scanPeer(sc rowScan) (Peer, error) {
 	var p Peer
 	var enabled, send, canary, outDue, inDue int
-	var rates, accept, forward, outResync, inResync string
+	var rates, accept, forward, outResync, inResync, confirmed string
 	err := sc.Scan(&p.MasterID, &p.OperatorID, &p.CA, &p.PublicKey, &p.KeyID, &p.Endpoint, &p.ServerName,
 		&enabled, &send, &p.Receive, &p.Trust, &p.TrustLevel, &p.Role, &canary, &rates, &accept, &forward,
-		&p.InCursor, &p.OutCursor, &outDue, &inDue, &outResync, &inResync, &p.RxRun, &p.AddedAtMs)
+		&p.InCursor, &p.OutCursor, &outDue, &inDue, &outResync, &inResync, &p.RxRun, &confirmed, &p.AddedAtMs)
 	if err != nil {
 		return Peer{}, notFound(err)
 	}
@@ -105,6 +116,9 @@ func scanPeer(sc rowScan) (Peer, error) {
 	}
 	if inResync != "" {
 		p.InResync = []byte(inResync)
+	}
+	if confirmed != "" {
+		p.ConfirmedAddrs = []byte(confirmed)
 	}
 	return p, nil
 }
@@ -138,11 +152,11 @@ func (s *sqliteStore) PeerByKeyID(ctx context.Context, keyID string) (Peer, erro
 func (s *sqliteStore) PutPeer(ctx context.Context, p Peer, audit AuditEvent) error {
 	err := s.write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO peers (`+peerColumns+`) VALUES
-			(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			p.MasterID, p.OperatorID, p.CA, p.PublicKey, p.KeyID, p.Endpoint, p.ServerName, b2i(p.Enabled),
 			b2i(p.SendEnabled), p.Receive, p.Trust, p.TrustLevel, p.Role, b2i(p.Canary), string(p.RateLimits),
 			string(p.AcceptPolicy), string(p.ForwardPolicy), p.InCursor, p.OutCursor, b2i(p.OutDue), b2i(p.InDue),
-			string(p.OutResync), string(p.InResync), p.RxRun, p.AddedAtMs)
+			string(p.OutResync), string(p.InResync), p.RxRun, string(p.ConfirmedAddrs), p.AddedAtMs)
 		if err != nil {
 			return err
 		}
@@ -153,6 +167,11 @@ func (s *sqliteStore) PutPeer(ctx context.Context, p Peer, audit AuditEvent) err
 		return fmt.Errorf("peer %s: %w", p.MasterID, ErrExists)
 	}
 	return err
+}
+
+// SetPeerConfirmedAddrs stores the confirmed addresses of a peer's host name; nil clears them.
+func (s *sqliteStore) SetPeerConfirmedAddrs(ctx context.Context, masterID string, addrs []byte) error {
+	return updateOne(ctx, s.w, `UPDATE peers SET confirmed_addrs = ? WHERE master_id = ?`, string(addrs), masterID)
 }
 
 // UpdatePeer changes the modes, policies and addresses of a peer; keys, cursors and resync state are not changed.
@@ -171,13 +190,19 @@ func (s *sqliteStore) UpdatePeer(ctx context.Context, p Peer, audit AuditEvent) 
 	})
 }
 
-// DeletePeer removes a peer row with its audit event. Its chains and reports stay until they expire.
+// DeletePeer removes a peer row with its audit event, and the votes that the peer delivered or whose decision it
+// originated: a master imported again with a new key must not count the votes its old key signed. Its chains stay
+// until their decisions expire.
 func (s *sqliteStore) DeletePeer(ctx context.Context, masterID string, audit AuditEvent) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		if err := updateOne(ctx, tx, `DELETE FROM peers WHERE master_id = ?`, masterID); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM peer_resync WHERE from_peer = ?`, masterID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM peer_reports WHERE sender = ? OR origin = ?`,
+			masterID, masterID); err != nil {
 			return err
 		}
 		_, err := appendAudit(ctx, tx, audit)
@@ -215,11 +240,11 @@ func (s *sqliteStore) AdoptPeerDecision(ctx context.Context, zone string, d wire
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if _, err := storeTx(ctx, tx, zone, p); err != nil {
+		if _, err := storeTx(ctx, tx, zone, p, true); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO peer_chains (zone, decision_id, from_peer, relay)
-			VALUES (?, ?, ?, ?)`, zone, p.id, from, string(relay)); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO peer_chains (zone, decision_id, origin_id, from_peer, relay)
+			VALUES (?, ?, ?, ?, ?)`, zone, p.id, p.id, from, string(relay)); err != nil {
 			return err
 		}
 		stored = true
@@ -262,8 +287,8 @@ func (s *sqliteStore) PeerChain(ctx context.Context, zone, id string) (Chain, bo
 	}
 	var c Chain
 	var relay string
-	err = s.r.QueryRowContext(ctx, `SELECT from_peer, relay FROM peer_chains WHERE zone = ? AND decision_id = ?`,
-		zone, raw).Scan(&c.From, &relay)
+	err = s.r.QueryRowContext(ctx, `SELECT from_peer, relay, lower(hex(origin_id)) FROM peer_chains
+		WHERE zone = ? AND decision_id = ?`, zone, raw).Scan(&c.From, &relay, &c.OriginID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Chain{}, false, nil
 	}
@@ -298,13 +323,16 @@ func (s *sqliteStore) ActiveFrom(ctx context.Context, from string) ([]DecisionRe
 	return out, rows.Err()
 }
 
-// ActiveByID returns the active decisions with the ID in any zone.
+// ActiveByID returns the active decisions with the ID in any zone, and the parts of a block with that ID that a
+// peer decision was cut into.
 func (s *sqliteStore) ActiveByID(ctx context.Context, id string) ([]wire.Decision, error) {
 	raw, err := decodeDecisionID(id)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.r.QueryContext(ctx, `SELECT body FROM decisions WHERE id = ? AND removed_at_ms = 0`, raw)
+	rows, err := s.r.QueryContext(ctx, `SELECT body FROM decisions d WHERE d.removed_at_ms = 0
+		AND (d.id = ?1 OR EXISTS (SELECT 1 FROM peer_chains c WHERE c.zone = d.zone AND c.decision_id = d.id
+		AND c.origin_id = ?1))`, raw)
 	if err != nil {
 		return nil, err
 	}
@@ -477,27 +505,47 @@ func (s *sqliteStore) PruneReports(ctx context.Context, nowMs int64) (int64, err
 	return execCount(ctx, s.w, `DELETE FROM peer_reports WHERE expires_ms <= ?`, nowMs)
 }
 
-// PutTombstone records a revoked decision ID; the first tombstone of an ID stays.
-func (s *sqliteStore) PutTombstone(ctx context.Context, id string, t Tombstone) error {
+// PutTombstone records the revocation of a decision ID by its origin; the first tombstone of an ID and origin stays.
+// A pending tombstone is refused with ErrTombstoneLimit while its origin or its sender holds pendingLimit pending
+// tombstones. The counts use the indexes on origin and sender, so the check does not scan the table.
+func (s *sqliteStore) PutTombstone(ctx context.Context, id, origin string, t Tombstone, pendingLimit int) error {
 	raw, err := decodeDecisionID(id)
 	if err != nil {
 		return err
 	}
-	_, err = s.w.ExecContext(ctx, `INSERT INTO peer_tombstones (decision_id, until_ms, revocation) VALUES (?, ?, ?)
-		ON CONFLICT (decision_id) DO NOTHING`, raw, t.UntilMs, string(t.Revocation))
-	return err
+	return s.write(ctx, func(tx *sql.Tx) error {
+		if t.Pending {
+			var byOrigin, bySender int
+			if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM peer_tombstones WHERE origin = ? AND pending = 1`,
+				origin).Scan(&byOrigin); err != nil {
+				return err
+			}
+			if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM peer_tombstones WHERE sender = ? AND pending = 1`,
+				t.Sender).Scan(&bySender); err != nil {
+				return err
+			}
+			if byOrigin >= pendingLimit || bySender >= pendingLimit {
+				return ErrTombstoneLimit
+			}
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO peer_tombstones (decision_id, origin, sender, pending, until_ms,
+			revocation) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (decision_id, origin) DO NOTHING`,
+			raw, origin, t.Sender, b2i(t.Pending), t.UntilMs, string(t.Revocation))
+		return err
+	})
 }
 
-// Tombstone returns the tombstone of a decision ID, if any.
-func (s *sqliteStore) Tombstone(ctx context.Context, id string) (Tombstone, bool, error) {
+// Tombstone returns the tombstone of a decision ID revoked by the origin, if any.
+func (s *sqliteStore) Tombstone(ctx context.Context, id, origin string) (Tombstone, bool, error) {
 	raw, err := decodeDecisionID(id)
 	if err != nil {
 		return Tombstone{}, false, err
 	}
 	var t Tombstone
 	var rev string
-	err = s.r.QueryRowContext(ctx, `SELECT until_ms, revocation FROM peer_tombstones WHERE decision_id = ?`,
-		raw).Scan(&t.UntilMs, &rev)
+	var pending int
+	err = s.r.QueryRowContext(ctx, `SELECT until_ms, revocation, sender, pending FROM peer_tombstones
+		WHERE decision_id = ? AND origin = ?`, raw, origin).Scan(&t.UntilMs, &rev, &t.Sender, &pending)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Tombstone{}, false, nil
 	}
@@ -505,7 +553,20 @@ func (s *sqliteStore) Tombstone(ctx context.Context, id string) (Tombstone, bool
 		return Tombstone{}, false, err
 	}
 	t.Revocation = []byte(rev)
+	t.Pending = pending == 1
 	return t, true, nil
+}
+
+// KnownDecision reports whether a decision with the ID was adopted from a peer, in any state. A vote is not enough: a
+// peer can send any number of decisions and revoke each of them.
+func (s *sqliteStore) KnownDecision(ctx context.Context, id string) (bool, error) {
+	raw, err := decodeDecisionID(id)
+	if err != nil {
+		return false, err
+	}
+	var known int
+	err = s.r.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM peer_chains WHERE origin_id = ?)`, raw).Scan(&known)
+	return known == 1, err
 }
 
 // PruneTombstones deletes tombstones that expire before beforeMs and returns their number.
@@ -551,7 +612,7 @@ func (s *sqliteStore) StageResync(ctx context.Context, masterID string, ids []st
 	return s.write(ctx, func(tx *sql.Tx) error {
 		for _, raw := range raws {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO peer_resync (from_peer, decision_id)
-				SELECT DISTINCT from_peer, decision_id FROM peer_chains WHERE from_peer = ? AND decision_id = ?
+				SELECT DISTINCT from_peer, origin_id FROM peer_chains WHERE from_peer = ? AND origin_id = ?
 				ON CONFLICT DO NOTHING`, masterID, raw); err != nil {
 				return err
 			}
@@ -566,7 +627,7 @@ func (s *sqliteStore) ActiveFromUnlisted(ctx context.Context, from string) ([]De
 	rows, err := s.r.QueryContext(ctx, `SELECT c.zone, lower(hex(c.decision_id)), d.target FROM peer_chains c
 		JOIN decisions d ON d.zone = c.zone AND d.id = c.decision_id
 		WHERE c.from_peer = ? AND d.removed_at_ms = 0
-		AND NOT EXISTS (SELECT 1 FROM peer_resync r WHERE r.from_peer = c.from_peer AND r.decision_id = c.decision_id)`, from)
+		AND NOT EXISTS (SELECT 1 FROM peer_resync r WHERE r.from_peer = c.from_peer AND r.decision_id = c.origin_id)`, from)
 	if err != nil {
 		return nil, err
 	}

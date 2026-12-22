@@ -23,7 +23,7 @@ func (s *sqliteStore) PutDecisions(ctx context.Context, zone string, ds []wire.D
 	err := s.write(ctx, func(tx *sql.Tx) error {
 		out = out[:0]
 		for _, p := range ps {
-			d, err := storeTx(ctx, tx, zone, p)
+			d, err := storeTx(ctx, tx, zone, p, true)
 			if err != nil {
 				return err
 			}

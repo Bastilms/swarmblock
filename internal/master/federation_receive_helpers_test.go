@@ -150,11 +150,11 @@ func (s *storeStep) ActiveByID(ctx context.Context, id string) ([]wire.Decision,
 	return s.Store.ActiveByID(ctx, id)
 }
 
-func (s *storeStep) PutTombstone(ctx context.Context, id string, t store.Tombstone) error {
+func (s *storeStep) PutTombstone(ctx context.Context, id, origin string, t store.Tombstone, pendingLimit int) error {
 	if err := s.fail("PutTombstone"); err != nil {
 		return err
 	}
-	return s.Store.PutTombstone(ctx, id, t)
+	return s.Store.PutTombstone(ctx, id, origin, t, pendingLimit)
 }
 
 func (s *storeStep) DeleteReports(ctx context.Context, origin, id string) (int64, error) {

@@ -69,7 +69,8 @@ type Master struct {
 	allowMu  sync.RWMutex
 	allow    map[string][]netip.Prefix // "global" and "zone:<id>"
 	adminNet []netip.Prefix
-	peers    []netip.Prefix // addresses of configured peers (seam, set by federation)
+	peers    []netip.Prefix // confirmed addresses of configured peers: protect new and existing blocks
+	peersNew []netip.Prefix // all addresses of configured peers: protect new blocks (see federation_net.go)
 	own      ownState       // addresses of this host, see own.go
 	known    knownState     // known services, see known.go
 
@@ -92,6 +93,7 @@ type Master struct {
 	// readOwn reads the interfaces and routes of this host (tests replace it). httpGet downloads a known-service
 	// list (tests replace it); knownHTTP is its client.
 	readOwn         func() (ownRaw, error, error)
+	resolve         func(context.Context, string) ([]netip.Addr, error) // host names of peers (tests replace it)
 	httpGet         func(context.Context, string) ([]byte, error)
 	knownHTTP       *http.Client
 	classicalLogged sync.Map    // host -> true once logged, see logClassicalOnce
@@ -150,6 +152,7 @@ func New(opt Options) (*Master, error) {
 		snaps:     snapshotCache{entries: map[string]snapEntry{}},
 		allow:     map[string][]netip.Prefix{},
 		readOwn:   readOwnSystem,
+		resolve:   lookupHost,
 		knownHTTP: newKnownClient(),
 	}
 	m.fed = newFederation(m.met)
@@ -194,14 +197,24 @@ func (m *Master) Now() int64 { return m.clock().UnixMilli() }
 // Metrics returns the metric registry of the master.
 func (m *Master) Metrics() *Metrics { return m.met }
 
-// SetPeerAddrs replaces the protected addresses of the configured peers and adjusts existing blocks of all zones.
-// Federation calls it when peer addresses change.
+// SetPeerAddrs sets the addresses of the configured peers as confirmed: they protect new and existing blocks.
 func (m *Master) SetPeerAddrs(ctx context.Context, addrs []netip.Prefix) error {
 	m.decide.Lock()
 	defer m.decide.Unlock()
+	return m.setPeerAddrsLocked(ctx, addrs, addrs, true)
+}
+
+// setPeerAddrsLocked sets the confirmed addresses of the peers, which protect new and existing blocks, and all
+// their addresses, which protect new blocks. Existing blocks are adjusted only if adjust is set. The caller holds
+// decide.
+func (m *Master) setPeerAddrsLocked(ctx context.Context, confirmed, all []netip.Prefix, adjust bool) error {
 	m.allowMu.Lock()
-	m.peers = netset.Merge(addrs)
+	m.peers = netset.Merge(confirmed)
+	m.peersNew = netset.Merge(all)
 	m.allowMu.Unlock()
+	if !adjust {
+		return nil
+	}
 	_, err := m.runAdjustLocked(ctx, "", "peer_addresses")
 	return err
 }

@@ -90,16 +90,9 @@ func (f *federation) countAdopted(from string, now int64) {
 const aggregateMaxPerPeer = 1000
 
 // aggregateRoom reports whether the peer may hold the new aggregates on top of the ones it holds. Expired entries
-// do not count. The caller holds f.mu.
+// do not count and are deleted. The caller holds f.mu.
 func (f *federation) aggregateRoom(from string, zones []string, aggs []wire.Aggregate, now int64) bool {
-	held := 0
-	for _, targets := range f.agg {
-		for _, peers := range targets {
-			if e, ok := peers[from]; ok && now < e.expires {
-				held++
-			}
-		}
-	}
+	held := f.expireAggregates(now, from)
 	fresh := 0
 	for _, zone := range zones {
 		for _, a := range aggs {
@@ -109,4 +102,43 @@ func (f *federation) aggregateRoom(from string, zones []string, aggs []wire.Aggr
 		}
 	}
 	return held+fresh <= aggregateMaxPerPeer
+}
+
+// expireAggregates deletes the expired aggregates of all peers and returns how many live ones the peer from holds.
+// The caller holds f.mu.
+func (f *federation) expireAggregates(now int64, from string) int {
+	held := 0
+	for zone, targets := range f.agg {
+		for target, peers := range targets {
+			for id, e := range peers {
+				if now >= e.expires {
+					delete(peers, id)
+				} else if id == from {
+					held++
+				}
+			}
+			if len(peers) == 0 {
+				delete(targets, target)
+			}
+		}
+		if len(targets) == 0 {
+			delete(f.agg, zone)
+		}
+	}
+	return held
+}
+
+// dropAggregates deletes the aggregates of a peer that is disabled, removed or no longer applied. The caller holds f.mu.
+func (f *federation) dropAggregates(from string) {
+	for zone, targets := range f.agg {
+		for target, peers := range targets {
+			delete(peers, from)
+			if len(peers) == 0 {
+				delete(targets, target)
+			}
+		}
+		if len(targets) == 0 {
+			delete(f.agg, zone)
+		}
+	}
 }

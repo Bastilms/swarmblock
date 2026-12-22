@@ -32,19 +32,24 @@ CREATE TABLE peers (
     in_resync      TEXT NOT NULL DEFAULT '' CHECK (in_resync = '' OR json_valid(in_resync)),
     -- rx_run: the resync run whose staged decision IDs are kept for this peer (receiver side).
     rx_run         TEXT NOT NULL DEFAULT '' CHECK (length(rx_run) <= 64),
+    -- JSON list of the addresses of the endpoint's host name that an administrator confirmed (empty until then).
+    confirmed_addrs TEXT NOT NULL DEFAULT '' CHECK (confirmed_addrs = '' OR json_valid(confirmed_addrs)),
     added_at_ms    INTEGER NOT NULL
 ) STRICT;
 
--- Origin and hop signatures of decisions adopted from peers, needed to forward them with their chain.
+-- Origin and hop signatures of decisions adopted from peers, needed to forward them with their chain. A block cut
+-- by an adjustment has parts with new IDs; each part keeps the chain of the original, whose ID is origin_id.
 CREATE TABLE peer_chains (
     zone        TEXT NOT NULL REFERENCES zones (zone),
     decision_id BLOB NOT NULL CHECK (length(decision_id) = 16),
+    origin_id   BLOB NOT NULL CHECK (length(origin_id) = 16),
     from_peer   TEXT NOT NULL,
     relay       TEXT NOT NULL CHECK (json_valid(relay)),
     PRIMARY KEY (zone, decision_id)
 ) STRICT;
 
 CREATE INDEX peer_chains_from ON peer_chains (from_peer);
+CREATE INDEX peer_chains_origin ON peer_chains (origin_id);
 
 -- Votes for foreign decisions (reference quorum.rs): one vote per voter (operator, or origin master without one) and
 -- target. A vote stands for one decision, which is adopted with its chain when the quorum is reached; it counts
@@ -72,15 +77,22 @@ CREATE INDEX peer_reports_sender ON peer_reports (zone, sender);
 CREATE INDEX peer_reports_decision ON peer_reports (decision_id, origin);
 CREATE INDEX peer_reports_expiry ON peer_reports (expires_ms);
 
--- Revoked decision IDs: a late copy of the decision is refused until until_ms, the longest allowed TTL.
+-- Revoked decision IDs of an origin: a late copy of the decision is refused until until_ms, the longest allowed TTL.
+-- pending marks a revocation for a decision that was not known: those are capped per origin and per sender.
 CREATE TABLE peer_tombstones (
-    decision_id BLOB PRIMARY KEY CHECK (length(decision_id) = 16),
+    decision_id BLOB NOT NULL CHECK (length(decision_id) = 16),
+    origin      TEXT NOT NULL,
+    sender      TEXT NOT NULL,
+    pending     INTEGER NOT NULL CHECK (pending IN (0, 1)),
     until_ms    INTEGER NOT NULL,
     -- The origin-signed revocation (JSON of wire.Signed), forwarded with the removal.
-    revocation  TEXT NOT NULL CHECK (json_valid(revocation))
+    revocation  TEXT NOT NULL CHECK (json_valid(revocation)),
+    PRIMARY KEY (decision_id, origin)
 ) STRICT;
 
 CREATE INDEX peer_tombstones_until ON peer_tombstones (until_ms);
+CREATE INDEX peer_tombstones_origin ON peer_tombstones (origin, pending);
+CREATE INDEX peer_tombstones_sender ON peer_tombstones (sender, pending);
 
 -- Decision IDs that a peer listed in the current resync run; withdrawals at the end of the run skip them.
 CREATE TABLE peer_resync (

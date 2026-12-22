@@ -361,13 +361,16 @@ type Store interface {
 	Reports(ctx context.Context, zone string, target netip.Prefix, nowMs, windowStartMs int64) ([]Report, error)
 	PruneReports(ctx context.Context, nowMs int64) (int64, error)
 	PruneConfirmations(ctx context.Context, nowMs int64) (int64, error)
-	PutTombstone(ctx context.Context, id string, t Tombstone) error
-	Tombstone(ctx context.Context, id string) (Tombstone, bool, error)
+	PutTombstone(ctx context.Context, id, origin string, t Tombstone, pendingLimit int) error
+	Tombstone(ctx context.Context, id, origin string) (Tombstone, bool, error)
+	KnownDecision(ctx context.Context, id string) (bool, error)
 	PruneTombstones(ctx context.Context, beforeMs int64) (int64, error)
 	// Full resync and its receiver side (federation_send.go, federation_resync.go). ShareableAfter pages the active
 	// shareable decisions; OutboxGap reports entries pruned after a position.
 	SetPeerOutResync(ctx context.Context, masterID string, state []byte, due bool) error
 	SetPeerInResync(ctx context.Context, masterID string, state []byte, due bool) error
+	// SetPeerConfirmedAddrs stores the addresses an administrator confirmed for the peer's host name (JSON list).
+	SetPeerConfirmedAddrs(ctx context.Context, masterID string, addrs []byte) error
 	StartRxRun(ctx context.Context, masterID, run string) error
 	StageResync(ctx context.Context, masterID string, ids []string) error
 	ActiveFromUnlisted(ctx context.Context, from string) ([]DecisionRef, error)

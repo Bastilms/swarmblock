@@ -148,7 +148,8 @@ func Client(peerCA []byte, cert *tls.Certificate, serverName string) (*http.Clie
 	roots.AddCert(ca)
 	cfg := pki.ClientConfig(roots, cert)
 	cfg.ServerName = serverName
-	return &http.Client{Transport: &http.Transport{TLSClientConfig: cfg, ForceAttemptHTTP2: true}}, nil
+	return &http.Client{Transport: &http.Transport{TLSClientConfig: cfg, ForceAttemptHTTP2: true,
+		IdleConnTimeout: 30 * time.Second}}, nil
 }
 
 // Poll asks the peer at endpoint for its messages after the cursor. resync is empty, "start" or the state of a

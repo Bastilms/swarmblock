@@ -37,6 +37,14 @@ Chosen option: "Penalize and lift only on verifiable own faults and on operator-
 * **Client address changes.** A changed source address never changes existing blocks by itself. It raises an alarm and protects only blocks created at the new address until an operator confirms it (`confirm_client_address` in `crates/swarmblock-master/src/admin.rs`, API handler in `crates/swarmblock-master/src/api/handlers.rs`). The confirmation carries the address the operator reviewed. If the current address differs, the request is refused with HTTP 409 and nothing changes.
 * **Lifting blocks.** Existing blocks are cut or withdrawn only on data an operator has verified, or on authenticated configuration (the allowlists and never-block sets of ADR-0016). Client-controlled or unverified input never does this.
 
+Addendum of 2026-12-22, from a security review of the Go federation (`internal/master/federation*.go`):
+
+* **Peer host names.** The addresses a peer's host name resolves to are controlled by the peer. They adjust existing blocks only for the first confirmed resolution after an administrator set the endpoint; that set is stored with the peer. Later addresses protect new blocks only and raise `peer_address_changed`. Setting the endpoint again confirms the current addresses. An answer with more than 16 addresses is ignored.
+* **Trust gain.** A peer knows our blocks, because we send them. A decision that repeats one of our blocks therefore confirms nothing. Trust grows only when a later own block overlaps a decision that was adopted from the peer before, once per decision.
+* **Revocations.** A revocation acts only on decisions of the origin that signed it. Tombstones are keyed by decision ID and origin, so one master cannot suppress the decision or the revocation of another.
+* **Disabled or removed peers.** Votes delivered or signed by a peer that is disabled, removed or no longer applied do not count.
+* **Times from peers** are bounded before they are added or subtracted; an overflow must not pass a limit.
+
 ### Consequences
 
 * Good, because a compromised key cannot free addresses by changing its source address

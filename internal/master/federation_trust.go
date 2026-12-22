@@ -70,7 +70,7 @@ func (m *Master) confirmPeerDecision(ctx context.Context, zone, id, from, origin
 }
 
 // confirmPeerDecisionsFor confirms the active peer decisions of zone that overlap an own decision for target.
-// The own decision calls it after it is stored.
+// The own decision calls it after it is stored. A block cut into parts confirms once, under its origin ID.
 func (m *Master) confirmPeerDecisionsFor(ctx context.Context, zone string, target netip.Prefix) error {
 	overlapping, err := m.st.OverlappingDecisions(ctx, zone, target, m.Now())
 	if err != nil {
@@ -87,7 +87,7 @@ func (m *Master) confirmPeerDecisionsFor(ctx context.Context, zone string, targe
 		if !ok {
 			continue
 		}
-		if err := m.confirmPeerDecision(ctx, zone, d.ID, c.From, d.Origin); err != nil {
+		if err := m.confirmPeerDecision(ctx, zone, c.OriginID, c.From, d.Origin); err != nil {
 			return err
 		}
 	}

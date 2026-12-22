@@ -217,7 +217,7 @@ erreichen. Die Regeln folgen der Referenz (`quorum.rs`, ADR-0012). Sie sind in `
   Kette übernommen, die ihr Ursprung signiert hat, so wie sie empfangen wurde. Sie behält das Ablaufdatum, das ihr
   Ursprung signiert hat. Danach sind alle Stimmen des Ziels verbraucht.
 - **Überlappung.** Stimmen gelten für das exakte Ziel: ein /24 und eine Adresse darin sind zwei Quoren. Eine eigene Sperre,
-  die das Ziel umfasst, macht eine Peer-Entscheidung zu einer Bestätigung, nicht zu einer Stimme. Eine überlappende
+  die das Ziel umfasst, macht eine Peer-Entscheidung überflüssig: Sie ist weder Stimme noch Bestätigung. Eine überlappende
   Freigabe lehnt sie ab.
 - **Widerrufene Übernahme.** Eine widerrufene übernommene Entscheidung wird zurückgezogen, ihre ID bleibt als Grabstein
   erhalten, sodass eine späte Kopie abgelehnt wird. Der Widerruf übernimmt nichts. Später eintreffende Stimmen für das
@@ -227,8 +227,18 @@ erreichen. Die Regeln folgen der Referenz (`quorum.rs`, ADR-0012). Sie sind in `
   Peer die Stimmen anderer nicht verdrängen kann.
 - **Vertrauen.** Die Entfernung einer Peer-Entscheidung durch einen Administrator kostet dem zustellenden Master und dem
   Ursprung Vertrauen. Eine eigene Entscheidung, die eine Peer-Entscheidung überlappt, bestätigt sie einmal und bringt
-  dafür Vertrauen. Entscheidungen von Peers bestätigen nie. Eine Sperre gegen die Adresse eines aktiven Clients kostet
+  dafür Vertrauen. Entscheidungen von Peers bestätigen nie, und ein
+  Peer gewinnt nichts, wenn er eine Sperre wiederholt, die wir schon haben (ADR-0022). Eine Sperre gegen die Adresse eines aktiven Clients kostet
   dem Absender Vertrauen.
+- **Grabsteine.** Sie gelten je Entscheidungs-ID und Ursprung. Ein Ursprung und ein Absender halten höchstens je 1000
+  Grabsteine für Entscheidungen, die dieser Master nie übernommen hat; weitere werden mit `sender_limit` abgelehnt.
+- **Zerschnittene Sperren.** Zerschneidet ein Schutz eine übernommene Sperre, behalten die Teile die Kette und die ID des
+  Originals. Der Widerruf des Ursprungs, das Entfernen des Peers und ein Vollabgleich erreichen sie.
+- **Adressen der Peers.** Eine feste Adresse im Endpunkt ist sofort geschützt. Bei einem Hostnamen wird die erste
+  bestätigte Auflösung nach dem Setzen des Endpunkts durch einen Administrator gespeichert und passt bestehende Sperren
+  an. Spätere Adressen schützen nur vor neuen Sperren und lösen `peer_address_changed` aus. Mehr als 16 Adressen werden
+  ignoriert (`peer_addresses_too_many`).
+- **Abrufe.** Je Peer läuft höchstens ein GET (ein zweiter bekommt 429). Ab 20 GETs pro Sekunde werden sie verzögert.
 - **Aufräumen.** Jede Minute löscht der Master Stimmen abgelaufener Entscheidungen und Bestätigungen von Entscheidungen,
   die entfernt oder abgelaufen sind.
 

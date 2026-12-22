@@ -186,6 +186,14 @@ func CheckBody(d wire.Decision, nowMs, skewMs int64) error {
 		(len(d.Scenarios) == 0 && !d.SingleSource) {
 		return Reject(ReasonMalformed, "decision body of %s", d.Target)
 	}
+	// Both times are bounded before the receiver subtracts them: a negative creation time with a far expiry
+	// overflows the TTL and would pass the TTL check.
+	if d.CreatedAtMs <= 0 {
+		return Reject(ReasonMalformed, "created at %d", d.CreatedAtMs)
+	}
+	if d.ExpiresAtMs-nowMs > maxPolicySecs*1000 {
+		return Reject(ReasonTooLong, "expiry %d is beyond the longest TTL", d.ExpiresAtMs)
+	}
 	for _, s := range d.Scenarios {
 		if s == "" || len(s) > maxScenarioLen || containsControl(s) {
 			return Reject(ReasonMalformed, "scenario %q", s)

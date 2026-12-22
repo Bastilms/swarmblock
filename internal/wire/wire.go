@@ -226,15 +226,11 @@ type PeerBatch struct {
 	Resync   *Resync       `json:"resync,omitempty"`
 }
 
-// Resync is one page of a full resync: the active shareable decisions of the sender in (zone, ID) order, after
-// Zone/ID. At End the receiver withdraws what it holds from the sender and the sender no longer lists. Until is
-// the outbox position the run covers; the cursor moves to it at End.
+// Resync is one page of a full resync. Run names the run; the sender keeps its position. At End the receiver
+// withdraws what it holds from the sender and the sender no longer lists.
 type Resync struct {
-	Run   string `json:"run"`
-	Zone  string `json:"zone,omitempty"`
-	ID    string `json:"id,omitempty"`
-	Until int64  `json:"until"`
-	End   bool   `json:"end,omitempty"`
+	Run string `json:"run"`
+	End bool   `json:"end,omitempty"`
 }
 
 // PeerMessage has exactly one field set. The signed parts carry the signature of the origin master.

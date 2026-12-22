@@ -72,7 +72,9 @@ func (m *Master) peerBatch(ctx context.Context, p store.Peer, after int64, req *
 
 // outboundMessage builds the message for one outbox entry and the peer, or reports that the peer does not get it.
 // Own decisions go with their origin signature. Adopted decisions go on only with the forward policy, with an
-// appended hop, and never back into their chain. Removals go with the origin's revocation.
+// appended hop, and never back into their chain. Removals go with the origin's revocation, for every decision that
+// forwardRelay lets pass: score, scenarios and TTL of the policy are not checked for them, because the policy may have
+// been narrowed after the decision was sent, and a missing revocation keeps a wrong block at the peer.
 func (m *Master) outboundMessage(ctx context.Context, p store.Peer, pol peer.ForwardPolicy,
 	e store.OutboxEntry) (wire.PeerMessage, bool, error) {
 	switch e.Kind {
@@ -81,41 +83,21 @@ func (m *Master) outboundMessage(ctx context.Context, p store.Peer, pol peer.For
 		if err := json.Unmarshal(e.Body, &d); err != nil {
 			return wire.PeerMessage{}, false, err
 		}
-		if d.Action != wire.Block || d.AdminWide || !d.Shareable {
-			return wire.PeerMessage{}, false, nil
-		}
 		if !pol.Permits(d.Score, d.Scenarios) || (pol.MaxTTLSecs > 0 && d.ExpiresAtMs-d.CreatedAtMs > int64(pol.MaxTTLSecs)*1000) {
 			return wire.PeerMessage{}, false, nil
 		}
-		chain, relayed, err := m.st.PeerChain(ctx, e.Zone, d.ID)
-		if err != nil {
+		rd, ok, err := m.forwardRelay(ctx, p, pol, e.Zone, d)
+		if err != nil || !ok {
 			return wire.PeerMessage{}, false, err
 		}
-		if !relayed {
-			if d.Origin != m.cfg.MasterID {
-				return wire.PeerMessage{}, false, nil
-			}
-			rd, err := m.signOrigin(d)
+		if rd == nil {
+			signed, err := m.signOrigin(d)
 			if err != nil {
 				return wire.PeerMessage{}, false, err
 			}
-			return wire.PeerMessage{Decision: &rd}, true, nil
+			return wire.PeerMessage{Decision: &signed}, true, nil
 		}
-		if pol.OnlyLocal {
-			return wire.PeerMessage{}, false, nil
-		}
-		var rd wire.RelayedDecision
-		if err := json.Unmarshal(chain.Relay, &rd); err != nil {
-			return wire.PeerMessage{}, false, err
-		}
-		masters, err := chainMasters(rd)
-		if err != nil {
-			return wire.PeerMessage{}, false, err
-		}
-		if peer.Chained(masters, p.MasterID) || len(rd.Hops) >= peer.HopLimit {
-			return wire.PeerMessage{}, false, nil
-		}
-		out, err := peer.SelfRelay(m.keys, m.cfg.MasterID, rd)
+		out, err := peer.SelfRelay(m.keys, m.cfg.MasterID, *rd)
 		if err != nil {
 			return wire.PeerMessage{}, false, err
 		}
@@ -126,6 +108,9 @@ func (m *Master) outboundMessage(ctx context.Context, p store.Peer, pol peer.For
 		if err != nil || !ok || d.Origin == p.MasterID {
 			return wire.PeerMessage{}, false, err
 		}
+		if _, sent, err := m.forwardRelay(ctx, p, pol, e.Zone, d); err != nil || !sent {
+			return wire.PeerMessage{}, false, err
+		}
 		var sig wire.Signed
 		if d.Origin == m.cfg.MasterID {
 			rev := wire.Revocation{DecisionID: e.DecisionID, Origin: m.cfg.MasterID, RevokedAtMs: e.CreatedAtMs,
@@ -134,7 +119,12 @@ func (m *Master) outboundMessage(ctx context.Context, p store.Peer, pol peer.For
 				return wire.PeerMessage{}, false, err
 			}
 		} else {
-			t, ok, err := m.st.Tombstone(ctx, e.DecisionID)
+			// A part of a cut block is removed under the ID of the block the origin revoked.
+			c, chained, err := m.st.PeerChain(ctx, e.Zone, e.DecisionID)
+			if err != nil || !chained {
+				return wire.PeerMessage{}, false, err
+			}
+			t, ok, err := m.st.Tombstone(ctx, c.OriginID, d.Origin)
 			if err != nil || !ok {
 				return wire.PeerMessage{}, false, err
 			}
@@ -145,6 +135,38 @@ func (m *Master) outboundMessage(ctx context.Context, p store.Peer, pol peer.For
 		return wire.PeerMessage{Revocation: &sig}, true, nil
 	}
 	return wire.PeerMessage{}, false, nil
+}
+
+// forwardRelay decides whether decision d of zone may go to the peer p at all: the sharing flags, only_local and the
+// loop rule. For an adopted decision it returns the chain to relay (nil for an own decision). A new decision and its
+// revocation both pass this check, so the peer never learns of decisions that are not shared.
+func (m *Master) forwardRelay(ctx context.Context, p store.Peer, pol peer.ForwardPolicy, zone string,
+	d wire.Decision) (*wire.RelayedDecision, bool, error) {
+	if d.Action != wire.Block || d.AdminWide || !d.Shareable {
+		return nil, false, nil
+	}
+	chain, relayed, err := m.st.PeerChain(ctx, zone, d.ID)
+	if err != nil {
+		return nil, false, err
+	}
+	if !relayed {
+		return nil, d.Origin == m.cfg.MasterID, nil
+	}
+	if pol.OnlyLocal {
+		return nil, false, nil
+	}
+	var rd wire.RelayedDecision
+	if err := json.Unmarshal(chain.Relay, &rd); err != nil {
+		return nil, false, err
+	}
+	masters, err := chainMasters(rd)
+	if err != nil {
+		return nil, false, err
+	}
+	if peer.Chained(masters, p.MasterID) || len(rd.Hops) >= peer.HopLimit {
+		return nil, false, nil
+	}
+	return &rd, true, nil
 }
 
 // signOrigin signs a decision of this master in the form peers get: only the fields they need (ADR-0013).

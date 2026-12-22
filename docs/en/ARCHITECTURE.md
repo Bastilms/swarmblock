@@ -211,14 +211,23 @@ the reference (`quorum.rs`, ADR-0012). They are implemented in `internal/master/
 - **Adoption.** The strongest vote that is not a single source (highest weight, then newest) is adopted with the chain
   its origin signed, as received. It keeps the expiry its origin signed. Then all votes of the target are spent.
 - **Overlap.** Votes are per exact target: a /24 and an address in it are two quorums. An own block that covers the
-  target makes a peer decision a confirmation, not a vote. An allow that overlaps the target refuses it.
+  target makes a peer decision superfluous: it is neither a vote nor a confirmation. An allow that overlaps the target refuses it.
 - **Revoked adoption.** A revoked adopted decision is withdrawn and its ID stays tombstoned, so a late copy is refused.
   The revocation adopts nothing. Votes for the target that arrive later (with their own IDs) start a new quorum.
 - **Limits.** Per zone, a sender and a voter hold at most 1000 votes each (fixed in code). At `max_entries` in total, the
   oldest vote of the sender with the most votes is displaced, so a flooding peer cannot push out the votes of others.
 - **Trust.** An administrator's removal of a decision from a peer costs its delivering master and its origin trust. An own
-  decision that overlaps a peer decision confirms it once and gains trust for it. Decisions from peers never confirm.
+  decision that overlaps a peer decision confirms it once and gains trust for it. Decisions from peers never confirm,
+  and a peer gains nothing by repeating a block we already have (ADR-0022).
   A decision against the address of an active client costs the sender trust.
+- **Tombstones.** They are kept per decision ID and origin. An origin and a sender hold at most 1000 tombstones each for
+  decisions this master never adopted; further ones are refused with `sender_limit`.
+- **Cut blocks.** When a protection cuts an adopted block, the parts keep the chain and the ID of the original. The
+  revocation of the origin, the removal of the peer and a resync reach them.
+- **Peer addresses.** A literal endpoint address is protected at once. For a host name, the first confirmed resolution after
+  an administrator set the endpoint is stored and adjusts existing blocks. Later addresses protect new blocks only and
+  raise `peer_address_changed`. More than 16 addresses are ignored (`peer_addresses_too_many`).
+- **Polls.** A peer may have one GET running (a second one gets 429). Above 20 GETs per second they are delayed.
 - **Pruning.** Every minute the master deletes votes of expired decisions and confirmations of decisions that were removed
   or expired.
 

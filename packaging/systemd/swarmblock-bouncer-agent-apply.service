@@ -9,7 +9,10 @@ Restart=on-failure
 RestartSec=5s
 
 # Root is needed to change the firewall. Only the local socket and the firewall tool; no network.
+# Group is the group of the fetch process: the socket directory and the socket (created with this group, mode 0660)
+# are then reachable by it, and by no one else.
 User=root
+Group=swarmblock-bouncer-agent
 CapabilityBoundingSet=CAP_NET_ADMIN
 NoNewPrivileges=yes
 ProtectSystem=strict

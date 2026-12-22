@@ -12,17 +12,17 @@ func TestConfirmResolutionProtectsAllAddresses(t *testing.T) {
 	f := newFederation(newMetrics())
 	a := netip.MustParseAddr("192.0.2.10")
 	b := netip.MustParseAddr("192.0.2.11")
-	if got := f.confirmResolution("peer.example", []netip.Addr{b, a}); len(got) != 0 {
-		t.Fatalf("first resolution confirmed %v", got)
+	if _, fresh := f.observe("peer.example", []netip.Addr{b, a}); fresh {
+		t.Fatal("first resolution confirmed")
 	}
-	got := f.confirmResolution("peer.example", []netip.Addr{a, b, a})
-	if want := []netip.Addr{a, b}; !slices.Equal(got, want) {
-		t.Fatalf("confirmed %v, want %v", got, want)
+	got, fresh := f.observe("peer.example", []netip.Addr{a, b, a})
+	if want := []netip.Addr{a, b}; !fresh || !slices.Equal(got, want) {
+		t.Fatalf("confirmed %v (fresh %v), want %v", got, fresh, want)
 	}
 	// A changed set is not confirmed until the next resolution agrees with it.
 	c := netip.MustParseAddr("192.0.2.12")
-	if got := f.confirmResolution("peer.example", []netip.Addr{c}); !slices.Equal(got, []netip.Addr{a, b}) {
-		t.Fatalf("changed set confirmed at once: %v", got)
+	if got, fresh := f.observe("peer.example", []netip.Addr{c}); fresh || !slices.Equal(got, []netip.Addr{a, b}) {
+		t.Fatalf("changed set confirmed at once: %v (fresh %v)", got, fresh)
 	}
 }
 

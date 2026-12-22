@@ -194,6 +194,7 @@ func (m *Master) AddPeer(ctx context.Context, actor Actor, raw []byte, confirm p
 		return store.Peer{}, mapStoreErr(err)
 	}
 	m.fed.setRates(p.MasterID, mustRates(p.RateLimits))
+	m.fed.forgetEndpoint(p.Endpoint)
 	m.refreshPeerAddrs(ctx)
 	return p, nil
 }
@@ -307,6 +308,19 @@ func (m *Master) UpdatePeer(ctx context.Context, actor Actor, masterID string, c
 	if err := actor.require(store.RoleAdmin); err != nil {
 		return store.Peer{}, err
 	}
+	p, err := m.updatePeer(ctx, actor, masterID, ch)
+	if err != nil {
+		return store.Peer{}, err
+	}
+	m.refreshPeerAddrs(ctx)
+	return p, nil
+}
+
+// updatePeer reads, changes and writes the peer under the decide lock. Penalties and disables are written under the
+// same lock, so a write of the whole row cannot undo one that happened since an earlier read.
+func (m *Master) updatePeer(ctx context.Context, actor Actor, masterID string, ch PeerChange) (store.Peer, error) {
+	m.decide.Lock()
+	defer m.decide.Unlock()
 	p, err := m.st.Peer(ctx, masterID)
 	if err != nil {
 		return store.Peer{}, mapStoreErr(err)
@@ -378,16 +392,25 @@ func (m *Master) UpdatePeer(ctx context.Context, actor Actor, masterID string, c
 		"trust_level": p.TrustLevel, "role": p.Role, "canary": p.Canary, "endpoint": p.Endpoint,
 		"operator": p.OperatorID,
 	})
-	err = m.locked(func() error {
-		if (before.Enabled && !p.Enabled) || (before.Receive == "apply" && p.Receive != "apply") {
-			if _, err := m.withdrawAllFrom(ctx, p.MasterID, "peer disabled or no longer applied"); err != nil {
-				return err
-			}
+	if (before.Enabled && !p.Enabled) || (before.Receive == "apply" && p.Receive != "apply") {
+		if _, err := m.withdrawAllFrom(ctx, p.MasterID, "peer disabled or no longer applied"); err != nil {
+			return store.Peer{}, err
 		}
-		return mapStoreErr(m.st.UpdatePeer(ctx, p, *audit))
-	})
-	if err != nil {
-		return store.Peer{}, err
+	}
+	if !p.Enabled || p.Receive != "apply" {
+		m.fed.mu.Lock()
+		m.fed.dropAggregates(masterID)
+		m.fed.mu.Unlock()
+	}
+	if err := m.st.UpdatePeer(ctx, p, *audit); err != nil {
+		return store.Peer{}, mapStoreErr(err)
+	}
+	if ch.Endpoint != nil {
+		// Set again, also to the same value: the administrator confirms the addresses of the endpoint anew.
+		if err := m.st.SetPeerConfirmedAddrs(ctx, masterID, nil); err != nil {
+			return store.Peer{}, err
+		}
+		m.fed.forgetEndpoint(p.Endpoint)
 	}
 	if before.Enabled && !p.Enabled {
 		if err := m.abortResync(ctx, p); err != nil {
@@ -397,7 +420,6 @@ func (m *Master) UpdatePeer(ctx context.Context, actor Actor, masterID string, c
 	if ch.RateLimits != nil {
 		m.fed.setRates(masterID, rl)
 	}
-	m.refreshPeerAddrs(ctx)
 	return p, nil
 }
 
@@ -451,6 +473,9 @@ func (m *Master) RemovePeer(ctx context.Context, actor Actor, masterID string, k
 				return err
 			}
 		}
+		m.fed.mu.Lock()
+		m.fed.dropAggregates(masterID)
+		m.fed.mu.Unlock()
 		return mapStoreErr(m.st.DeletePeer(ctx, masterID, *audit))
 	})
 	if err != nil {

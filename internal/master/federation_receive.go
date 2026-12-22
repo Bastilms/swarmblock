@@ -131,11 +131,12 @@ func (m *Master) receiveDecision(ctx context.Context, p store.Peer, rd wire.Rela
 	case u.Score < ap.MinScore:
 		return peer.Reject(peer.ReasonScore, "score %g", u.Score)
 	}
-	t, tombed, err := m.st.Tombstone(ctx, u.ID)
+	// Early check with the unverified origin: it only refuses and counts nothing. The check under the lock repeats it.
+	revoked, err := m.revoked(ctx, u.ID, u.Origin, now)
 	if err != nil {
 		return err
 	}
-	if tombed && t.UntilMs > now {
+	if revoked {
 		return peer.Reject(peer.ReasonTombstone, "decision %s was revoked", u.ID)
 	}
 	pins, err := m.pins(ctx)
@@ -168,6 +169,14 @@ func (m *Master) receiveDecision(ctx context.Context, p store.Peer, rd wire.Rela
 	if !cur.Enabled || cur.Receive != p.Receive || !origin.Enabled {
 		return peer.Reject(peer.ReasonDisabled, "peer %s or its origin changed", p.MasterID)
 	}
+	// A revocation that came in while the message was checked: the lock makes it visible here.
+	revoked, err = m.revoked(ctx, d.ID, d.Origin, now)
+	if err != nil {
+		return err
+	}
+	if revoked {
+		return peer.Reject(peer.ReasonTombstone, "decision %s was revoked", d.ID)
+	}
 	if !peer.TrustAtLeast(peer.MinTrustLevel(cur.TrustLevel, origin.TrustLevel), ap.MinTrustLevel) {
 		return peer.Reject(peer.ReasonTrust, "trust level %s", cur.TrustLevel)
 	}
@@ -186,6 +195,7 @@ func (m *Master) receiveDecision(ctx context.Context, p store.Peer, rd wire.Rela
 			return err
 		}
 		pol := zr.policy.Peer
+		// CheckBody bounds both times, so the difference cannot overflow.
 		ttl := d.ExpiresAtMs - d.CreatedAtMs
 		if ttl > int64(pol.MaxTTLSecs)*1000 || (ap.MaxTTLSecs > 0 && ttl > int64(ap.MaxTTLSecs)*1000) {
 			rejected = peer.Reject(peer.ReasonTooLong, "ttl %d ms", ttl)
@@ -227,14 +237,9 @@ func (m *Master) receiveDecision(ctx context.Context, p store.Peer, rd wire.Rela
 		if err != nil {
 			return err
 		}
-		if i := slices.IndexFunc(blocks, func(b wire.Decision) bool { return covers(b.Target, d.Target) }); i >= 0 {
-			// Covered by an own block: a confirmation, not a new decision. Covered by a peer block: nothing.
+		if slices.ContainsFunc(blocks, func(b wire.Decision) bool { return covers(b.Target, d.Target) }) {
+			// Covered by a block: nothing to adopt. A peer's decision confirms no trust, as the peer knows our blocks.
 			handled = true
-			if blocks[i].Source == wire.Local {
-				if err := m.confirmPeerDecision(ctx, zone, d.ID, cur.MasterID, origin.MasterID); err != nil {
-					return err
-				}
-			}
 			continue
 		}
 		handled = true
@@ -374,7 +379,7 @@ func (m *Master) stageRun(ctx context.Context, from store.Peer, id string) error
 }
 
 // receiveRevocation withdraws the decisions of the origin that it revokes. The steps run in this order, each
-// repeatable: tombstone, votes, then the withdrawal of each decision, which forwards the revocation in the same
+// repeatable: votes, tombstone, then the withdrawal of each decision, which forwards the revocation in the same
 // transaction that removes it (ADR-0023). A failed step returns an error and the batch comes again.
 func (m *Master) receiveRevocation(ctx context.Context, p store.Peer, rs wire.Signed, budget *rate.Limiter) error {
 	if len(rs.Payload) > peer.MaxRevocationBytes {
@@ -398,10 +403,22 @@ func (m *Master) receiveRevocation(ctx context.Context, p store.Peer, rs wire.Si
 	if rev.Origin != pin.Master {
 		return peer.Reject(peer.ReasonKeyMismatch, "revocation of %s signed by %s", rev.Origin, pin.Master)
 	}
+	// The decide lock covers the look-up, the tombstone and the withdrawal, so a decision of the origin cannot be
+	// adopted in between and survive the revocation.
+	m.decide.Lock()
+	defer m.decide.Unlock()
 	ds, err := m.st.ActiveByID(ctx, rev.DecisionID)
 	if errors.Is(err, store.ErrInvalid) {
 		return peer.Reject(peer.ReasonMalformed, "decision id %q", rev.DecisionID)
 	}
+	if err != nil {
+		return err
+	}
+	// The votes go first: they must not count any more, even if the tombstone is refused at its limit.
+	if _, err := m.st.DeleteReports(ctx, rev.Origin, rev.DecisionID); err != nil {
+		return err
+	}
+	known, err := m.st.KnownDecision(ctx, rev.DecisionID)
 	if err != nil {
 		return err
 	}
@@ -413,21 +430,30 @@ func (m *Master) receiveRevocation(ctx context.Context, p store.Peer, rs wire.Si
 	if err != nil {
 		return err
 	}
-	if err := m.st.PutTombstone(ctx, rev.DecisionID, store.Tombstone{Revocation: raw, UntilMs: m.Now() + until}); err != nil {
-		return err
+	tomb := store.Tombstone{Revocation: raw, UntilMs: m.Now() + until, Sender: p.MasterID, Pending: !known}
+	// Pending tombstones are capped at the votes per sender: that bounds the disk a peer can fill with unseen IDs.
+	err = m.st.PutTombstone(ctx, rev.DecisionID, rev.Origin, tomb, reportPerSender)
+	if errors.Is(err, store.ErrTombstoneLimit) {
+		return peer.Reject(peer.ReasonSenderLimit, "pending revocations of %s or %s at the limit", rev.Origin, p.MasterID)
 	}
-	if _, err := m.st.DeleteReports(ctx, rev.Origin, rev.DecisionID); err != nil {
+	if err != nil {
 		return err
 	}
 	for _, d := range ds {
 		if d.Origin != rev.Origin {
 			continue
 		}
-		if err := m.withdrawAdopted(ctx, d.Zone, d.ID, true, "revoked by "+p.MasterID); err != nil {
+		if err := m.withdrawLocked(ctx, d.Zone, d.ID, true, "revoked by "+p.MasterID); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// revoked reports whether the origin revoked the decision ID and the tombstone still holds at nowMs.
+func (m *Master) revoked(ctx context.Context, id, origin string, nowMs int64) (bool, error) {
+	t, ok, err := m.st.Tombstone(ctx, id, origin)
+	return ok && t.UntilMs > nowMs, err
 }
 
 // reportLimits are the vote limits of a zone: no sender or voter may hold more than the zone's entries.
@@ -441,14 +467,8 @@ func isRejected(err error) bool {
 	return errors.As(err, &rej)
 }
 
-// withdrawAdopted removes an active decision of a zone. With forward, the removal goes to the peers.
-func (m *Master) withdrawAdopted(ctx context.Context, zone, id string, forward bool, reason string) error {
-	m.decide.Lock()
-	defer m.decide.Unlock()
-	return m.withdrawLocked(ctx, zone, id, forward, reason)
-}
-
-// withdrawLocked is withdrawAdopted for callers that hold the decide lock.
+// withdrawLocked removes an active decision of a zone, under the decide lock. With forward, the removal goes to the
+// peers.
 func (m *Master) withdrawLocked(ctx context.Context, zone, id string, forward bool, reason string) error {
 	audit := m.audit("system", "decision.withdraw", zone+"/"+id, map[string]any{"decision_id": id, "reason": reason})
 	done, err := m.st.WithdrawPeerDecision(ctx, zone, id, forward, m.Now(), *audit)

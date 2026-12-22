@@ -89,35 +89,6 @@ func TestAdminRemovalPenalizesDeliveringPeer(t *testing.T) {
 	}
 }
 
-// An own block that covers a peer decision confirms it: the delivering master gains trust, once per decision.
-func TestOwnConfirmationRaisesTrustOnce(t *testing.T) {
-	ctx := context.Background()
-	r, clk := recvNode(t, "recv")
-	a := newFedNode(t, "alpha", false)
-	addPeer(t, r, a, "apply", recvAccept)
-	if _, err := r.m.UpdatePeer(ctx, admin(), "alpha", PeerChange{Trust: ptrFloat(0.5)}); err != nil {
-		t.Fatal(err)
-	}
-	target := "91.198.174.40/32"
-	own := blockDecision(t, r, clk.Now().UnixMilli(), target)
-	if _, err := r.m.st.PutDecision(ctx, "zone1", own, nil, nil); err != nil {
-		t.Fatal(err)
-	}
-	d := blockDecision(t, a, clk.Now().UnixMilli(), target)
-	rd := relayed(t, a, d)
-	for range 2 {
-		if err := deliver(r, "alpha", decMsg(rd)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if stored(t, r, d.ID) {
-		t.Fatal("a peer decision covered by an own block was stored")
-	}
-	if got := trustOf(t, r, "alpha"); !sameTrust(got, 0.52) {
-		t.Fatalf("trust after two deliveries of one confirmed decision = %v, want 0.52", got)
-	}
-}
-
 func ptrFloat(v float64) *float64 { return &v }
 
 // A flood of invalid messages costs one penalty, and then the peer is in cooldown (ADR-0022).
@@ -199,7 +170,7 @@ func TestRevocationBeforeDecisionLeavesTombstone(t *testing.T) {
 	if err := deliver(r, "alpha", wire.PeerMessage{Revocation: &rev}); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, err := r.m.st.Tombstone(ctx, d.ID); err != nil || !ok {
+	if _, ok, err := r.m.st.Tombstone(ctx, d.ID, a.cfg.MasterID); err != nil || !ok {
 		t.Fatalf("tombstone after the revocation: %v, %v", ok, err)
 	}
 	if err := deliver(r, "alpha", decMsg(relayed(t, a, d))); err != nil {
@@ -235,7 +206,7 @@ func TestRevocationStepFailuresAreRepeated(t *testing.T) {
 			if r.active(d.ID) {
 				t.Fatal("the revoked decision is still active")
 			}
-			if _, ok, err := r.m.st.Tombstone(ctx, d.ID); err != nil || !ok {
+			if _, ok, err := r.m.st.Tombstone(ctx, d.ID, a.cfg.MasterID); err != nil || !ok {
 				t.Fatalf("tombstone: %v, %v", ok, err)
 			}
 		})

@@ -422,7 +422,7 @@ func TestRevocationWithdrawsAtPeers(t *testing.T) {
 		t.Fatal(err)
 	}
 	fedWait(t, "beta withdraws the revoked decision", func() bool { return !b.active(id) })
-	if t2, ok, err := b.m.st.Tombstone(context.Background(), id); err != nil || !ok || t2.UntilMs == 0 {
+	if t2, ok, err := b.m.st.Tombstone(context.Background(), id, a.cfg.MasterID); err != nil || !ok || t2.UntilMs == 0 {
 		t.Fatalf("tombstone at beta: %v, %v", ok, err)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -256,5 +257,38 @@ func TestHandlerRefusesNonPeersAndAnswersRetry(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("retry answered %s, want 503", resp.Status)
+	}
+}
+
+// CheckBody bounds both times before the receiver subtracts them: a negative creation time with a far expiry would
+// overflow the TTL, and an expiry beyond the longest policy TTL is refused.
+func TestCheckBodyBoundsTheTimes(t *testing.T) {
+	const now = 1_800_000_000_000
+	body := func(created, expires int64) wire.Decision {
+		return wire.Decision{ID: "00112233445566778899aabbccddeeff", Target: prefix("91.198.174.0/24"),
+			Action: wire.Block, Source: wire.Local, Shareable: true, Scenarios: []string{"ssh"},
+			CreatedAtMs: created, ExpiresAtMs: expires, Origin: "alpha"}
+	}
+	cases := []struct {
+		name string
+		d    wire.Decision
+		want Reason // empty: accepted
+	}{
+		{"negative creation with a far expiry", body(-5e18, math.MaxInt64-1), ReasonMalformed},
+		{"zero creation", body(0, now+1000), ReasonMalformed},
+		{"expiry beyond the longest TTL", body(now, now+maxPolicySecs*1000+1), ReasonTooLong},
+		{"expiry at the longest TTL", body(now, now+maxPolicySecs*1000), ""},
+	}
+	for _, c := range cases {
+		err := CheckBody(c.d, now, 0)
+		if c.want == "" {
+			if err != nil {
+				t.Errorf("%s: refused: %v", c.name, err)
+			}
+			continue
+		}
+		if !isReason(err, c.want) {
+			t.Errorf("%s: %v, want reason %s", c.name, err, c.want)
+		}
 	}
 }

@@ -1738,6 +1738,8 @@ mit `swarmblockctl audit --limit 50`. Die Tabelle nennt jeden Alarmnamen, den de
 | `snapshot_truncated` | die Liste überschreitet die Limits; die Sperren mit der niedrigsten Punktzahl fehlen | reduziere die Sperren (ablaufen lassen oder Entscheidungen entfernen) oder erhöhe `max_set_entries` am Enforcer |
 | `allowlist_over_cap` | die Allowlist überschreitet das Übertragungslimit und wird gekürzt | kürze die Allowlist; fasse Netze zusammen |
 | `client_address_changed` | ein Client kommt von einer anderen Adresse; seine Sperren bleiben, bis ein Operator bestätigt | bestätige die neue Adresse: `client protect-address <id> --zone default --address <ip>` |
+| `peer_address_changed` | der Hostname eines Peers zeigt auf neue Adressen; sie schützen nur vor neuen Sperren | beim Peer nachfragen; zum Bestätigen den Endpunkt erneut setzen: `peer update <id> --endpoint <host:port>` |
+| `peer_addresses_too_many` | der Hostname eines Peers zeigt auf mehr als 16 Adressen; die Antwort wird ignoriert | den Namen mit dem Peer prüfen oder eine feste Adresse verwenden |
 | `admin_wide_block_kept` | eine administrative Breitsperre lässt sich nicht an die Allowlists kürzen und bleibt | prüfe die Sperre: `decision list`, dann entfernen oder eingrenzen |
 | `adjustment_failed` | ein Tagesjob konnte die Sperren nicht anpassen | lies das Audit-Log für das fehlgeschlagene Ziel |
 | `known_service_pending` | eine Liste bekannter Dienste hat sich geändert und wartet auf Bestätigung | prüfen und bestätigen (9.4) |

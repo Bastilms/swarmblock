@@ -34,7 +34,8 @@ type lists struct {
 	knownGlobal []netip.Prefix // adopted known-service entries of scope global: protect locally, sent to clients
 	ownNew      []netip.Prefix // own addresses that protect new blocks
 	ownAdj      []netip.Prefix // own addresses that protect existing blocks
-	peers       []netip.Prefix
+	peers       []netip.Prefix // confirmed peer addresses: protect new and existing blocks
+	peersNew    []netip.Prefix // all peer addresses: protect new blocks
 	adminNw     []netip.Prefix
 }
 
@@ -49,6 +50,7 @@ func (m *Master) listsOf(zone string) lists {
 		ownNew:      m.own.protectNew(),
 		ownAdj:      m.own.protectAdjust(),
 		peers:       m.peers,
+		peersNew:    m.peersNew,
 		adminNw:     m.adminNet,
 	}
 }
@@ -91,16 +93,16 @@ func (m *Master) shieldsWith(ctx context.Context, zone string, creation bool, in
 			}
 		}
 	}
-	own := in.ownAdj
+	own, peers := in.ownAdj, in.peers
 	if creation {
-		own = in.ownNew
+		own, peers = in.ownNew, in.peersNew
 	}
 	return []shield{
 		{ReasonBuiltin, m.builtin},
 		{ReasonManualAllow, netset.New(allowed...)},
 		{ReasonAllowlist, netset.New(append(append([]netip.Prefix{}, in.global...), in.zone...)...)},
 		{ReasonAdminNetwork, netset.New(in.adminNw...)},
-		{ReasonPeer, netset.New(in.peers...)},
+		{ReasonPeer, netset.New(peers...)},
 		{ReasonOwnAddress, netset.New(own...)},
 		{ReasonKnownService, netset.New(in.knownGlobal...)},
 		{ReasonClient, netset.New(clientAddrs...)},

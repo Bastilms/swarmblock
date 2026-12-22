@@ -46,21 +46,25 @@ const (
 
 // federation holds the in-memory state of the peering. The zero value is not usable; see newFederation.
 type federation struct {
-	mu        sync.Mutex
-	abuse     map[string]*peer.Abuse
-	msgs      map[string]*rate.Limiter
-	budget    map[string]*rate.Limiter
-	agg       map[string]map[netip.Prefix]map[string]aggEntry // zone -> target -> peer
-	aggSent   map[string]int64                                // last own aggregate batch per peer, ms
-	dialing   map[string]context.CancelFunc
-	seen      map[string][]netip.Addr     // last resolution of peer host names, sorted
-	confirm   map[string][]netip.Addr     // host names with two equal resolutions
-	protected []netip.Prefix              // peer addresses last given to SetPeerAddrs
-	audited   map[string]int64            // last audit entry per peer and refusal reason
-	sources   map[string]*sourceCount     // adoptions per peer in the current hour
-	rates     map[string]RateLimits       // per-peer limits; a peer without an entry has the defaults
-	lastOK    map[string]int64            // last successful exchange per peer
-	rejects   map[string]map[string]int64 // refused messages per peer and reason, since start
+	mu           sync.Mutex
+	abuse        map[string]*peer.Abuse
+	msgs         map[string]*rate.Limiter
+	budget       map[string]*rate.Limiter
+	agg          map[string]map[netip.Prefix]map[string]aggEntry // zone -> target -> peer
+	aggSent      map[string]int64                                // last own aggregate batch per peer, ms
+	dialing      map[string]context.CancelFunc
+	seen         map[string][]netip.Addr     // last resolution of peer host names, sorted
+	confirm      map[string][]netip.Addr     // host names with two equal resolutions
+	protected    []netip.Prefix              // confirmed peer addresses last given to setPeerAddrsLocked
+	protectedNew []netip.Prefix              // all peer addresses last given to setPeerAddrsLocked
+	polling      map[string]bool             // a GET of the peer is running
+	pollRates    map[string]*rate.Limiter    // GETs per peer
+	runs         map[string]resyncRun        // resync runs of this master in progress, by run ID
+	audited      map[string]int64            // last audit entry per peer and refusal reason
+	sources      map[string]*sourceCount     // adoptions per peer in the current hour
+	rates        map[string]RateLimits       // per-peer limits; a peer without an entry has the defaults
+	lastOK       map[string]int64            // last successful exchange per peer
+	rejects      map[string]map[string]int64 // refused messages per peer and reason, since start
 
 	retryMax time.Duration // longest wait after a failed exchange; tests shorten it
 
@@ -91,6 +95,9 @@ func newFederation(met *Metrics) *federation {
 		rejects:   map[string]map[string]int64{},
 		seen:      map[string][]netip.Addr{},
 		confirm:   map[string][]netip.Addr{},
+		polling:   map[string]bool{},
+		pollRates: map[string]*rate.Limiter{},
+		runs:      map[string]resyncRun{},
 		retryMax:  time.Minute,
 		adopted:   met.counter("swarmblock_peer_decisions_adopted_total", "Decisions adopted from peers.", "zone"),
 		withdrawn: met.counter("swarmblock_peer_decisions_withdrawn_total", "Adopted decisions withdrawn.", "zone"),

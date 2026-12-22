@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"time"
 
 	"git.ar21.de/sebleh/swarmblock/internal/peer"
 	"git.ar21.de/sebleh/swarmblock/internal/store"
@@ -11,17 +13,36 @@ import (
 )
 
 // Full resync. A peer whose cursor is older than the retained outbox, or that has no cursor yet, gets all active
-// shareable decisions again in pages of resyncPageSize. The run is stateless on the answering side: the page
-// names the position to continue from, and the asking side echoes it. The receiver withdraws at the end what it
-// holds from the sender and the sender no longer lists. An aborted run removes nothing and starts again.
+// shareable decisions again in pages of resyncPageSize. The state sent to the peer is the run ID and the end flag;
+// the position of the run stays in memory (resyncRun), so the peer learns neither IDs nor times of decisions. The
+// receiver withdraws at the end what it holds from the sender and the sender no longer lists. An aborted run removes
+// nothing and starts again; an unknown run ID, for example after a restart, starts a new run.
 const resyncPageSize = wire.MaxPeerMessages
 
-// resyncPage returns one page of a run after the position in st. An empty Run starts a run that covers the outbox
-// up to its current head; the cursor moves to that head at the end.
+// resyncRunTTL is how long a run may stand idle before its position is dropped; resyncRunsPerPeer bounds the runs
+// kept per peer, the oldest go first. An honest peer has two runs at most: its GET and our POST.
+const (
+	resyncRunTTL      = time.Hour
+	resyncRunsPerPeer = 8
+)
+
+// resyncRun is where the next page of a run of ours starts. seen is the time of its last page.
+type resyncRun struct {
+	peer  string
+	zone  string
+	id    string
+	until int64
+	seen  int64
+}
+
+// resyncPage returns one page of a run after the position in st. An empty or unknown run starts a run that covers
+// the outbox up to its current head; the cursor moves to that head at the end.
 func (m *Master) resyncPage(ctx context.Context, p store.Peer, pol peer.ForwardPolicy, after int64,
 	st wire.Resync) (wire.PeerBatch, error) {
-	if st.Run == "" {
-		run, err := newID()
+	now := m.Now()
+	run, ok := m.fed.runOf(p.MasterID, st.Run)
+	if !ok {
+		id, err := newID()
 		if err != nil {
 			return wire.PeerBatch{}, err
 		}
@@ -29,9 +50,10 @@ func (m *Master) resyncPage(ctx context.Context, p store.Peer, pol peer.ForwardP
 		if err != nil {
 			return wire.PeerBatch{}, err
 		}
-		st = wire.Resync{Run: run, Until: head}
+		st.Run = id
+		run = resyncRun{peer: p.MasterID, until: head}
 	}
-	rows, err := m.st.ShareableAfter(ctx, st.Zone, st.ID, m.Now(), resyncPageSize)
+	rows, err := m.st.ShareableAfter(ctx, run.zone, run.id, now, resyncPageSize)
 	if err != nil {
 		return wire.PeerBatch{}, err
 	}
@@ -45,14 +67,67 @@ func (m *Master) resyncPage(ctx context.Context, p store.Peer, pol peer.ForwardP
 		if ok {
 			out.Messages = append(out.Messages, msg)
 		}
-		st.Zone, st.ID = r.Zone, r.ID
+		run.zone, run.id = r.Zone, r.ID
 	}
-	st.End = len(rows) < resyncPageSize
-	if st.End {
-		out.Next = st.Until
+	end := len(rows) < resyncPageSize
+	if end {
+		out.Next = run.until
+		m.fed.endRun(st.Run)
+	} else {
+		run.seen = now
+		m.fed.setRun(st.Run, run)
 	}
-	out.Resync = &st
+	out.Resync = &wire.Resync{Run: st.Run, End: end}
 	return out, nil
+}
+
+// runOf returns the position of a run of the peer, or false if the run is unknown.
+func (f *federation) runOf(peer, run string) (resyncRun, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r, ok := f.runs[run]
+	return r, ok && r.peer == peer && run != ""
+}
+
+// setRun stores the position of a run. More than resyncRunsPerPeer runs of one peer evict the oldest.
+func (f *federation) setRun(id string, r resyncRun) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.runs[id] = r
+	var held []string
+	for k, v := range f.runs {
+		if v.peer == r.peer {
+			held = append(held, k)
+		}
+	}
+	for len(held) > resyncRunsPerPeer {
+		oldest := held[0]
+		for _, k := range held {
+			if f.runs[k].seen < f.runs[oldest].seen {
+				oldest = k
+			}
+		}
+		delete(f.runs, oldest)
+		held = slices.DeleteFunc(held, func(k string) bool { return k == oldest })
+	}
+}
+
+// endRun drops the position of a finished run.
+func (f *federation) endRun(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.runs, id)
+}
+
+// expireRuns drops the positions of runs that stood idle for resyncRunTTL.
+func (f *federation) expireRuns(now int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for k, r := range f.runs {
+		if now-r.seen >= resyncRunTTL.Milliseconds() {
+			delete(f.runs, k)
+		}
+	}
 }
 
 // parseResyncQuery reads the resync parameter of a poll: empty for an ordinary exchange, "start" for a new run,
@@ -68,7 +143,7 @@ func parseResyncQuery(v string) (*wire.Resync, error) {
 	if err := json.Unmarshal([]byte(v), &st); err != nil {
 		return nil, fmt.Errorf("%w: resync state: %v", ErrInvalid, err)
 	}
-	if st.Run == "" || len(st.Run) > 64 || (st.Zone != "" && !peer.ValidID(st.Zone)) {
+	if st.Run == "" || len(st.Run) > 64 {
 		return nil, fmt.Errorf("%w: resync state", ErrInvalid)
 	}
 	return &st, nil

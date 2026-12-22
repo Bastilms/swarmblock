@@ -1742,6 +1742,8 @@ first action to take.
 | `snapshot_truncated` | the list exceeds the limits; the lowest-scoring blocks are left out | reduce the blocks (expire or remove decisions) or raise `max_set_entries` on the enforcer |
 | `allowlist_over_cap` | the allowlist exceeds the wire limit and is cut | shorten the allowlist; combine networks |
 | `client_address_changed` | a client comes from another address; its blocks are kept until an operator confirms | confirm the new address: `client protect-address <id> --zone default --address <ip>` |
+| `peer_address_changed` | the host name of a peer resolves to new addresses; they protect new blocks only | check with the peer; to confirm, set the endpoint again: `peer update <id> --endpoint <host:port>` |
+| `peer_addresses_too_many` | the host name of a peer resolves to more than 16 addresses; the answer is ignored | check the name with the peer or use a literal address |
 | `admin_wide_block_kept` | an admin-wide block cannot be cut to the allowlists and is kept | review the block: `decision list`, then remove it or narrow it |
 | `adjustment_failed` | a daily job could not adjust the blocks | read the audit log for the failing target |
 | `known_service_pending` | a known-service list changed and waits for confirmation | review and confirm (9.4) |

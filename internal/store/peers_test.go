@@ -291,20 +291,179 @@ func TestPruneConfirmationsKeepsOnlyActiveDecisions(t *testing.T) {
 func TestTombstoneKeepsFirstRevocation(t *testing.T) {
 	ctx := context.Background()
 	st := openPeerStore(t)
-	first := Tombstone{Revocation: []byte(`{"key_id":"a"}`), UntilMs: 500}
-	if err := st.PutTombstone(ctx, peerDecisionID, first); err != nil {
+	first := Tombstone{Revocation: []byte(`{"key_id":"a"}`), UntilMs: 500, Sender: "alpha"}
+	if err := st.PutTombstone(ctx, peerDecisionID, "beta", first, 10); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.PutTombstone(ctx, peerDecisionID, Tombstone{Revocation: []byte(`{}`), UntilMs: 900}); err != nil {
+	if err := st.PutTombstone(ctx, peerDecisionID, "beta", Tombstone{Revocation: []byte(`{}`), UntilMs: 900, Sender: "alpha"}, 10); err != nil {
 		t.Fatal(err)
 	}
-	got, ok, err := st.Tombstone(ctx, peerDecisionID)
+	got, ok, err := st.Tombstone(ctx, peerDecisionID, "beta")
 	if err != nil || !ok || got.UntilMs != 500 {
 		t.Fatalf("tombstone = %+v, %v, %v; the first one must stay", got, ok, err)
 	}
 	if n, _ := st.PruneTombstones(ctx, 600); n != 1 {
 		t.Fatalf("pruned %d tombstones, want 1", n)
 	}
+}
+
+// A revocation of the same ID by another origin is another tombstone: it cannot block the decision of the first.
+func TestTombstonesAreKeyedByOrigin(t *testing.T) {
+	ctx := context.Background()
+	st := openPeerStore(t)
+	forged := Tombstone{Revocation: []byte(`{"origin":"alpha"}`), UntilMs: 500, Sender: "alpha"}
+	if err := st.PutTombstone(ctx, peerDecisionID, "alpha", forged, 10); err != nil {
+		t.Fatal(err)
+	}
+	real := Tombstone{Revocation: []byte(`{"origin":"beta"}`), UntilMs: 900, Sender: "beta"}
+	if err := st.PutTombstone(ctx, peerDecisionID, "beta", real, 10); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := st.Tombstone(ctx, peerDecisionID, "beta")
+	if err != nil || !ok || string(got.Revocation) != `{"origin":"beta"}` {
+		t.Fatalf("tombstone of beta = %+v, %v, %v; want beta's own revocation", got, ok, err)
+	}
+	if _, ok, _ := st.Tombstone(ctx, peerDecisionID, "gamma"); ok {
+		t.Fatal("a tombstone of gamma appeared for an ID nobody of gamma revoked")
+	}
+}
+
+// Revocations of decisions that are not known here are capped per origin and per sender, so a peer cannot fill the
+// disk with random IDs. A known decision is not pending and is never refused.
+func TestPendingTombstonesAreCappedPerOriginAndSender(t *testing.T) {
+	ctx := context.Background()
+	st := openPeerStore(t)
+	put := func(n int, origin, sender string, pending bool) error {
+		return st.PutTombstone(ctx, fmt.Sprintf("%032x", n), origin,
+			Tombstone{Revocation: []byte(`{}`), UntilMs: 900, Sender: sender, Pending: pending}, 2)
+	}
+	for _, n := range []int{1, 2} {
+		if err := put(n, "beta", "alpha", true); err != nil {
+			t.Fatalf("pending %d: %v", n, err)
+		}
+	}
+	if err := put(3, "beta", "gamma", true); !errors.Is(err, ErrTombstoneLimit) {
+		t.Fatalf("third pending tombstone of the origin: %v, want ErrTombstoneLimit", err)
+	}
+	if err := put(4, "delta", "alpha", true); !errors.Is(err, ErrTombstoneLimit) {
+		t.Fatalf("third pending tombstone of the sender: %v, want ErrTombstoneLimit", err)
+	}
+	if err := put(5, "delta", "gamma", true); err != nil {
+		t.Fatalf("other origin and sender: %v", err)
+	}
+	if err := put(6, "beta", "alpha", false); err != nil {
+		t.Fatalf("known decision refused at the cap: %v", err)
+	}
+}
+
+// The votes of a removed peer go with it: a master imported again with a new key must not count the old key's votes.
+func TestDeletePeerDropsVotesOfTheSenderAndTheOrigin(t *testing.T) {
+	ctx := context.Background()
+	st := openPeerStore(t)
+	if err := st.PutPeer(ctx, testPeer("alpha"), AuditEvent{AtMs: 1, Actor: "t", Action: "peer.add", Details: []byte("{}")}); err != nil {
+		t.Fatal(err)
+	}
+	bySender := vote("91.198.174.7/32", "op:a", "alpha", peerDecisionID, 1, 100, 9000)
+	byOrigin := vote("91.198.174.8/32", "op:b", "gamma", peerDecisionID, 1, 100, 9000)
+	byOrigin.Origin = "alpha"
+	kept := vote("91.198.174.9/32", "op:c", "gamma", peerDecisionID, 1, 100, 9000)
+	for _, r := range []Report{bySender, byOrigin, kept} {
+		if err := st.AddReport(ctx, r, 0, bigLimits); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.DeletePeer(ctx, "alpha", AuditEvent{AtMs: 2, Actor: "t", Action: "peer.remove", Details: []byte("{}")}); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"91.198.174.7/32", "91.198.174.8/32"} {
+		if reps, _ := st.Reports(ctx, "zone1", prefixOf(target), 150, 0); len(reps) != 0 {
+			t.Fatalf("votes of the removed peer left for %s: %+v", target, reps)
+		}
+	}
+	if reps, _ := st.Reports(ctx, "zone1", prefixOf("91.198.174.9/32"), 150, 0); len(reps) != 1 {
+		t.Fatalf("vote of another master removed: %+v", reps)
+	}
+}
+
+// A block adopted from a peer and cut into parts keeps its chain on every part, and the parts are not queued for the
+// peers: they have the block. Resync and withdrawal find the parts through the ID of the block.
+func TestCutPeerBlockKeepsChainOnParts(t *testing.T) {
+	ctx := context.Background()
+	st := openPeerStore(t)
+	ev := AuditEvent{AtMs: 1, Actor: "t", Action: "a", Details: []byte("{}")}
+	block := peerBlock(peerDecisionID, "91.198.174.0/24")
+	if _, err := st.AdoptPeerDecision(ctx, "zone1", block, "beta", []byte(`{"origin":{}}`), ev); err != nil {
+		t.Fatal(err)
+	}
+	first, second := "10112233445566778899aabbccddeeff", "20112233445566778899aabbccddeeff"
+	if _, err := st.ReplaceDecision(ctx, "zone1", peerDecisionID, []wire.Decision{
+		peerBlock(first, "91.198.174.0/25"), peerBlock(second, "91.198.174.128/25")}, 2, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{first, second} {
+		c, ok, err := st.PeerChain(ctx, "zone1", id)
+		if err != nil || !ok || c.From != "beta" || c.OriginID != peerDecisionID {
+			t.Fatalf("chain of part %s = %+v, %v, %v; want beta with origin %s", id, c, ok, err, peerDecisionID)
+		}
+	}
+	if refs, err := st.ActiveFrom(ctx, "beta"); err != nil || len(refs) != 2 {
+		t.Fatalf("active from beta = %v, %v; want the two parts", refs, err)
+	}
+	entries, err := st.Outbox(ctx, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.Kind == OutboxUpsert && e.DecisionID != peerDecisionID {
+			t.Fatalf("part %s queued for the peers as a new decision", e.DecisionID)
+		}
+	}
+	if err := st.StageResync(ctx, "beta", []string{peerDecisionID}); err != nil {
+		t.Fatal(err)
+	}
+	if unlisted, err := st.ActiveFromUnlisted(ctx, "beta"); err != nil || len(unlisted) != 0 {
+		t.Fatalf("parts unlisted by a resync that lists the block: %v, %v", unlisted, err)
+	}
+	third := "30112233445566778899aabbccddeeff"
+	if _, err := st.ReplaceDecision(ctx, "zone1", first, []wire.Decision{peerBlock(third, "91.198.174.0/25")}, 3, nil); err != nil {
+		t.Fatal(err)
+	}
+	if c, ok, err := st.PeerChain(ctx, "zone1", third); err != nil || !ok || c.OriginID != peerDecisionID {
+		t.Fatalf("chain of a part cut again = %+v, %v, %v", c, ok, err)
+	}
+	if active, err := st.ActiveByID(ctx, peerDecisionID); err != nil || len(active) != 2 {
+		t.Fatalf("active parts of the block = %d, %v; want 2", len(active), err)
+	}
+}
+
+// A confirmation of an adopted block lasts while one of its parts is active, so the parts cannot confirm it again.
+func TestPruneConfirmationsKeepsCutBlockWhileAPartIsActive(t *testing.T) {
+	ctx := context.Background()
+	st := openPeerStore(t)
+	ev := AuditEvent{AtMs: 1, Actor: "t", Action: "a", Details: []byte("{}")}
+	if _, err := st.AdoptPeerDecision(ctx, "zone1", peerBlock(peerDecisionID, "91.198.174.0/24"), "beta",
+		[]byte(`{"origin":{}}`), ev); err != nil {
+		t.Fatal(err)
+	}
+	if done, err := st.ConfirmPeerDecision(ctx, "zone1", peerDecisionID, []string{"beta"}, 0.02, 0.8, 3, ev); err != nil || !done {
+		t.Fatalf("first confirmation: %v, %v", done, err)
+	}
+	part := "10112233445566778899aabbccddeeff"
+	if _, err := st.ReplaceDecision(ctx, "zone1", peerDecisionID, []wire.Decision{peerBlock(part, "91.198.174.0/25")}, 4, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := st.PruneConfirmations(ctx, 5); err != nil || n != 0 {
+		t.Fatalf("pruned %d confirmations of a block with an active part, %v", n, err)
+	}
+	if done, err := st.ConfirmPeerDecision(ctx, "zone1", peerDecisionID, []string{"beta"}, 0.02, 0.8, 6, ev); err != nil || done {
+		t.Fatalf("second confirmation of the block: %v, %v; want none", done, err)
+	}
+}
+
+// peerBlock is a shareable block adopted from alpha, as the receiver stores it.
+func peerBlock(id, target string) wire.Decision {
+	return wire.Decision{ID: id, Target: prefixOf(target), Action: wire.Block, Source: wire.Peer, Shareable: true,
+		CreatedAtMs: 1, ExpiresAtMs: 1 << 40, Origin: "alpha"}
 }
 
 // fakeKeyID is a 64-character hex string for a test peer; the store does not check that it is a hash.

@@ -82,10 +82,12 @@ func (s *sqliteStore) ConfirmPeerDecision(ctx context.Context, zone, id string, 
 	return done, err
 }
 
-// PruneConfirmations deletes the confirmations of decisions that are removed, or expired at nowMs, and returns their
-// number. Such a decision cannot be adopted again, so its confirmation is no longer needed.
+// PruneConfirmations deletes the confirmations of adopted decisions that have no active part at nowMs, and returns
+// their number. A block cut into parts keeps its confirmation while a part is active, so the parts cannot confirm
+// it again. Such a decision cannot be adopted again, so its confirmation is no longer needed.
 func (s *sqliteStore) PruneConfirmations(ctx context.Context, nowMs int64) (int64, error) {
 	return execCount(ctx, s.w, `DELETE FROM peer_confirmations WHERE NOT EXISTS (
-		SELECT 1 FROM decisions d WHERE d.zone = peer_confirmations.zone AND d.id = peer_confirmations.decision_id
-		AND d.removed_at_ms = 0 AND d.expires_at_ms > ?)`, nowMs)
+		SELECT 1 FROM decisions d LEFT JOIN peer_chains c ON c.zone = d.zone AND c.decision_id = d.id
+		WHERE d.zone = peer_confirmations.zone AND (d.id = peer_confirmations.decision_id
+		OR c.origin_id = peer_confirmations.decision_id) AND d.removed_at_ms = 0 AND d.expires_at_ms > ?)`, nowMs)
 }

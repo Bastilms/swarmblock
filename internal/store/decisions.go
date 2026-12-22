@@ -101,8 +101,9 @@ func logChange(ctx context.Context, q querier, zone string, version uint64, op s
 	return err
 }
 
-// storeTx writes a decision as the next version of the zone, with its log entry.
-func storeTx(ctx context.Context, tx *sql.Tx, zone string, p prepared) (wire.Decision, error) {
+// storeTx writes a decision as the next version of the zone, with its log entry. With share, a shareable decision
+// gets an outbox entry; the parts of a peer block do not, as the peers have the block it was cut from.
+func storeTx(ctx context.Context, tx *sql.Tx, zone string, p prepared, share bool) (wire.Decision, error) {
 	v, err := nextVersion(ctx, tx, zone)
 	if err != nil {
 		return wire.Decision{}, err
@@ -128,7 +129,7 @@ func storeTx(ctx context.Context, tx *sql.Tx, zone string, p prepared) (wire.Dec
 	if err := logChange(ctx, tx, zone, v, "upsert", p.id); err != nil {
 		return wire.Decision{}, err
 	}
-	if d.Shareable {
+	if d.Shareable && share {
 		if err := addOutboxUpsert(ctx, tx, zone, hex.EncodeToString(p.id), body, d.CreatedAtMs); err != nil {
 			return wire.Decision{}, err
 		}
@@ -176,7 +177,7 @@ func (s *sqliteStore) PutDecision(ctx context.Context, zone string, d wire.Decis
 	}
 	var out wire.Decision
 	err = s.write(ctx, func(tx *sql.Tx) error {
-		out, err = storeTx(ctx, tx, zone, p)
+		out, err = storeTx(ctx, tx, zone, p, true)
 		if err != nil {
 			return err
 		}
@@ -234,15 +235,28 @@ func (s *sqliteStore) ReplaceDecision(ctx context.Context, zone, id string, part
 	}
 	var out Replacement
 	err = s.write(ctx, func(tx *sql.Tx) error {
+		var chained int
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM peer_chains WHERE zone = ? AND decision_id = ?)`,
+			zone, raw).Scan(&chained); err != nil {
+			return err
+		}
 		out.RemovedVersion, err = retire(ctx, tx, zone, raw, nowMs, true, true)
 		if err != nil {
 			return err
 		}
 		out.Stored = make([]wire.Decision, 0, len(prepped))
 		for _, p := range prepped {
-			d, err := storeTx(ctx, tx, zone, p)
+			d, err := storeTx(ctx, tx, zone, p, chained == 0)
 			if err != nil {
 				return err
+			}
+			if chained == 1 {
+				// A part of a peer block keeps its chain, so the origin's revocation and the peer's removal reach it.
+				if _, err := tx.ExecContext(ctx, `INSERT INTO peer_chains (zone, decision_id, origin_id, from_peer, relay)
+					SELECT zone, ?, origin_id, from_peer, relay FROM peer_chains WHERE zone = ? AND decision_id = ?`,
+					p.id, zone, raw); err != nil {
+					return err
+				}
 			}
 			out.Stored = append(out.Stored, d)
 		}

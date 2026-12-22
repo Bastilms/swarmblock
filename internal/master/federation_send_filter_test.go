@@ -181,11 +181,11 @@ func TestRevocationOverThreeMastersIsForwardedUnchanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	fedWait(t, "gamma withdraws the revoked decision", func() bool { return !g.active(id) })
-	tb, okB, err := b.m.st.Tombstone(ctx, id)
+	tb, okB, err := b.m.st.Tombstone(ctx, id, a.cfg.MasterID)
 	if err != nil || !okB {
 		t.Fatalf("tombstone at beta: %v, %v", okB, err)
 	}
-	tg, okG, err := g.m.st.Tombstone(ctx, id)
+	tg, okG, err := g.m.st.Tombstone(ctx, id, a.cfg.MasterID)
 	if err != nil || !okG {
 		t.Fatalf("tombstone at gamma: %v, %v", okG, err)
 	}
