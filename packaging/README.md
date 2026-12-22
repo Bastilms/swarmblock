@@ -197,8 +197,8 @@ any script in the repository and use the token. Protect this:
 
 - Forgejo: protect the tag pattern `v*` (repository settings, protected tags) so that only trusted users can create or
   change such tags.
-- Woodpecker: restrict the secret `forgejo_token` to the events `tag` and `push`, and, if the Woodpecker version supports
-  it, to the images `alpine:3.22` (publish step) and `woodpeckerci/plugin-docker-buildx` (image push steps) only.
+- Woodpecker: limit the secret `forgejo_token` to the events `tag` and `push`. Leave its image filter empty: the step
+  `publish` runs commands and is not a plugin, so a filter would keep the secret from it.
 - Use a token of a dedicated user that has only package write and repository write access, with no other rights and no
   admin rights, and rotate it when people leave the team.
 

@@ -202,8 +202,8 @@ jedes Skript im Repository ausführen und das Token verwenden lassen. Dagegen:
 
 - Forgejo: das Tag-Muster `v*` schützen (Repository-Einstellungen, geschützte Tags), damit nur vertrauenswürdige Benutzer solche
   Tags anlegen oder ändern können.
-- Woodpecker: das Geheimnis `forgejo_token` auf die Ereignisse `tag` und `push` beschränken und, falls die Woodpecker-Version das
-  unterstützt, auf die Images `alpine:3.22` (Schritt `publish`) und `woodpeckerci/plugin-docker-buildx` (Image-Push-Schritte).
+- Woodpecker: das Geheimnis `forgejo_token` auf die Ereignisse `tag` und `push` beschränken. Den Image-Filter leer lassen:
+  Der Schritt `publish` führt Befehle aus und ist kein Plugin, ein Filter würde ihm das Geheimnis vorenthalten.
 - Ein Token eines eigenen Benutzers verwenden, der nur Paket- und Repository-Schreibrechte hat, keine weiteren und keine
   Administratorrechte; das Token wechseln, wenn Personen das Team verlassen.
 
