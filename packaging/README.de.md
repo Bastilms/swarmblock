@@ -40,7 +40,7 @@ Pakete und Veröffentlichung lehnen einen Tag ab, der nicht dazu passt. Die Bina
   `master.pub` bleibt root-eigen, sonst lehnt der Enforcer die Datei ab.
 - `check-migrations.sh`: Prüfung nach ADR-0020. Jede Migration des neuesten Release-Tags muss unverändert im Arbeitsbaum
   stehen; neue Dateien sind erlaubt. Ohne Release-Tag, der den Ordner `internal/store/migrations` enthält, besteht die
-  Prüfung. Läuft über `make migrations` und in der GitHub-Actions-CI.
+  Prüfung. Läuft über `make migrations`.
 - `client/`: Client-Pakete (unten). `docker/` (im Wurzelverzeichnis des Repositorys): Container-Images.
 
 ## Client-Pakete (`.deb` und `.rpm`)
@@ -272,18 +272,14 @@ Was der Betreiber einrichten muss:
   Administrator die Liste der privilegierten Plugins (`WOODPECKER_PLUGINS_PRIVILEGED`) geändert, `woodpeckerci/plugin-docker-buildx:6.1.2`
   ergänzen; der Eintrag muss die Image-Referenz einschließlich Tag genau treffen.
 
-## Continuous Integration
+## Prüfungen vor einem Release
 
-- `.github/workflows/ci.yml` (Branches `go` und `main` sowie Pull-Requests): `gofmt`, `go vet`, `go test`, der Race-Detector
-  (`CGO_ENABLED=1`, eigener Job), die Kerneltests mit `NET_ADMIN` (nftables mit `SWARMBLOCK_NFT_TEST=1`, iptables und ipset mit
-  `SWARMBLOCK_IPSET_TEST=1`), Cross-Builds von Master und Client für `linux/amd64` und `linux/arm64`, des Bouncers (mit Agent) und von `swarmblockctl`
-  für diese sowie für `freebsd/amd64` und `windows/amd64` (plus `go vet` der Bouncer-Pakete für FreeBSD und Windows), `govulncheck` (festgelegte Version), die Migrationsprüfung und die
-  Web-Prüfungen. Go-Jobs laufen im per Digest gepinnten Container `golang:1.27.5-trixie`.
-- `.github/workflows/release.yml` (Tags `v*.*.*`): statische Archive für `linux/amd64`, `linux/arm64`, `freebsd/amd64` und `windows/amd64` (Master und Client nur unter Linux;
-  Bouncer und `swarmblockctl` in jedem Archiv), eine Prüfung, dass der Tag
-  `packaging/VERSION` entspricht, `SHA256SUMS` und eine Sigstore-Signatur (`cosign sign-blob`) sowie das GitHub-Release. Keine
-  Container-Images dort (siehe ADR-0019).
-- Action-Versionen sind per Commit-Hash gepinnt.
+Woodpecker ist die einzige CI und baut die Pakete und Images. Die Prüfungen des Codes laufen lokal in Containern:
+
+- `make check` (`gofmt`, `go vet`, `go test`), `make race`, `make test-root`, `make vuln`, `make web`, `make migrations`,
+  `make bouncer-cross` (FreeBSD und Windows), `make lint-ci`.
+- Die Kerneltests des Enforcers werden übersprungen, wenn nicht `SWARMBLOCK_NFT_TEST=1` (nftables) oder
+  `SWARMBLOCK_IPSET_TEST=1` (iptables und ipset) gesetzt ist. Sie brauchen `NET_ADMIN` und die Firewall-Werkzeuge.
 
 ## Hinweise und Grenzen
 

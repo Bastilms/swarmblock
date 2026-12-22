@@ -39,7 +39,7 @@ the packages and the publish step refuse a tag that does not match it. The binar
   `master.pub` stays root-owned; otherwise the enforcer rejects it.
 - `check-migrations.sh`: ADR-0020 check. Every migration of the newest release tag must exist unchanged in the
   working tree; new files are allowed. Without a release tag that contains `internal/store/migrations` it passes.
-  Run by `make migrations` and by the GitHub Actions CI.
+  Run by `make migrations`.
 - `client/`: client packages (below). `docker/` (in the repository root): container images.
 
 ## Client packages (`.deb` and `.rpm`)
@@ -265,19 +265,14 @@ What the operator must configure:
   plugins (`WOODPECKER_PLUGINS_PRIVILEGED`), add `woodpeckerci/plugin-docker-buildx:6.1.2`; the entry must match the
   image reference including the tag.
 
-## Continuous integration
+## Checks before a release
 
-- `.github/workflows/ci.yml` (branches `go` and `main`, and pull requests): `gofmt`, `go vet`, `go test`, the race
-  detector (`CGO_ENABLED=1`, own job), the kernel tests with `NET_ADMIN` (nftables with `SWARMBLOCK_NFT_TEST=1`, iptables
-  and ipset with `SWARMBLOCK_IPSET_TEST=1`), cross-builds of master and client for `linux/amd64` and `linux/arm64`, of the bouncer (with its agent) and
-  `swarmblockctl` for those and for `freebsd/amd64` and `windows/amd64` (plus `go vet` of the bouncer packages for FreeBSD and
-  Windows), `govulncheck` (pinned), the migration check
-  and the web checks. Go jobs run in the digest-pinned `golang:1.27.5-trixie` container.
-- `.github/workflows/release.yml` (tags `v*.*.*`): static archives for `linux/amd64`, `linux/arm64`, `freebsd/amd64` and `windows/amd64` (master and client on Linux only;
-  the bouncer and `swarmblockctl` in every archive), a check that
-  the tag equals `packaging/VERSION`, `SHA256SUMS` and a Sigstore signature (`cosign sign-blob`), and the GitHub release.
-  No container images there (see ADR-0019).
-- Action versions are pinned by commit hash.
+Woodpecker is the only CI and builds the packages and images. The checks of the code run locally in containers:
+
+- `make check` (`gofmt`, `go vet`, `go test`), `make race`, `make test-root`, `make vuln`, `make web`, `make migrations`,
+  `make bouncer-cross` (FreeBSD and Windows), `make lint-ci`.
+- The kernel tests of the enforcer skip unless `SWARMBLOCK_NFT_TEST=1` (nftables) or `SWARMBLOCK_IPSET_TEST=1` (iptables and
+  ipset) is set. They need `NET_ADMIN` and the firewall tools.
 
 ## Notes and limits
 

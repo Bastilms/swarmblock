@@ -72,14 +72,14 @@ make build                          # static binaries for the Docker host platfo
 make web                            # web panel: typecheck, lint, tests, build, npm audit
 make migrations                     # applied migrations unchanged since the last release tag (ADR-0020)
 make images                         # master, master-panel and panel images
-make lint-ci                        # actionlint, Woodpecker lint, hadolint
+make lint-ci                        # Woodpecker lint, hadolint
 make client-packages                # .deb and .rpm of swarmblock-client, x86_64 and aarch64
 make client-packages-test           # static checks of the packages
 make client-packages-install-test   # install tests in debian:12-slim and rockylinux:9
 ```
 
-The Makefile header lists all targets. Packages and images are built by Woodpecker (`.woodpecker/`); the other pipelines
-run on GitHub Actions (`.github/workflows/`).
+The Makefile header lists all targets. Woodpecker builds the packages and images (`.woodpecker/`). The tests and
+checks do not run in a pipeline: run them with `make` before a release.
 
 ## Components
 

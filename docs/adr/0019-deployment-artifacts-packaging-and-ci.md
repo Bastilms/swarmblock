@@ -32,7 +32,7 @@ Chosen option: "Woodpecker for the client packages, GitHub Actions for the other
 * **Containers:** OCI images (distroless or scratch), built with Docker or Podman. Since 2026-12-22 Woodpecker builds the images `swarmblock-master` (also `-panel`), `swarmblock-panel` and `swarmblock-bouncer` with `woodpeckerci/plugin-docker-buildx` and pushes them to the Forgejo container registry: a tag `v*` pushes `<version>` and `latest`, a push to `dev` pushes `dev`; other branches only build, pull requests never run (`.woodpecker/docker-images.yml`).
 * **Cluster:** Helm chart or Kustomize for the large setup; the master runs as a stateless Deployment.
 * **Signed releases:** release artifacts and checksums are signed for all platforms, on Windows additionally with a code signature. Bouncer agent updates are installed only via signed packages that are checked before installation.
-* **CI:** Woodpecker for the client packages and, since 2026-12-22, for the container images (`.woodpecker/`); the other pipelines still run on GitHub Actions (`.github/workflows/`).
+* **CI:** Woodpecker for the client packages and, since 2026-12-22, for the container images (`.woodpecker/`). The other pipelines ran on GitHub Actions until they were removed on 2026-12-22 (see More Information).
 
 ### Consequences
 
@@ -78,6 +78,8 @@ Sources:
 Decision table as of 2026-12-18 (TECH_STACK.md §8).
 
 Amended 2026-12-22: container images are built and pushed by Woodpecker to the Forgejo container registry (owner decision). The GHCR push in `.github/workflows/release.yml` was removed on the same day (owner decision). With it went the arm64 images, the SBOM and the keyless signature of the images; the Woodpecker images are amd64 only and not signed.
+
+Amended 2026-12-22: the GitHub Actions workflows were removed (owner decision). Woodpecker is the only CI and builds the client packages and the container images. Tests, `govulncheck` and the migration check run locally with `make`. The signed release archives of the master, bouncer and `swarmblockctl` binaries and the GitHub release are gone with the workflows.
 
 Related ADRs:
 

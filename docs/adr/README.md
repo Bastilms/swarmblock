@@ -135,7 +135,7 @@ The chosen option is an optional separate web panel alongside the CLI, REST API 
 
 ### ADR-0019: Deployment artifacts, packaging and CI
 
-The chosen option is Woodpecker for the client packages and GitHub Actions for the other pipelines, with glibc-linked Linux binaries (glibc ≥ 2.28; corrected from musl), `.deb`/`.rpm` packages and OCI images. Amended 2026-12-22: Woodpecker also builds the container images and pushes them to the Forgejo container registry. Amended 2026-12-22 for Go: static Go binaries, `govulncheck` as the vulnerability check, package tool open (ADR-0030).
+The chosen option is Woodpecker for the client packages and GitHub Actions for the other pipelines, with glibc-linked Linux binaries (glibc ≥ 2.28; corrected from musl), `.deb`/`.rpm` packages and OCI images. Amended 2026-12-22: Woodpecker also builds the container images and pushes them to the Forgejo container registry. Amended 2026-12-22 for Go: static Go binaries, `govulncheck` as the vulnerability check, package tool open (ADR-0030). Amended 2026-12-22: the GitHub Actions workflows were removed, Woodpecker is the only CI.
 
 ### ADR-0020: Applied database migrations are immutable
 

@@ -234,9 +234,9 @@ Hinweis PQ: Der NATS-Client verbindet sich mit TLS 1.3 und bietet nur X25519MLKE
 | Aufgabe | Technologie | Begründung |
 |---|---|---|
 | Artefakte | statische Binaries, gebaut mit `go build` je `GOOS` und `GOARCH` mit `CGO_ENABLED=0` (ADR-0030) | Ein Binary pro Rolle (Client, Master, Remote-Bouncer, Bouncer-Agent), einfache Installation. Der Bouncer-Agent wird zusätzlich für FreeBSD und Windows gebaut; er ist dort das einzige Binary (Client-Daemon und Master nur Linux bzw. Server-Plattformen wie bisher). |
-| Signierte Releases und Updates | Prüfsummen der Release-Archive sind mit cosign signiert (`.github/workflows/release.yml`). Geplant: Code-Signatur des Windows-Binaries und Updates des Bouncer-Agents nur über signierte Pakete, die vor der Installation geprüft werden. | Der Bouncer-Agent läuft mit erhöhten Rechten auf dem Zielhost; manipulierte Binaries oder Updates dürfen nicht installierbar sein. |
+| Signierte Releases und Updates | Geplant: signierte Release-Archive, Code-Signatur des Windows-Binaries und Updates des Bouncer-Agents nur über signierte Pakete, die vor der Installation geprüft werden. | Der Bouncer-Agent läuft mit erhöhten Rechten auf dem Zielhost; manipulierte Binaries oder Updates dürfen nicht installierbar sein. |
 | Container | OCI-Images (distroless/scratch), Build mit Docker/Podman | Standard. |
-| Pakete | .deb und .rpm über nfpm (ADR-0030); systemd-Unit mit Hardening-Direktiven (`NoNewPrivileges`, `ProtectSystem=strict`, `CapabilityBoundingSet` auf das Nötige begrenzt, `SystemCallFilter`) | Client läuft meist auf Bare-Metal/VMs. Anforderung vom 2026-12-21: Der Client-Daemon muss als Paket installierbar sein. Die Pipeline läuft vorerst auf Woodpecker; GitHub Actions kann später folgen. |
+| Pakete | .deb und .rpm über nfpm (ADR-0030); systemd-Unit mit Hardening-Direktiven (`NoNewPrivileges`, `ProtectSystem=strict`, `CapabilityBoundingSet` auf das Nötige begrenzt, `SystemCallFilter`) | Client läuft meist auf Bare-Metal/VMs. Anforderung vom 2026-12-21: Der Client-Daemon muss als Paket installierbar sein. Die Pipeline läuft auf Woodpecker. |
 | Cluster (geplant) | Helm-Chart/Kustomize für Large-Setup | Master als Deployment (zustandslos), PostgreSQL/NATS extern oder per Operator. |
 | Load Balancer | L4-LB mit TCP-Passthrough (Envoy, HAProxy, Cloud-NLB); L7 nur für die Admin-API zulässig | Für Client-, Bouncer- und Peer-Datenpfad ist **L4-Passthrough Pflicht**, damit das Client-Zertifikat am Master geprüft wird; TLS-Terminierung am LB wird für den Datenpfad nicht unterstützt. |
 | Webpanel | Statische Dateien (Vite-Build), eigenes Deployment auf beliebigem Webserver/Reverse-Proxy | Bevorzugt gleiche Origin wie die Admin-API (2.11). |
@@ -253,7 +253,7 @@ Hinweis PQ: Der NATS-Client verbindet sich mit TLS 1.3 und bietet nur X25519MLKE
 | DB-/Bus-Tests (geplant) | Container für PostgreSQL, NATS und Valkey (Large-Modus) | Reale Backends in CI. |
 | Frontend-Tests | `vitest` (Unit); Playwright (E2E) geplant | Webpanel-Tests; Lint mit `eslint` (2.11). |
 | Lint/Sicherheit | `go vet`, `gofmt`, `govulncheck` | Schwachstellenprüfung der Go-Module (ADR-0030). |
-| CI | Woodpecker für die Client-Pakete und die Container-Images (`.woodpecker/`); die übrigen Pipelines laufen noch auf GitHub Actions (`.github/workflows/`) | Entscheidung Nr. 18, ADR-0019. |
+| CI | Woodpecker für die Client-Pakete und die Container-Images (`.woodpecker/`); Tests und Prüfungen laufen lokal mit `make` | Entscheidung Nr. 18, ADR-0019. |
 
 ### 2.10 Remote-Bouncer
 
@@ -726,7 +726,7 @@ Stand: 2026-12-22. Die Zeilen 2, 6, 10, 15, 19, 21, 25 bis 29 wurden mit ADR-002
 | 15 | PKI | Eigene interne CA pro Master für dessen Clients und Bouncer, mit ML-DSA-65-Zertifikaten (ADR-0028; die klassischen Ed25519-Zertifikate vom 2026-12-18 werden ersetzt); Master-zu-Master über gepinnte Zertifikate; keine gemeinsame Root-CA. |
 | 16 | IPv6-Präfixlogik | Pro Szenario konfigurierbar; Zählung standardmäßig pro /64; das Szenario legt fest, ob Einzeladresse oder /64 gesperrt wird. |
 | 17 | Szenario-Verteilung | Signierte Standard-Szenarien im Release; eigene Szenarien legt der Admin am Master ab, der sie signiert an seine Clients verteilt. Kein Hub. |
-| 18 | CI-Plattform | Woodpecker für die Client-Pakete (seit 2026-12-21) und die Container-Images (seit 2026-12-22) (`.woodpecker/`); die übrigen Pipelines laufen noch auf GitHub Actions. Pakete und Images können später auf GitHub Actions wechseln. |
+| 18 | CI-Plattform | Woodpecker für die Client-Pakete (seit 2026-12-21) und die Container-Images (seit 2026-12-22) (`.woodpecker/`). GitHub Actions wurden am 2026-12-22 entfernt; Tests und Prüfungen laufen lokal mit `make`. |
 | 19 | Log-Tailing | Polling der Datei mit eigenem Offset-Tracker (ADR-0029; die Rust-Version nutzte `notify` mit inotify). |
 | 20 | journald-Anbindung | `journalctl -o json --follow` als Subprozess. |
 | 21 | Lokaler Client-Zustand | SQLite über `modernc.org/sqlite` (ADR-0029). |

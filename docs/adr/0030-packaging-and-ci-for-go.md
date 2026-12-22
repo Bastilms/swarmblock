@@ -72,5 +72,6 @@ The two open points of this ADR are decided with the implementation:
 
 ## More Information
 
+* Amended 2026-12-22: the GitHub Actions workflows were removed (owner decision). Woodpecker is the only CI and builds the client packages and the container images. Tests, `govulncheck` and the migration check run locally with `make`. The signed release archives of the master, bouncer and `swarmblockctl` binaries and the GitHub release are gone with the workflows.
 * Amends [ADR-0019](0019-deployment-artifacts-packaging-and-ci.md): the artifact build (static Go binaries instead of `cargo-zigbuild` for glibc 2.28), the package tool (open), the checks (`gofmt`, `go vet`, `go test`, `govulncheck` instead of `clippy`, `rustfmt`, `cargo-deny`, `cargo-audit`). Woodpecker images, signed releases, the bouncer agent platforms and the systemd hardening stay.
 * Related: [ADR-0026](0026-rewrite-in-go-as-a-fresh-start.md), [ADR-0029](0029-dependencies-and-storage-for-go.md)

@@ -242,9 +242,9 @@ PQ note: the NATS client connects with TLS 1.3 and offers only X25519MLKEM768 (p
 | Task | Technology | Reason |
 |---|---|---|
 | Artifacts | static binaries built with `go build` per `GOOS` and `GOARCH` with `CGO_ENABLED=0` (ADR-0030) | One binary per role (client, master, remote bouncer, bouncer agent), simple installation. The bouncer agent is additionally built for FreeBSD and Windows; there it is the only binary (client daemon and master: Linux only, or server platforms as before). |
-| Signed releases and updates | Checksums of the release archives are signed with cosign (`.github/workflows/release.yml`). Planned: a code signature of the Windows binary. Planned: bouncer agent updates only via signed packages that are checked before installation. | The bouncer agent runs with elevated rights on the target host; tampered binaries or updates must not be installable. |
+| Signed releases and updates | Planned: signed release archives and a code signature of the Windows binary. Planned: bouncer agent updates only via signed packages that are checked before installation. | The bouncer agent runs with elevated rights on the target host; tampered binaries or updates must not be installable. |
 | Container | OCI images (distroless static base), built with Docker buildx | Standard. |
-| Packages | .deb and .rpm via nfpm (ADR-0030); systemd unit with hardening directives (`NoNewPrivileges`, `ProtectSystem=strict`, `CapabilityBoundingSet` limited to what is needed, `SystemCallFilter`) | The client mostly runs on bare metal/VMs. Requirement of 2026-12-21: the client daemon must be installable as a package. The pipeline runs on Woodpecker for now; GitHub Actions may follow later. |
+| Packages | .deb and .rpm via nfpm (ADR-0030); systemd unit with hardening directives (`NoNewPrivileges`, `ProtectSystem=strict`, `CapabilityBoundingSet` limited to what is needed, `SystemCallFilter`) | The client mostly runs on bare metal/VMs. Requirement of 2026-12-21: the client daemon must be installable as a package. The pipeline runs on Woodpecker. |
 | Cluster (planned) | Helm chart/Kustomize for large setup | Master as a Deployment (stateless), PostgreSQL/NATS external or via operator. |
 | Load balancer | L4 LB with TCP passthrough (Envoy, HAProxy, cloud NLB); L7 permitted only for the admin API | For the client, bouncer and peer data path **L4 passthrough is mandatory**, so that the client certificate is checked at the master; TLS termination at the LB is not supported for the data path. |
 | Web panel | Static files (Vite build), own deployment on any web server/reverse proxy | Preferably the same origin as the admin API (2.11). |
@@ -261,7 +261,7 @@ PQ note: the NATS client connects with TLS 1.3 and offers only X25519MLKEM768 (p
 | DB/bus tests (planned) | containers for PostgreSQL, NATS and Valkey (large mode) | Real backends in CI. |
 | Frontend tests | `vitest` (unit); Playwright (E2E) planned | Web panel tests; lint with `eslint` (2.11). |
 | Lint/security | `go vet`, `gofmt`, `govulncheck` | Vulnerability check of the Go modules (ADR-0030). |
-| CI | Woodpecker for the client packages and the container images (`.woodpecker/`); the other pipelines are still GitHub Actions (`.github/workflows/`) | Decision no. 18, ADR-0019. |
+| CI | Woodpecker for the client packages and the container images (`.woodpecker/`); tests and checks run locally with `make` | Decision no. 18, ADR-0019. |
 
 ### 2.10 Remote bouncer
 
@@ -736,7 +736,7 @@ As of: 2026-12-22. Rows 2, 6, 10, 15, 19, 21, 25 to 29 were changed with ADR-002
 | 15 | PKI | Own internal CA per master for its clients and bouncers, with ML-DSA-65 certificates (ADR-0028; the classical Ed25519 certificates of 2026-12-18 are replaced); master-to-master via pinned certificate; no shared root CA. |
 | 16 | IPv6 prefix logic | Configurable per scenario; counting by default per /64; the scenario determines whether a single address or the /64 is blocked. |
 | 17 | Scenario distribution | Signed standard scenarios in the release; own scenarios are stored by the admin on the master, which distributes them signed to its clients. No hub. |
-| 18 | CI platform | Woodpecker for the client packages (since 2026-12-21) and the container images (since 2026-12-22) (`.woodpecker/`); the other pipelines still run on GitHub Actions. GitHub Actions may take over the packages and images later. |
+| 18 | CI platform | Woodpecker for the client packages (since 2026-12-21) and the container images (since 2026-12-22) (`.woodpecker/`). GitHub Actions were removed on 2026-12-22; tests and checks run locally with `make`. |
 | 19 | Log tailing | Polling of the file with an own offset tracker (ADR-0029; the Rust version used `notify` with inotify). |
 | 20 | journald connection | `journalctl -o json --follow` as subprocess. |
 | 21 | Local client state | SQLite via `modernc.org/sqlite` (ADR-0029). |

@@ -9,7 +9,7 @@
 #   make web                            web typecheck, lint, tests, build, npm audit
 #   make migrations                     applied SQL migrations unchanged since the last release tag (ADR-0020)
 #   make images                         master, master-panel and panel images (docker build, IMAGE_PLATFORM)
-#   make lint-ci                        actionlint, Woodpecker lint, hadolint
+#   make lint-ci                        Woodpecker lint, hadolint
 #   make client-packages                .deb and .rpm of swarmblock-client, x86_64 and aarch64
 #   make client-packages-test           static checks of the packages
 #   make client-packages-install-test   install tests in debian:12-slim and rockylinux:9
@@ -22,7 +22,6 @@ BUILDX ?= $(DOCKER) buildx
 GO_IMAGE ?= golang:1.27.5-trixie
 NODE_IMAGE ?= node:22-bookworm
 ALPINE_IMAGE ?= alpine:3.22
-ACTIONLINT_IMAGE ?= rhysd/actionlint:latest
 HADOLINT_IMAGE ?= hadolint/hadolint:latest
 WOODPECKER_IMAGE ?= woodpeckerci/woodpecker-cli:v3
 GOVULNCHECK_VERSION ?= v1.11.0
@@ -85,7 +84,6 @@ images:
 	$(BUILDX) build --load --platform $(IMAGE_PLATFORM) -f docker/bouncer.Dockerfile --target bouncer -t $(IMAGE_NS)-bouncer:latest .
 
 lint-ci:
-	$(DOCKER) run --rm -v "$(CURDIR)":/repo -w /repo $(ACTIONLINT_IMAGE)
 	$(DOCKER) run --rm -v "$(CURDIR)":/w -w /w $(WOODPECKER_IMAGE) lint --strict .woodpecker/client-packages.yml
 	$(DOCKER) run --rm -v "$(CURDIR)":/w -w /w $(WOODPECKER_IMAGE) lint --strict .woodpecker/docker-images.yml
 	$(DOCKER) run --rm -i $(HADOLINT_IMAGE) < docker/master.Dockerfile
