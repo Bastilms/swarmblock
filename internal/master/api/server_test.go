@@ -90,6 +90,8 @@ var wantRoutes = []string{
 	"PUT /api/v1/scenarios",
 	"GET /api/v1/community",
 	"POST /api/v1/community/decisions/{id}/withdraw",
+	"POST /api/v1/community/join",
+	"DELETE /api/v1/community/join",
 }
 
 func TestRouteTableMatchesContract(t *testing.T) {

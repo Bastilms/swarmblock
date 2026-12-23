@@ -30,6 +30,8 @@ type AccessConfig struct {
 	Enabled  bool   `toml:"enabled"`
 	Zone     string `toml:"zone"`     // zone of the decisions; default "access"
 	Endpoint string `toml:"endpoint"` // host:port of the enrollment listener as small masters reach it (in tokens)
+	// ClientEndpoint is host:port of the client listener as small masters reach it; the members connect there.
+	ClientEndpoint string `toml:"client_endpoint"`
 	// CommunityID and CommunityKeyFile pin the community master whose key goes into tokens and join answers.
 	// The key is a hybrid public key file until the federation supplies it.
 	CommunityID      string `toml:"community_id"`
@@ -85,6 +87,9 @@ func (c AccessConfig) Validate() error {
 	host, port, err := net.SplitHostPort(c.Endpoint)
 	if err != nil || host == "" || port == "" {
 		return errors.New("access.endpoint must be host:port")
+	}
+	if _, _, err := net.SplitHostPort(c.ClientEndpoint); err != nil || c.ClientEndpoint == "" {
+		return errors.New("access.client_endpoint must be host:port: members connect there")
 	}
 	if c.CommunityID == "" || c.CommunityKeyFile == "" {
 		return errors.New("access.community_id and access.community_key_file are required")
@@ -207,7 +212,7 @@ func (m *Master) StartAccess(ctx context.Context, ks pki.KeyStore, cfg AccessCon
 		return nil, fmt.Errorf("community key: %w", err)
 	}
 	acfg := access.DefaultConfig()
-	acfg.Zone, acfg.Endpoint = zone, cfg.Endpoint
+	acfg.Zone, acfg.Endpoint, acfg.ClientEndpoint = zone, cfg.Endpoint, cfg.ClientEndpoint
 	if cfg.ReregisterCooldown > 0 {
 		acfg.ReregisterCooldown = time.Duration(cfg.ReregisterCooldown)
 	}

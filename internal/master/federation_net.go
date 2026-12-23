@@ -203,6 +203,10 @@ func (m *Master) RunPeers(ctx context.Context) {
 
 // dials reports whether this master dials the peer (see RunPeers).
 func (m *Master) dials(p store.Peer) bool {
+	if m.isLink(p.MasterID) {
+		// The access master never dials us: the link is always dialled by this master.
+		return p.Enabled && p.Endpoint != ""
+	}
 	return p.Enabled && p.Endpoint != "" && (m.cfg.PeerEndpoint == "" || m.cfg.MasterID < p.MasterID)
 }
 
@@ -264,6 +268,13 @@ func (m *Master) dialLoop(ctx context.Context, id string) {
 		defer wg.Done()
 		m.loop(ctx, id, "receive", m.receiveOnce, 0)
 	}()
+	if m.isLink(id) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			m.renewLink(ctx, id)
+		}()
+	}
 	wg.Wait()
 }
 
@@ -417,6 +428,7 @@ func (m *Master) pollStep(ctx context.Context, p store.Peer) error {
 		}
 		return m.st.SetPeerInResync(ctx, p.MasterID, raw, p.InDue)
 	case b.Next == p.InCursor:
+		m.idleLink(ctx, p.MasterID)
 		return nil
 	}
 	return m.st.SetPeerInCursor(ctx, p.MasterID, b.Next)
@@ -430,13 +442,29 @@ func (m *Master) receiveBatch(ctx context.Context, id string, b wire.PeerBatch) 
 	return m.applyResync(ctx, id, b)
 }
 
-// peerClient returns the client for a peer: our server certificate, the peer's CA pinned.
+// peerClient returns the client for a peer: our server certificate, the peer's CA pinned. The link to a community
+// presents the certificate of this master at the access master instead (see community_link.go).
 func (m *Master) peerClient(p store.Peer) (*http.Client, error) {
-	cert, err := m.server.GetCertificate(nil)
-	if err != nil {
-		return nil, err
+	cert := m.linkCert(p.MasterID)
+	if cert == nil {
+		var err error
+		if cert, err = m.server.GetCertificate(nil); err != nil {
+			return nil, err
+		}
 	}
 	return peer.Client(p.CA, cert, p.ServerName)
+}
+
+// idleLink waits linkPollPause after an empty answer of the access master, so that the link does not poll in a loop.
+// Other peers answer their polls after a wait of their own and are not paused.
+func (m *Master) idleLink(ctx context.Context, id string) {
+	if !m.isLink(id) {
+		return
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(linkPollPause):
+	}
 }
 
 // maxPeerAddrs bounds the addresses one host name of a peer may resolve to. A longer answer is ignored and alarms.

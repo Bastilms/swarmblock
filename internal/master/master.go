@@ -61,6 +61,7 @@ type Master struct {
 	log    *slog.Logger
 	met    *Metrics
 	server *pki.ServerCert
+	link   communityState // this master's link to a community, see community_link.go
 
 	decide sync.Mutex // serialises decision writes, adjustments and admin changes
 

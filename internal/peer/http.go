@@ -178,7 +178,8 @@ func Poll(ctx context.Context, c *http.Client, endpoint string, after int64, res
 	return b, nil
 }
 
-// Post delivers a batch to the peer at endpoint; a 204 answer means it is processed.
+// Post delivers a batch to the peer at endpoint. A 204 answer means it is processed; the access master answers 200
+// with the counts of the batch, which is processed too.
 func Post(ctx context.Context, c *http.Client, endpoint string, b wire.PeerBatch) error {
 	body, err := json.Marshal(b)
 	if err != nil {
@@ -196,7 +197,7 @@ func Post(ctx context.Context, c *http.Client, endpoint string, b wire.PeerBatch
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
-	if resp.StatusCode != http.StatusNoContent {
+	if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusOK {
 		return statusErr(resp)
 	}
 	return nil

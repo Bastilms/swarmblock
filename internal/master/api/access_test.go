@@ -32,7 +32,7 @@ func startAccess(t *testing.T, e *testEnv) {
 		t.Fatal(err)
 	}
 	if _, err := e.m.StartAccess(context.Background(), ks, master.AccessConfig{Enabled: true,
-		Endpoint: "localhost:8443", CommunityID: "c1", CommunityKeyFile: keyFile}); err != nil {
+		Endpoint: "localhost:8443", ClientEndpoint: "localhost:8443", CommunityID: "c1", CommunityKeyFile: keyFile}); err != nil {
 		t.Fatal(err)
 	}
 }

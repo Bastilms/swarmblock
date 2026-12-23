@@ -122,7 +122,7 @@ func (s *Service) Join(ctx context.Context, remote netip.Addr, req wire.JoinRequ
 	return wire.JoinResponse{
 		Cert: cert, CA: s.id.CA.DER(), Account: accountID, AccessMaster: s.id.MasterID,
 		CommunityMaster: s.id.Community.ID, CommunityKey: s.id.Community.Key.Bytes(),
-		GraceUntilMs: grace.UnixMilli(), Endpoint: s.cfg.Endpoint,
+		GraceUntilMs: grace.UnixMilli(), DataEndpoint: s.cfg.ClientEndpoint,
 	}, nil
 }
 
@@ -190,7 +190,7 @@ type Membership struct {
 	CommunityMaster string
 	CommunityKey    *sign.PublicKey
 	GraceUntil      time.Time
-	Endpoint        string
+	DataEndpoint    string // host:port of the client listener of the access master
 }
 
 // Join redeems an enrollment token at the access master it names. The TLS connection trusts only the CA
@@ -252,11 +252,42 @@ func Join(ctx context.Context, tokenText string, signing *sign.KeyPair, csrKey *
 	if community.KeyID() != tok.CommunityKey {
 		return Membership{}, errors.New("join: community key does not match the token")
 	}
+	if err := VerifyMemberCert(jr.Cert, csrKey.PublicKey(), jr.CA, jr.AccessMaster, jr.Account, time.Now()); err != nil {
+		return Membership{}, fmt.Errorf("join: %w", err)
+	}
 	return Membership{
 		Cert: jr.Cert, CA: jr.CA, AccountID: jr.Account, AccessMasterID: jr.AccessMaster,
 		AccessKeyID: tok.AccessKeyID, CommunityMaster: jr.CommunityMaster, CommunityKey: community,
-		GraceUntil: time.UnixMilli(jr.GraceUntilMs), Endpoint: jr.Endpoint,
+		GraceUntil: time.UnixMilli(jr.GraceUntilMs), DataEndpoint: jr.DataEndpoint,
 	}, nil
+}
+
+// VerifyMemberCert checks the certificate of a small master: it must be issued by the CA caDER for the key pub,
+// name the access master and the account, and carry the role small-master. at is the time of the check.
+func VerifyMemberCert(der []byte, pub *mldsa.PublicKey, caDER []byte, accessMaster, accountID string, at time.Time) error {
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		return fmt.Errorf("certificate: %w", err)
+	}
+	certKey, ok := cert.PublicKey.(*mldsa.PublicKey)
+	if !ok || !certKey.Equal(pub) {
+		return errors.New("certificate does not match the key")
+	}
+	ca, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		return fmt.Errorf("ca: %w", err)
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(ca)
+	if _, err := cert.Verify(x509.VerifyOptions{Roots: roots, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		CurrentTime: at}); err != nil {
+		return fmt.Errorf("certificate not issued by the pinned CA: %w", err)
+	}
+	id, err := pki.IdentityOf(cert)
+	if err != nil || id != (pki.Identity{Master: accessMaster, Role: pki.RoleSmallMaster, Zone: "-", ID: accountID}) {
+		return errors.New("certificate carries another identity")
+	}
+	return nil
 }
 
 func readSmall(r io.Reader) string {

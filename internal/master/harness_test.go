@@ -52,9 +52,13 @@ type env struct {
 	keys       *sign.KeyPair
 	clientPort string
 	enrollPort string
+	cfg        Config
 }
 
-func newEnv(t *testing.T) *env {
+func newEnv(t *testing.T) *env { return newEnvID(t, "m1") }
+
+// newEnvID is newEnv with the master ID id.
+func newEnvID(t *testing.T, id string) *env {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -75,7 +79,7 @@ func newEnv(t *testing.T) *env {
 		t.Fatal(err)
 	}
 	cfg := DefaultConfig()
-	cfg.MasterID = "m1"
+	cfg.MasterID = id
 	cfg.DataDir = dir
 	cfg.ServerNames = []string{"localhost"}
 	clock := &fakeClock{t: time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)}
@@ -87,7 +91,7 @@ func newEnv(t *testing.T) *env {
 	if err := m.IssueServerCert(); err != nil {
 		t.Fatal(err)
 	}
-	e := &env{t: t, ctx: ctx, m: m, clock: clock, ca: ca, keys: keys}
+	e := &env{t: t, ctx: ctx, m: m, clock: clock, ca: ca, keys: keys, cfg: cfg}
 	e.clientPort = e.listen(func(ctx context.Context, ln net.Listener) error { return m.ServeClients(ctx, ln) })
 	e.enrollPort = e.listen(func(ctx context.Context, ln net.Listener) error { return m.ServeEnroll(ctx, ln) })
 	if err := m.CreateZone(ctx, admin(), "z1", testPolicy(t)); err != nil {

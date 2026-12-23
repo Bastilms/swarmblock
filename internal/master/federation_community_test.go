@@ -167,7 +167,7 @@ func TestAccessMasterForwardsCommunityVersionsToSmallMasters(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := acc.m.StartAccess(ctx, ks, AccessConfig{Enabled: true, Endpoint: "localhost:7444",
-		CommunityID: com.cfg.MasterID, CommunityKeyFile: keyFile}); err != nil {
+		ClientEndpoint: "localhost:7443", CommunityID: com.cfg.MasterID, CommunityKeyFile: keyFile}); err != nil {
 		t.Fatal(err)
 	}
 	if err := deliver(acc, com.cfg.MasterID, upstreamVersion(t, com, "45.33.32.0/24", wire.Block)); err != nil {

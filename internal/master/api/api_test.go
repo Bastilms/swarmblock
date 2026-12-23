@@ -60,6 +60,9 @@ func newEnvWrapped(t *testing.T, mod func(*Options), wrap func(store.Store) stor
 		ms = wrap(st)
 	}
 	e.m = newMaster(t, ms, func() time.Time { return e.now })
+	if err := e.m.StartCommunity(ctx, keys); err != nil {
+		t.Fatal(err)
+	}
 	opt := Options{
 		Store: st, Master: e.m, Keys: keys, MasterID: "m1",
 		Listen:         netip.MustParseAddrPort("127.0.0.1:8443"),

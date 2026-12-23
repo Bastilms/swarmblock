@@ -348,6 +348,10 @@ type Store interface {
 	Peers(ctx context.Context) ([]Peer, error)
 	Peer(ctx context.Context, masterID string) (Peer, error)
 	PeerByKeyID(ctx context.Context, keyID string) (Peer, error)
+	// Community link of a small master (community_link.go): the link and its peer row in one transaction.
+	CommunityLink(ctx context.Context) (CommunityLink, error)
+	PutCommunityLink(ctx context.Context, p Peer, l CommunityLink, audit AuditEvent) error
+	SetCommunityLinkCert(ctx context.Context, der []byte) error
 	PutPeer(ctx context.Context, p Peer, audit AuditEvent) error
 	UpdatePeer(ctx context.Context, p Peer, audit AuditEvent) error
 	DeletePeer(ctx context.Context, masterID string, audit AuditEvent) error

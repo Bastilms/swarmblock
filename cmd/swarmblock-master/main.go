@@ -144,12 +144,15 @@ func serve(ctx context.Context, cfg master.Config, pass []byte, log *slog.Logger
 	}
 	log.Info("master running", "master", cfg.MasterID, "clients", cfg.ClientListen, "enroll", cfg.EnrollListen)
 	// The access master mounts its join path before the enrollment listener serves.
+	ks, err := master.KeyStore(cfg, pass)
+	if err != nil {
+		return err
+	}
+	if err := m.StartCommunity(ctx, ks); err != nil {
+		return err
+	}
 	var acc *master.Access
 	if cfg.Access.Enabled {
-		ks, err := master.KeyStore(cfg, pass)
-		if err != nil {
-			return err
-		}
 		if acc, err = m.StartAccess(ctx, ks, cfg.Access); err != nil {
 			return err
 		}

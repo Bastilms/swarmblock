@@ -313,5 +313,5 @@ type JoinResponse struct {
 	CommunityMaster string `json:"community_master"`
 	CommunityKey    []byte `json:"community_key"`
 	GraceUntilMs    int64  `json:"grace_until_ms"`
-	Endpoint        string `json:"endpoint"`
+	DataEndpoint    string `json:"data_endpoint"` // host:port of the client listener, where the members connect
 }

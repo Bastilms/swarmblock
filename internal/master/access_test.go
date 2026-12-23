@@ -48,7 +48,7 @@ func startAccessEnv(t *testing.T, e *env) *Access {
 	}
 	// The token names the endpoint; the server certificate names localhost.
 	acc, err := e.m.StartAccess(e.ctx, ks, AccessConfig{Enabled: true, Endpoint: fmt.Sprintf("localhost:%d", port),
-		CommunityID: "c1", CommunityKeyFile: keyFile})
+		ClientEndpoint: "localhost:" + e.clientPort, CommunityID: "c1", CommunityKeyFile: keyFile})
 	if err != nil {
 		t.Fatal(err)
 	}

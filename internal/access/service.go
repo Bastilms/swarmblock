@@ -27,6 +27,7 @@ import (
 type Config struct {
 	Zone               string        // access zone that holds the decisions
 	Endpoint           string        // public enrollment endpoint, goes into the tokens
+	ClientEndpoint     string        // public client listener, where the members connect; goes into join answers
 	TokenTTL           time.Duration // lifetime of an enrollment token
 	MaxOpenTokens      int           // open tokens per account
 	MaxKeys            int           // live keys per account

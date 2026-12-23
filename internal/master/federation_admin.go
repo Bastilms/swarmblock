@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"net"
 	"slices"
@@ -325,6 +326,11 @@ func (m *Master) updatePeer(ctx context.Context, actor Actor, masterID string, c
 	if err != nil {
 		return store.Peer{}, mapStoreErr(err)
 	}
+	if m.isLink(masterID) {
+		if err := linkFieldsFixed(p, ch); err != nil {
+			return store.Peer{}, err
+		}
+	}
 	before := p
 	if ch.Enabled != nil {
 		p.Enabled = *ch.Enabled
@@ -453,6 +459,12 @@ func (m *Master) RemovePeer(ctx context.Context, actor Actor, masterID string, k
 	if err := actor.require(store.RoleAdmin); err != nil {
 		return err
 	}
+	return m.removePeer(ctx, actor, "peer.remove", masterID, keepKey, nil)
+}
+
+// removePeer is RemovePeer with the audit action and details of the caller. The peer of the community link goes with
+// its link and key (community_link.go).
+func (m *Master) removePeer(ctx context.Context, actor Actor, action, masterID string, keepKey bool, extra map[string]any) error {
 	p, err := m.st.Peer(ctx, masterID)
 	if err != nil {
 		return mapStoreErr(err)
@@ -461,7 +473,10 @@ func (m *Master) RemovePeer(ctx context.Context, actor Actor, masterID string, k
 	if err != nil {
 		return err
 	}
-	audit := m.auditBy(actor, "peer.remove", masterID, map[string]any{"key_id": p.KeyID, "keep_key": keepKey})
+	details := map[string]any{"key_id": p.KeyID, "keep_key": keepKey}
+	maps.Copy(details, extra)
+	audit := m.auditBy(actor, action, masterID, details)
+	m.stopDialer(masterID)
 	err = m.locked(func() error {
 		if _, err := m.withdrawAllFrom(ctx, masterID, "peer removed"); err != nil {
 			return err
@@ -484,6 +499,9 @@ func (m *Master) RemovePeer(ctx context.Context, actor Actor, masterID string, k
 	if m.com != nil {
 		// The votes of a removed sub-master no longer count (community.Consensus.PurgePeer).
 		m.com.PurgePeer(masterID)
+	}
+	if m.isLink(masterID) {
+		m.dropLink(ctx)
 	}
 	m.refreshPeerAddrs(ctx)
 	return nil

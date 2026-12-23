@@ -153,21 +153,26 @@ func (s *sqliteStore) PeerByKeyID(ctx context.Context, keyID string) (Peer, erro
 // PutPeer adds a peer with its audit event; ErrExists if the master ID or the key is already known.
 func (s *sqliteStore) PutPeer(ctx context.Context, p Peer, audit AuditEvent) error {
 	err := s.write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO peers (`+peerColumns+`) VALUES
-			(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			p.MasterID, p.OperatorID, p.CA, p.PublicKey, p.KeyID, p.Endpoint, p.ServerName, b2i(p.Enabled),
-			b2i(p.SendEnabled), p.Receive, p.Trust, p.TrustLevel, p.Role, b2i(p.Canary), string(p.RateLimits),
-			string(p.AcceptPolicy), string(p.ForwardPolicy), p.InCursor, p.OutCursor, b2i(p.OutDue), b2i(p.InDue),
-			string(p.OutResync), string(p.InResync), p.RxRun, string(p.ConfirmedAddrs), p.EndpointSetMs, p.AddedAtMs)
-		if err != nil {
+		if err := insertPeer(ctx, tx, p); err != nil {
 			return err
 		}
-		_, err = appendAudit(ctx, tx, audit)
+		_, err := appendAudit(ctx, tx, audit)
 		return err
 	})
 	if unique(err) {
 		return fmt.Errorf("peer %s: %w", p.MasterID, ErrExists)
 	}
+	return err
+}
+
+// insertPeer writes the row of a peer; the caller runs it in its transaction.
+func insertPeer(ctx context.Context, q querier, p Peer) error {
+	_, err := q.ExecContext(ctx, `INSERT INTO peers (`+peerColumns+`) VALUES
+		(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.MasterID, p.OperatorID, p.CA, p.PublicKey, p.KeyID, p.Endpoint, p.ServerName, b2i(p.Enabled),
+		b2i(p.SendEnabled), p.Receive, p.Trust, p.TrustLevel, p.Role, b2i(p.Canary), string(p.RateLimits),
+		string(p.AcceptPolicy), string(p.ForwardPolicy), p.InCursor, p.OutCursor, b2i(p.OutDue), b2i(p.InDue),
+		string(p.OutResync), string(p.InResync), p.RxRun, string(p.ConfirmedAddrs), p.EndpointSetMs, p.AddedAtMs)
 	return err
 }
 

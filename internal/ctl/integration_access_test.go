@@ -61,7 +61,7 @@ func TestAccessCommandsAgainstRealAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := m.StartAccess(ctx, keys, master.AccessConfig{Enabled: true, Endpoint: "localhost:8443",
-		CommunityID: "c1", CommunityKeyFile: communityFile}); err != nil {
+		ClientEndpoint: "localhost:8443", CommunityID: "c1", CommunityKeyFile: communityFile}); err != nil {
 		t.Fatal(err)
 	}
 
