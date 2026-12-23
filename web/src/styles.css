@@ -629,6 +629,12 @@ textarea {
   border-radius: 0;
 }
 
+/* Buttons keep their distance from the divider of the next entry and from a table above them. */
+.card article.card + article.card,
+.card .table-wrap + .actions {
+  margin-top: var(--s-4);
+}
+
 .split {
   display: grid;
   grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr);
@@ -690,6 +696,10 @@ dl dd {
   margin: 0;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+dl dd .time-left {
+  min-width: min(112px, 100%);
 }
 
 details summary {

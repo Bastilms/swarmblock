@@ -58,11 +58,6 @@ func (m *Master) peerBatch(ctx context.Context, p store.Peer, after int64, req *
 			break
 		}
 	}
-	com, err := m.communityMessages(ctx, p, wire.MaxPeerMessages-len(out.Messages))
-	if err != nil {
-		return out, err
-	}
-	out.Messages = append(out.Messages, com...)
 	if len(out.Messages) < wire.MaxPeerMessages {
 		agg, err := m.ownAggregates(ctx, p, pol)
 		if err != nil {
@@ -108,8 +103,11 @@ func (m *Master) outboundMessage(ctx context.Context, p store.Peer, pol peer.For
 		}
 		return wire.PeerMessage{Decision: &out}, true, nil
 
+	case store.OutboxCommunity:
+		return m.communityEntry(ctx, p, e)
+
 	case store.OutboxDispute:
-		if p.Role != RoleUpstreamCommunity {
+		if p.Role != RoleUpstreamCommunity || e.Peer != "" && e.Peer != p.MasterID {
 			return wire.PeerMessage{}, false, nil
 		}
 		var sd wire.Signed

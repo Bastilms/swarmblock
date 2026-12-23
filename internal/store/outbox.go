@@ -7,24 +7,29 @@ import (
 	"fmt"
 )
 
-// Outbox kinds: a shareable decision was stored (upsert) or removed (remove).
+// Outbox kinds: a shareable decision was stored (upsert) or removed (remove); a dispute goes to one upstream
+// community master (dispute); a version or revocation of a community decision goes to the downstream sub-masters
+// (community, see community.go).
 const (
-	OutboxUpsert = "upsert"
-	OutboxRemove = "remove"
-	// OutboxDispute is a dispute of a decision of an upstream community master; only that master gets it.
-	OutboxDispute = "dispute"
+	OutboxUpsert    = "upsert"
+	OutboxRemove    = "remove"
+	OutboxDispute   = "dispute"
+	OutboxCommunity = "community"
 )
 
-// AddOutboxDispute queues a dispute for the upstream community master. The body is the signed dispute; the entry
-// belongs to the zone that refused the decision.
-func (s *sqliteStore) AddOutboxDispute(ctx context.Context, zone, decisionID string, signed json.RawMessage,
+// AddOutboxDispute queues a dispute for one upstream community master, peerID. The body is the signed dispute; the
+// entry belongs to the zone that refused the decision.
+func (s *sqliteStore) AddOutboxDispute(ctx context.Context, zone, decisionID, peerID string, signed json.RawMessage,
 	atMs int64) error {
-	_, err := s.w.ExecContext(ctx, `INSERT INTO outbox (kind, zone, decision_id, body, created_at_ms)
-		VALUES (?, ?, ?, ?, ?)`, OutboxDispute, zone, decisionID, string(signed), atMs)
+	_, err := s.w.ExecContext(ctx, `INSERT INTO outbox (kind, zone, decision_id, body, created_at_ms, peer_id)
+		VALUES (?, ?, ?, ?, ?, ?)`, OutboxDispute, zone, decisionID, string(signed), atMs, peerID)
 	return err
 }
 
-// OutboxEntry is one outgoing change for federation. Body is the decision for an upsert and "{}" for a removal.
+// OutboxEntry is one outgoing change for federation. Body is the decision for an upsert, the signed dispute for a
+// dispute, "{}" for a removal and {"version": ...} for a community entry. Peer is the target of a dispute or of a
+// community entry queued for one sub-master (see addOutboxTargeted), empty for all peers of the kind. CommunityID names the community decision of a community entry. Void entries are neither
+// sent nor recorded.
 type OutboxEntry struct {
 	ID          int64
 	Kind        string
@@ -32,6 +37,9 @@ type OutboxEntry struct {
 	DecisionID  string
 	Body        json.RawMessage
 	CreatedAtMs int64
+	Peer        string
+	CommunityID int64
+	Void        bool
 }
 
 // addOutboxUpsert writes the entry of a stored shareable decision in the transaction of the change.
@@ -56,8 +64,8 @@ func (s *sqliteStore) Outbox(ctx context.Context, after int64, limit int) ([]Out
 	if limit < 1 || limit > maxDecisionPage {
 		return nil, fmt.Errorf("limit must be 1 to %d: %w", maxDecisionPage, ErrInvalid)
 	}
-	rows, err := s.r.QueryContext(ctx, `SELECT id, kind, zone, decision_id, body, created_at_ms FROM outbox
-		WHERE id > ? ORDER BY id LIMIT ?`, after, limit)
+	rows, err := s.r.QueryContext(ctx, `SELECT id, kind, COALESCE(zone, ''), decision_id, body, created_at_ms,
+		peer_id, community_id, void FROM outbox WHERE id > ? ORDER BY id LIMIT ?`, after, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -66,10 +74,13 @@ func (s *sqliteStore) Outbox(ctx context.Context, after int64, limit int) ([]Out
 	for rows.Next() {
 		var e OutboxEntry
 		var body string
-		if err := rows.Scan(&e.ID, &e.Kind, &e.Zone, &e.DecisionID, &body, &e.CreatedAtMs); err != nil {
+		var void int
+		if err := rows.Scan(&e.ID, &e.Kind, &e.Zone, &e.DecisionID, &body, &e.CreatedAtMs, &e.Peer,
+			&e.CommunityID, &void); err != nil {
 			return nil, err
 		}
 		e.Body = json.RawMessage(body)
+		e.Void = void != 0
 		out = append(out, e)
 	}
 	return out, rows.Err()

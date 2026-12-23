@@ -121,180 +121,79 @@ func (m *Master) communityRevoke(origin string, decisionID string) error {
 	return err
 }
 
-// deliveryRevoked is the delivery kind of a revocation sent to a sub-master; the versions use community.KindObserve
-// and community.KindBlock.
-const deliveryRevoked = "revoked"
-
-// communityMessages returns the community messages of an ordinary exchange with p, at most room: the versions of
-// active decisions that p has not received yet, then the revocations of withdrawn decisions that p did receive. Nothing
-// is recorded here; recordCommunityDeliveries does that after the peer accepted the batch.
-func (m *Master) communityMessages(ctx context.Context, p store.Peer, room int) ([]wire.PeerMessage, error) {
-	if m.com == nil || p.Role != RoleDownstreamSubmaster || room <= 0 {
-		return nil, nil
+// communityEntry returns the message of a community outbox entry for the sub-master p, or false if p does not get it
+// now. A version goes out only in the stage the entry names and as the core dispatches it now (Dispatch): nothing
+// while paused, expired or protected, and not to a peer that already recorded the version. A revocation goes to every
+// downstream sub-master until the decision expires; it does not depend on what the peer recorded. An entry targeted at
+// another sub-master is not sent to p.
+func (m *Master) communityEntry(ctx context.Context, p store.Peer, e store.OutboxEntry) (wire.PeerMessage, bool, error) {
+	if m.com == nil || p.Role != RoleDownstreamSubmaster || e.Void || e.Peer != "" && e.Peer != p.MasterID {
+		return wire.PeerMessage{}, false, nil
 	}
-	active, err := m.st.ActiveCommunityDecisions(ctx, m.Now())
+	var body struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(e.Body, &body); err != nil {
+		return wire.PeerMessage{}, false, err
+	}
+	rec, err := m.st.CommunityDecision(ctx, e.CommunityID)
+	if errors.Is(err, store.ErrNotFound) {
+		return wire.PeerMessage{}, false, nil
+	}
 	if err != nil {
-		return nil, err
+		return wire.PeerMessage{}, false, err
 	}
-	var out []wire.PeerMessage
-	for _, rec := range active {
-		if len(out) == room {
-			return out, nil
-		}
-		kind, raw, ok, err := m.com.Dispatch(ctx, rec, p.Canary)
-		if err != nil {
-			return nil, err
-		}
-		if !ok {
-			continue
-		}
-		ds, err := m.st.CommunityDeliveries(ctx, rec.ID)
-		if err != nil {
-			return nil, err
-		}
-		if deliveredTo(ds, p.MasterID, kind) {
-			continue
-		}
-		msg, err := communityVersion(raw)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, msg)
+	if body.Version == store.CommunityRevoked {
+		return m.communityRevocation(ctx, rec, e.DecisionID)
 	}
-	revs, err := m.communityRevocations(ctx, p, room-len(out))
+	kind, raw, ok, err := m.com.Dispatch(ctx, rec, p.Canary)
+	if err != nil || !ok || kind != body.Version {
+		return wire.PeerMessage{}, false, err
+	}
+	ds, err := m.st.CommunityDeliveries(ctx, rec.ID)
 	if err != nil {
-		return nil, err
+		return wire.PeerMessage{}, false, err
 	}
-	return append(out, revs...), nil
+	if deliveredTo(ds, p.MasterID, kind) {
+		return wire.PeerMessage{}, false, nil
+	}
+	return communityMessage(raw)
 }
 
-// communityRevocations returns the revocations of withdrawn decisions that p received and not yet got a revocation
-// for. The versions of one decision go together, so a decision is either sent whole or waits for the next batch.
-func (m *Master) communityRevocations(ctx context.Context, p store.Peer, room int) ([]wire.PeerMessage, error) {
-	if room <= 0 {
-		return nil, nil
+// communityRevocation returns the signed revocation of the wire ID of a withdrawn decision. It is sent until the
+// decision expires: after that, the peer drops the decision by its own expiry.
+func (m *Master) communityRevocation(ctx context.Context, rec store.CommunityDecision, wireID string) (wire.PeerMessage, bool, error) {
+	if rec.ExpiresAtMs <= m.Now() {
+		return wire.PeerMessage{}, false, nil
 	}
-	revs, err := m.com.PendingRevocations(ctx)
+	raw, err := m.st.CommunityRevocations(ctx, rec.ID)
 	if err != nil {
-		return nil, err
+		return wire.PeerMessage{}, false, err
 	}
-	var out []wire.PeerMessage
-	done := map[int64]bool{}
+	var revs []wire.Signed
+	if err := json.Unmarshal(raw, &revs); err != nil {
+		return wire.PeerMessage{}, false, fmt.Errorf("stored revocations: %w", err)
+	}
 	for _, rev := range revs {
 		var rv wire.Revocation
 		if err := json.Unmarshal(rev.Payload, &rv); err != nil {
-			return nil, fmt.Errorf("stored revocation: %w", err)
+			return wire.PeerMessage{}, false, fmt.Errorf("stored revocation: %w", err)
 		}
-		rec, ok, err := m.communityDecisionOf(ctx, rv.DecisionID)
-		if err != nil {
-			return nil, err
+		if rv.DecisionID == wireID {
+			r := rev
+			return wire.PeerMessage{Revocation: &r}, true, nil
 		}
-		if !ok || done[rec.ID] {
-			continue
-		}
-		done[rec.ID] = true
-		ds, err := m.st.CommunityDeliveries(ctx, rec.ID)
-		if err != nil {
-			return nil, err
-		}
-		if !deliveredTo(ds, p.MasterID, community.KindObserve) && !deliveredTo(ds, p.MasterID, community.KindBlock) ||
-			deliveredTo(ds, p.MasterID, deliveryRevoked) {
-			continue
-		}
-		group := revocationsOf(revs, rec.ObserveID, rec.BlockID)
-		if len(out)+len(group) > room {
-			return out, nil
-		}
-		out = append(out, group...)
 	}
-	return out, nil
+	return wire.PeerMessage{}, false, nil
 }
 
-// revocationsOf returns the messages of the revocations that name one of the two wire IDs of a decision.
-func revocationsOf(revs []wire.Signed, ids ...[]byte) []wire.PeerMessage {
-	var out []wire.PeerMessage
-	for _, rev := range revs {
-		var rv wire.Revocation
-		if json.Unmarshal(rev.Payload, &rv) != nil {
-			continue
-		}
-		for _, id := range ids {
-			if rv.DecisionID == hex.EncodeToString(id) {
-				r := rev
-				out = append(out, wire.PeerMessage{Revocation: &r})
-			}
-		}
-	}
-	return out
-}
-
-// communityDecisionOf finds the community decision that has the wire ID. ok is false for IDs of zone decisions.
-func (m *Master) communityDecisionOf(ctx context.Context, wireID string) (store.CommunityDecision, bool, error) {
-	id, err := hex.DecodeString(wireID)
-	if err != nil {
-		return store.CommunityDecision{}, false, nil
-	}
-	rec, err := m.st.CommunityDecisionByWireID(ctx, id)
-	if errors.Is(err, store.ErrNotFound) {
-		return rec, false, nil
-	}
-	return rec, err == nil, err
-}
-
-// communityVersion decodes a stored signed version (see community.Dispatch) into a peer message.
-func communityVersion(raw json.RawMessage) (wire.PeerMessage, error) {
+// communityMessage decodes a stored signed version (see community.Dispatch) into a peer message.
+func communityMessage(raw json.RawMessage) (wire.PeerMessage, bool, error) {
 	var s wire.Signed
 	if err := json.Unmarshal(raw, &s); err != nil {
-		return wire.PeerMessage{}, fmt.Errorf("stored community version: %w", err)
+		return wire.PeerMessage{}, false, fmt.Errorf("stored community version: %w", err)
 	}
-	return wire.PeerMessage{Decision: &wire.RelayedDecision{Origin: s}}, nil
-}
-
-// recordCommunityDeliveries records the community versions and revocations that a peer accepted in a batch. It runs
-// after the send, so a failed send records nothing and the next batch sends it again. Zone messages are skipped.
-func (m *Master) recordCommunityDeliveries(ctx context.Context, p store.Peer, msgs []wire.PeerMessage) error {
-	if m.com == nil {
-		return nil
-	}
-	for _, msg := range msgs {
-		switch {
-		case msg.Decision != nil:
-			var d wire.Decision
-			if err := json.Unmarshal(msg.Decision.Origin.Payload, &d); err != nil || d.Source != wire.Community {
-				continue
-			}
-			rec, ok, err := m.communityDecisionOf(ctx, d.ID)
-			if err != nil || !ok {
-				if err != nil {
-					return err
-				}
-				continue
-			}
-			kind := community.KindBlock
-			if d.ID == hex.EncodeToString(rec.ObserveID) {
-				kind = community.KindObserve
-			}
-			if err := m.com.RecordDelivery(ctx, rec.ID, p.MasterID, kind); err != nil {
-				return err
-			}
-		case msg.Revocation != nil:
-			var rv wire.Revocation
-			if err := json.Unmarshal(msg.Revocation.Payload, &rv); err != nil {
-				continue
-			}
-			rec, ok, err := m.communityDecisionOf(ctx, rv.DecisionID)
-			if err != nil || !ok {
-				if err != nil {
-					return err
-				}
-				continue
-			}
-			if err := m.com.RecordDelivery(ctx, rec.ID, p.MasterID, deliveryRevoked); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	return wire.PeerMessage{Decision: &wire.RelayedDecision{Origin: s}}, true, nil
 }
 
 // deliveredTo reports whether a version of the kind reached the peer.
@@ -307,10 +206,45 @@ func deliveredTo(ds []store.CommunityDelivery, peer, kind string) bool {
 	return false
 }
 
-// communityRunPage returns the next page of the community decisions of a resync run: the versions the peer must hold,
-// in decision order after the run's cursor. It ignores the delivery records: a resync makes the peer's state whole
-// again. The run is done when a page is not full.
+// communityRunVersion returns the community version that a resync lists for a decision. That is what the core
+// dispatches now. A paused decision that the peer already holds stays listed: a resync that dropped it would have the
+// end of the run withdraw it at the peer until the pause ends.
+func (m *Master) communityRunVersion(ctx context.Context, p store.Peer, rec store.CommunityDecision) (wire.PeerMessage, bool, error) {
+	_, raw, ok, err := m.com.Dispatch(ctx, rec, p.Canary)
+	if err != nil {
+		return wire.PeerMessage{}, false, err
+	}
+	if ok {
+		return communityMessage(raw)
+	}
+	if m.Now() >= rec.PausedUntilMs {
+		return wire.PeerMessage{}, false, nil
+	}
+	ds, err := m.st.CommunityDeliveries(ctx, rec.ID)
+	if err != nil {
+		return wire.PeerMessage{}, false, err
+	}
+	for _, kind := range []string{store.CommunityBlock, store.CommunityObserve} {
+		if !deliveredTo(ds, p.MasterID, kind) {
+			continue
+		}
+		raw, err := m.st.CommunitySignedVersion(ctx, rec.ID, kind)
+		if err != nil {
+			return wire.PeerMessage{}, false, err
+		}
+		return communityMessage(raw)
+	}
+	return wire.PeerMessage{}, false, nil
+}
+
+// communityRunPage returns the next page of the community decisions of a resync run: the versions the sub-master must
+// hold, in decision order after the run's cursor. It ignores the delivery records, except for paused decisions (see
+// communityRunVersion). The run is done when a page is not full. Only downstream sub-masters get community versions.
 func (m *Master) communityRunPage(ctx context.Context, p store.Peer, run *resyncRun) ([]wire.PeerMessage, error) {
+	if m.com == nil || p.Role != RoleDownstreamSubmaster {
+		run.comDone = true
+		return nil, nil
+	}
 	active, err := m.st.ActiveCommunityDecisions(ctx, m.Now())
 	if err != nil {
 		return nil, err
@@ -325,18 +259,13 @@ func (m *Master) communityRunPage(ctx context.Context, p store.Peer, run *resync
 			return out, nil
 		}
 		run.com = rec.ID
-		_, raw, ok, err := m.com.Dispatch(ctx, rec, p.Canary)
+		msg, ok, err := m.communityRunVersion(ctx, p, rec)
 		if err != nil {
 			return nil, err
 		}
-		if !ok {
-			continue
+		if ok {
+			out = append(out, msg)
 		}
-		msg, err := communityVersion(raw)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, msg)
 	}
 	run.comDone = true
 	return out, nil
@@ -354,9 +283,10 @@ func disputeHint(reason string) (string, bool) {
 	return "", false
 }
 
-// queueAutoDispute queues an automatic dispute of a community decision for the upstream community master. At most one
-// is queued per decision (while this process runs). The dispute is an outbox entry, so a restart does not lose it.
-func (m *Master) queueAutoDispute(ctx context.Context, zone string, d wire.Decision, reason string) error {
+// queueAutoDispute queues an automatic dispute of a community decision for the upstream community master peerID, the
+// one that sent the decision. At most one is queued per decision (while this process runs). The dispute is an outbox
+// entry, so a restart does not lose it.
+func (m *Master) queueAutoDispute(ctx context.Context, zone, peerID string, d wire.Decision, reason string) error {
 	f := m.fed
 	f.mu.Lock()
 	if f.disputed[d.ID] {
@@ -384,7 +314,7 @@ func (m *Master) queueAutoDispute(ctx context.Context, zone string, d wire.Decis
 		unmark()
 		return err
 	}
-	if err := m.st.AddOutboxDispute(ctx, zone, d.ID, raw, m.Now()); err != nil {
+	if err := m.st.AddOutboxDispute(ctx, zone, d.ID, peerID, raw, m.Now()); err != nil {
 		unmark()
 		return err
 	}

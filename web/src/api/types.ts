@@ -257,37 +257,40 @@ export interface CommunityCandidateView { target: string; voters: number; weight
 export interface CommunityDisputeView {
   operator_id: string;
   peer_id: string;
-  at: number;
+  at_ms: number;
   reason: string;
   weight: number;
   penalized: boolean;
   /** Automatic hint (display only; does not count toward the quorum). */
-  automatic?: boolean;
+  automatic: boolean;
 }
 
+/** Active community decision; withdrawn decisions are not listed. */
 export interface CommunityDecisionView {
+  /** Wire ID of the canary version; also accepted by the withdraw endpoint. */
   observe_id: string;
   block_id: string;
   target: string;
-  state: 'canary' | 'distributed' | 'withdrawn';
-  created_at: number;
-  canary_until: number;
-  promoted_at: number | null;
-  expires_at: number;
+  state: 'canary' | 'distributed';
+  created_at_ms: number;
+  canary_until_ms: number;
+  /** Unix ms; 0 = not set */
+  promoted_at_ms: number;
+  expires_at_ms: number;
   score: number;
   confidence: number;
   scenarios: string[];
   contributors: string[];
-  disputed_at: number | null;
+  /** Unix ms; 0 = not set */
+  disputed_at_ms: number;
   /** Unix ms; 0 = not paused */
-  paused_until: number;
-  confirmed_at: number | null;
-  withdrawn_at: number | null;
-  withdrawn_reason: string | null;
-  disputes: CommunityDisputeView[];
+  paused_until_ms: number;
+  /** Unix ms; 0 = not set */
+  confirmed_at_ms: number;
   confirmations: number;
+  disputes: CommunityDisputeView[];
   /** Confirmed, but marked by the manual dispute quorum: admin review needed. */
-  review_needed?: boolean;
+  review_needed: boolean;
 }
 
 /** Response of GET /community. */

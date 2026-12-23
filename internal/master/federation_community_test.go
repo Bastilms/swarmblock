@@ -47,6 +47,7 @@ func TestSubmasterAdoptsCommunityBlockWithoutQuorum(t *testing.T) {
 	com, _ := newCommunityNode(t, "com-z")
 	sub, _ := recvNode(t, "sub-x")
 	addUpstream(t, sub, com)
+	setCommunityCounts(t, sub, true)
 	if err := deliver(sub, com.cfg.MasterID, upstreamVersion(t, com, "45.33.32.0/24", wire.Block)); err != nil {
 		t.Fatal(err)
 	}

@@ -25,6 +25,8 @@ CREATE TABLE community_decisions (
     -- First manual dispute; promotion and sending are paused until paused_until_ms.
     disputed_at_ms   INTEGER NOT NULL DEFAULT 0,
     paused_until_ms  INTEGER NOT NULL DEFAULT 0,
+    -- The due version was queued again after the current pause ended (see ResumeCommunityPauses).
+    resume_queued    INTEGER NOT NULL DEFAULT 0 CHECK (resume_queued IN (0, 1)),
     confirmed_at_ms  INTEGER NOT NULL DEFAULT 0,
     review_needed    INTEGER NOT NULL DEFAULT 0 CHECK (review_needed IN (0, 1)),
     withdrawn_at_ms  INTEGER NOT NULL DEFAULT 0,
@@ -58,12 +60,12 @@ CREATE TABLE community_events (
     UNIQUE (decision_id, kind, operator_id, automatic)
 ) STRICT;
 
--- The version of a decision that a sub-master has demonstrably received (dispatch log).
+-- The version of a decision that a sub-master has demonstrably received: recorded when the sub-master acknowledges
+-- its outbox (RecordCommunityAck). Revocations are not recorded: they go to every sub-master until they expire.
 CREATE TABLE community_deliveries (
     decision_id INTEGER NOT NULL REFERENCES community_decisions (id) ON DELETE CASCADE,
     peer_id     TEXT NOT NULL,
-    -- 'revoked': a sub-master accepted the revocations of a withdrawn decision (ADR-0023).
-    kind        TEXT NOT NULL CHECK (kind IN ('observe', 'block', 'revoked')),
+    kind        TEXT NOT NULL CHECK (kind IN ('observe', 'block')),
     at_ms       INTEGER NOT NULL,
     PRIMARY KEY (decision_id, peer_id, kind)
 ) STRICT;

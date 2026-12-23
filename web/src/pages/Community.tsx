@@ -1,16 +1,15 @@
-import { useState } from 'react';
+import { useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useApi } from '../api/ApiProvider';
-import { ErrorView, Field, Loading, Notice, PageHeader, Time } from '../components/common';
+import { ConfirmButton, ErrorView, Field, Loading, Notice, PageHeader, Time } from '../components/common';
 import { TimeLeft } from '../components/TimeLeft';
 import { useMe, useNow } from '../lib/queries';
 import { canMaster } from '../lib/permissions';
-import type { CommunityDecisionView } from '../api/types';
+import type { CommunityDecisionView, JoinRequest } from '../api/types';
 
-/** Display status: canary, block (distributed), paused or withdrawn. */
-export function communityStatus(d: CommunityDecisionView, now = Date.now()): 'canary' | 'block' | 'paused' | 'withdrawn' {
-  if (d.state === 'withdrawn') return 'withdrawn';
-  if (d.paused_until > now) return 'paused';
+/** Display status: canary, block (distributed) or paused. */
+export function communityStatus(d: CommunityDecisionView, now = Date.now()): 'canary' | 'block' | 'paused' {
+  if (d.paused_until_ms > now) return 'paused';
   return d.state === 'canary' ? 'canary' : 'block';
 }
 
@@ -18,8 +17,59 @@ const STATUS_TEXT: Record<ReturnType<typeof communityStatus>, string> = {
   canary: 'Canary',
   block: 'Block',
   paused: 'pausiert',
-  withdrawn: 'zurückgezogen',
 };
+
+const MODES = ['none', 'observe', 'apply'] as const;
+const MODE_LABEL: Record<JoinRequest['receive_mode'], string> = { none: 'keiner', observe: 'beobachten', apply: 'anwenden' };
+
+/** Join an access master with a token. The token is cleared on submit and only kept in the mutation until it settles. */
+function JoinForm() {
+  const api = useApi();
+  const qc = useQueryClient();
+  const [token, setToken] = useState('');
+  const [send, setSend] = useState(false);
+  const [mode, setMode] = useState<JoinRequest['receive_mode']>('observe');
+  const join = useMutation({
+    mutationFn: (b: JoinRequest) => api.communityJoin(b),
+    gcTime: 0,
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['community'] }),
+  });
+  const leave = useMutation({
+    mutationFn: () => api.communityLeave(),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['community'] }),
+  });
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    const body: JoinRequest = { token: token.trim(), send_enabled: send, receive_mode: mode };
+    setToken('');
+    join.mutate(body);
+  };
+  return (
+    <section className="card">
+      <h3>Access-Master</h3>
+      <form onSubmit={submit} className="inline-form">
+        <Field label="Beitritts-Token (wird nach dem Absenden verworfen)">
+          <input type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" spellCheck={false} />
+        </Field>
+        <label className="check">
+          <input type="checkbox" checked={send} onChange={(e) => setSend(e.target.checked)} /> Senden an den Access-Master
+        </label>
+        <Field label="Empfangsmodus">
+          <select value={mode} onChange={(e) => setMode(e.target.value as JoinRequest['receive_mode'])}>
+            {MODES.map((r) => <option key={r} value={r}>{MODE_LABEL[r]}</option>)}
+          </select>
+        </Field>
+        <button type="submit" className="primary" disabled={!token.trim() || join.isPending}>Beitreten</button>
+      </form>
+      <div className="actions">
+        <ConfirmButton label="Austreten" confirmLabel="Ja, austreten" danger disabled={leave.isPending} onConfirm={() => leave.mutate()} />
+      </div>
+      <ErrorView error={join.error ?? leave.error} />
+      {join.data && <Notice kind="ok">Beitritt eingerichtet. Karenz bis <Time ms={join.data.grace_until_ms} />.</Notice>}
+      {leave.isSuccess && <Notice kind="ok">Austritt durchgeführt.</Notice>}
+    </section>
+  );
+}
 
 /** Admin withdrawal with a reason. Submitting the form after the warning text is the confirmation. */
 function WithdrawForm({ decision, onDone }: { decision: CommunityDecisionView; onDone: () => void }) {
@@ -98,15 +148,14 @@ export function Community() {
                   <dl>
                     <dt>Decision-IDs (observe / block)</dt><dd><code>{d.observe_id}</code> / <code>{d.block_id}</code></dd>
                     <dt>Konfidenz / Score</dt><dd>{d.confidence} / {d.score}</dd>
-                    <dt>Entstanden</dt><dd><Time ms={d.created_at} /></dd>
-                    <dt>Canary bis</dt><dd><Time ms={d.canary_until} /></dd>
-                    <dt>Ablauf</dt><dd><TimeLeft createdMs={d.created_at} expiresMs={d.expires_at} now={now} /></dd>
-                    {d.promoted_at !== null && <><dt>Hochgestuft</dt><dd><Time ms={d.promoted_at} /></dd></>}
-                    {d.paused_until > 0 && <><dt>Pausiert bis</dt><dd><Time ms={d.paused_until} /></dd></>}
-                    {d.withdrawn_at !== null && <><dt>Zurückgezogen</dt><dd><Time ms={d.withdrawn_at} />{d.withdrawn_reason ? ` (${d.withdrawn_reason})` : ''}</dd></>}
+                    <dt>Entstanden</dt><dd><Time ms={d.created_at_ms} /></dd>
+                    <dt>Canary bis</dt><dd><Time ms={d.canary_until_ms} /></dd>
+                    <dt>Ablauf</dt><dd><TimeLeft createdMs={d.created_at_ms} expiresMs={d.expires_at_ms} now={now} /></dd>
+                    {d.promoted_at_ms > 0 && <><dt>Hochgestuft</dt><dd><Time ms={d.promoted_at_ms} /></dd></>}
+                    {d.paused_until_ms > 0 && <><dt>Pausiert bis</dt><dd><Time ms={d.paused_until_ms} /></dd></>}
                     <dt>Szenarien</dt><dd>{d.scenarios.join(', ') || '–'}</dd>
                     <dt>Beteiligte Betreiber</dt><dd>{d.contributors.join(', ') || '–'}</dd>
-                    <dt>Späte Bestätigungen</dt><dd>{d.confirmations}{d.confirmed_at !== null && <> (zuletzt <Time ms={d.confirmed_at} />)</>}</dd>
+                    <dt>Späte Bestätigungen</dt><dd>{d.confirmations}{d.confirmed_at_ms > 0 && <> (zuletzt <Time ms={d.confirmed_at_ms} />)</>}</dd>
                   </dl>
                   {d.disputes.length > 0 && (
                     <>
@@ -115,15 +164,15 @@ export function Community() {
                         <thead><tr><th>Zeit</th><th>Betreiber</th><th>Peer</th><th>Gewicht</th><th>Grund</th><th>Trust-Abzug</th></tr></thead>
                         <tbody>
                           {d.disputes.map((x) => (
-                            <tr key={`${x.operator_id}-${x.at}`}>
-                              <td><Time ms={x.at} /></td><td>{x.operator_id}</td><td>{x.peer_id}</td><td>{x.weight}</td><td>{x.reason}{x.automatic && <> <span className="badge">Hinweis</span></>}</td><td>{x.penalized ? 'ja' : 'nein'}</td>
+                            <tr key={`${x.operator_id}-${x.at_ms}`}>
+                              <td><Time ms={x.at_ms} /></td><td>{x.operator_id}</td><td>{x.peer_id}</td><td>{x.weight}</td><td>{x.reason}{x.automatic && <> <span className="badge">Hinweis</span></>}</td><td>{x.penalized ? 'ja' : 'nein'}</td>
                             </tr>
                           ))}
                         </tbody>
                       </table></div>
                     </>
                   )}
-                  {canWrite && st !== 'withdrawn' && (
+                  {canWrite && (
                     <div className="actions">
                       <button
                         type="button"
@@ -142,6 +191,7 @@ export function Community() {
           </section>
         </>
       )}
+      {canWrite && <JoinForm />}
     </>
   );
 }

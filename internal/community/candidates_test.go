@@ -42,19 +42,19 @@ func TestQuorumNeedsKDistinctVotersAndThreshold(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, ok := q.take(tg, 0, cfg); ok {
+	if _, ok, _ := q.take(tg, 0, cfg); ok {
 		t.Fatal("one voter reached the quorum")
 	}
 	if _, err := q.add(tg, vote("b", "b", 0.4, 0), 0, cfg); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := q.take(tg, 0, cfg); ok {
+	if _, ok, _ := q.take(tg, 0, cfg); ok {
 		t.Fatal("weight 0.9 reached t = 1.0")
 	}
 	if _, err := q.add(tg, vote("c", "c", 0.1, 0), 0, cfg); err != nil {
 		t.Fatal(err)
 	}
-	v, ok := q.take(tg, 0, cfg)
+	v, ok, _ := q.take(tg, 0, cfg)
 	if !ok || len(v.voters) != 3 || !near(v.weightSum, 1.0) {
 		t.Fatalf("verdict = %+v, %v", v, ok)
 	}
@@ -74,7 +74,7 @@ func TestSingleSourceNeverCountsTowardK(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, ok := q.take(tg, 0, cfg); ok {
+	if _, ok, _ := q.take(tg, 0, cfg); ok {
 		t.Fatal("one strong and two single_source contributions formed a quorum")
 	}
 }
@@ -171,26 +171,37 @@ func TestSharedKeyCountsAsOneVote(t *testing.T) {
 	}
 }
 
-// Security: a relayed copy of lower weight does not replace a direct contribution.
+// Security: a relayed vote never replaces a live direct vote of the same voter, not even at equal weight. vote(voter,
+// sender, ...) is direct when sender is the voter (the origin).
 func TestRelayCannotDowngradeDirectContribution(t *testing.T) {
 	cfg := quorumCfg(2, 1)
 	var q candidates
 	tg := target(1)
-	if _, err := q.add(tg, vote("a", "direct", 0.5, 0), 0, cfg); err != nil {
+	if _, err := q.add(tg, vote("a", "a", 0.5, 0), 0, cfg); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := q.add(tg, vote("a", "relay", 0.1, 0), 0, cfg); err != nil {
+	if _, err := q.add(tg, vote("a", "relay", 0.5, 0), 0, cfg); err != nil {
 		t.Fatal(err)
 	}
-	if got := q.byTarget[tg]["a"]; got.sender != "direct" || got.weight != 0.5 {
+	if got := q.byTarget[tg]["a"]; got.sender != "a" || got.weight != 0.5 {
 		t.Fatalf("direct contribution replaced by relay: %+v", got)
 	}
 	// The same sender may replace its own vote, even with a lower weight.
-	if _, err := q.add(tg, vote("a", "direct", 0.2, 0), 0, cfg); err != nil {
+	if _, err := q.add(tg, vote("a", "a", 0.2, 0), 0, cfg); err != nil {
 		t.Fatal(err)
 	}
 	if got := q.byTarget[tg]["a"]; got.weight != 0.2 {
 		t.Fatalf("same sender did not replace its vote: %+v", got)
+	}
+	// A direct vote replaces a relayed one, whatever its weight.
+	if _, err := q.add(tg, vote("b", "relay", 0.5, 0), 0, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.add(tg, vote("b", "b", 0.1, 0), 0, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if got := q.byTarget[tg]["b"]; got.sender != "b" {
+		t.Fatalf("direct vote did not replace the relay: %+v", got)
 	}
 }
 
@@ -207,12 +218,69 @@ func TestVerdictTakesMinimumScoreAndScenarioIntersection(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	v, ok := q.take(tg, 0, cfg)
-	if !ok || v.minScore != 3 || len(v.scenarios) != 1 || v.scenarios[0] != "ssh" {
+	v, ok, _ := q.take(tg, 0, cfg)
+	if !ok || v.score != 3 || len(v.scenarios) != 1 || v.scenarios[0] != "ssh" {
 		t.Fatalf("verdict = %+v, %v", v, ok)
 	}
+	q.drop(tg, v.voters)
 	if len(q.byTarget) != 0 {
 		t.Fatal("contributions not removed after the verdict")
+	}
+}
+
+// Security: one scenario that only an attacker lists does not empty the intersection of the honest votes. The
+// verdict has the confirmed scenario and its contributors; the other vote stays open.
+func TestUnconfirmedScenarioDoesNotSpoilTheVerdict(t *testing.T) {
+	cfg := quorumCfg(2, 1)
+	var q candidates
+	tg := target(1)
+	attacker := vote("x", "x", 0.5, 0)
+	attacker.scenarios = []string{"http"}
+	for _, c := range []*contribution{attacker, vote("a", "a", 0.5, 0), vote("b", "b", 0.5, 0)} {
+		if _, err := q.add(tg, c, 0, cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v, ok, _ := q.take(tg, 0, cfg)
+	if !ok || len(v.scenarios) != 1 || v.scenarios[0] != "ssh" || len(v.voters) != 2 || !near(v.weightSum, 1) {
+		t.Fatalf("verdict = %+v, %v; want ssh confirmed by a and b", v, ok)
+	}
+	q.drop(tg, v.voters)
+	if got := q.byTarget[tg]; len(got) != 1 || got["x"] == nil {
+		t.Fatalf("open candidates after the verdict = %v, want only the attacker's vote", got)
+	}
+}
+
+// Security: a single_source vote never confirms a scenario, and a vote of weight 0 counts toward neither K nor T.
+func TestZeroWeightVoteDoesNotCountTowardK(t *testing.T) {
+	cfg := quorumCfg(2, 0.5)
+	var q candidates
+	tg := target(1)
+	for _, c := range []*contribution{vote("a", "a", 0, 0), vote("b", "b", 0.5, 0)} {
+		if _, err := q.add(tg, c, 0, cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, ok, _ := q.take(tg, 0, cfg); ok {
+		t.Fatal("a vote of weight 0 counted toward K")
+	}
+}
+
+// Security: with more voters than K the K-th highest score counts, so one low score cannot lower the verdict.
+func TestScoreIsKthHighestOfStrongVotes(t *testing.T) {
+	cfg := quorumCfg(3, 1)
+	var q candidates
+	tg := target(1)
+	for i, s := range []float64{9, 9, 9, 0} {
+		c := vote(string(rune('a'+i)), string(rune('a'+i)), 0.3, 0)
+		c.score = s
+		if _, err := q.add(tg, c, 0, cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v, ok, _ := q.take(tg, 0, cfg)
+	if !ok || v.score != 9 {
+		t.Fatalf("verdict = %+v, %v; want the 3rd highest score 9", v, ok)
 	}
 }
 
@@ -230,7 +298,7 @@ func TestSameOperatorFromTwoSubmastersIsOneVote(t *testing.T) {
 	if len(q.byTarget[tg]) != 1 || q.entries != 1 {
 		t.Fatalf("entries = %d, want one vote of the operator", q.entries)
 	}
-	v, ok := q.take(tg, 0, cfg)
+	v, ok, _ := q.take(tg, 0, cfg)
 	if !ok || len(v.voters) != 1 || !near(v.weightSum, 0.5) {
 		t.Fatalf("verdict = %+v, %v; want one voter of weight 0.5", v, ok)
 	}

@@ -55,6 +55,10 @@ func (m *Master) ServePeers(ctx context.Context, ln net.Listener) error {
 			if err != nil {
 				return wire.PeerBatch{}, err
 			}
+			// A poll with after means the peer processed our outbox up to after (see RecordCommunityAck).
+			if err := m.st.RecordCommunityAck(ctx, id, after, m.Now()); err != nil {
+				return wire.PeerBatch{}, err
+			}
 			m.fed.touch(id, m.Now())
 			return m.peerBatch(ctx, p, after, req)
 		},
@@ -335,8 +339,8 @@ func (m *Master) sendStep(ctx context.Context, p store.Peer) error {
 		if err := peer.Post(ctx, client, p.Endpoint, b); err != nil {
 			return err
 		}
-		// Only what the peer accepted counts as delivered (community.go).
-		if err := m.recordCommunityDeliveries(ctx, p, b.Messages); err != nil {
+		// The peer accepted the batch up to Next: its community versions count as delivered (RecordCommunityAck).
+		if err := m.st.RecordCommunityAck(ctx, p.MasterID, b.Next, m.Now()); err != nil {
 			return err
 		}
 	}

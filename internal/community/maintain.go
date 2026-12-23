@@ -15,12 +15,17 @@ import (
 // Maintain runs the periodic steps: it withdraws decisions whose votes no longer reach the quorum or that became
 // protected (canary and distributed alike, without trust deduction), promotes canary decisions after their
 // observation period (unless paused or without a canary peer), drops expired candidates and prunes the old
-// decisions. Callers send the revocations and promoted versions; the trust effects are already applied.
+// decisions. Callers send the revocations and promoted versions; the trust effects are already applied. The versions
+// reach the sub-masters through the outbox the store writes with each change; a pause that ended queues its due
+// version here, once.
 func (c *Consensus) Maintain(ctx context.Context) (Result, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
 	var res Result
+	if _, err := c.st.ResumeCommunityPauses(ctx, now); err != nil {
+		return Result{}, fmt.Errorf("resume paused decisions: %w", err)
+	}
 	// Only the fields that the steps need: the signed versions are not loaded here.
 	active, err := c.st.ActiveCommunityDecisions(ctx, now)
 	if err != nil {
@@ -177,8 +182,7 @@ func (c *Consensus) promote(ctx context.Context, rec store.CommunityDecision, no
 
 // Dispatch returns the version of a decision that a sub-master may receive now: the observe version only for
 // a canary sub-master during the canary stage, the block version for all after promotion. Nothing is sent
-// while paused, expired or protected. The caller sends it and then calls RecordDelivery. Only the version that
-// is sent is loaded.
+// while paused, expired or protected. Only the version that is sent is loaded.
 func (c *Consensus) Dispatch(ctx context.Context, rec store.CommunityDecision, canarySubmaster bool) (kind string,
 	signed json.RawMessage, ok bool, err error) {
 	now := c.now()
@@ -201,31 +205,6 @@ func (c *Consensus) Dispatch(ctx context.Context, rec store.CommunityDecision, c
 		return "", nil, false, err
 	}
 	return kind, signed, true, nil
-}
-
-// RecordDelivery records that a version of a decision reached a sub-master. Only the first delivery counts.
-func (c *Consensus) RecordDelivery(ctx context.Context, decisionID int64, peer, kind string) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.st.RecordCommunityDelivery(ctx, decisionID, peer, kind, c.now())
-}
-
-// PendingRevocations returns the signed revocations that are still relevant: those of withdrawn decisions until
-// their original expiry. The sender delivers them, also after a restart.
-func (c *Consensus) PendingRevocations(ctx context.Context) ([]wire.Signed, error) {
-	raws, err := c.st.PendingCommunityRevocations(ctx, c.now())
-	if err != nil {
-		return nil, err
-	}
-	var out []wire.Signed
-	for _, raw := range raws {
-		var revs []wire.Signed
-		if err := json.Unmarshal(raw, &revs); err != nil {
-			return nil, fmt.Errorf("stored revocations: %w", err)
-		}
-		out = append(out, revs...)
-	}
-	return out, nil
 }
 
 // WithdrawByAdmin withdraws an active decision without trust deduction for its contributors. false if no active

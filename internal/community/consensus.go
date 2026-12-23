@@ -75,6 +75,10 @@ const (
 const (
 	hourMs        = 3_600_000
 	maxReasonRune = 256
+	// auditIntervalMs is the time in which a refusal of one reason from one peer is audited once; auditedMax bounds
+	// the throttle memory (it is cleared when full, as in internal/master).
+	auditIntervalMs = 10 * 60 * 1000
+	auditedMax      = 1024
 )
 
 // ErrNotOrigin is returned when a revocation comes from a master other than the origin of the report.
@@ -114,8 +118,8 @@ type TrustEffect struct {
 }
 
 // Result of one operation. Revocations are signed by this master, stored with the withdrawal, and go to all
-// peers now; PendingRevocations returns them again after a restart. Waiting names canary decisions that wait for a
-// canary peer to receive the observe version.
+// peers through the outbox. Waiting names canary decisions that wait for a canary peer to receive the observe
+// version.
 type Result struct {
 	Outcome     Outcome
 	DecisionID  int64
@@ -149,11 +153,17 @@ type Consensus struct {
 	cand      candidates
 	budget    map[budgetKey][]int64
 	penaltyAt map[string]int64
+	audited   map[auditKey]int64
 }
 
 type budgetKey struct {
 	operator  string
 	automatic bool
+}
+
+type auditKey struct {
+	peer   string
+	reason string
 }
 
 // New creates the community logic of masterID. now returns Unix milliseconds. protect returns why a target
@@ -169,7 +179,7 @@ func New(masterID string, key *sign.KeyPair, st store.Store, cfg Config, now fun
 	}
 	return &Consensus{
 		cfg: cfg, masterID: masterID, key: key, st: st, now: now, protect: protect,
-		budget: make(map[budgetKey][]int64), penaltyAt: make(map[string]int64),
+		budget: make(map[budgetKey][]int64), penaltyAt: make(map[string]int64), audited: make(map[auditKey]int64),
 	}, nil
 }
 
@@ -222,7 +232,8 @@ func (c *Consensus) Contribute(ctx context.Context, r Report) (Result, error) {
 	}
 	if reason := c.protect(r.Target); reason != "" {
 		res := Result{Outcome: Outcome(reason)}
-		if (reason == "allowlisted" || reason == "own_client") && c.penaltyDue(r.Sender, now) {
+		// A relayed vote is not the sender's fault: only the origin of the vote is penalized (ADR-0022).
+		if (reason == "allowlisted" || reason == "own_client") && r.Sender == r.Origin && c.penaltyDue(r.Sender, now) {
 			ok, err := c.penalizeSender(ctx, r.Sender, "allowlisted")
 			if err != nil {
 				return Result{}, err
@@ -231,10 +242,12 @@ func (c *Consensus) Contribute(ctx context.Context, r Report) (Result, error) {
 				res.Trust = append(res.Trust, TrustEffect{Peer: r.Sender, Delta: -c.cfg.TrustPenalty, Reason: "allowlisted"})
 			}
 		}
-		if err := c.audit(ctx, "community.contribution_rejected", r.Target.String(), map[string]any{
-			"reason": reason, "by": r.Sender, "origin": r.Origin,
-		}); err != nil {
-			return Result{}, err
+		if c.auditDue(r.Sender, reason, now) {
+			if err := c.audit(ctx, "community.contribution_rejected", r.Target.String(), map[string]any{
+				"reason": reason, "by": r.Sender, "origin": r.Origin,
+			}); err != nil {
+				return Result{}, err
+			}
 		}
 		return res, nil
 	}
@@ -243,7 +256,14 @@ func (c *Consensus) Contribute(ctx context.Context, r Report) (Result, error) {
 		return Result{}, err
 	}
 	if len(overlapping) > 0 {
-		return c.confirm(ctx, overlapping[0], r, sender, base, now)
+		// Only a decision that covers the report confirms it; a wider report overlaps without confirming and
+		// creates no second decision.
+		for _, rec := range overlapping {
+			if rec.Target.Bits() <= r.Target.Bits() {
+				return c.confirm(ctx, rec, r, sender, base, now)
+			}
+		}
+		return Result{Outcome: OutcomeTargetMismatch}, nil
 	}
 	cooling, err := c.st.CoolingCommunityTarget(ctx, r.Target, now-c.cfg.WithdrawCooldown.Milliseconds())
 	if err != nil {
@@ -272,7 +292,12 @@ func (c *Consensus) Contribute(ctx context.Context, r Report) (Result, error) {
 		weight = 0
 	}
 	expires := min(r.ExpiresAtMs, now+c.cfg.MaxTTL.Milliseconds())
-	if expires <= now+1000 {
+	// Without the remaining life of more than one canary period, the block could never be enforced.
+	minLife := int64(1000)
+	if c.cfg.CanaryRequired {
+		minLife = c.cfg.CanaryPeriod.Milliseconds()
+	}
+	if expires <= now+minLife {
 		return Result{Outcome: OutcomeExpired}, nil
 	}
 	origin := identityKey(r.OriginOperator, r.Origin)
@@ -297,14 +322,18 @@ func (c *Consensus) Contribute(ctx context.Context, r Report) (Result, error) {
 		}
 		return Result{Outcome: outcome}, nil
 	}
-	v, ok := c.cand.take(r.Target, now, c.cfg)
+	v, ok, quorum := c.cand.take(r.Target, now, c.cfg)
 	if !ok {
+		if quorum {
+			return Result{Outcome: OutcomeScenarioDisagreement}, nil
+		}
 		return Result{Outcome: OutcomePending}, nil
 	}
 	return c.create(ctx, v, r.Target, now)
 }
 
-// create makes the canary decision once the quorum is reached. The candidates are already removed.
+// create makes the canary decision for a verdict. Its contributors are dropped from the candidates only if the
+// decision is created or the target is protected; a limit or a store error keeps them.
 func (c *Consensus) create(ctx context.Context, v verdict, target netip.Prefix, now int64) (Result, error) {
 	if limit, err := c.checkLimits(ctx, v.voters, target, now); err != nil {
 		return Result{}, err
@@ -318,11 +347,8 @@ func (c *Consensus) create(ctx context.Context, v verdict, target netip.Prefix, 
 		}); err != nil {
 			return Result{}, err
 		}
+		c.cand.drop(target, v.voters)
 		return Result{Outcome: Outcome(reason)}, nil
-	}
-	// Score and scenarios come from all strong votes together: the minimum and the intersection.
-	if len(v.scenarios) == 0 || math.IsInf(v.minScore, 0) || math.IsNaN(v.minScore) {
-		return Result{Outcome: OutcomeScenarioDisagreement}, nil
 	}
 	observeID, err := newWireID()
 	if err != nil {
@@ -336,7 +362,7 @@ func (c *Consensus) create(ctx context.Context, v verdict, target netip.Prefix, 
 	confidence := math.Min(math.Max(v.weightSum/(2*c.cfg.T), 0), 1)
 	body := wire.Decision{
 		ID: hex.EncodeToString(observeID), Target: target, Action: observeAction, Source: wire.Community,
-		Shareable: true, Score: v.minScore, Confidence: confidence, Scenarios: v.scenarios,
+		Shareable: true, Score: v.score, Confidence: confidence, Scenarios: v.scenarios,
 		CreatedAtMs: now, ExpiresAtMs: expires, Origin: c.masterID,
 	}
 	signed, err := c.key.Sign(sign.ContextDecision, body)
@@ -357,12 +383,13 @@ func (c *Consensus) create(ctx context.Context, v verdict, target netip.Prefix, 
 	id, err := c.st.AddCommunityDecision(ctx, store.CommunityDecision{
 		ObserveID: observeID, BlockID: blockID, Target: target, State: store.CommunityCanary,
 		CreatedAtMs: now, CanaryUntilMs: now + c.cfg.CanaryPeriod.Milliseconds(), ExpiresAtMs: expires,
-		Score: v.minScore, Confidence: confidence, Scenarios: v.scenarios, Voters: v.voters, Votes: v.votes,
+		Score: v.score, Confidence: confidence, Scenarios: v.scenarios, Voters: v.voters, Votes: v.votes,
 		Covered: units(target), SignedObserve: raw,
 	}, audit)
 	if err != nil {
 		return Result{}, fmt.Errorf("store decision: %w", err)
 	}
+	c.cand.drop(target, v.voters)
 	return Result{Outcome: OutcomeApplied, DecisionID: id}, nil
 }
 
@@ -489,6 +516,19 @@ func (c *Consensus) penaltyDue(peer string, now int64) bool {
 		return false
 	}
 	c.penaltyAt[peer] = now
+	return true
+}
+
+// auditDue reports whether a refusal of reason from peer is audited now: once per auditIntervalMs.
+func (c *Consensus) auditDue(peer, reason string, now int64) bool {
+	k := auditKey{peer: peer, reason: reason}
+	if last, ok := c.audited[k]; ok && now-last < auditIntervalMs {
+		return false
+	}
+	if len(c.audited) >= auditedMax {
+		clear(c.audited)
+	}
+	c.audited[k] = now
 	return true
 }
 

@@ -134,8 +134,9 @@ func TestStateChangeAndAuditAreOneTransaction(t *testing.T) {
 	}
 }
 
-// The signed revocations are stored with the withdrawal and listed until the original expiry.
-func TestRevocationsStayPendingUntilTheOriginalExpiry(t *testing.T) {
+// The signed revocations are stored with the withdrawal, and each of the two IDs gets one revocation entry in the
+// outbox: the entries go to every sub-master until the decision expires (the master checks the expiry).
+func TestRevocationsAreStoredWithTheWithdrawal(t *testing.T) {
 	ctx := context.Background()
 	st := openCommunityStore(t)
 	id := addDecision(t, st, communityDecision(1, 2, "10.0.0.1/32", 1000))
@@ -144,12 +145,22 @@ func TestRevocationsStayPendingUntilTheOriginalExpiry(t *testing.T) {
 		[]AuditEvent{testAudit("community.decision_withdrawn")}); err != nil || !ok {
 		t.Fatalf("withdraw: %v, %v", ok, err)
 	}
-	pending, err := st.PendingCommunityRevocations(ctx, 500)
-	if err != nil || len(pending) != 1 || string(pending[0]) != string(revs) {
-		t.Fatalf("pending before expiry = %q, %v", pending, err)
+	got, err := st.CommunityRevocations(ctx, id)
+	if err != nil || string(got) != string(revs) {
+		t.Fatalf("revocations = %q, %v", got, err)
 	}
-	if pending, _ := st.PendingCommunityRevocations(ctx, 1000); len(pending) != 0 {
-		t.Fatalf("pending at expiry = %q, want none", pending)
+	entries, err := st.Outbox(ctx, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var revoked []string
+	for _, e := range entries {
+		if e.Kind == OutboxCommunity && string(e.Body) == `{"version":"revoked"}` {
+			revoked = append(revoked, e.DecisionID)
+		}
+	}
+	if len(revoked) != 2 {
+		t.Fatalf("revocation entries = %v, want one per ID", revoked)
 	}
 	if evs, _ := st.AuditEvents(ctx, AuditFilter{Action: "community.decision_withdrawn"}, 10, 0); len(evs) != 1 {
 		t.Fatalf("withdrawal audit events = %d", len(evs))
@@ -350,11 +361,17 @@ func TestEventsAreUniquePerOperatorKindAndAutomatic(t *testing.T) {
 func TestDeliveryKeepsTheFirstAndPauseIsCapped(t *testing.T) {
 	ctx := context.Background()
 	st := openCommunityStore(t)
-	id := addDecision(t, st, communityDecision(1, 2, "10.0.0.1/32", 100_000))
-	if err := st.RecordCommunityDelivery(ctx, id, "s1", CommunityObserve, 10); err != nil {
+	s1 := testPeer("s1")
+	s1.Role, s1.Canary = "downstream_submaster", true
+	if err := st.PutPeer(ctx, s1, testAudit("peer.add")); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.RecordCommunityDelivery(ctx, id, "s1", CommunityObserve, 99); err != nil {
+	id := addDecision(t, st, communityDecision(1, 2, "10.0.0.1/32", 100_000))
+	// The observe entry is the first outbox entry; the peer acknowledges it at 10, and again at 99: the first counts.
+	if err := st.RecordCommunityAck(ctx, "s1", 1, 10); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordCommunityAck(ctx, "s1", 1, 99); err != nil {
 		t.Fatal(err)
 	}
 	ds, err := st.CommunityDeliveries(ctx, id)

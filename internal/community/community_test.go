@@ -16,6 +16,7 @@ import (
 
 	"git.ar21.de/sebleh/swarmblock/internal/sign"
 	"git.ar21.de/sebleh/swarmblock/internal/store"
+	"git.ar21.de/sebleh/swarmblock/internal/wire"
 )
 
 const baseMs = int64(1_000_000_000)
@@ -138,10 +139,16 @@ func (f *fixture) decisions() int {
 	return len(all)
 }
 
-// deliver records that the decision reached sub in the given version.
+// deliver records what sub-master sub received from the outbox: its exchange acknowledges the outbox up to the head,
+// and the store records the versions it was entitled to (RecordCommunityAck). The version kind is the one the
+// decision is in when the outbox is acknowledged.
 func (f *fixture) deliver(rec store.CommunityDecision, sub, kind string) {
 	f.t.Helper()
-	if err := f.c.RecordDelivery(f.ctx, rec.ID, sub, kind); err != nil {
+	head, err := f.st.OutboxHead(f.ctx)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if err := f.st.RecordCommunityAck(f.ctx, sub, head, f.now); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -337,7 +344,8 @@ func TestProtectedTargetIsNeverCollectedOrDistributed(t *testing.T) {
 	if trustDelta(res)["com-s1"] != 0 {
 		t.Fatal("second offence within the penalty interval was penalized again")
 	}
-	if f.audits("community.contribution_rejected") != 4 {
+	// One row per peer and reason: the repeat of com-s1 within ten minutes is not audited again.
+	if f.audits("community.contribution_rejected") != 3 {
 		t.Fatal("rejections are not audited")
 	}
 }
@@ -1032,7 +1040,7 @@ func TestVotesSharingAnIdentityCountOnceAfterTheQuorum(t *testing.T) {
 // relayed confirmations do not confirm a decision alone. Independent direct confirmations still do.
 func TestRelayedConfirmationsAreOneIdentity(t *testing.T) {
 	cfg := DefaultConfig()
-	peers := []store.Peer{sub("com-s1", "op-a", 0.5, false), sub("com-s2", "op-b", 0.5, false),
+	peers := []store.Peer{sub("com-s1", "op-a", 0.5, true), sub("com-s2", "op-b", 0.5, false),
 		sub("com-s3", "op-c", 0.5, false), sub("com-s4", "op-d", 0.5, false), sub("com-s5", "op-e", 0.5, false),
 		sub("com-s6", "op-f", 0.5, false), sub("com-s7", "op-g", 0.5, false), sub("com-s8", "op-h", 0.5, false),
 		sub("com-s9", "op-i", 0.5, false), sub("com-s10", "op-j", 0.5, false)}
@@ -1086,7 +1094,7 @@ func TestContributorsAndDisputersCannotConfirm(t *testing.T) {
 // Point 3: two disputes of one operator are one vote, so they do not reach the dispute quorum.
 func TestTwoDisputesOfOneOperatorAreOneVote(t *testing.T) {
 	cfg := DefaultConfig()
-	peers := []store.Peer{sub("com-s1", "op-a", 0.5, false), sub("com-s1b", "op-a", 0.5, false),
+	peers := []store.Peer{sub("com-s1", "op-a", 0.5, true), sub("com-s1b", "op-a", 0.5, true),
 		sub("com-s2", "op-b", 0.5, false), sub("com-s3", "op-c", 0.5, false)}
 	f := newFixture(t, cfg, peers...)
 	f.contribute("com-s2", 2, ip)
@@ -1121,13 +1129,13 @@ func TestWithdrawalRevocationsSurviveARestart(t *testing.T) {
 	if f.audits("community.decision_withdrawn") != 1 {
 		t.Fatal("withdrawal not audited in its transaction")
 	}
-	// A new master instance over the same store (a restart) finds the revocations.
-	restarted, err := New("com-c", f.key, f.st, cfg, func() int64 { return f.now }, f.protect)
+	// The revocations are stored with the decision, so a restart over the same store finds them.
+	raw, err := f.st.CommunityRevocations(f.ctx, rec.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	pending, err := restarted.PendingRevocations(f.ctx)
-	if err != nil {
+	var pending []wire.Signed
+	if err := json.Unmarshal(raw, &pending); err != nil {
 		t.Fatal(err)
 	}
 	if len(pending) != 2 || len(res.Revocations) != 2 {
@@ -1139,10 +1147,6 @@ func TestWithdrawalRevocationsSurviveARestart(t *testing.T) {
 		if string(a) != string(b) {
 			t.Fatalf("revocation %d after restart differs", i)
 		}
-	}
-	f.now += 25 * 3_600_000
-	if left, _ := restarted.PendingRevocations(f.ctx); len(left) != 0 {
-		t.Fatal("revocations still pending after the original expiry")
 	}
 }
 
@@ -1229,5 +1233,140 @@ func TestPruneKeepsAWithdrawnDecisionWhileItsRevocationIsRelevant(t *testing.T) 
 	f.maintain()
 	if _, err := f.st.CommunityDecision(f.ctx, rec.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("not pruned after its revocation expired: %v", err)
+	}
+}
+
+// Security: a report of an unrelated scenario does not empty the scenario intersection of the honest reports.
+func TestUnrelatedScenarioDoesNotSabotageTheDecision(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.K, cfg.KDispute = 2, 2
+	f := newFixture(t, cfg, threeOps()...)
+	rep := f.report("com-s3", 3, ip)
+	rep.Scenarios = []string{"http-scan"}
+	mustContribute(t, f, rep)
+	f.contribute("com-s1", 1, ip)
+	f.want(f.contribute("com-s2", 2, ip).Outcome, OutcomeApplied)
+	d := f.active()
+	if len(d.Scenarios) != 1 || d.Scenarios[0] != "ssh-bruteforce" || len(d.Voters) != 2 {
+		t.Fatalf("decision scenarios %v, voters %v; want ssh-bruteforce from com-s1 and com-s2", d.Scenarios, d.Voters)
+	}
+	if c := f.c.Candidates(); len(c) != 1 || c[0].Voters != 1 {
+		t.Fatalf("candidates = %+v, want the unrelated report still open", c)
+	}
+}
+
+// Security: a report that lives no longer than one canary period cannot lead to an enforced block, so it is refused
+// before it becomes a candidate. Without canary_required only the one-second floor applies.
+func TestReportWithoutCanaryLifetimeIsRefused(t *testing.T) {
+	canary := DefaultConfig().CanaryPeriod.Milliseconds()
+	cases := map[string]struct {
+		required bool
+		life     int64
+		want     Outcome
+	}{
+		"exactly one canary period": {true, canary, OutcomeExpired},
+		"two seconds":               {true, 2000, OutcomeExpired},
+		"canary period plus 1s":     {true, canary + 1000, OutcomeApplied},
+		"two seconds, no canary":    {false, 2000, OutcomeApplied},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.CanaryRequired = tc.required
+			f := newFixture(t, cfg, threeOps()...)
+			f.contribute("com-s1", 1, ip)
+			f.contribute("com-s2", 2, ip)
+			rep := f.report("com-s3", 3, ip)
+			rep.ExpiresAtMs = f.now + tc.life
+			f.want(mustContribute(t, f, rep).Outcome, tc.want)
+		})
+	}
+}
+
+// Security: a relayed vote for a protected target penalizes nobody; the origin of a vote is accountable (ADR-0022).
+func TestRelayedRejectionPenalizesNobody(t *testing.T) {
+	f := newFixture(t, DefaultConfig(), threeOps()...)
+	f.guard[netip.MustParsePrefix("45.67.89.0/24")] = "allowlisted"
+	res := f.relay("com-s1", "com-s2", "op-b", 1, ip)
+	f.want(res.Outcome, "allowlisted")
+	if len(res.Trust) != 0 {
+		t.Fatalf("relayed rejection penalized %v", trustDelta(res))
+	}
+	// The sender's own report is penalized as before.
+	if d := trustDelta(f.contribute("com-s1", 2, ip))["com-s1"]; !near(d, -0.1) {
+		t.Fatalf("own rejection penalty = %v, want -0.1", d)
+	}
+}
+
+// Security: a relayed vote of a withdrawn decision penalizes nobody; only the sub-master that voted itself does.
+func TestRelayedVoteIsNotPenalizedWhenDecisionIsWithdrawn(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.K, cfg.KDispute, cfg.T = 2, 2, 0.8
+	peers := []store.Peer{sub("com-s1", "op-a", 0.5, false), sub("com-s2", "op-b", 0.5, false),
+		sub("com-s3", "op-c", 0.5, true), sub("com-s4", "op-d", 0.5, true), sub("com-s5", "op-e", 0.5, false)}
+	f := newFixture(t, cfg, peers...)
+	f.contribute("com-s1", 1, ip)
+	f.relay("com-s5", "com-s2", "op-b", 2, ip)
+	rec := f.active()
+	f.deliver(rec, "com-s3", KindObserve)
+	f.deliver(rec, "com-s4", KindObserve)
+	f.dispute("com-s3", rec, rec.ObserveID, false, "x")
+	res := f.dispute("com-s4", rec, rec.ObserveID, false, "x")
+	f.want(res.Outcome, OutcomeWithdrawn)
+	d := trustDelta(res)
+	if !near(d["com-s1"], -0.1) || d["com-s5"] != 0 {
+		t.Fatalf("trust effects %v; want -0.1 for com-s1 and none for the relay com-s5", d)
+	}
+}
+
+// Security: a wider report overlaps a narrower decision without confirming it, and creates no second decision.
+func TestWiderReportDoesNotConfirmNorDuplicateADecision(t *testing.T) {
+	peers := append(threeOps(), sub("com-s4", "op-d", 0.5, false), sub("com-s5", "op-e", 0.5, false),
+		sub("com-s6", "op-f", 0.5, false))
+	f, rec := decideWithThree(t, DefaultConfig(), peers...)
+	f.deliver(rec, "com-s1", KindObserve)
+	f.dispute("com-s1", rec, rec.ObserveID, false, "legit traffic")
+	for n, s := range []string{"com-s4", "com-s5", "com-s6"} {
+		f.want(mustContribute(t, f, f.report(s, byte(10+n), "45.67.89.0/24")).Outcome, OutcomeTargetMismatch)
+	}
+	if f.findDecision(rec.ID).ConfirmedAtMs != 0 {
+		t.Fatal("a wider report confirmed the narrower decision")
+	}
+	if f.decisions() != 1 || len(f.c.Candidates()) != 0 {
+		t.Fatal("a wider report created a second decision or a candidate")
+	}
+}
+
+// Security: refused reports and rate-limited disputes are audited once per peer and reason per ten minutes.
+func TestRefusalsAreAuditedOncePerPeerAndReasonPerTenMinutes(t *testing.T) {
+	f := newFixture(t, DefaultConfig(), threeOps()...)
+	f.guard[netip.MustParsePrefix("45.67.89.0/24")] = "allowlisted"
+	for n := byte(1); n <= 5; n++ {
+		f.contribute("com-s1", n, ip)
+	}
+	f.contribute("com-s2", 9, ip)
+	if got := f.audits("community.contribution_rejected"); got != 2 {
+		t.Fatalf("rejections audited = %d, want one per peer", got)
+	}
+	f.now += 10 * 60 * 1000
+	f.contribute("com-s1", 10, ip)
+	if got := f.audits("community.contribution_rejected"); got != 3 {
+		t.Fatalf("rejections audited = %d after ten minutes, want 3", got)
+	}
+}
+
+func TestRateLimitedDisputesAreAuditedOncePerTenMinutes(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.DisputeMaxPerHour = 1
+	// The observe version goes to canary sub-masters only, so the disputer is one.
+	f, rec := decideWithThree(t, cfg, sub("com-s1", "op-a", 0.5, true), sub("com-s2", "op-b", 0.5, false),
+		sub("com-s3", "op-c", 0.5, false))
+	f.deliver(rec, "com-s1", KindObserve)
+	f.want(f.dispute("com-s1", rec, rec.ObserveID, false, "a").Outcome, OutcomePaused)
+	for range 3 {
+		f.want(f.dispute("com-s1", rec, rec.ObserveID, false, "b").Outcome, OutcomeDisputeRateLimited)
+	}
+	if got := f.audits("community.dispute_rate_limited"); got != 1 {
+		t.Fatalf("rate-limited disputes audited = %d, want 1", got)
 	}
 }

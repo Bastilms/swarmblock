@@ -34,6 +34,7 @@ type fedNode struct {
 	m      *Master
 	addr   string             // peer listener address, if the node has one
 	cancel context.CancelFunc // stops the listener and the dialers
+	acks   map[string]int64   // community tests: the outbox position each sub-master acknowledged
 }
 
 // newFedNode initialises a master. If endpoint is true, it has a peer listener on loopback that peers dial.

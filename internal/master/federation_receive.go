@@ -122,6 +122,10 @@ func (m *Master) receiveDecision(ctx context.Context, p store.Peer, rd wire.Rela
 	if err := json.Unmarshal(rd.Origin.Payload, &u); err != nil {
 		return peer.Reject(peer.ReasonMalformed, "decision: %v", err)
 	}
+	// The signed action is adopted, so it is checked here: an upstream community sends block and observe only.
+	if p.Role == RoleUpstreamCommunity && u.Action != wire.Block && u.Action != wire.Observe {
+		return peer.Reject(peer.ReasonAction, "upstream community sends block or observe, not %s", u.Action)
+	}
 	now := m.Now()
 	// A version of the upstream community carries source community, and an observe version has action observe. Both
 	// are checked as a block body of a peer: the other fields are the same. The source is set from the role below.
@@ -233,7 +237,7 @@ func (m *Master) receiveDecision(ctx context.Context, p store.Peer, rd wire.Rela
 				}
 			}
 			if hint, hinted := disputeHint(reason); fromCommunity && hinted {
-				if err := m.queueAutoDispute(ctx, zone, d, hint); err != nil {
+				if err := m.queueAutoDispute(ctx, zone, cur.MasterID, d, hint); err != nil {
 					return err
 				}
 			}
@@ -271,14 +275,11 @@ func (m *Master) receiveDecision(ctx context.Context, p store.Peer, rd wire.Rela
 			continue
 		}
 		handled = true
-		if fromCommunity {
-			// A community version is adopted as it is, without a local quorum. Observe versions and receive mode
-			// observe are never enforced: they are stored as observe.
-			adopt := d
-			if cur.Receive == "observe" {
-				adopt.Action = wire.Observe
-			}
-			if err := m.adoptLocked(ctx, zone, adopt, cur, relay); err != nil {
+		// Observe versions and receive mode observe are never enforced: they are stored as observe.
+		if cur.Receive == "observe" || fromCommunity && d.Action == wire.Observe {
+			obs := d
+			obs.Action = wire.Observe
+			if err := m.adoptLocked(ctx, zone, obs, cur, relay, "observe"); err != nil {
 				if !isRejected(err) {
 					return err
 				}
@@ -286,10 +287,9 @@ func (m *Master) receiveDecision(ctx context.Context, p store.Peer, rd wire.Rela
 			}
 			continue
 		}
-		if cur.Receive == "observe" {
-			obs := d
-			obs.Action = wire.Observe
-			if err := m.adoptLocked(ctx, zone, obs, cur, relay); err != nil {
+		// A community block counts alone only where the zone says so; otherwise it is one vote of the peer quorum.
+		if fromCommunity && countsAsCommunityQuorum(pol, rd, d, cur, origin) {
+			if err := m.adoptLocked(ctx, zone, d, cur, relay, "community_counts_as_quorum"); err != nil {
 				if !isRejected(err) {
 					return err
 				}
@@ -366,16 +366,25 @@ func (m *Master) adoptVote(ctx context.Context, zone string, lead store.Report) 
 	if !from.Enabled || from.Receive != "apply" {
 		return peer.Reject(peer.ReasonDisabled, "peer %s no longer applies", from.MasterID)
 	}
-	if err := m.adoptLocked(ctx, zone, d, from, lead.Relay); err != nil {
+	if err := m.adoptLocked(ctx, zone, d, from, lead.Relay, "peer_quorum"); err != nil {
 		return err
 	}
 	return m.st.ClearReports(ctx, zone, lead.Target)
 }
 
+// countsAsCommunityQuorum reports whether a community block counts alone in the zone (reference federation.rs): the
+// zone sets community_counts_as_quorum, the sender is the origin and relays without hops, the block is not a single
+// source, and the trust of the sender reaches t_peer. The caller has checked the role of the sender.
+func countsAsCommunityQuorum(pol scoring.PeerPolicy, rd wire.RelayedDecision, d wire.Decision, sender, origin store.Peer) bool {
+	return pol.CommunityCountsAsQuorum && d.Action == wire.Block && len(rd.Hops) == 0 &&
+		origin.MasterID == sender.MasterID && !d.SingleSource && sender.Trust >= pol.TPeer
+}
+
 // adoptLocked stores a decision adopted from a peer as the next version of the zone, with its chain. The caller
 // holds the decide lock and has checked the peer. It refuses the decision if a local allow overlaps it or a
-// protection applies now, and it applies the source limits.
-func (m *Master) adoptLocked(ctx context.Context, zone string, d wire.Decision, from store.Peer, relay []byte) error {
+// protection applies now, and it applies the source limits. quorum is the reason of the adoption, for the audit.
+func (m *Master) adoptLocked(ctx context.Context, zone string, d wire.Decision, from store.Peer, relay []byte,
+	quorum string) error {
 	allows, err := m.activeDecisions(ctx, zone, wire.Allow)
 	if err != nil {
 		return err
@@ -394,7 +403,7 @@ func (m *Master) adoptLocked(ctx context.Context, zone string, d wire.Decision, 
 		return err
 	}
 	audit := m.audit("peer:"+from.MasterID, "decision.adopt", zone+"/"+d.Target.String(), map[string]any{
-		"decision_id": d.ID, "origin": d.Origin, "from": from.MasterID, "action": d.Action,
+		"decision_id": d.ID, "origin": d.Origin, "from": from.MasterID, "action": d.Action, "quorum": quorum,
 	})
 	stored, err := m.st.AdoptPeerDecision(ctx, zone, d, from.MasterID, relay, *audit)
 	if err != nil {

@@ -39,7 +39,7 @@ func TestOutboxRebuildKeepsIDs(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `DELETE FROM outbox`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ExecContext(ctx, readMigration(t, "0006_outbox_dispute.sql")); err != nil {
+	if _, err := db.ExecContext(ctx, readMigration(t, "0006_outbox_community.sql")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO outbox (kind, zone, decision_id, body, created_at_ms)

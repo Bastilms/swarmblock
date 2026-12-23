@@ -177,9 +177,16 @@ func (s *sqliteStore) SetPeerConfirmedAddrs(ctx context.Context, masterID string
 }
 
 // UpdatePeer changes the modes, policies, endpoint and confirmed addresses of a peer; keys, cursors and resync
-// state are not changed. The endpoint, its time and the confirmed addresses are written in one statement.
+// state are not changed. The endpoint, its time and the confirmed addresses are written in one statement. A peer that
+// becomes a downstream sub-master, or a canary, gets the community versions it needs now (see addOutboxTargeted).
 func (s *sqliteStore) UpdatePeer(ctx context.Context, p Peer, audit AuditEvent) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
+		var wasCanary int
+		var wasRole string
+		if err := tx.QueryRowContext(ctx, `SELECT canary, role FROM peers WHERE master_id = ?`,
+			p.MasterID).Scan(&wasCanary, &wasRole); err != nil {
+			return notFound(err)
+		}
 		err := updateOne(ctx, tx, `UPDATE peers SET operator_id = ?, endpoint = ?, server_name = ?, enabled = ?,
 			send_enabled = ?, receive_mode = ?, trust = ?, trust_level = ?, role = ?, canary = ?, rate_limits = ?,
 			accept_policy = ?, forward_policy = ?, endpoint_set_ms = ?, confirmed_addrs = ? WHERE master_id = ?`,
@@ -188,6 +195,12 @@ func (s *sqliteStore) UpdatePeer(ctx context.Context, p Peer, audit AuditEvent) 
 			string(p.ForwardPolicy), p.EndpointSetMs, string(p.ConfirmedAddrs), p.MasterID)
 		if err != nil {
 			return err
+		}
+		newCanary := p.Canary && wasCanary == 0
+		if p.Role == "downstream_submaster" && (newCanary || wasRole != "downstream_submaster") {
+			if err := addOutboxTargeted(ctx, tx, p.MasterID, p.Canary, audit.AtMs); err != nil {
+				return err
+			}
 		}
 		_, err = appendAudit(ctx, tx, audit)
 		return err

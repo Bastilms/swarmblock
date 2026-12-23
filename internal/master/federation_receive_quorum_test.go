@@ -37,7 +37,7 @@ func TestSourceLimitRefusesOnCollectionAndAdoption(t *testing.T) {
 	}
 	r.m.fed.sources["alpha"].n = sourceMaxNewPerHour
 	r.m.decide.Lock()
-	err = r.m.adoptLocked(context.Background(), "zone1", adopt, p, b)
+	err = r.m.adoptLocked(context.Background(), "zone1", adopt, p, b, "peer_quorum")
 	r.m.decide.Unlock()
 	var rej *peer.Rejected
 	if !errors.As(err, &rej) || rej.Reason != peer.ReasonSourceLimit {
@@ -88,7 +88,7 @@ func TestPendingVoteNotAdoptedOnceTargetAllowlisted(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.m.decide.Lock()
-	err = r.m.adoptLocked(ctx, "zone1", d, p, rd)
+	err = r.m.adoptLocked(ctx, "zone1", d, p, rd, "peer_quorum")
 	r.m.decide.Unlock()
 	if err == nil {
 		t.Fatal("adoption of an allowlisted target was accepted")

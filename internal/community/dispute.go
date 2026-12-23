@@ -50,10 +50,16 @@ func (c *Consensus) HandleDispute(ctx context.Context, d Dispute) (Result, error
 	operator := sender.OperatorID
 	if !c.chargeDispute(operator, d.Automatic, now) {
 		res := Result{Outcome: OutcomeDisputeRateLimited}
-		if err := c.audit(ctx, "community.dispute_rate_limited", d.Target.String(), map[string]any{
-			"operator": operator, "automatic": d.Automatic,
-		}); err != nil {
-			return Result{}, err
+		reason := "dispute_rate_limited"
+		if d.Automatic {
+			reason += "_automatic"
+		}
+		if c.auditDue(d.Sender, reason, now) {
+			if err := c.audit(ctx, "community.dispute_rate_limited", d.Target.String(), map[string]any{
+				"operator": operator, "automatic": d.Automatic,
+			}); err != nil {
+				return Result{}, err
+			}
 		}
 		return res, nil
 	}
@@ -264,7 +270,7 @@ func (c *Consensus) withdraw(ctx context.Context, rec store.CommunityDecision, r
 }
 
 // contributorPenalties lists the trust penalties for the sub-masters that voted for a withdrawn decision
-// (throttled per sub-master).
+// (throttled per sub-master). A relayed vote penalizes nobody: only the origin of a vote is accountable (ADR-0022).
 func (c *Consensus) contributorPenalties(rec store.CommunityDecision, now int64) []store.TrustPenalty {
 	if !c.cfg.PenalizeContributorsOnWithdraw {
 		return nil
@@ -272,6 +278,9 @@ func (c *Consensus) contributorPenalties(rec store.CommunityDecision, now int64)
 	seen := make(map[string]bool)
 	var peers []string
 	for _, v := range rec.Votes {
+		if v.Sender != v.Origin {
+			continue
+		}
 		if !seen[v.Sender] {
 			seen[v.Sender] = true
 			peers = append(peers, v.Sender)

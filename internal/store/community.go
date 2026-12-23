@@ -12,7 +12,7 @@ import (
 
 // CommunityStore is the part of Store the community master uses (internal/community). Every method that changes
 // a decision, an event or a trust value runs in one transaction with its audit events, and with the signed
-// revocations it stores: a crash leaves either all of it or none. Deliveries are a dispatch log and are not
+// revocations and outbox entries it stores: a crash leaves either all of it or none. Deliveries are a dispatch log and are not
 // audited. Lists return decisions without their signed versions; CommunitySignedVersion loads one.
 // Times are Unix milliseconds; 0 means not set.
 type CommunityStore interface {
@@ -44,18 +44,21 @@ type CommunityStore interface {
 	ConfirmCommunityDecision(ctx context.Context, e CommunityEvent, quorum bool, penalty float64,
 		audits []AuditEvent) (bool, []TrustPenalty, error)
 	CommunityEvents(ctx context.Context, decisionID int64) ([]CommunityEvent, error)
-	// RecordCommunityDelivery keeps the first delivery of a version to a peer.
-	RecordCommunityDelivery(ctx context.Context, decisionID int64, peerID, kind string, atMs int64) error
+	// RecordCommunityAck records the versions of the community outbox entries up to after that the peer was
+	// entitled to and has not recorded yet (the first delivery counts). Called when the peer polls with after, or
+	// accepted a push up to after. Nothing is recorded for an after beyond the head of the outbox.
+	RecordCommunityAck(ctx context.Context, peerID string, after, nowMs int64) error
 	CommunityDeliveries(ctx context.Context, decisionID int64) ([]CommunityDelivery, error)
+	// ResumeCommunityPauses queues the due version of each decision whose pause ended (once per pause).
+	ResumeCommunityPauses(ctx context.Context, nowMs int64) (int64, error)
 	// PromoteCommunityDecision moves a canary decision to distributed and stores its signed block version.
 	PromoteCommunityDecision(ctx context.Context, id, nowMs int64, signedBlock json.RawMessage, audit AuditEvent) (bool, error)
 	// WithdrawCommunityDecision stores the withdrawal, its signed revocations and the trust penalties. false if the
 	// decision was already withdrawn.
 	WithdrawCommunityDecision(ctx context.Context, id, nowMs int64, reason string, revocations json.RawMessage,
 		penalties []TrustPenalty, audits []AuditEvent) (bool, error)
-	// PendingCommunityRevocations returns the signed revocations (JSON arrays) of the withdrawn decisions whose
-	// original expiry is after nowMs: they stay relevant until then.
-	PendingCommunityRevocations(ctx context.Context, nowMs int64) ([]json.RawMessage, error)
+	// CommunityRevocations returns the signed revocations (JSON array) of a withdrawn decision.
+	CommunityRevocations(ctx context.Context, id int64) (json.RawMessage, error)
 	// PruneCommunityDecisions deletes the decisions that expired before beforeMs, and the withdrawn ones that
 	// withdrew before beforeMs and whose revocations are no longer relevant at nowMs.
 	PruneCommunityDecisions(ctx context.Context, beforeMs, nowMs int64) (int64, error)
@@ -70,12 +73,14 @@ const (
 	CommunityWithdrawn   CommunityState = "withdrawn"
 )
 
-// Kinds of community events and of delivered versions.
+// Kinds of community events and of delivered versions. CommunityRevoked is the version of an outbox entry that
+// revokes a decision.
 const (
 	CommunityDispute = "dispute"
 	CommunityConfirm = "confirm"
 	CommunityObserve = "observe"
 	CommunityBlock   = "block"
+	CommunityRevoked = "revoked"
 )
 
 // CommunityVote is one counting contribution of a decision. Strong is false for single_source contributions.
@@ -91,7 +96,7 @@ type CommunityVote struct {
 
 // CommunityDecision is a decision of the community master. ObserveID is the wire ID of the canary version,
 // BlockID that of the promoted one. SignedObserve is written on creation only; the queries never fill the signed
-// fields (see CommunitySignedVersion and PendingCommunityRevocations).
+// fields (see CommunitySignedVersion and CommunityRevocations).
 type CommunityDecision struct {
 	ID              int64
 	ObserveID       []byte
@@ -222,6 +227,44 @@ func overlapFilter(target netip.Prefix) (string, []any) {
 	return "(net_start BETWEEN ? AND ? OR net_start IN (" + strings.Join(marks, ",") + "))", args
 }
 
+// addOutboxCommunity writes the outbox entry of version of community decision id in the transaction of the change.
+// A revocation names the observe ID or the block ID, so addOutboxRevocations writes one entry per ID.
+func addOutboxCommunity(ctx context.Context, tx *sql.Tx, id int64, version string, atMs int64) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO outbox (kind, zone, decision_id, body, created_at_ms, community_id)
+		SELECT 'community', NULL, lower(hex(CASE WHEN ? = 'block' THEN block_id ELSE observe_id END)),
+			json_object('version', ?), ?, id FROM community_decisions WHERE id = ?`, version, version, atMs, id)
+	return err
+}
+
+// addOutboxTargeted queues, for the sub-master peerID, the versions of the live community decisions that it needs and
+// has not recorded: the observe version of each canary if the peer is a canary, and the block version of each
+// distributed decision. Paused decisions are left to ResumeCommunityPauses, which queues them at the end of the pause.
+func addOutboxTargeted(ctx context.Context, tx *sql.Tx, peerID string, canary bool, nowMs int64) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO outbox (kind, zone, decision_id, body, created_at_ms, peer_id, community_id)
+		SELECT 'community', NULL, lower(hex(CASE WHEN d.state = 'distributed' THEN d.block_id ELSE d.observe_id END)),
+			json_object('version', CASE WHEN d.state = 'distributed' THEN 'block' ELSE 'observe' END), ?, ?, d.id
+		FROM community_decisions d
+		WHERE d.state IN ('canary', 'distributed') AND (d.state = 'distributed' OR ?)
+			AND d.expires_at_ms > ? AND d.paused_until_ms <= ?
+			AND NOT EXISTS (SELECT 1 FROM community_deliveries cd WHERE cd.decision_id = d.id AND cd.peer_id = ?
+				AND cd.kind = CASE WHEN d.state = 'distributed' THEN 'block' ELSE 'observe' END)`,
+		nowMs, peerID, b2i(canary), nowMs, nowMs, peerID)
+	return err
+}
+
+// addOutboxRevocations writes the revocation entries of a withdrawn decision: one for each of its two IDs.
+func addOutboxRevocations(ctx context.Context, tx *sql.Tx, id int64, atMs int64) error {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO outbox (kind, zone, decision_id, body, created_at_ms, community_id)
+		SELECT 'community', NULL, lower(hex(observe_id)), json_object('version', 'revoked'), ?, id
+		FROM community_decisions WHERE id = ?`, atMs, id); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO outbox (kind, zone, decision_id, body, created_at_ms, community_id)
+		SELECT 'community', NULL, lower(hex(block_id)), json_object('version', 'revoked'), ?, id
+		FROM community_decisions WHERE id = ?`, atMs, id)
+	return err
+}
+
 func (s *sqliteStore) AddCommunityDecision(ctx context.Context, d CommunityDecision, audit AuditEvent) (int64, error) {
 	scenarios, err := jsonList(d.Scenarios)
 	if err != nil {
@@ -247,6 +290,9 @@ func (s *sqliteStore) AddCommunityDecision(ctx context.Context, d CommunityDecis
 			return err
 		}
 		if id, err = res.LastInsertId(); err != nil {
+			return err
+		}
+		if err := addOutboxCommunity(ctx, tx, id, CommunityObserve, d.CreatedAtMs); err != nil {
 			return err
 		}
 		_, err = appendAudit(ctx, tx, audit)
@@ -498,7 +544,12 @@ func (s *sqliteStore) RecordCommunityDispute(ctx context.Context, e CommunityEve
 				}
 				until := min(pause.UntilMs, disputed+pause.MaxMs)
 				if _, err := tx.ExecContext(ctx, `UPDATE community_decisions SET disputed_at_ms = ?,
-					paused_until_ms = ? WHERE id = ?`, disputed, max(paused, until), e.DecisionID); err != nil {
+					paused_until_ms = ?, resume_queued = 0 WHERE id = ?`, disputed, max(paused, until), e.DecisionID); err != nil {
+					return err
+				}
+				// Entries of the decision that are still in the outbox must not count as delivered later.
+				if _, err := tx.ExecContext(ctx, `UPDATE outbox SET void = 1
+					WHERE kind = 'community' AND community_id = ?`, e.DecisionID); err != nil {
 					return err
 				}
 			}
@@ -572,11 +623,71 @@ func (s *sqliteStore) CommunityEvents(ctx context.Context, decisionID int64) ([]
 	return out, rows.Err()
 }
 
-func (s *sqliteStore) RecordCommunityDelivery(ctx context.Context, decisionID int64, peerID, kind string,
-	atMs int64) error {
-	_, err := execCount(ctx, s.w, `INSERT INTO community_deliveries (decision_id, peer_id, kind, at_ms)
-		VALUES (?, ?, ?, ?) ON CONFLICT (decision_id, peer_id, kind) DO NOTHING`, decisionID, peerID, kind, atMs)
-	return err
+// RecordCommunityAck records the versions that the peer received up to the outbox ID after. An entry counts when the
+// peer is a downstream sub-master entitled to it now, and the entry is not targeted at another peer: an observe version while the decision is a canary and the peer
+// a canary, a block version once it is distributed; neither while paused or expired. The statement reads only the
+// community entries after the peer's acknowledged position (outbox_community), so an exchange without new entries
+// costs one read of the peer row.
+func (s *sqliteStore) RecordCommunityAck(ctx context.Context, peerID string, after, nowMs int64) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		var ack int64
+		err := tx.QueryRowContext(ctx, `SELECT community_ack FROM peers WHERE master_id = ?`, peerID).Scan(&ack)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if after <= ack {
+			return nil
+		}
+		var head sql.NullInt64
+		if err := tx.QueryRowContext(ctx, `SELECT seq FROM sqlite_sequence WHERE name = 'outbox'`).Scan(&head); err != nil &&
+			!errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if after > head.Int64 {
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO community_deliveries (decision_id, peer_id, kind, at_ms)
+			SELECT o.community_id, p.master_id, json_extract(o.body, '$.version'), ?
+			FROM outbox o
+			JOIN community_decisions d ON d.id = o.community_id
+			JOIN peers p ON p.master_id = ?
+			WHERE o.kind = 'community' AND o.void = 0 AND o.id > ? AND o.id <= ? AND o.peer_id IN ('', p.master_id)
+				AND p.role = 'downstream_submaster' AND d.expires_at_ms > ? AND d.paused_until_ms <= ?
+				AND ((json_extract(o.body, '$.version') = 'observe' AND d.state = 'canary' AND p.canary = 1)
+					OR (json_extract(o.body, '$.version') = 'block' AND d.state = 'distributed'))
+			ON CONFLICT (decision_id, peer_id, kind) DO NOTHING`,
+			nowMs, peerID, ack, after, nowMs, nowMs); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE peers SET community_ack = ? WHERE master_id = ?`, after, peerID)
+		return err
+	})
+}
+
+// ResumeCommunityPauses queues, once per pause, the version that is due for each decision whose pause has ended: the
+// observe version of a canary, the block version of a distributed decision.
+func (s *sqliteStore) ResumeCommunityPauses(ctx context.Context, nowMs int64) (int64, error) {
+	var n int64
+	err := s.write(ctx, func(tx *sql.Tx) error {
+		const due = `state IN ('canary', 'distributed') AND paused_until_ms != 0 AND paused_until_ms <= ?
+			AND resume_queued = 0`
+		res, err := tx.ExecContext(ctx, `INSERT INTO outbox (kind, zone, decision_id, body, created_at_ms, community_id)
+			SELECT 'community', NULL, lower(hex(CASE WHEN state = 'distributed' THEN block_id ELSE observe_id END)),
+				json_object('version', CASE WHEN state = 'distributed' THEN 'block' ELSE 'observe' END), ?, id
+			FROM community_decisions WHERE `+due+` AND expires_at_ms > ?`, nowMs, nowMs, nowMs)
+		if err != nil {
+			return err
+		}
+		if n, err = res.RowsAffected(); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE community_decisions SET resume_queued = 1 WHERE `+due, nowMs)
+		return err
+	})
+	return n, err
 }
 
 func (s *sqliteStore) CommunityDeliveries(ctx context.Context, decisionID int64) ([]CommunityDelivery, error) {
@@ -607,6 +718,9 @@ func (s *sqliteStore) PromoteCommunityDecision(ctx context.Context, id, nowMs in
 			return err
 		}
 		ok = true
+		if err := addOutboxCommunity(ctx, tx, id, CommunityBlock, nowMs); err != nil {
+			return err
+		}
 		_, err = appendAudit(ctx, tx, audit)
 		return err
 	})
@@ -627,6 +741,9 @@ func (s *sqliteStore) WithdrawCommunityDecision(ctx context.Context, id, nowMs i
 			return err
 		}
 		ok = true
+		if err := addOutboxRevocations(ctx, tx, id, nowMs); err != nil {
+			return err
+		}
 		for _, p := range penalties {
 			if _, err := deductTrust(ctx, tx, p, id, nowMs); err != nil {
 				return err
@@ -637,22 +754,13 @@ func (s *sqliteStore) WithdrawCommunityDecision(ctx context.Context, id, nowMs i
 	return ok, err
 }
 
-func (s *sqliteStore) PendingCommunityRevocations(ctx context.Context, nowMs int64) ([]json.RawMessage, error) {
-	rows, err := s.r.QueryContext(ctx, `SELECT signed_revocations FROM community_decisions
-		WHERE state = 'withdrawn' AND expires_at_ms > ? ORDER BY id`, nowMs)
+func (s *sqliteStore) CommunityRevocations(ctx context.Context, id int64) (json.RawMessage, error) {
+	var raw string
+	err := s.r.QueryRowContext(ctx, `SELECT signed_revocations FROM community_decisions WHERE id = ?`, id).Scan(&raw)
 	if err != nil {
-		return nil, err
+		return nil, notFound(err)
 	}
-	defer rows.Close()
-	var out []json.RawMessage
-	for rows.Next() {
-		var raw string
-		if err := rows.Scan(&raw); err != nil {
-			return nil, err
-		}
-		out = append(out, json.RawMessage(raw))
-	}
-	return out, rows.Err()
+	return json.RawMessage(raw), nil
 }
 
 func (s *sqliteStore) PruneCommunityDecisions(ctx context.Context, beforeMs, nowMs int64) (int64, error) {

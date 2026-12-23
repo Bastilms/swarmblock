@@ -26,12 +26,13 @@ type contribution struct {
 	scenarios []string
 }
 
-// verdict is a target whose contributions reached the quorum; the contributions are removed.
+// verdict is a target whose confirmed scenarios reached the quorum. Its contributors are the votes that list a
+// confirmed scenario; the caller drops them with drop once the decision exists.
 type verdict struct {
 	expires   int64
 	voters    []string
 	weightSum float64
-	minScore  float64
+	score     float64
 	scenarios []string
 	votes     []store.CommunityVote
 }
@@ -68,7 +69,7 @@ func (q *candidates) add(target netip.Prefix, c *contribution, now int64, cfg Co
 	}
 	window := cfg.Window.Milliseconds()
 	old := q.byTarget[target][c.voter]
-	if old != nil && old.sender != c.sender && c.weight < old.weight && q.live(old, now, window) {
+	if old != nil && q.live(old, now, window) && !replaces(old, c) {
 		return "", nil
 	}
 	if q.overLimit(target, c, cfg) {
@@ -96,6 +97,22 @@ func (q *candidates) add(target netip.Prefix, c *contribution, now int64, cfg Co
 	}
 	m[c.voter] = c
 	return evicted, nil
+}
+
+// replaces reports whether the new vote c may take the place of the live vote old of the same voter. A direct vote
+// (sender is origin) always replaces a relayed one and a relayed vote never replaces a direct one; otherwise the same
+// sender replaces its vote, and another sender needs at least the same weight.
+func replaces(old, c *contribution) bool {
+	oldDirect, newDirect := old.sender == old.origin, c.sender == c.origin
+	switch {
+	case newDirect && !oldDirect:
+		return true
+	case oldDirect && !newDirect:
+		return false
+	case old.sender == c.sender:
+		return true
+	}
+	return c.weight >= old.weight
 }
 
 func (q *candidates) contains(target netip.Prefix, voter string) bool {
@@ -175,55 +192,60 @@ func (q *candidates) remove(target netip.Prefix, voter string) {
 	}
 }
 
-// take returns the verdict for the target if its live contributions reach the quorum, and removes them.
-func (q *candidates) take(target netip.Prefix, now int64, cfg Config) (verdict, bool) {
+// take returns the verdict for the target: the scenarios that the quorum confirms (see confirmedScenarios) and their
+// contributors. ok is false while no scenario is confirmed; quorum then reports whether the strong votes and their
+// weight reached K and T all the same, so that the scenarios disagree. take removes nothing (see drop).
+func (q *candidates) take(target netip.Prefix, now int64, cfg Config) (v verdict, ok, quorum bool) {
 	window := cfg.Window.Milliseconds()
 	var live []*contribution
 	for _, c := range q.byTarget[target] {
-		if q.live(c, now, window) {
+		// A vote of weight 0 counts toward neither K nor the weight.
+		if q.live(c, now, window) && c.weight > 0 {
 			live = append(live, c)
 		}
 	}
 	groups := independentGroups(membersOf(live))
+	confirmed := confirmedScenarios(groups, cfg)
+	if len(confirmed) == 0 {
+		strong, sum := tally(groups)
+		return verdict{}, false, strong >= cfg.K && sum >= cfg.T
+	}
+	var contrib []*contribution
+	for _, c := range live {
+		if listsAny(c.scenarios, confirmed) {
+			contrib = append(contrib, c)
+		}
+	}
+	cgroups := independentGroups(membersOf(contrib))
 	var strongExpiries []int64
-	for _, g := range groups {
+	for _, g := range cgroups {
 		if g.strong {
 			strongExpiries = append(strongExpiries, g.strongExpiry)
 		}
 	}
-	_, sum := tally(groups)
-	if len(strongExpiries) < cfg.K || sum < cfg.T {
-		return verdict{}, false
-	}
-	sort.Slice(strongExpiries, func(i, j int) bool { return strongExpiries[i] > strongExpiries[j] })
-	v := verdict{expires: strongExpiries[cfg.K-1], weightSum: sum, minScore: math.Inf(1)}
+	var scores []float64
 	voters := make(map[string]bool)
-	var common map[string]bool
-	for _, c := range live {
+	for _, c := range contrib {
 		voters[c.voter] = true
 		v.votes = append(v.votes, store.CommunityVote{
 			Operator: c.voter, Sender: c.sender, Origin: c.origin, Weight: c.weight, Strong: !c.single,
 			Keys: c.keys,
 		})
-		if c.single {
-			continue
-		}
-		v.minScore = math.Min(v.minScore, c.score)
-		set := make(map[string]bool, len(c.scenarios))
-		for _, s := range c.scenarios {
-			set[s] = true
-		}
-		if common == nil {
-			common = set
-		} else {
-			for s := range common {
-				if !set[s] {
-					delete(common, s)
-				}
-			}
+		if !c.single {
+			scores = append(scores, c.score)
 		}
 	}
-	for s := range common {
+	// Merged identities can leave fewer than K strong votes; the verdict then waits for more.
+	if len(strongExpiries) < cfg.K || len(scores) < cfg.K {
+		return verdict{}, false, false
+	}
+	sort.Slice(strongExpiries, func(i, j int) bool { return strongExpiries[i] > strongExpiries[j] })
+	sort.Sort(sort.Reverse(sort.Float64Slice(scores)))
+	_, v.weightSum = tally(cgroups)
+	v.expires = strongExpiries[cfg.K-1]
+	// The K-th highest score: with exactly K voters this is the lowest score, which still counts.
+	v.score = scores[cfg.K-1]
+	for s := range confirmed {
 		v.scenarios = append(v.scenarios, s)
 	}
 	sort.Strings(v.scenarios)
@@ -232,10 +254,45 @@ func (q *candidates) take(target netip.Prefix, now int64, cfg Config) (verdict, 
 	}
 	sort.Strings(v.voters)
 	sort.Slice(v.votes, func(i, j int) bool { return v.votes[i].Operator < v.votes[j].Operator })
-	for _, c := range live {
-		q.remove(target, c.voter)
+	return v, true, true
+}
+
+// drop removes the contributions of a verdict, given by the voters of its contributors. Other candidates stay open.
+func (q *candidates) drop(target netip.Prefix, voters []string) {
+	for _, voter := range voters {
+		q.remove(target, voter)
 	}
-	return v, true
+}
+
+// confirmedScenarios returns the scenarios that the independent groups of strong votes list in at least K groups,
+// whose summed weight, single_source votes included, reaches T. Single_source votes never confirm on their own.
+func confirmedScenarios(groups []group, cfg Config) map[string]bool {
+	strong := make(map[string]int)
+	weight := make(map[string]float64)
+	for _, g := range groups {
+		for s := range g.strongScen {
+			strong[s]++
+		}
+		for s := range g.scen {
+			weight[s] += g.weight
+		}
+	}
+	out := make(map[string]bool)
+	for s, n := range strong {
+		if n >= cfg.K && weight[s] >= cfg.T {
+			out[s] = true
+		}
+	}
+	return out
+}
+
+func listsAny(scenarios []string, set map[string]bool) bool {
+	for _, s := range scenarios {
+		if set[s] {
+			return true
+		}
+	}
+	return false
 }
 
 // prune drops expired and out-of-window contributions.
@@ -314,23 +371,28 @@ func (q *candidates) snapshot(now, window int64) []Candidate {
 // member is a vote or a contribution as seen by the grouping: its identity keys, weight and strength. expires is
 // the expiry of a contribution (0 for a stored vote).
 type member struct {
-	keys    []string
-	weight  float64
-	strong  bool
-	expires int64
+	keys      []string
+	weight    float64
+	strong    bool
+	expires   int64
+	scenarios []string
 }
 
-// group is members that share an identity key and therefore count as one vote.
+// group is members that share an identity key and therefore count as one vote. scen holds the scenarios of all its
+// members, strongScen those of its strong members.
 type group struct {
 	weight       float64
 	strong       bool
 	strongExpiry int64
+	scen         map[string]bool
+	strongScen   map[string]bool
 }
 
 func membersOf(live []*contribution) []member {
 	out := make([]member, 0, len(live))
 	for _, c := range live {
-		out = append(out, member{keys: c.keys, weight: c.weight, strong: !c.single, expires: c.expires})
+		out = append(out, member{keys: c.keys, weight: c.weight, strong: !c.single, expires: c.expires,
+			scenarios: c.scenarios})
 	}
 	return out
 }
@@ -361,10 +423,16 @@ func independentGroups(ms []member) []group {
 		r := find(i)
 		g := byRoot[r]
 		if g == nil {
-			g = &group{}
+			g = &group{scen: make(map[string]bool), strongScen: make(map[string]bool)}
 			byRoot[r] = g
 		}
 		g.weight = math.Max(g.weight, m.weight)
+		for _, s := range m.scenarios {
+			g.scen[s] = true
+			if m.strong {
+				g.strongScen[s] = true
+			}
+		}
 		if m.strong {
 			g.strong = true
 			g.strongExpiry = max(g.strongExpiry, m.expires)

@@ -22,12 +22,24 @@ import (
 // opened, so the core is built with the configuration.
 func newCommunityNode(t *testing.T, id string) (*fedNode, *recvClock) {
 	t.Helper()
+	return newCommunityNodeEP(t, id, false)
+}
+
+// newCommunityNodeEP is newCommunityNode with a peer endpoint when endpoint is set: the sub-masters then dial it.
+func newCommunityNodeEP(t *testing.T, id string, endpoint bool) (*fedNode, *recvClock) {
+	t.Helper()
 	cfg := DefaultConfig()
 	cfg.MasterID = id
 	cfg.OperatorID = "op-" + id
 	cfg.DataDir = filepath.Join(t.TempDir(), "data")
 	cfg.Community.Enabled = true
 	n := &fedNode{t: t, cfg: cfg}
+	if endpoint {
+		ln := listenLoopback(t)
+		n.addr = ln.Addr().String()
+		n.cfg.PeerEndpoint = n.addr
+		ln.Close()
+	}
 	if err := Init(context.Background(), n.cfg, []byte(fedPass)); err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +166,8 @@ func TestCommunityNeverCollectsProtectedTarget(t *testing.T) {
 	}
 }
 
-// batchFor returns the community messages that the next exchange with the sub-master would carry.
+// batchFor returns the community messages that the next exchange with the sub-master would carry: the sub-master
+// polls with the position it acknowledged last (accepted).
 func batchFor(t *testing.T, com *fedNode, sub string) []wire.PeerMessage {
 	t.Helper()
 	ctx := context.Background()
@@ -162,23 +175,29 @@ func batchFor(t *testing.T, com *fedNode, sub string) []wire.PeerMessage {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := com.m.peerBatch(ctx, p, 0, nil)
+	b, err := com.m.peerBatch(ctx, p, com.acks[sub], nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return b.Messages
 }
 
-// accepted records the messages as delivered, as sendStep does after the peer accepted the batch.
-func accepted(t *testing.T, com *fedNode, sub string, msgs []wire.PeerMessage) {
+// accepted is the sub-master's poll after it processed the batches so far: it acknowledges the outbox up to its head,
+// which is what the real exchange does with the position of the last batch (see federation_net.go).
+func accepted(t *testing.T, com *fedNode, sub string) {
 	t.Helper()
-	p, err := com.m.st.Peer(context.Background(), sub)
+	ctx := context.Background()
+	head, err := com.m.st.OutboxHead(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := com.m.recordCommunityDeliveries(context.Background(), p, msgs); err != nil {
+	if err := com.m.st.RecordCommunityAck(ctx, sub, head, com.m.Now()); err != nil {
 		t.Fatal(err)
 	}
+	if com.acks == nil {
+		com.acks = map[string]int64{}
+	}
+	com.acks[sub] = head
 }
 
 // restart closes the community master and opens it again on the same data, on the same clock.
@@ -246,7 +265,7 @@ func TestCommunityCanaryThenBlockReachesSubmasters(t *testing.T) {
 	if got := decisionIDs(observe); len(got) != 1 || got[0] != hex.EncodeToString(rec.ObserveID) {
 		t.Fatalf("canary sub-master batch = %v, want the observe version", got)
 	}
-	accepted(t, com, "sub-g", observe)
+	accepted(t, com, "sub-g")
 
 	clock.t = clock.t.Add(time.Hour + time.Minute)
 	if err := com.m.communityJob(context.Background()); err != nil {
@@ -279,7 +298,7 @@ func TestCommunityRestartBetweenAcceptAndRecordLosesNothing(t *testing.T) {
 	if got := decisionIDs(batchFor(t, com, "sub-j")); len(got) != 1 || got[0] != want {
 		t.Fatalf("after restart the observe version is not sent again: %v", got)
 	}
-	accepted(t, com, "sub-j", batchFor(t, com, "sub-j"))
+	accepted(t, com, "sub-j")
 	restart(t, com, clock)
 	if got := decisionIDs(batchFor(t, com, "sub-j")); len(got) != 0 {
 		t.Fatalf("recorded delivery is sent again after restart: %v", got)
@@ -318,13 +337,13 @@ func TestCommunityRemovedSubmasterVotesAreGone(t *testing.T) {
 func distributedDecision(t *testing.T, com *fedNode, clock *recvClock, subs []*fedNode, target string) store.CommunityDecision {
 	t.Helper()
 	rec := contributeThree(t, com, subs, target)
-	accepted(t, com, subs[0].cfg.MasterID, batchFor(t, com, subs[0].cfg.MasterID))
+	accepted(t, com, subs[0].cfg.MasterID)
 	clock.t = clock.t.Add(time.Hour + time.Minute)
 	if err := com.m.communityJob(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	for _, s := range subs {
-		accepted(t, com, s.cfg.MasterID, batchFor(t, com, s.cfg.MasterID))
+		accepted(t, com, s.cfg.MasterID)
 	}
 	out, err := com.m.st.CommunityDecision(context.Background(), rec.ID)
 	if err != nil {
@@ -393,7 +412,7 @@ func TestCommunityDisputeQuorumRevocationSurvivesRestart(t *testing.T) {
 			t.Fatalf("%s: %d revocations after restart, want 2 (observe and block)", s.cfg.MasterID, n)
 		}
 	}
-	accepted(t, com, "sub-s", batchFor(t, com, "sub-s"))
+	accepted(t, com, "sub-s")
 	if n := len(batchFor(t, com, "sub-s")); n != 0 {
 		t.Fatalf("delivered revocation is sent again: %d", n)
 	}

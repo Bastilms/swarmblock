@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"net/netip"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,10 +24,24 @@ const recvAccept = `{"scenarios":["ssh-bruteforce"],"target_zones":["zone1"]}`
 // recvBase is the start of the receive clock: a fixed time, so no test depends on the wall clock.
 var recvBase = time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
 
-// recvClock is the clock of a receiving master; it moves only when a test moves it.
-type recvClock struct{ t time.Time }
+// recvClock is the clock of a receiving master; it moves only when a test moves it. The peer loops of a running
+// master read it from their own goroutines, so a test that runs them moves it with advance.
+type recvClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
 
-func (c *recvClock) Now() time.Time { return c.t }
+func (c *recvClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *recvClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
 
 // recvNode starts a master with a controllable clock.
 func recvNode(t *testing.T, id string) (*fedNode, *recvClock) {
