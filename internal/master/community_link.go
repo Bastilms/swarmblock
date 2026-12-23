@@ -196,6 +196,8 @@ func (m *Master) JoinCommunity(ctx context.Context, actor Actor, req CommunityJo
 		return CommunityJoined{}, err
 	}
 	signing := m.keys
+	// The token is spent once the redemption is sent: a cancelled request must not lose the membership.
+	ctx = context.WithoutCancel(ctx)
 	mem, err := access.Join(ctx, req.Token, signing, csrKey)
 	if err != nil {
 		// The remote text is short and never carries the token; the refusal is reported as it is.
@@ -219,28 +221,31 @@ func (m *Master) JoinCommunity(ctx context.Context, actor Actor, req CommunityJo
 	}
 	link := store.CommunityLink{PeerID: mem.CommunityMaster, AccessMasterID: mem.AccessMasterID,
 		AccountID: mem.AccountID, Cert: mem.Cert, GraceUntilMs: mem.GraceUntil.UnixMilli(), JoinedAtMs: now}
+	leaf, err := x509.ParseCertificate(mem.Cert)
+	if err != nil {
+		return CommunityJoined{}, err
+	}
 	// The key is stored before the rows; a failed write removes it again.
 	if err := m.link.ks.Store(ctx, linkKeyName, csrKey.Bytes()); err != nil {
 		return CommunityJoined{}, fmt.Errorf("store link key: %w", err)
 	}
+	// The link is set before its rows: a reconcile that sees the rows must find the link, or it starts the dialer
+	// without the renewal. A failed write clears it again.
+	m.link.cur.Store(&communityLink{peerID: p.MasterID, key: csrKey, cert: &tls.Certificate{
+		Certificate: [][]byte{mem.Cert}, PrivateKey: csrKey, Leaf: leaf}})
 	audit := m.auditBy(actor, "community.joined", mem.AccessMasterID, map[string]any{
 		"account_id": mem.AccountID, "community_master_id": mem.CommunityMaster,
 		"grace_until_ms": link.GraceUntilMs, "send_enabled": req.SendEnabled, "receive_mode": req.Receive,
 	})
 	if err := m.st.PutCommunityLink(ctx, p, link, *audit); err != nil {
-		m.eraseLinkKey(ctx)
+		m.dropLink(ctx)
 		if errors.Is(err, store.ErrExists) {
 			return CommunityJoined{}, fmt.Errorf("%w: a peer with this id or key exists; the token is used up, ask for a new one", ErrConflict)
 		}
 		return CommunityJoined{}, err
 	}
-	leaf, err := x509.ParseCertificate(mem.Cert)
-	if err != nil {
-		return CommunityJoined{}, err
-	}
 	m.fed.setRates(p.MasterID, mustRates(p.RateLimits))
-	m.link.cur.Store(&communityLink{peerID: p.MasterID, key: csrKey, cert: &tls.Certificate{
-		Certificate: [][]byte{mem.Cert}, PrivateKey: csrKey, Leaf: leaf}})
+	m.refreshPeerAddrs(ctx)
 	return CommunityJoined{AccountID: mem.AccountID, AccessMasterID: mem.AccessMasterID,
 		CommunityMaster: mem.CommunityMaster, GraceUntilMs: link.GraceUntilMs}, nil
 }
@@ -267,7 +272,8 @@ func (m *Master) checkMembership(mem access.Membership) error {
 // eraseLinkKey replaces the TLS key of the link by an empty entry, so that no key is left after a failed join or a
 // leave. The key store has no delete; an empty entry holds no key.
 func (m *Master) eraseLinkKey(ctx context.Context) {
-	if err := m.link.ks.Store(ctx, linkKeyName, nil); err != nil {
+	// Cleanup runs after the rows are gone; a cancelled request must not leave the key behind.
+	if err := m.link.ks.Store(context.WithoutCancel(ctx), linkKeyName, nil); err != nil {
 		slog.Error("community link key not erased", "error", err)
 	}
 }

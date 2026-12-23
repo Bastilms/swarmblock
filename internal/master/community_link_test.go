@@ -34,6 +34,11 @@ type linkFixture struct {
 }
 
 func newLinkFixture(t *testing.T, run bool) *linkFixture {
+	return newLinkFixtureAt(t, run, "localhost")
+}
+
+// newLinkFixtureAt is newLinkFixture with the client endpoint of the access master on host.
+func newLinkFixtureAt(t *testing.T, run bool, host string) *linkFixture {
 	t.Helper()
 	a := newEnvID(t, "m1")
 	community, err := sign.GenerateKeyPair()
@@ -54,7 +59,7 @@ func newLinkFixture(t *testing.T, run bool) *linkFixture {
 	}
 	enrollPort := enroll.Addr().(*net.TCPAddr).Port
 	acc, err := a.m.StartAccess(a.ctx, aks, AccessConfig{Enabled: true, Endpoint: fmt.Sprintf("localhost:%d", enrollPort),
-		ClientEndpoint: "localhost:" + a.clientPort, CommunityID: "c1", CommunityKeyFile: keyFile})
+		ClientEndpoint: host + ":" + a.clientPort, CommunityID: "c1", CommunityKeyFile: keyFile})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,6 +311,18 @@ func TestLinkSurvivesRestartAndRenews(t *testing.T) {
 	if got := m2.linkCert(before.PeerID); got == nil || !bytes.Equal(got.Certificate[0], after.Cert) {
 		t.Fatal("the new certificate is not used for the next connection")
 	}
+	// A message still passes the link after the restart.
+	ctx, cancel := context.WithCancel(s.ctx)
+	defer cancel()
+	go m2.RunPeers(ctx)
+	id := newIDString(t)
+	if err := f.acc.Service.Forward(f.access.ctx, communityBlock(t, f.community, id, "93.184.216.70/32", s.clock.Now().UnixMilli())); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 60*time.Second, "the community block after the restart", func() bool {
+		ds, err := m2.st.ActiveByID(s.ctx, id)
+		return err == nil && len(ds) > 0
+	})
 }
 
 // TestLeaveRemovesEverythingAndRejoinWorks: leave removes the peer, the link and the key, a second leave is not found,
@@ -437,4 +454,179 @@ func TestLinkSendsOnlyWhenEnabled(t *testing.T) {
 		p, _ := s.m.st.Peer(ctx, "c1")
 		return p.OutCursor > joined.OutCursor
 	})
+}
+
+// linkStore wraps the store of a master: before runs ahead of PutCommunityLink, and when set, putErr replaces the write.
+type linkStore struct {
+	store.Store
+	before func()
+	putErr error
+}
+
+func (s linkStore) PutCommunityLink(ctx context.Context, p store.Peer, l store.CommunityLink, a store.AuditEvent) error {
+	if s.before != nil {
+		s.before()
+	}
+	if s.putErr != nil {
+		return s.putErr
+	}
+	return s.Store.PutCommunityLink(ctx, p, l, a)
+}
+
+// cancelAfterDelete wraps the store of a master: after the peer row is deleted, the request context is cancelled.
+type cancelAfterDelete struct {
+	store.Store
+	cancel context.CancelFunc
+}
+
+func (s cancelAfterDelete) DeletePeer(ctx context.Context, masterID string, a store.AuditEvent) error {
+	err := s.Store.DeletePeer(ctx, masterID, a)
+	s.cancel()
+	return err
+}
+
+// ctxKeyStore refuses every write on a cancelled context, as a store that honours its context does.
+type ctxKeyStore struct{ pki.KeyStore }
+
+func (k ctxKeyStore) Store(ctx context.Context, name string, secret []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return k.KeyStore.Store(ctx, name, secret)
+}
+
+// The link is set before its rows are written, so a reconcile that sees the rows finds it running.
+func TestJoinSetsLinkBeforeRows(t *testing.T) {
+	f := newLinkFixture(t, false)
+	s := f.small
+	inner := s.m.st
+	var linkSet bool
+	s.m.st = linkStore{Store: inner, before: func() { linkSet = s.m.isLink("c1") }}
+	if _, err := s.m.JoinCommunity(s.ctx, admin(), joinReq(f.token("ivy@example.com"))); err != nil {
+		t.Fatal(err)
+	}
+	if !linkSet {
+		t.Fatal("the link is not running when its rows are written")
+	}
+}
+
+// A failed write leaves no link in memory and no key; a new join with a new token works.
+func TestJoinFailedWriteLeavesNoLink(t *testing.T) {
+	f := newLinkFixture(t, false)
+	s := f.small
+	inner := s.m.st
+	acct, err := f.acc.Service.CreateAccount(f.access.ctx, accessAdmin, "jan@example.com", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, _, err := f.acc.Service.IssueToken(f.access.ctx, accessAdmin, acct.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.m.st = linkStore{Store: inner, putErr: errors.New("disk full")}
+	if _, err := s.m.JoinCommunity(s.ctx, admin(), joinReq(tok)); err == nil {
+		t.Fatal("join with a failed write succeeded")
+	}
+	if s.m.isLink("c1") || s.m.linkCert("c1") != nil {
+		t.Fatal("link still running after a failed write")
+	}
+	if seed, err := f.smallKeys.Load(s.ctx, linkKeyName); err != nil || len(seed) != 0 {
+		t.Fatalf("link key after a failed write: %d bytes, %v", len(seed), err)
+	}
+	s.m.st = inner
+	again, _, err := f.acc.Service.IssueToken(f.access.ctx, accessAdmin, acct.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.m.JoinCommunity(s.ctx, admin(), joinReq(again)); err != nil {
+		t.Fatalf("join after a failed write: %v", err)
+	}
+}
+
+// The access master cancels the request while it handles the redemption: the membership is still stored.
+func TestJoinSurvivesCancelledRequest(t *testing.T) {
+	f := newLinkFixture(t, false)
+	s := f.small
+	ctx, cancel := context.WithCancel(s.ctx)
+	defer cancel()
+	token := f.token("june@example.com")
+	f.acc.Service.SetClock(func() time.Time { cancel(); return time.Now() })
+	if _, err := s.m.JoinCommunity(ctx, admin(), joinReq(token)); err != nil {
+		t.Fatalf("join with a cancelled request: %v", err)
+	}
+	if _, err := s.m.st.CommunityLink(s.ctx); err != nil {
+		t.Fatalf("link not stored: %v", err)
+	}
+	if !s.m.isLink("c1") {
+		t.Fatal("link not running after the join")
+	}
+}
+
+// The key is erased after the rows are deleted, even when the leave's request is cancelled meanwhile.
+func TestLeaveErasesKeyAfterCancel(t *testing.T) {
+	f := newLinkFixture(t, false)
+	s := f.small
+	if _, err := s.m.JoinCommunity(s.ctx, admin(), joinReq(f.token("lou@example.com"))); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(s.ctx)
+	defer cancel()
+	s.m.st = cancelAfterDelete{Store: s.m.st, cancel: cancel}
+	s.m.link.ks = ctxKeyStore{s.m.link.ks}
+	if err := s.m.LeaveCommunity(ctx, admin()); err != nil {
+		t.Fatalf("leave: %v", err)
+	}
+	if seed, err := f.smallKeys.Load(s.ctx, linkKeyName); err != nil || len(seed) != 0 {
+		t.Fatalf("link key after a cancelled leave: %d bytes, %v", len(seed), err)
+	}
+}
+
+// A literal client address of the access master is protected at once after the join, as for AddPeer.
+func TestJoinProtectsLiteralClientAddress(t *testing.T) {
+	f := newLinkFixtureAt(t, false, "91.198.174.44")
+	s := f.small
+	if _, err := s.m.JoinCommunity(s.ctx, admin(), joinReq(f.token("mia@example.com"))); err != nil {
+		t.Fatal(err)
+	}
+	if reason, ok, err := s.m.Protection(s.ctx, "zq", netip.MustParsePrefix("91.198.174.44/32"), true); err != nil || !ok {
+		t.Fatalf("client address of the link not protected at once: reason %q, ok %v, err %v", reason, ok, err)
+	}
+}
+
+// By default a community block pulled over the link is one peer vote: the zone with the policy off does not adopt it,
+// while the zone with community_counts_as_quorum adopts it in the same batch.
+func TestCommunityBlockNotAdoptedAloneByDefault(t *testing.T) {
+	f := newLinkFixture(t, true)
+	defer f.cancel()
+	s := f.small
+	ctx := s.ctx
+	if err := s.m.CreateZone(ctx, admin(), "zd", scoring.DefaultPolicy()); err != nil {
+		t.Fatal(err)
+	}
+	req := CommunityJoin{Token: f.token("nia@example.com"), Receive: "apply",
+		AcceptPolicy: `{"target_zones":["zq","zd"],"scenarios":["ssh"]}`}
+	if _, err := s.m.JoinCommunity(ctx, admin(), req); err != nil {
+		t.Fatal(err)
+	}
+	const target = "93.184.216.60/32"
+	id := newIDString(t)
+	if err := f.acc.Service.Forward(f.access.ctx, communityBlock(t, f.community, id, target, s.clock.Now().UnixMilli())); err != nil {
+		t.Fatal(err)
+	}
+	has := func(zone string) bool {
+		bs, err := s.m.activeBlocks(ctx, zone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, b := range bs {
+			if b.Target == netip.MustParsePrefix(target) {
+				return true
+			}
+		}
+		return false
+	}
+	waitUntil(t, 45*time.Second, "the block in the zone that counts alone", func() bool { return has("zq") })
+	if has("zd") {
+		t.Fatal("community block adopted alone without community_counts_as_quorum")
+	}
 }
