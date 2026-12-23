@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"git.ar21.de/sebleh/swarmblock/internal/peer"
 	"git.ar21.de/sebleh/swarmblock/internal/pki"
 	"git.ar21.de/sebleh/swarmblock/internal/store"
 	"git.ar21.de/sebleh/swarmblock/internal/wire"
@@ -182,5 +183,50 @@ func TestAccessMasterForwardsCommunityVersionsToSmallMasters(t *testing.T) {
 	var msg wire.PeerMessage
 	if err := json.Unmarshal(entries[0].Body, &msg); err != nil || msg.Decision == nil {
 		t.Fatalf("queued message = %s (%v), want the signed decision", entries[0].Body, err)
+	}
+}
+
+// Security: a community block that is the lead vote of a peer quorum is stored as a community decision. It is not
+// relayed to another peer, and the revocation of the community removes it.
+func TestCommunityLeadVoteIsStoredAsCommunity(t *testing.T) {
+	ctx := context.Background()
+	com, _ := newCommunityNode(t, "com-l1")
+	sub, _ := recvNode(t, "sub-l1")
+	other, _ := recvNode(t, "oth-l1")
+	third, _ := recvNode(t, "thr-l1")
+	addUpstream(t, sub, com)
+	addPeer(t, sub, other, "apply", recvAccept)
+	addPeer(t, sub, third, "apply", recvAccept)
+	setKPeerAndCounts(t, sub, 2, false)
+	const target = "45.33.32.0/24"
+	if err := deliver(sub, other.cfg.MasterID, decMsg(signedDecision(t, other, blockDecision(t, other, sub.m.Now(), target)))); err != nil {
+		t.Fatal(err)
+	}
+	// The community's vote comes last, so it is the newest of the two and leads the quorum.
+	if err := deliver(sub, com.cfg.MasterID, upstreamVersion(t, com, target, wire.Block)); err != nil {
+		t.Fatal(err)
+	}
+	blocks := activeBlockOf(t, sub, target)
+	if len(blocks) != 1 {
+		t.Fatalf("active blocks = %d, want the quorum's block", len(blocks))
+	}
+	if blocks[0].Source != wire.Community {
+		t.Fatalf("source = %s, want community", blocks[0].Source)
+	}
+	p, err := sub.m.st.Peer(ctx, third.cfg.MasterID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, relay, err := sub.m.forwardRelay(ctx, p, peer.ForwardPolicy{}, "zone1", blocks[0]); err != nil {
+		t.Fatal(err)
+	} else if relay {
+		t.Fatal("community decision relayed to a third peer")
+	}
+	rev := revocationOf(t, com, blocks[0].ID, sub.m.Now())
+	if err := deliver(sub, com.cfg.MasterID, wire.PeerMessage{Revocation: &rev}); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(activeBlockOf(t, sub, target)); n != 0 {
+		t.Fatalf("active blocks after the community's revocation = %d, want 0", n)
 	}
 }

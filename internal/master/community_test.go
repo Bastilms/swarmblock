@@ -514,3 +514,32 @@ func TestCommunityProtectReasons(t *testing.T) {
 		}
 	}
 }
+
+// Security: a sub-master that was changed to another role while a block was withdrawn gets the revocations of that
+// block when it is a downstream sub-master again. As a plain peer it polled past the broadcast, so only the targeted
+// revocations can reach it.
+func TestSubmasterChangedBackGetsMissedRevocation(t *testing.T) {
+	ctx := context.Background()
+	com, clock := newCommunityNode(t, "com-r5")
+	subs := newSubmasters(t, "sub-r5-a", "sub-r5-b", "sub-r5-c")
+	for i, s := range subs {
+		addSubmaster(t, com, s, i == 0) // the first one is the canary that observes the decision
+	}
+	rec := distributedDecision(t, com, clock, subs, "45.33.32.0/24")
+	back := subs[0].cfg.MasterID
+	role, canary := RolePeer, false
+	if _, err := com.m.UpdatePeer(ctx, admin(), back, PeerChange{Role: &role, Canary: &canary}); err != nil {
+		t.Fatal(err)
+	}
+	if err := com.m.WithdrawCommunity(ctx, admin(), rec.ObserveID, "test"); err != nil {
+		t.Fatal(err)
+	}
+	accepted(t, com, back)
+	down := RoleDownstreamSubmaster
+	if _, err := com.m.UpdatePeer(ctx, admin(), back, PeerChange{Role: &down}); err != nil {
+		t.Fatal(err)
+	}
+	if n := revocationCount(batchFor(t, com, back)); n != 2 {
+		t.Fatalf("revocations after the change back = %d, want 2 (observe and block)", n)
+	}
+}

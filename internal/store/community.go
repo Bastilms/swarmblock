@@ -239,7 +239,9 @@ func addOutboxCommunity(ctx context.Context, tx *sql.Tx, id int64, version strin
 // addOutboxTargeted queues, for the sub-master peerID, the versions of the live community decisions that it needs and
 // has not recorded: the observe version of each canary if the peer is a canary, and the block version of each
 // distributed decision. Paused decisions are left to ResumeCommunityPauses, which queues them at the end of the pause.
-func addOutboxTargeted(ctx context.Context, tx *sql.Tx, peerID string, canary bool, nowMs int64) error {
+// With roleChanged (the peer was not a downstream sub-master before), it also queues the revocations, targeted, of the
+// withdrawn decisions that have not expired: it may have missed them, as they went to downstream sub-masters only.
+func addOutboxTargeted(ctx context.Context, tx *sql.Tx, peerID string, canary, roleChanged bool, nowMs int64) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO outbox (kind, zone, decision_id, body, created_at_ms, peer_id, community_id)
 		SELECT 'community', NULL, lower(hex(CASE WHEN d.state = 'distributed' THEN d.block_id ELSE d.observe_id END)),
 			json_object('version', CASE WHEN d.state = 'distributed' THEN 'block' ELSE 'observe' END), ?, ?, d.id
@@ -249,6 +251,17 @@ func addOutboxTargeted(ctx context.Context, tx *sql.Tx, peerID string, canary bo
 			AND NOT EXISTS (SELECT 1 FROM community_deliveries cd WHERE cd.decision_id = d.id AND cd.peer_id = ?
 				AND cd.kind = CASE WHEN d.state = 'distributed' THEN 'block' ELSE 'observe' END)`,
 		nowMs, peerID, b2i(canary), nowMs, nowMs, peerID)
+	if err != nil || !roleChanged {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO outbox (kind, zone, decision_id, body, created_at_ms, peer_id, community_id)
+		SELECT 'community', NULL, lower(hex(observe_id)), json_object('version', 'revoked'), ?, ?, id
+		FROM community_decisions WHERE state = 'withdrawn' AND expires_at_ms > ?`, nowMs, peerID, nowMs); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO outbox (kind, zone, decision_id, body, created_at_ms, peer_id, community_id)
+		SELECT 'community', NULL, lower(hex(block_id)), json_object('version', 'revoked'), ?, ?, id
+		FROM community_decisions WHERE state = 'withdrawn' AND expires_at_ms > ?`, nowMs, peerID, nowMs)
 	return err
 }
 

@@ -430,8 +430,8 @@ func TestCanaryRequiredFalsePromotesWithoutDelivery(t *testing.T) {
 	}
 }
 
-// Port of canary/distributed min score and scenario intersection.
-func TestDecisionTakesMinimumScoreAndScenarioIntersection(t *testing.T) {
+// Port of canary/distributed scenario intersection; the score is the median of the strong votes (see take).
+func TestDecisionTakesMedianScoreAndScenarioIntersection(t *testing.T) {
 	f := newFixture(t, DefaultConfig(), threeOps()...)
 	scores := map[string]float64{"com-s1": 3, "com-s2": 9, "com-s3": 5}
 	for n, s := range []string{"com-s1", "com-s2", "com-s3"} {
@@ -439,7 +439,7 @@ func TestDecisionTakesMinimumScoreAndScenarioIntersection(t *testing.T) {
 		rep.Score = scores[s]
 		mustContribute(t, f, rep)
 	}
-	if d := f.active(); d.Score != 3 || len(d.Scenarios) != 1 || d.Scenarios[0] != "ssh-bruteforce" {
+	if d := f.active(); d.Score != 5 || len(d.Scenarios) != 1 || d.Scenarios[0] != "ssh-bruteforce" {
 		t.Fatalf("score %v, scenarios %v", d.Score, d.Scenarios)
 	}
 	// Without a common scenario no decision arises.
@@ -1369,4 +1369,122 @@ func TestRateLimitedDisputesAreAuditedOncePerTenMinutes(t *testing.T) {
 	if got := f.audits("community.dispute_rate_limited"); got != 1 {
 		t.Fatalf("rate-limited disputes audited = %d, want 1", got)
 	}
+}
+
+// Security: a vote with a score of 0.0001 whose life is just over the canary period does not spoil the decision. It
+// ages below the minimum life before the others vote, so it counts toward neither K nor the verdict, and the decision
+// takes the median of the others: their score and their expiry (the median of three is the middle one).
+func TestAgedLowScoreVoteDoesNotSpoilTheDecision(t *testing.T) {
+	cfg := DefaultConfig()
+	f := newFixture(t, cfg, append(threeOps(), sub("com-s4", "op-d", 0.5, false))...)
+	low := f.report("com-s1", 1, ip)
+	low.Score = 0.0001
+	low.ExpiresAtMs = f.now + cfg.CanaryPeriod.Milliseconds() + 2000
+	f.want(mustContribute(t, f, low).Outcome, OutcomePending)
+	f.now += 60_000
+	f.want(f.contribute("com-s2", 2, ip).Outcome, OutcomePending)
+	f.now += 60_000
+	f.want(f.contribute("com-s3", 3, ip).Outcome, OutcomePending)
+	f.now += 60_000
+	f.want(f.contribute("com-s4", 4, ip).Outcome, OutcomeApplied)
+	rec := f.active()
+	if rec.Score != 3 {
+		t.Fatalf("score = %v, want the score 3 of the others", rec.Score)
+	}
+	// com-s2, com-s3 and com-s4 voted at 60 s steps, each with a 24 h TTL: the median is com-s3's expiry.
+	if want := baseMs + 120_000 + 24*hourMs; rec.ExpiresAtMs != want {
+		t.Fatalf("expiry = %d, want the median of the others %d", rec.ExpiresAtMs, want)
+	}
+	if err := f.st.PutPeer(f.ctx, sub("com-s9", "op-z", 0.5, true), store.AuditEvent{AtMs: 1, Actor: "t",
+		Action: "peer.add", Details: []byte("{}")}); err != nil {
+		t.Fatal(err)
+	}
+	f.deliver(rec, "com-s9", KindObserve)
+	f.now += cfg.CanaryPeriod.Milliseconds()
+	if n := len(f.maintain().Promoted); n != 1 {
+		t.Fatalf("promoted = %d, want the decision promoted after the canary period", n)
+	}
+}
+
+// Security: a per-operator limit removes the vote of that operator only. A (at its limit) voted on X before it reached
+// the limit; D, E and F then vote on X, and the decision is made without A's vote.
+func TestOperatorAtLimitIsRemovedFromVerdictNotTheTarget(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.MaxNewPerOperatorPerHour = 1
+	subs := append(threeOps(), sub("com-s4", "op-d", 0.5, false), sub("com-s5", "op-e", 0.5, false),
+		sub("com-s6", "op-f", 0.5, false))
+	f := newFixture(t, cfg, subs...)
+	const other = "45.67.99.1/32"
+	f.want(f.contribute("com-s1", 1, ip).Outcome, OutcomePending)
+	f.contribute("com-s1", 2, other)
+	f.contribute("com-s2", 3, other)
+	f.want(f.contribute("com-s3", 4, other).Outcome, OutcomeApplied)
+	if f.decisions() != 1 {
+		t.Fatal("decision for the other target missing")
+	}
+	f.want(f.contribute("com-s4", 5, ip).Outcome, OutcomePending)
+	f.want(f.contribute("com-s5", 6, ip).Outcome, OutcomePending)
+	f.want(f.contribute("com-s6", 7, ip).Outcome, OutcomeApplied)
+	all, err := f.st.ActiveCommunityDecisions(f.ctx, f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rec store.CommunityDecision
+	for _, d := range all {
+		if d.Target.String() == ip {
+			rec = d
+		}
+	}
+	if rec.ID == 0 {
+		t.Fatalf("no decision for %s among %d", ip, len(all))
+	}
+	for _, v := range rec.Voters {
+		if v == "op-a" {
+			t.Fatalf("voters = %v: the operator at its limit is in the verdict", rec.Voters)
+		}
+	}
+}
+
+// Security: a repeated refusal of one limit is audited once per interval, however often the same vote comes in.
+func TestLimitRefusalIsAuditedOncePerInterval(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.MaxNewPerHour = 1
+	f, _ := decideWithThree(t, cfg, append(threeOps(), sub("com-s4", "op-d", 0.5, false))...)
+	before := f.audits("community.limit_exceeded")
+	for i := 0; i < 20; i++ {
+		f.want(f.contribute("com-s4", 40, "45.67.99.1/32").Outcome, OutcomeCommunityLimit)
+	}
+	if n := f.audits("community.limit_exceeded") - before; n != 1 {
+		t.Fatalf("limit audits for 20 repeats = %d, want 1", n)
+	}
+	f.now += 10 * 60 * 1000
+	f.contribute("com-s4", 40, "45.67.99.1/32")
+	if n := f.audits("community.limit_exceeded") - before; n != 2 {
+		t.Fatalf("limit audits after the interval = %d, want 2", n)
+	}
+}
+
+// A global limit refuses a new vote and keeps the open candidates: X keeps the votes of com-s1 and com-s2.
+func TestGlobalLimitKeepsCandidates(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.MaxNewPerHour = 1
+	subs := append(threeOps(), sub("com-s4", "op-d", 0.5, false), sub("com-s5", "op-e", 0.5, false),
+		sub("com-s6", "op-f", 0.5, false))
+	f := newFixture(t, cfg, subs...)
+	const other = "45.67.99.1/32"
+	f.contribute("com-s1", 1, ip)
+	f.contribute("com-s2", 2, ip)
+	f.contribute("com-s4", 3, other)
+	f.contribute("com-s5", 4, other)
+	f.want(f.contribute("com-s6", 5, other).Outcome, OutcomeApplied)
+	f.want(f.contribute("com-s3", 6, ip).Outcome, OutcomeCommunityLimit)
+	for _, c := range f.c.Candidates() {
+		if c.Target.String() == ip {
+			if c.Voters != 2 {
+				t.Fatalf("open voters for %s = %d, want the 2 kept votes", ip, c.Voters)
+			}
+			return
+		}
+	}
+	t.Fatalf("candidates for %s dropped at the global limit", ip)
 }

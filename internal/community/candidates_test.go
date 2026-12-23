@@ -266,21 +266,95 @@ func TestZeroWeightVoteDoesNotCountTowardK(t *testing.T) {
 	}
 }
 
-// Security: with more voters than K the K-th highest score counts, so one low score cannot lower the verdict.
-func TestScoreIsKthHighestOfStrongVotes(t *testing.T) {
+// Security: the score of a verdict is the median of the strong groups, so one low score cannot lower it alone, and a
+// verdict with K voters does not take the lowest of them.
+func TestScoreIsMedianOfStrongGroups(t *testing.T) {
 	cfg := quorumCfg(3, 1)
 	var q candidates
 	tg := target(1)
-	for i, s := range []float64{9, 9, 9, 0} {
-		c := vote(string(rune('a'+i)), string(rune('a'+i)), 0.3, 0)
+	for i, s := range []float64{9, 5, 0.0001} {
+		c := vote(string(rune('a'+i)), string(rune('a'+i)), 0.5, 0)
 		c.score = s
 		if _, err := q.add(tg, c, 0, cfg); err != nil {
 			t.Fatal(err)
 		}
 	}
 	v, ok, _ := q.take(tg, 0, cfg)
-	if !ok || v.score != 9 {
-		t.Fatalf("verdict = %+v, %v; want the 3rd highest score 9", v, ok)
+	if !ok || v.score != 5 {
+		t.Fatalf("verdict = %+v, %v; want the median score 5", v, ok)
+	}
+}
+
+// Security: with two independent groups the median is the lower value, and the expiry follows the same rule.
+func TestMedianOfTwoGroupsIsTheLowerValue(t *testing.T) {
+	cfg := quorumCfg(2, 1)
+	var q candidates
+	tg := target(1)
+	a := vote("a", "a", 0.5, 0)
+	a.score, a.expires = 9, 10*testWindowMs
+	b := vote("b", "b", 0.5, 0)
+	b.score, b.expires = 5, 2*testWindowMs
+	for _, c := range []*contribution{a, b} {
+		if _, err := q.add(tg, c, 0, cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v, ok, _ := q.take(tg, 0, cfg)
+	if !ok || v.score != 5 || v.expires != 2*testWindowMs {
+		t.Fatalf("verdict = %+v, %v; want the lower score 5 and expiry 2h", v, ok)
+	}
+}
+
+// Security: one operator with two masters is one group, so its two votes move the median once, and the group takes
+// the highest of its strong scores. Two other operators still decide the median.
+func TestOneOperatorWithTwoMastersMovesTheMedianOnce(t *testing.T) {
+	cfg := quorumCfg(3, 1)
+	var q candidates
+	tg := target(1)
+	x1 := vote("x1", "x1", 0.5, 0)
+	x1.score = 0.0001
+	x2 := vote("x2", "x1", 0.5, 0) // relayed by a master of operator x1: keys share op:x1
+	x2.score = 0.0002
+	y := vote("y", "y", 0.5, 0)
+	y.score = 9
+	z := vote("z", "z", 0.5, 0)
+	z.score = 9
+	for _, c := range []*contribution{x1, x2, y, z} {
+		if _, err := q.add(tg, c, 0, cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v, ok, _ := q.take(tg, 0, cfg)
+	if !ok || v.score != 9 || len(v.voters) != 4 {
+		t.Fatalf("verdict = %+v, %v; want score 9 from y and z", v, ok)
+	}
+}
+
+// Security: a vote that has aged to the minimum life or below (less than one canary period left) counts toward neither
+// K nor the verdict; it is back in once the others make the quorum.
+func TestAgedVoteBelowMinimumLifeDoesNotCount(t *testing.T) {
+	cfg := quorumCfg(2, 1)
+	var q candidates
+	tg := target(1)
+	const now = int64(60_000)
+	aged := vote("a", "a", 0.5, 0)
+	aged.expires = int64(3_600_000) + 2000 // at now it has less than one canary period left
+	b := vote("b", "b", 0.5, 0)
+	if _, err := q.add(tg, aged, 0, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.add(tg, b, 0, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := q.take(tg, now, cfg); ok {
+		t.Fatal("aged vote counted toward K")
+	}
+	if _, err := q.add(tg, vote("c", "c", 0.5, 0), 0, cfg); err != nil {
+		t.Fatal(err)
+	}
+	v, ok, _ := q.take(tg, now, cfg)
+	if !ok || len(v.voters) != 2 || v.voters[0] != "b" || v.voters[1] != "c" {
+		t.Fatalf("verdict = %+v, %v; want b and c without the aged vote", v, ok)
 	}
 }
 

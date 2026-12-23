@@ -197,8 +197,20 @@ func (s *sqliteStore) UpdatePeer(ctx context.Context, p Peer, audit AuditEvent) 
 			return err
 		}
 		newCanary := p.Canary && wasCanary == 0
-		if p.Role == "downstream_submaster" && (newCanary || wasRole != "downstream_submaster") {
-			if err := addOutboxTargeted(ctx, tx, p.MasterID, p.Canary, audit.AtMs); err != nil {
+		roleChanged := wasRole != "downstream_submaster"
+		if p.Role == "downstream_submaster" && (newCanary || roleChanged) {
+			// Entries before this change were filtered for the old role: the acknowledged position moves to the head,
+			// so a late poll with an older cursor cannot record a version the peer never got.
+			var head sql.NullInt64
+			if err := tx.QueryRowContext(ctx, `SELECT seq FROM sqlite_sequence WHERE name = 'outbox'`).Scan(&head); err != nil &&
+				!errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE peers SET community_ack = ? WHERE master_id = ?`,
+				head.Int64, p.MasterID); err != nil {
+				return err
+			}
+			if err := addOutboxTargeted(ctx, tx, p.MasterID, p.Canary, roleChanged, audit.AtMs); err != nil {
 				return err
 			}
 		}

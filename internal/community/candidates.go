@@ -197,10 +197,12 @@ func (q *candidates) remove(target netip.Prefix, voter string) {
 // weight reached K and T all the same, so that the scenarios disagree. take removes nothing (see drop).
 func (q *candidates) take(target netip.Prefix, now int64, cfg Config) (v verdict, ok, quorum bool) {
 	window := cfg.Window.Milliseconds()
+	minLife := cfg.minLifeMs()
 	var live []*contribution
 	for _, c := range q.byTarget[target] {
-		// A vote of weight 0 counts toward neither K nor the weight.
-		if q.live(c, now, window) && c.weight > 0 {
+		// A vote of weight 0 counts toward neither K nor the weight. A vote that has aged below the minimum life
+		// counts toward neither either: it would expire before the block could be enforced.
+		if q.live(c, now, window) && c.weight > 0 && c.expires-now > minLife {
 			live = append(live, c)
 		}
 	}
@@ -218,12 +220,13 @@ func (q *candidates) take(target netip.Prefix, now int64, cfg Config) (v verdict
 	}
 	cgroups := independentGroups(membersOf(contrib))
 	var strongExpiries []int64
+	var strongScores []float64
 	for _, g := range cgroups {
 		if g.strong {
 			strongExpiries = append(strongExpiries, g.strongExpiry)
+			strongScores = append(strongScores, g.strongScore)
 		}
 	}
-	var scores []float64
 	voters := make(map[string]bool)
 	for _, c := range contrib {
 		voters[c.voter] = true
@@ -231,20 +234,18 @@ func (q *candidates) take(target netip.Prefix, now int64, cfg Config) (v verdict
 			Operator: c.voter, Sender: c.sender, Origin: c.origin, Weight: c.weight, Strong: !c.single,
 			Keys: c.keys,
 		})
-		if !c.single {
-			scores = append(scores, c.score)
-		}
 	}
-	// Merged identities can leave fewer than K strong votes; the verdict then waits for more.
-	if len(strongExpiries) < cfg.K || len(scores) < cfg.K {
+	// Merged identities can leave fewer than K strong groups; the verdict then waits for more.
+	if len(strongExpiries) < cfg.K {
 		return verdict{}, false, false
 	}
 	sort.Slice(strongExpiries, func(i, j int) bool { return strongExpiries[i] > strongExpiries[j] })
-	sort.Sort(sort.Reverse(sort.Float64Slice(scores)))
+	sort.Sort(sort.Reverse(sort.Float64Slice(strongScores)))
 	_, v.weightSum = tally(cgroups)
-	v.expires = strongExpiries[cfg.K-1]
-	// The K-th highest score: with exactly K voters this is the lowest score, which still counts.
-	v.score = scores[cfg.K-1]
+	// Expiry and score are the median of the strong groups (index len/2 of the descending order), one value per
+	// independent operator, so one operator cannot set them alone. With two groups this is the lower value.
+	v.expires = strongExpiries[len(strongExpiries)/2]
+	v.score = strongScores[len(strongScores)/2]
 	for s := range confirmed {
 		v.scenarios = append(v.scenarios, s)
 	}
@@ -375,6 +376,7 @@ type member struct {
 	weight    float64
 	strong    bool
 	expires   int64
+	score     float64
 	scenarios []string
 }
 
@@ -384,6 +386,7 @@ type group struct {
 	weight       float64
 	strong       bool
 	strongExpiry int64
+	strongScore  float64
 	scen         map[string]bool
 	strongScen   map[string]bool
 }
@@ -392,13 +395,13 @@ func membersOf(live []*contribution) []member {
 	out := make([]member, 0, len(live))
 	for _, c := range live {
 		out = append(out, member{keys: c.keys, weight: c.weight, strong: !c.single, expires: c.expires,
-			scenarios: c.scenarios})
+			score: c.score, scenarios: c.scenarios})
 	}
 	return out
 }
 
 // independentGroups merges members that share a key (transitively) and gives each group the highest weight of its
-// members; the strong expiry is the latest expiry of its strong members.
+// members; the strong expiry and score are the latest expiry and the highest score of its strong members.
 func independentGroups(ms []member) []group {
 	parent := make([]int, len(ms))
 	for i := range parent {
@@ -434,6 +437,9 @@ func independentGroups(ms []member) []group {
 			}
 		}
 		if m.strong {
+			if !g.strong || m.score > g.strongScore {
+				g.strongScore = m.score
+			}
 			g.strong = true
 			g.strongExpiry = max(g.strongExpiry, m.expires)
 		}

@@ -279,9 +279,9 @@ func (c *Consensus) Contribute(ctx context.Context, r Report) (Result, error) {
 	if active >= int64(c.cfg.MaxDecisions) {
 		return Result{Outcome: OutcomeCommunityFull}, nil
 	}
-	if limit, err := c.checkLimits(ctx, []string{r.OriginOperator}, r.Target, now); err != nil {
+	if limit, _, err := c.checkLimits(ctx, []string{r.OriginOperator}, r.Target, now); err != nil {
 		return Result{}, err
-	} else if limit {
+	} else if limit != "" {
 		return Result{Outcome: OutcomeCommunityLimit}, nil
 	}
 	weight := math.Min(base, c.cfg.MaxWeightPerVote)
@@ -293,11 +293,7 @@ func (c *Consensus) Contribute(ctx context.Context, r Report) (Result, error) {
 	}
 	expires := min(r.ExpiresAtMs, now+c.cfg.MaxTTL.Milliseconds())
 	// Without the remaining life of more than one canary period, the block could never be enforced.
-	minLife := int64(1000)
-	if c.cfg.CanaryRequired {
-		minLife = c.cfg.CanaryPeriod.Milliseconds()
-	}
-	if expires <= now+minLife {
+	if expires <= now+c.cfg.minLifeMs() {
 		return Result{Outcome: OutcomeExpired}, nil
 	}
 	origin := identityKey(r.OriginOperator, r.Origin)
@@ -322,41 +318,51 @@ func (c *Consensus) Contribute(ctx context.Context, r Report) (Result, error) {
 		}
 		return Result{Outcome: outcome}, nil
 	}
-	v, ok, quorum := c.cand.take(r.Target, now, c.cfg)
-	if !ok {
-		if quorum {
-			return Result{Outcome: OutcomeScenarioDisagreement}, nil
+	// A per-operator limit removes the candidate of that operator and takes the verdict again with the others.
+	for {
+		v, ok, quorum := c.cand.take(r.Target, now, c.cfg)
+		if !ok {
+			if quorum {
+				return Result{Outcome: OutcomeScenarioDisagreement}, nil
+			}
+			return Result{Outcome: OutcomePending}, nil
 		}
-		return Result{Outcome: OutcomePending}, nil
+		res, over, err := c.create(ctx, v, r.Target, now)
+		if err != nil || over == "" {
+			return res, err
+		}
+		c.cand.remove(r.Target, over)
 	}
-	return c.create(ctx, v, r.Target, now)
 }
 
 // create makes the canary decision for a verdict. Its contributors are dropped from the candidates only if the
-// decision is created or the target is protected; a limit or a store error keeps them.
-func (c *Consensus) create(ctx context.Context, v verdict, target netip.Prefix, now int64) (Result, error) {
-	if limit, err := c.checkLimits(ctx, v.voters, target, now); err != nil {
-		return Result{}, err
-	} else if limit {
-		return Result{Outcome: OutcomeCommunityLimit}, nil
+// decision is created or the target is protected; a store error keeps them. A global limit refuses the decision and
+// keeps the candidates; a per-operator limit returns the operator, whose candidate the caller removes.
+func (c *Consensus) create(ctx context.Context, v verdict, target netip.Prefix, now int64) (Result, string, error) {
+	limit, operator, err := c.checkLimits(ctx, v.voters, target, now)
+	if err != nil {
+		return Result{}, "", err
+	}
+	if limit != "" {
+		return Result{Outcome: OutcomeCommunityLimit}, operator, nil
 	}
 	// Protection may have arisen since the contributions: discard without trust deduction.
 	if reason := c.protect(target); reason != "" {
 		if err := c.audit(ctx, "community.contribution_dropped", target.String(), map[string]any{
 			"reason": reason, "voters": v.voters,
 		}); err != nil {
-			return Result{}, err
+			return Result{}, "", err
 		}
 		c.cand.drop(target, v.voters)
-		return Result{Outcome: Outcome(reason)}, nil
+		return Result{Outcome: Outcome(reason)}, "", nil
 	}
 	observeID, err := newWireID()
 	if err != nil {
-		return Result{}, err
+		return Result{}, "", err
 	}
 	blockID, err := newWireID()
 	if err != nil {
-		return Result{}, err
+		return Result{}, "", err
 	}
 	expires := min(v.expires, now+c.cfg.MaxTTL.Milliseconds())
 	confidence := math.Min(math.Max(v.weightSum/(2*c.cfg.T), 0), 1)
@@ -367,18 +373,18 @@ func (c *Consensus) create(ctx context.Context, v verdict, target netip.Prefix, 
 	}
 	signed, err := c.key.Sign(sign.ContextDecision, body)
 	if err != nil {
-		return Result{}, fmt.Errorf("sign observe: %w", err)
+		return Result{}, "", fmt.Errorf("sign observe: %w", err)
 	}
 	raw, err := json.Marshal(signed)
 	if err != nil {
-		return Result{}, err
+		return Result{}, "", err
 	}
 	audit, err := c.event("community.decision_created", target.String(), map[string]any{
 		"decision_id": hex.EncodeToString(observeID), "voters": v.voters, "confidence": confidence,
 		"canary_until_ms": now + c.cfg.CanaryPeriod.Milliseconds(), "expires_at_ms": expires,
 	})
 	if err != nil {
-		return Result{}, err
+		return Result{}, "", err
 	}
 	id, err := c.st.AddCommunityDecision(ctx, store.CommunityDecision{
 		ObserveID: observeID, BlockID: blockID, Target: target, State: store.CommunityCanary,
@@ -387,10 +393,10 @@ func (c *Consensus) create(ctx context.Context, v verdict, target netip.Prefix, 
 		Covered: units(target), SignedObserve: raw,
 	}, audit)
 	if err != nil {
-		return Result{}, fmt.Errorf("store decision: %w", err)
+		return Result{}, "", fmt.Errorf("store decision: %w", err)
 	}
 	c.cand.drop(target, v.voters)
-	return Result{Outcome: OutcomeApplied, DecisionID: id}, nil
+	return Result{Outcome: OutcomeApplied, DecisionID: id}, "", nil
 }
 
 // confirm handles a report for a target that a community decision already covers. Only reports after a dispute
@@ -470,43 +476,45 @@ func (c *Consensus) confirm(ctx context.Context, rec store.CommunityDecision, r 
 	return res, nil
 }
 
-// checkLimits reports whether a new decision for target with these voters would exceed a community limit:
-// new decisions per hour, covered addresses of the active decisions, and per operator.
-func (c *Consensus) checkLimits(ctx context.Context, voters []string, target netip.Prefix, now int64) (bool, error) {
+// checkLimits names the community limit that a new decision for target with these voters would exceed, or "" if none:
+// new decisions per hour, covered addresses of the active decisions, and per operator. operator is the operator that
+// reached its per-operator limit. A repeated refusal of one limit and operator is audited once per interval.
+func (c *Consensus) checkLimits(ctx context.Context, voters []string, target netip.Prefix, now int64) (
+	limit, operator string, err error) {
 	since := now - hourMs
 	usage, err := c.st.CommunityUsage(ctx, since, now)
 	if err != nil {
-		return false, err
+		return "", "", err
 	}
-	limit := ""
 	switch {
 	case usage.NewSince >= int64(c.cfg.MaxNewPerHour):
 		limit = "new_per_hour"
 	case usage.ActiveCovered+units(target) > c.cfg.MaxCoveredAddresses:
 		limit = "covered_addresses"
 	}
-	operator := ""
 	for _, op := range voters {
 		if limit != "" {
 			break
 		}
 		n, err := c.st.CommunityOperatorCreatedSince(ctx, op, since)
 		if err != nil {
-			return false, err
+			return "", "", err
 		}
 		if n >= int64(c.cfg.MaxNewPerOperatorPerHour) {
 			limit, operator = "new_per_operator", op
 		}
 	}
 	if limit == "" {
-		return false, nil
+		return "", "", nil
 	}
-	if err := c.audit(ctx, "community.limit_exceeded", target.String(), map[string]any{
-		"limit": limit, "operator": operator, "new_last_hour": usage.NewSince, "active_units": usage.ActiveCovered,
-	}); err != nil {
-		return false, err
+	if c.auditDue(operator, limit, now) {
+		if err := c.audit(ctx, "community.limit_exceeded", target.String(), map[string]any{
+			"limit": limit, "operator": operator, "new_last_hour": usage.NewSince, "active_units": usage.ActiveCovered,
+		}); err != nil {
+			return "", "", err
+		}
 	}
-	return true, nil
+	return limit, operator, nil
 }
 
 // penaltyDue reports whether peer may be penalized now, and records the penalty if so: at most one per

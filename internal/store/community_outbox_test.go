@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"path/filepath"
 	"testing"
@@ -389,5 +390,78 @@ func TestOutboxRebuildKeepsFilledOutbox(t *testing.T) {
 	}
 	if last != 4 || void != 0 {
 		t.Fatalf("new entry = ID %d void %d, want ID 4 not void: the sequence must go on", last, void)
+	}
+}
+
+// Security: a sub-master that becomes a canary and polls with a cursor from before the change records nothing for the
+// observe version it never got. The targeted entry is recorded only once the peer acknowledges it.
+func TestLateCanaryWithOldCursorRecordsNothing(t *testing.T) {
+	ctx := context.Background()
+	st := openCommunityStore(t)
+	communityPeer(t, st, "sub", false)
+	id := addDecision(t, st, communityDecision(1, 2, "10.0.0.1/32", 100_000))
+	old, err := st.OutboxHead(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setSubmaster(t, st, "sub", true, 60)
+	got := targetedFor(t, st, "sub")
+	if len(got) != 1 {
+		t.Fatalf("targeted entries = %+v, want one observe entry", got)
+	}
+	if err := st.RecordCommunityAck(ctx, "sub", old, 70); err != nil {
+		t.Fatal(err)
+	}
+	if ds, _ := st.CommunityDeliveries(ctx, id); len(ds) != 0 {
+		t.Fatalf("ack with the old cursor recorded %+v", ds)
+	}
+	if err := st.RecordCommunityAck(ctx, "sub", got[0].ID, 80); err != nil {
+		t.Fatal(err)
+	}
+	if ds, _ := st.CommunityDeliveries(ctx, id); len(ds) != 1 || ds[0].PeerID != "sub" {
+		t.Fatalf("ack over the targeted entry = %+v, want one delivery to sub", ds)
+	}
+}
+
+// Security: a sub-master that was changed to another role while a decision was withdrawn gets the revocations of the
+// withdrawn decisions, both IDs, when it is a downstream sub-master again. Expired decisions get none.
+func TestRoleBackToDownstreamGetsTargetedRevocations(t *testing.T) {
+	ctx := context.Background()
+	st := openCommunityStore(t)
+	communityPeer(t, st, "sub", false)
+	live := communityDecision(1, 2, "10.0.0.1/32", 100_000)
+	liveID := addDecision(t, st, live)
+	expiredID := addDecision(t, st, communityDecision(3, 4, "10.0.0.2/32", 70))
+	withdrawDecision(t, st, liveID, 50, "admin_withdraw")
+	withdrawDecision(t, st, expiredID, 50, "admin_withdraw")
+	p := testPeer("sub")
+	p.Role = "peer"
+	if err := st.UpdatePeer(ctx, p, testAudit("peer.update")); err != nil {
+		t.Fatal(err)
+	}
+	setSubmaster(t, st, "sub", false, 80)
+	want := map[string]bool{hex.EncodeToString(live.ObserveID): true, hex.EncodeToString(live.BlockID): true}
+	var got []string
+	for _, e := range targetedFor(t, st, "sub") {
+		if string(e.Body) == `{"version":"revoked"}` {
+			got = append(got, e.DecisionID)
+		}
+	}
+	if len(got) != 2 || !want[got[0]] || !want[got[1]] || got[0] == got[1] {
+		t.Fatalf("targeted revocations = %v, want the observe and block IDs of the live decision", got)
+	}
+}
+
+// A mere canary change of a sub-master queues no revocation: it has been downstream all along.
+func TestCanaryChangeQueuesNoRevocation(t *testing.T) {
+	st := openCommunityStore(t)
+	communityPeer(t, st, "sub", false)
+	id := addDecision(t, st, communityDecision(1, 2, "10.0.0.1/32", 100_000))
+	withdrawDecision(t, st, id, 50, "admin_withdraw")
+	setSubmaster(t, st, "sub", true, 60)
+	for _, e := range targetedFor(t, st, "sub") {
+		if string(e.Body) == `{"version":"revoked"}` {
+			t.Fatalf("revocation queued for a canary change: %+v", e)
+		}
 	}
 }

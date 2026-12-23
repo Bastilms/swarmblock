@@ -355,7 +355,6 @@ func (m *Master) adoptVote(ctx context.Context, zone string, lead store.Report) 
 	if err := json.Unmarshal(rd.Origin.Payload, &d); err != nil {
 		return err
 	}
-	d.Source = wire.Peer
 	from, err := m.st.Peer(ctx, lead.Sender)
 	if errors.Is(err, store.ErrNotFound) {
 		return peer.Reject(peer.ReasonDisabled, "peer %s of the lead vote is gone", lead.Sender)
@@ -365,6 +364,11 @@ func (m *Master) adoptVote(ctx context.Context, zone string, lead store.Report) 
 	}
 	if !from.Enabled || from.Receive != "apply" {
 		return peer.Reject(peer.ReasonDisabled, "peer %s no longer applies", from.MasterID)
+	}
+	// A lead vote of the upstream community is a community decision, as receiveDecision stores it.
+	d.Source = wire.Peer
+	if from.Role == RoleUpstreamCommunity {
+		d.Source = wire.Community
 	}
 	if err := m.adoptLocked(ctx, zone, d, from, lead.Relay, "peer_quorum"); err != nil {
 		return err

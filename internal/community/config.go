@@ -156,6 +156,15 @@ func (c Config) Validate() error {
 	return errors.Join(errs...)
 }
 
+// minLifeMs is the remaining life a contribution needs: more than one canary period when canaries are required,
+// else one second. The intake (Contribute) and the verdict (take) both use it.
+func (c Config) minLifeMs() int64 {
+	if c.CanaryRequired {
+		return c.CanaryPeriod.Milliseconds()
+	}
+	return 1000
+}
+
 func finitePositive(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) && v > 0 }
 
 func finiteNonNegative(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 }
