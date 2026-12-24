@@ -213,7 +213,7 @@ func EnrollAs(ctx context.Context, role pki.Role, dir string, pins Pins, tokenTe
 		DialContext:         dialTo(tok.Endpoint),
 		TLSHandshakeTimeout: 20 * time.Second,
 		HTTP2:               http2Config(),
-	}}
+	}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	defer m.CloseIdleConnections()
 	var resp wire.EnrollResponse
 	status, err := PostJSON(ctx, m, "https://"+tok.Endpoint+wire.PathEnroll,
@@ -279,7 +279,7 @@ func NewClient(id Identity, addr string) (*http.Client, error) {
 		TLSHandshakeTimeout: 20 * time.Second,
 		IdleConnTimeout:     90 * time.Second,
 		HTTP2:               http2Config(),
-	}}, nil
+	}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, nil
 }
 
 // dialTo ignores the address the HTTP layer asks for and dials addr.

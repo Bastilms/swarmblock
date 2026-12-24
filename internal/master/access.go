@@ -88,7 +88,7 @@ func (c AccessConfig) Validate() error {
 	if err != nil || host == "" || port == "" {
 		return errors.New("access.endpoint must be host:port")
 	}
-	if _, _, err := net.SplitHostPort(c.ClientEndpoint); err != nil || c.ClientEndpoint == "" {
+	if host, port, err := net.SplitHostPort(c.ClientEndpoint); err != nil || host == "" || port == "" {
 		return errors.New("access.client_endpoint must be host:port: members connect there")
 	}
 	if c.CommunityID == "" || c.CommunityKeyFile == "" {

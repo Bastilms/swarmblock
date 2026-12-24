@@ -374,7 +374,7 @@ func communityJoin(fs *flag.FlagSet) runFn {
 		return e.emit(raw, func(v any) error {
 			c := asObj(v)
 			e.note("joined the access master")
-			return writeKeyValues(e.out, c, "account_id", "access_master_id", "community_master_id")
+			return writeKeyValues(e.out, c, "account_id", "access_master_id", "community_master_id", "data_endpoint")
 		})
 	}
 }

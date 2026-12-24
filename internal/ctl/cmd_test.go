@@ -582,3 +582,17 @@ func TestKnownServiceListPrintsEveryPendingNetwork(t *testing.T) {
 		t.Fatalf("second service missing: %q", out)
 	}
 }
+
+// The data endpoint the access master chose is shown to the admin.
+func TestCommunityJoinShowsDataEndpoint(t *testing.T) {
+	isolate(t)
+	f := newFakeAPI(t)
+	f.code, f.reply = 200, `{"account_id":"a-1","access_master_id":"am","community_master_id":"cm","data_endpoint":"dp.example:7443","grace_until_ms":1700000000000}`
+	code, out, _ := f.run(t, "swba1.secret\n", "community", "join", "--token-file", "-")
+	if code != 0 {
+		t.Fatalf("join: %d", code)
+	}
+	if !strings.Contains(out, "dp.example:7443") {
+		t.Fatalf("output lacks the data endpoint:\n%s", out)
+	}
+}

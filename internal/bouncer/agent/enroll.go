@@ -111,7 +111,7 @@ func enrollFetch(ctx context.Context, cfg Config, tokenText string) (agentIdenti
 			return (&net.Dialer{}).DialContext(ctx, network, tok.Endpoint)
 		},
 		TLSHandshakeTimeout: 20 * time.Second,
-	}}
+	}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	defer cl.CloseIdleConnections()
 	var resp agentproto.CertResponse
 	status, err := session.PostJSON(ctx, cl, "https://"+tok.Endpoint+agentproto.PathEnroll,

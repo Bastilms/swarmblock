@@ -66,6 +66,7 @@ type CommunityJoined struct {
 	AccessMasterID  string
 	CommunityMaster string
 	GraceUntilMs    int64
+	DataEndpoint    string // client endpoint of the access master, chosen by it
 }
 
 // StartCommunity loads the link of this master, if it has one, and keeps ks for the join and the leave. Call it before
@@ -225,6 +226,12 @@ func (m *Master) JoinCommunity(ctx context.Context, actor Actor, req CommunityJo
 	if err != nil {
 		return CommunityJoined{}, err
 	}
+	// Checked before the link is set: a foreign peer with this ID would count as the link for a moment.
+	if _, err := m.st.Peer(ctx, mem.CommunityMaster); err == nil {
+		return CommunityJoined{}, fmt.Errorf("%w: a peer with this id or key exists; the token is used up, ask for a new one", ErrConflict)
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return CommunityJoined{}, err
+	}
 	// The key is stored before the rows; a failed write removes it again.
 	if err := m.link.ks.Store(ctx, linkKeyName, csrKey.Bytes()); err != nil {
 		return CommunityJoined{}, fmt.Errorf("store link key: %w", err)
@@ -236,6 +243,7 @@ func (m *Master) JoinCommunity(ctx context.Context, actor Actor, req CommunityJo
 	audit := m.auditBy(actor, "community.joined", mem.AccessMasterID, map[string]any{
 		"account_id": mem.AccountID, "community_master_id": mem.CommunityMaster,
 		"grace_until_ms": link.GraceUntilMs, "send_enabled": req.SendEnabled, "receive_mode": req.Receive,
+		"data_endpoint": mem.DataEndpoint,
 	})
 	if err := m.st.PutCommunityLink(ctx, p, link, *audit); err != nil {
 		m.dropLink(ctx)
@@ -247,7 +255,7 @@ func (m *Master) JoinCommunity(ctx context.Context, actor Actor, req CommunityJo
 	m.fed.setRates(p.MasterID, mustRates(p.RateLimits))
 	m.refreshPeerAddrs(ctx)
 	return CommunityJoined{AccountID: mem.AccountID, AccessMasterID: mem.AccessMasterID,
-		CommunityMaster: mem.CommunityMaster, GraceUntilMs: link.GraceUntilMs}, nil
+		CommunityMaster: mem.CommunityMaster, GraceUntilMs: link.GraceUntilMs, DataEndpoint: mem.DataEndpoint}, nil
 }
 
 // checkMembership checks the ids and endpoint of a join answer against the project rules and against this master.
@@ -260,8 +268,8 @@ func (m *Master) checkMembership(mem access.Membership) error {
 	if mem.AccessMasterID == m.cfg.MasterID || mem.CommunityMaster == m.cfg.MasterID {
 		return fmt.Errorf("%w: the join answer names this master", ErrInvalid)
 	}
-	if mem.DataEndpoint == "" {
-		return fmt.Errorf("%w: the access master names no client endpoint", ErrInvalid)
+	if host, port, err := net.SplitHostPort(mem.DataEndpoint); err != nil || host == "" || port == "" {
+		return fmt.Errorf("%w: the access master's client endpoint is not usable; the token is used up, ask for a new one", ErrInvalid)
 	}
 	if err := checkEndpoint(mem.DataEndpoint); err != nil {
 		return fmt.Errorf("%w: the access master's client endpoint: %v", ErrInvalid, err)
@@ -353,6 +361,12 @@ func (m *Master) renewLink(ctx context.Context, id string) {
 		}
 		fails = 0
 		slog.Info("community link certificate renewed", "peer", id)
+		// Even a valid answer must not start another renewal at once.
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Minute):
+		}
 	}
 }
 
@@ -394,6 +408,9 @@ func (m *Master) renewLinkOnce(ctx context.Context, id string) error {
 	leaf, err := x509.ParseCertificate(resp.Cert)
 	if err != nil {
 		return err
+	}
+	if !leaf.NotAfter.After(cur.cert.Leaf.NotAfter) {
+		return errors.New("renewal answered a certificate that does not outlast the current one")
 	}
 	if err := m.st.SetCommunityLinkCert(ctx, resp.Cert); err != nil {
 		return err

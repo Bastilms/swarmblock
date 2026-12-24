@@ -136,7 +136,8 @@ func (m *Master) peerPool(ctx context.Context) (*x509.CertPool, error) {
 	}
 	pool := x509.NewCertPool()
 	for _, p := range ps {
-		if !p.Enabled {
+		// The CA of the link is the access master's: it must not authenticate peers here (see authPeer).
+		if !p.Enabled || m.isLink(p.MasterID) {
 			continue
 		}
 		ca, err := x509.ParseCertificate(p.CA)
@@ -154,7 +155,8 @@ func (m *Master) authPeer(r *http.Request) (string, error) {
 	ctx := r.Context()
 	caOf := func(id string) ([]byte, bool) {
 		p, err := m.st.Peer(ctx, id)
-		if err != nil || !p.Enabled {
+		// The access master is not a peer of ours: its CA issues no master identity we accept.
+		if err != nil || !p.Enabled || m.isLink(id) {
 			return nil, false
 		}
 		return p.CA, true
@@ -400,8 +402,11 @@ func (m *Master) pollStep(ctx context.Context, p store.Peer) error {
 		return err
 	}
 	defer client.CloseIdleConnections()
+	// The link never resyncs: the access master's resync is unsigned, so its run and due flags are ignored.
+	link := m.isLink(p.MasterID)
 	req := ""
 	switch {
+	case link:
 	case p.InResync != nil:
 		req = string(p.InResync)
 	case p.InDue:
@@ -410,6 +415,10 @@ func (m *Master) pollStep(ctx context.Context, p store.Peer) error {
 	b, err := peer.Poll(ctx, client, p.Endpoint, p.InCursor, req)
 	if err != nil {
 		return err
+	}
+	if link {
+		// The access master may withhold messages but must not withdraw decisions or skip redelivery by a resync.
+		b.Resync = nil
 	}
 	if err := m.receiveBatch(ctx, p.MasterID, b); err != nil {
 		return err
@@ -427,6 +436,17 @@ func (m *Master) pollStep(ctx context.Context, p store.Peer) error {
 			return err
 		}
 		return m.st.SetPeerInResync(ctx, p.MasterID, raw, p.InDue)
+	case link:
+		// The cursor of the access master only moves forward; every answer that is not full pauses the next poll.
+		if b.Next > p.InCursor {
+			if err := m.st.SetPeerInCursor(ctx, p.MasterID, b.Next); err != nil {
+				return err
+			}
+		}
+		if len(b.Messages) < wire.MaxPeerMessages {
+			m.idleLink(ctx, p.MasterID)
+		}
+		return nil
 	case b.Next == p.InCursor:
 		m.idleLink(ctx, p.MasterID)
 		return nil

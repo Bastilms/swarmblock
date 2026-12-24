@@ -208,8 +208,9 @@ func Join(ctx context.Context, tokenText string, signing *sign.KeyPair, csrKey *
 	var pin [32]byte
 	copy(pin[:], tok.CAFinger)
 	client := &http.Client{
-		Timeout:   30 * time.Second,
-		Transport: &http.Transport{TLSClientConfig: pki.EnrollClientConfig(pin, host), ForceAttemptHTTP2: true},
+		Timeout:       30 * time.Second,
+		Transport:     &http.Transport{TLSClientConfig: pki.EnrollClientConfig(pin, host), ForceAttemptHTTP2: true},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	csr, err := pki.NewCSR(csrKey)
 	if err != nil {

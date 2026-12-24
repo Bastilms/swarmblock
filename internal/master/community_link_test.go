@@ -298,6 +298,8 @@ func TestLinkSurvivesRestartAndRenews(t *testing.T) {
 	if m2.linkCert(before.PeerID) == nil {
 		t.Fatal("the link is not loaded after the restart")
 	}
+	// Certificate times have whole seconds, and a renewal must outlast the current certificate.
+	time.Sleep(1100 * time.Millisecond)
 	if err := m2.renewLinkOnce(s.ctx, before.PeerID); err != nil {
 		t.Fatalf("renewal: %v", err)
 	}

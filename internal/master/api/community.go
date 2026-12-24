@@ -74,7 +74,7 @@ func (s *Server) joinCommunity(c *call) error {
 		return fromMaster(err)
 	}
 	return c.json(http.StatusOK, map[string]any{"account_id": v.AccountID, "access_master_id": v.AccessMasterID,
-		"community_master_id": v.CommunityMaster, "grace_until_ms": v.GraceUntilMs})
+		"community_master_id": v.CommunityMaster, "grace_until_ms": v.GraceUntilMs, "data_endpoint": v.DataEndpoint})
 }
 
 // leaveCommunity serves DELETE /api/v1/community/join: this master leaves its access master.
