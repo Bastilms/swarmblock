@@ -181,7 +181,7 @@ token must not contain control characters. Both are checked before any request.
 5. Per guest: a changed signed index (`InRelease`), a changed `Packages` index and a changed `.deb` (apt), or a changed
    `repomd.xml` and a changed `.rpm` (dnf) are refused; the install gives the expected users, groups, directories,
    units and no enabled service; the configuration from the examples and one running service (see the note below); the
-   upgrade to 0.2.1 with the guide's commands restarts the running service and nothing else; removal and, on Debian and
+   upgrade to 0.3.0 with the guide's commands restarts the running service and nothing else; removal and, on Debian and
    Ubuntu, purge keep the configuration, the state and the users.
 
 Not covered: the private registry with a token and the own CA of chapter 2.1 (the CA steps are the ones the test uses for

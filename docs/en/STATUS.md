@@ -2,7 +2,7 @@ English | [Deutsch](../de/STATUS.md)
 
 # swarmblock – Implementation status (Go)
 
-State of branch `go` on 2026-12-22. "Implemented" means that the code exists, that its package has tests and that a
+State of branch `go` on 2026-12-25. "Implemented" means that the code exists, that its package has tests and that a
 binary reaches it. Paths are relative to the repository root. The Rust version (release v0.1.2) is in branch `rust`;
 it is not the reference for the state of the Go code. The concept is in [TECH_STACK.md](TECH_STACK.md), the
 architecture of the code in [ARCHITECTURE.md](ARCHITECTURE.md).
@@ -20,7 +20,7 @@ architecture of the code in [ARCHITECTURE.md](ARCHITECTURE.md).
 | List state | `internal/liststore/` | yes | enforcer | persistent entries, dry-run state |
 | Scoring | `internal/scoring/` | yes | master | policy, score board, trust values, decay |
 | Scenarios | `internal/scenario/` | yes | master (`scenario sign`, `scenario verify`), client | format, validation, signed packages |
-| Store (SQLite) | `internal/store/` | yes | master | `Store` interface; migrations 0001 to 0006 are in the tree: 0002 outbox, 0003 peers, 0004 access master, 0005 community decisions, 0006 community entries in the outbox. Outbox kinds: `upsert`, `remove`, `dispute`, `community` |
+| Store (SQLite) | `internal/store/` | yes | master | `Store` interface; migrations 0001 to 0007 are in the tree: 0002 outbox, 0003 peers, 0004 access master, 0005 community decisions, 0006 community entries in the outbox, 0007 membership at an access master. Outbox kinds: `upsert`, `remove`, `dispute`, `community` |
 | Client identity | `internal/session/` | yes | client | identity key, enrollment with a token, TLS client |
 | Client daemon | `internal/client/` (`daemon.go`, `loops.go`, `store.go`, `status.go`, `auth.go`) | yes | `swarmblock-client daemon`, `enroll`, `status` | outbox, offsets, scenario loading and reload, stream |
 | Client sources | `internal/client/source/` | yes | client | files, journald, Docker reader, syslog, Kubernetes |
@@ -46,7 +46,7 @@ architecture of the code in [ARCHITECTURE.md](ARCHITECTURE.md).
 | Scenario distribution by the master | The master signs a package and sends it in the stream (`SetScenarios`, `sendScenarios`); the client stores it in `state_dir/scenarios.pkg` and checks it. | No admin route or `swarmblock-master` command calls `SetScenarios` yet. Until then a package is distributed by file (`scenario_package`). | `internal/master/admin_misc.go`, `internal/master/stream.go`, `internal/client/daemon.go` |
 | Zone creation and approval | `Master.CreateZone`, `ApproveClient`, `SuspendClient`, `RemoveClient` | Admin API routes exist for zones and clients; a fresh master needs a zone created through `swarmblockctl zone create`, which needs an API token from `swarmblock-master api-token create`. | `internal/master/admin_zone.go`, `internal/master/admin_clients.go` |
 | Metrics | Prometheus text on `metrics_listen` for the master (14 series in `internal/master/metrics.go`) and on the bouncer's loopback listener | No metrics endpoint for the client; no series for dry-run state or "would block" counts | `internal/master/metrics.go`, `internal/bouncer/metrics.go` |
-| Remote bouncer | Engine, targets, pull endpoint, agent | Corrections are in progress in another branch of work; enrollment needs a zone and a token created by an admin | `internal/bouncer/` |
+| Remote bouncer | Engine, targets, pull endpoint, agent | Enrollment needs a zone and a token created by an admin | `internal/bouncer/` |
 
 ## 3. Planned (concept, not yet built)
 

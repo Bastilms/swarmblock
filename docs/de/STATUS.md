@@ -2,7 +2,7 @@
 
 # swarmblock – Implementierungsstand (Go)
 
-Stand des Branches `go` am 22.12.2026. „Implementiert“ heißt: Der Code ist vorhanden, sein Paket hat Tests, und ein
+Stand des Branches `go` am 25.12.2026. „Implementiert“ heißt: Der Code ist vorhanden, sein Paket hat Tests, und ein
 Binary erreicht ihn. Pfade sind relativ zur Repository-Wurzel. Die Rust-Version (Release v0.1.2) liegt im Branch
 `rust`; sie ist nicht die Referenz für den Stand des Go-Codes. Das Konzept steht in [TECH_STACK.md](TECH_STACK.md), die
 Architektur des Codes in [ARCHITECTURE.md](ARCHITECTURE.md).
@@ -20,7 +20,7 @@ Architektur des Codes in [ARCHITECTURE.md](ARCHITECTURE.md).
 | Listenzustand | `internal/liststore/` | ja | Enforcer | dauerhafte Einträge, Dry-Run-Zustand |
 | Bewertung | `internal/scoring/` | ja | Master | Policy, Score-Board, Trust-Werte, Decay |
 | Szenarien | `internal/scenario/` | ja | Master (`scenario sign`, `scenario verify`), Client | Format, Validierung, signierte Pakete |
-| Store (SQLite) | `internal/store/` | ja | Master | Schnittstelle `Store`; Migrationen 0001 bis 0006 sind im Baum: 0002 Outbox, 0003 Peers, 0004 Access-Master, 0005 Community-Entscheidungen, 0006 Community-Einträge in der Outbox. Outbox-Arten: `upsert`, `remove`, `dispute`, `community` |
+| Store (SQLite) | `internal/store/` | ja | Master | Schnittstelle `Store`; Migrationen 0001 bis 0007 sind im Baum: 0002 Outbox, 0003 Peers, 0004 Access-Master, 0005 Community-Entscheidungen, 0006 Community-Einträge in der Outbox, 0007 Mitgliedschaft bei einem Access-Master. Outbox-Arten: `upsert`, `remove`, `dispute`, `community` |
 | Client-Identität | `internal/session/` | ja | Client | Identitätsschlüssel, Enrollment mit Token, TLS-Client |
 | Client-Daemon | `internal/client/` (`daemon.go`, `loops.go`, `store.go`, `status.go`, `auth.go`) | ja | `swarmblock-client daemon`, `enroll`, `status` | Outbox, Offsets, Laden und Neuladen der Szenarien, Stream |
 | Client-Quellen | `internal/client/source/` | ja | Client | Dateien, journald, Docker-Reader, Syslog, Kubernetes |
@@ -46,7 +46,7 @@ Architektur des Codes in [ARCHITECTURE.md](ARCHITECTURE.md).
 | Verteilung der Szenarien durch den Master | Der Master signiert ein Paket und sendet es im Stream (`SetScenarios`, `sendScenarios`); der Client speichert es in `state_dir/scenarios.pkg` und prüft es. | Noch keine Admin-Route und kein Befehl von `swarmblock-master` ruft `SetScenarios` auf. Bis dahin wird ein Paket über die Datei verteilt (`scenario_package`). | `internal/master/admin_misc.go`, `internal/master/stream.go`, `internal/client/daemon.go` |
 | Zonen anlegen und Freigabe | `Master.CreateZone`, `ApproveClient`, `SuspendClient`, `RemoveClient` | Admin-API-Routen für Zonen und Clients existieren. Ein frischer Master braucht eine Zone, angelegt mit `swarmblockctl zone create`; dafür ist ein API-Token aus `swarmblock-master api-token create` nötig. | `internal/master/admin_zone.go`, `internal/master/admin_clients.go` |
 | Metriken | Prometheus-Text auf `metrics_listen` für den Master (14 Reihen in `internal/master/metrics.go`) und auf dem Loopback-Listener des Bouncers | Kein Metrik-Endpunkt für den Client; keine Reihen für den Dry-Run-Zustand oder „würde sperren“-Zähler | `internal/master/metrics.go`, `internal/bouncer/metrics.go` |
-| Remote-Bouncer | Engine, Ziele, Pull-Endpunkt, Agent | Korrekturen laufen in einem anderen Arbeitszweig; das Enrollment braucht eine Zone und ein von einem Administrator angelegtes Token | `internal/bouncer/` |
+| Remote-Bouncer | Engine, Ziele, Pull-Endpunkt, Agent | Das Enrollment braucht eine Zone und ein von einem Administrator angelegtes Token | `internal/bouncer/` |
 
 ## 3. Geplant (nur im Konzept, noch nicht gebaut)
 

@@ -184,7 +184,7 @@ das Token darf keine Steuerzeichen enthalten. Beides wird vor jeder Anfrage gepr
 5. Pro Gast: ein geänderter signierter Index (`InRelease`), ein geänderter `Packages`-Index und ein geändertes `.deb` (apt)
    bzw. eine geänderte `repomd.xml` und ein geändertes `.rpm` (dnf) werden abgelehnt; die Installation liefert die erwarteten
    Benutzer, Gruppen, Verzeichnisse und Units und keinen aktivierten Dienst; danach die Konfiguration aus den Beispielen und
-   ein laufender Dienst (siehe Hinweis unten); die Aktualisierung auf 0.2.1 mit den Befehlen der Anleitung startet nur den
+   ein laufender Dienst (siehe Hinweis unten); die Aktualisierung auf 0.3.0 mit den Befehlen der Anleitung startet nur den
    laufenden Dienst neu; Entfernung und auf Debian und Ubuntu auch Purge behalten Konfiguration, Zustand und Benutzer.
 
 Nicht abgedeckt: die Private Registry mit Token und die eigene CA aus Kapitel 2.1 (die CA-Schritte sind die, die der Test für
