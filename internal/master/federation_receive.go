@@ -575,6 +575,11 @@ func (m *Master) maxPeerTTLms(ctx context.Context) (int64, error) {
 // the accept policy allows them and the peer is applied; they are not signed, so they weigh by the peer's trust
 // and are capped by the zone policy.
 func (m *Master) receiveAggregates(ctx context.Context, p store.Peer, aggs []wire.Aggregate) error {
+	// The access master's aggregates are unsigned and an honest one sends none: they are ignored, not refused, so the
+	// link is not penalised and its scores do not change (ADR-0014).
+	if m.isLink(p.MasterID) {
+		return nil
+	}
 	ap, err := peer.ParseAccept(string(p.AcceptPolicy))
 	if err != nil {
 		return err

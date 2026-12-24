@@ -19,15 +19,12 @@ const outboxScan = 200
 // the send (see federation_net.go).
 //
 // req is nil for an ordinary exchange. An empty Run asks for a new run; otherwise req continues the run. An
-// ordinary exchange starts a run by itself when the cursor is older than the retained outbox.
+// ordinary exchange starts a run by itself when the cursor is older than the retained outbox. The entries are
+// filtered with the peer row read after them (see peerNow), not with p.
 func (m *Master) peerBatch(ctx context.Context, p store.Peer, after int64, req *wire.Resync) (wire.PeerBatch, error) {
 	out := wire.PeerBatch{Next: after}
 	if !p.SendEnabled {
 		return out, nil
-	}
-	pol, err := peer.ParseForward(string(p.ForwardPolicy))
-	if err != nil {
-		return out, err
 	}
 	if req == nil {
 		gap, err := m.st.OutboxGap(ctx, after)
@@ -39,11 +36,18 @@ func (m *Master) peerBatch(ctx context.Context, p store.Peer, after int64, req *
 		}
 	}
 	if req != nil {
-		return m.resyncPage(ctx, p, pol, after, *req)
+		return m.resyncPage(ctx, p, after, *req)
 	}
 	entries, err := m.st.Outbox(ctx, after, outboxScan)
 	if err != nil {
 		return out, err
+	}
+	p, pol, err := m.peerNow(ctx, p.MasterID)
+	if err != nil {
+		return out, err
+	}
+	if !p.SendEnabled {
+		return out, nil
 	}
 	for _, e := range entries {
 		msg, ok, err := m.outboundMessage(ctx, p, pol, e)
@@ -68,6 +72,18 @@ func (m *Master) peerBatch(ctx context.Context, p store.Peer, after int64, req *
 		}
 	}
 	return out, nil
+}
+
+// peerNow reads the row of the peer and its forward policy for a batch. It is read after the outbox entries of the
+// batch: UpdatePeer commits a role or canary change together with the entries it targets, so a row read after them
+// is at least as new. A row read before them can still have the old role and drop those entries.
+func (m *Master) peerNow(ctx context.Context, id string) (store.Peer, peer.ForwardPolicy, error) {
+	p, err := m.st.Peer(ctx, id)
+	if err != nil {
+		return p, peer.ForwardPolicy{}, err
+	}
+	pol, err := peer.ParseForward(string(p.ForwardPolicy))
+	return p, pol, err
 }
 
 // outboundMessage builds the message for one outbox entry and the peer, or reports that the peer does not get it.

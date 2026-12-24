@@ -54,6 +54,7 @@ Every token issuance, token redemption and key registration is reported to the a
 Amended 2026-12-24 for the join in the Go version (`internal/master/community_link.go`). The security check of the join showed that "can withhold, but not forge or alter" needs explicit rules, because only the messages are signed, not the answers that carry them:
 
 - **Resync flags are ignored.** A small master ignores the resync state in an answer of the access master. Otherwise an empty answer with an end flag would withdraw every adopted community block.
+- **Aggregates of the link are ignored**, because they are unsigned and an honest access master sends none.
 - **The access master's CA authenticates no peer.** It is used only for connections that the small master opens.
 - **Redirects are refused** by every client of the project's own protocols, because a redirect could lead to another host or to plain HTTP (ADR-0028).
 - **No busy loops.** The small master pauses after every answer that is not full, and accepts a renewed certificate only if it outlasts the current one.

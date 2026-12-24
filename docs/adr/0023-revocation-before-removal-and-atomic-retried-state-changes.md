@@ -81,6 +81,7 @@ Amended 2026-12-23 for the community outbox of the Go version (`internal/store/c
 - **Delivery by acknowledgement.** A delivery is recorded when the peer acknowledges it: a poll cursor that passes the entry, or a push that the peer accepted. Only entries that the peer may hold at that time are recorded.
 - **Pauses.** A dispute pause voids the community entries of the decision that are still in the outbox, so that they cannot count as delivered later. When the pause ends, the due version is queued once.
 - **Targeted entries.** A sub-master that becomes a canary or a downstream sub-master later receives the versions it needs, and the revocations of withdrawn decisions that have not expired, as entries for that peer only.
+- **Peer row after the entries.** A batch is filtered with the peer row that is read after its outbox entries. A role or canary change commits together with its targeted entries, so an older row could drop them while the cursor moves on.
 - **Known limit, accepted.** If a dispute pause starts after a block has reached a sub-master and before that sub-master acknowledged it, and a full resync runs during the pause, the sub-master drops the block until it expires (at most the TTL, default 24 hours).
 
 Tests: `TestRevocationSurvivesRestartBeforeAcknowledgement`, `TestPausedBlockHeldByPeerStaysListedAndIsNotResent`, `TestPausedBlockNotHeldIsSentOnceAfterThePause`, `TestTargetedEntryIsSentOnlyToItsPeer` and `TestPollingLateCanaryGetsObserve` in `internal/master/`.

@@ -7,7 +7,6 @@ import (
 	"slices"
 	"time"
 
-	"git.ar21.de/sebleh/swarmblock/internal/peer"
 	"git.ar21.de/sebleh/swarmblock/internal/store"
 	"git.ar21.de/sebleh/swarmblock/internal/wire"
 )
@@ -39,9 +38,9 @@ type resyncRun struct {
 }
 
 // resyncPage returns one page of a run after the position in st. An empty or unknown run starts a run that covers
-// the outbox up to its current head; the cursor moves to that head at the end.
-func (m *Master) resyncPage(ctx context.Context, p store.Peer, pol peer.ForwardPolicy, after int64,
-	st wire.Resync) (wire.PeerBatch, error) {
+// the outbox up to its current head; the cursor moves to that head at the end. Every page is filtered with the peer
+// row read after the head (see peerNow): a row read before it could miss a change that the run covers.
+func (m *Master) resyncPage(ctx context.Context, p store.Peer, after int64, st wire.Resync) (wire.PeerBatch, error) {
 	now := m.Now()
 	run, ok := m.fed.runOf(p.MasterID, st.Run)
 	if !ok {
@@ -55,6 +54,13 @@ func (m *Master) resyncPage(ctx context.Context, p store.Peer, pol peer.ForwardP
 		}
 		st.Run = id
 		run = resyncRun{peer: p.MasterID, until: head}
+	}
+	p, pol, err := m.peerNow(ctx, p.MasterID)
+	if err != nil {
+		return wire.PeerBatch{}, err
+	}
+	if !p.SendEnabled {
+		return wire.PeerBatch{Next: after}, nil
 	}
 	out := wire.PeerBatch{Next: after}
 	if !run.comDone {
