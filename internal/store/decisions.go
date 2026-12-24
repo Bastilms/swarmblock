@@ -559,3 +559,70 @@ func (s *sqliteStore) CompactLog(ctx context.Context, keep uint64) (int64, error
 	})
 	return deleted, err
 }
+
+// pruneBatch is how many decisions PruneDecisions deletes in one transaction.
+const pruneBatch = 1000
+
+// pruneDecisionsSQL selects the next batch of decisions PruneDecisions may delete, after the rowid cursor.
+// decisions is a rowid table, so the cursor reads the table once per run; the log check uses decision_log_id.
+const pruneDecisionsSQL = `SELECT rowid, zone, id FROM decisions
+	WHERE rowid > ?1 AND removed_at_ms > 0 AND removed_at_ms < ?2 AND expires_at_ms < ?2
+	AND NOT EXISTS (SELECT 1 FROM decision_log l WHERE l.zone = decisions.zone AND l.id = decisions.id)
+	ORDER BY rowid LIMIT ?3`
+
+// PruneDecisions deletes the decisions that were removed and expired before beforeMs, with their peer chains. A
+// decision that a change log entry still names stays, as ChangesSince reads it. Each batch is one transaction, so
+// the writer is not held long after a big backlog. It returns the number of decisions deleted.
+func (s *sqliteStore) PruneDecisions(ctx context.Context, beforeMs int64) (int64, error) {
+	type victim struct {
+		rowid int64
+		zone  string
+		id    []byte
+	}
+	var deleted, after int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return deleted, err
+		}
+		var batch []victim
+		err := s.write(ctx, func(tx *sql.Tx) error {
+			batch = batch[:0]
+			rows, err := tx.QueryContext(ctx, pruneDecisionsSQL, after, beforeMs, pruneBatch)
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				var v victim
+				if err := rows.Scan(&v.rowid, &v.zone, &v.id); err != nil {
+					_ = rows.Close()
+					return err
+				}
+				batch = append(batch, v)
+			}
+			if err := rows.Close(); err != nil {
+				return err
+			}
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			for _, v := range batch {
+				if _, err := tx.ExecContext(ctx, `DELETE FROM peer_chains WHERE zone = ? AND decision_id = ?`,
+					v.zone, v.id); err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, `DELETE FROM decisions WHERE rowid = ?`, v.rowid); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return deleted, err
+		}
+		if len(batch) == 0 {
+			return deleted, nil
+		}
+		deleted += int64(len(batch))
+		after = batch[len(batch)-1].rowid
+	}
+}

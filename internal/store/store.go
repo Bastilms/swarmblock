@@ -277,6 +277,9 @@ type Store interface {
 	Expire(ctx context.Context, nowMs int64) ([]Expired, error)
 	// CompactLog keeps the newest keep log entries of each zone.
 	CompactLog(ctx context.Context, keep uint64) (int64, error)
+	// PruneDecisions deletes the decisions removed and expired before beforeMs, with their peer chains, unless
+	// a change log entry still names them.
+	PruneDecisions(ctx context.Context, beforeMs int64) (int64, error)
 
 	// Strikes.
 	GetStrike(ctx context.Context, target netip.Prefix) (Strike, error)

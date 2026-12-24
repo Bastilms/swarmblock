@@ -296,7 +296,9 @@ decision_log, strikes, seen_batches, audit_events, master_state, api_tokens, use
 with the outbox kinds below) and 0007 (membership of a small master at an access master) are in the tree; see [STATUS.md](STATUS.md) for the state of the code that uses them.
 
 Audit events are kept for `audit_retention` (default 365 days). Strikes are kept 30 days and outbox rows 7 days, both
-pruned hourly (`jobs.go`: `pruneJob`).
+pruned hourly (`jobs.go`: `pruneJob`). A removed decision is deleted, with its peer chain, once it was removed and
+expired at least 7 days ago (`decisionRetention`) and the change log no longer names it. The change log keeps the
+newest `log_keep` versions per zone, so that bounds how soon a removed decision goes. Active decisions are never deleted.
 
 The outbox of the master (table `outbox`) has four kinds. `upsert` and `remove` announce a shared decision of a zone to
 its peers. `dispute` queues a dispute for one upstream community master. `community` carries a version or a revocation of a
@@ -332,7 +334,7 @@ Files are written atomically (`internal/fsutil`: `WriteAtomic`) with the mode of
 | `retry` | 1 min | Repeat failed adjustments. |
 | `own_addresses` | 10 min | Re-read the master's own addresses. |
 | `known_services` | 24 h | Fetch the configured vendor and crawler lists (HTTPS only). |
-| `prune` | 1 h | Strikes, outbox and old audit rows. |
+| `prune` | 1 h | Strikes, outbox, removed decisions and old audit rows. |
 | `server_cert` | 1 h | Renew the server certificate before it expires. |
 
 ### 10.2 Client

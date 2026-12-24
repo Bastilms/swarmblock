@@ -22,6 +22,9 @@ const (
 	strikeRetention = 30 * 24 * time.Hour
 	// outboxRetention is how long federation entries stay for the peers to read them.
 	outboxRetention = 7 * 24 * time.Hour
+	// decisionRetention keeps removed decisions after their expiry. Outbox entries of a removal look up the decision
+	// and its peer chain, so the rows must outlive those entries; outboxRetention is the longest of these readers.
+	decisionRetention = outboxRetention
 )
 
 // RunJobs runs the periodic work until ctx ends: expiry, list refresh, trust write-back, retries, own addresses,
@@ -176,7 +179,8 @@ func (m *Master) ownAddrJob(ctx context.Context) error {
 	return err
 }
 
-// pruneJob removes old replay records, strikes, audit events and expired change log entries.
+// pruneJob removes old replay records, strikes, audit events, expired change log entries, and removed decisions
+// that expired long ago.
 func (m *Master) pruneJob(ctx context.Context) error {
 	now := m.Now()
 	var errs error
@@ -193,6 +197,9 @@ func (m *Master) pruneJob(ctx context.Context) error {
 		errs = errors.Join(errs, err)
 	}
 	if _, err := m.st.PruneOutbox(ctx, now-outboxRetention.Milliseconds()); err != nil {
+		errs = errors.Join(errs, err)
+	}
+	if _, err := m.st.PruneDecisions(ctx, now-decisionRetention.Milliseconds()); err != nil {
 		errs = errors.Join(errs, err)
 	}
 	m.pruneZones(now)

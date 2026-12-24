@@ -311,7 +311,10 @@ zweite Implementierung derselben Schnittstelle. Die Migrationen 0003 (Peers), 00
 mit den unten genannten Outbox-Arten) und 0007 (Mitgliedschaft eines Kleinstmasters bei einem Access-Master) sind im Baum; zum Stand des Codes, der sie nutzt, siehe [STATUS.md](STATUS.md).
 
 Audit-Ereignisse werden `audit_retention` lang aufbewahrt (Standard 365 Tage). Strikes werden 30 Tage, Outbox-Zeilen 7 Tage
-gehalten; beides wird stündlich gelöscht (`jobs.go`: `pruneJob`).
+gehalten; beides wird stündlich gelöscht (`jobs.go`: `pruneJob`). Eine entfernte Entscheidung wird samt ihrer Peer-Kette
+gelöscht, wenn sie mindestens 7 Tage zuvor entfernt wurde und abgelaufen ist (`decisionRetention`) und das Änderungsprotokoll
+sie nicht mehr nennt. Das Änderungsprotokoll behält die neuesten `log_keep` Versionen je Zone; das begrenzt, wie schnell eine
+entfernte Entscheidung gelöscht wird. Aktive Entscheidungen werden nie gelöscht.
 
 Die Outbox des Masters (Tabelle `outbox`) kennt vier Arten. `upsert` und `remove` melden eine geteilte Entscheidung einer Zone
 an ihre Peers. `dispute` stellt einen Einspruch an einen vorgeordneten Community-Master in die Warteschlange. `community` trägt
@@ -348,7 +351,7 @@ Dateien werden atomar geschrieben (`internal/fsutil`: `WriteAtomic`) mit dem Mod
 | `retry` | 1 min | Fehlgeschlagene Anpassungen wiederholen. |
 | `own_addresses` | 10 min | Eigene Adressen des Masters neu lesen. |
 | `known_services` | 24 h | Die konfigurierten Listen von Anbietern und Crawlern holen (nur HTTPS). |
-| `prune` | 1 h | Strikes, Outbox und alte Audit-Zeilen entfernen. |
+| `prune` | 1 h | Strikes, Outbox, entfernte Entscheidungen und alte Audit-Zeilen entfernen. |
 | `server_cert` | 1 h | Serverzertifikat erneuern, bevor es abläuft. |
 
 ### 10.2 Client
