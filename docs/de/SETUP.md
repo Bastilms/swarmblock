@@ -128,7 +128,7 @@ Erwartete Ausgabe (zum Zeitpunkt der Erstellung):
 0.2.1
 ```
 
-Die Binaries geben noch keine Version aus. Die Version im Dateinamen der Pakete und im Tag der Images ist die einzige Versionsangabe.
+Nur der Client gibt seine Version aus (2.1); die anderen Binaries geben noch keine Version aus. Für sie ist die Version im Dateinamen der Pakete und im Tag der Images die einzige Versionsangabe.
 
 ### 2.1 Client-Pakete aus der Forgejo-Registry
 
@@ -194,6 +194,8 @@ Erwartete Ausgabe: `swarmblock-client-0.2.1-1.x86_64` (oder `.aarch64`).
 Meldet `dnf` oder `apt` einen Signatur- oder Prüfsummenfehler, halte an und prüfe die Schlüssel-URL und die Registry, bevor du
 eine Einstellung änderst. Beide Paketverwalter lehnen einen geänderten Index und ein geändertes Paket ab; schalte die Prüfung
 nicht ab, um an einem solchen Fehler vorbeizukommen.
+
+Die installierte Version des Clients zeigt `swarmblock-client --version` an; die Ausgabe ist `swarmblock-client` gefolgt von der Version des Pakets ohne den Zusatz `-1`.
 
 #### Private Registry oder eigene Zertifizierungsstelle
 

@@ -82,8 +82,9 @@ log "ok: no warning from the post-install script ($MODE)"
 
 check_ctl
 check "binary is executable" test -x /usr/bin/swarmblock-client
-# No arguments: usage on stderr and exit status 2 (no --version or --help exists in the client).
+# No arguments: usage on stderr and exit status 2.
 check "binary prints usage and exits 2" sh -c '/usr/bin/swarmblock-client >/dev/null 2>&1; test $? -eq 2'
+check "swarmblock-client --version prints exactly the packaged version" sh -c '[ "$(/usr/bin/swarmblock-client --version; echo x)" = "$(printf "swarmblock-client %s\nx" "$SWB_EXPECTED_VERSION")" ]'
 for f in swarmblock-client.service swarmblock-enforcer.service swarmblock-docker-reader.service; do
     check "unit $f installed" test -f "/usr/lib/systemd/system/$f"
 done

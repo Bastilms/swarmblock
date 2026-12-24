@@ -11,11 +11,18 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"syscall"
 
 	"git.ar21.de/sebleh/swarmblock/internal/client"
 	"git.ar21.de/sebleh/swarmblock/internal/enforce"
 )
+
+// version is set at build time with -X main.version=<packaging/VERSION>.
+var version = "dev"
+
+// commands lists the commands run accepts; anything else is rejected before a file is read.
+var commands = []string{"enroll", "daemon", "enforcer", "docker-reader", "status"}
 
 const usage = `usage: swarmblock-client <command> [flags]
 
@@ -26,24 +33,52 @@ commands:
   enforcer       -config FILE                      privileged firewall process (CAP_NET_ADMIN)
   docker-reader  -config FILE                      reads Docker logs for the daemon
   status         -config FILE [-json]              enforcer state
+  version                                          print the version (also --version, -version)
+  help                                             print this help (also -h, --help)
 `
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
-	if len(os.Args) < 2 {
-		fmt.Fprint(os.Stderr, usage)
-		os.Exit(2)
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	if err := run(ctx, os.Args[1], os.Args[2:]); err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
-		os.Exit(1)
-	}
+	code := execute(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
 }
 
-func run(ctx context.Context, cmd string, args []string) error {
+// execute runs the command line and returns the exit code. Help and version need no configuration file.
+func execute(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+	switch args[0] {
+	case "--version", "-version", "version":
+		fmt.Fprintf(stdout, "swarmblock-client %s\n", version)
+		return 0
+	case "--help", "-h", "help":
+		fmt.Fprint(stdout, usage)
+		return 0
+	}
+	if !slices.Contains(commands, args[0]) {
+		fmt.Fprintf(stderr, "error: unknown command %q\n%s", args[0], usage)
+		return 2
+	}
+	err := run(ctx, args[0], args[1:], stdout)
+	if errors.Is(err, flag.ErrHelp) {
+		fmt.Fprint(stdout, usage)
+		return 0
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, "error:", err)
+		return 1
+	}
+	return 0
+}
+
+func run(ctx context.Context, cmd string, args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
+	// Parse errors are returned and printed once by execute; -h prints the usage there too.
+	fs.SetOutput(io.Discard)
 	configPath := fs.String("config", "", "configuration file (TOML)")
 	tokenFile := fs.String("token-file", "", "enrollment token file; - reads stdin")
 	asJSON := fs.Bool("json", false, "print the status as one JSON object")
@@ -71,7 +106,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 			return fmt.Errorf("cannot read the token: %w", err)
 		}
 		if *handover {
-			return client.EnrollHandover(ctx, cfg, token, os.Stdout)
+			return client.EnrollHandover(ctx, cfg, token, stdout)
 		}
 		if os.Geteuid() == 0 {
 			abs, err := filepath.Abs(*configPath)
@@ -82,7 +117,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 			if err != nil {
 				return err
 			}
-			fmt.Printf("enrolled as client %s in zone %s; master key installed as %s; waiting for approval by an administrator\n",
+			fmt.Fprintf(stdout, "enrolled as client %s in zone %s; master key installed as %s; waiting for approval by an administrator\n",
 				id, zone, cfg.MasterKeyFile)
 			return nil
 		}
@@ -90,8 +125,8 @@ func run(ctx context.Context, cmd string, args []string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Printf("enrolled as client %s in zone %s; waiting for approval by an administrator\n", id, zone)
-		fmt.Printf("as root, install the master key: install -m 0644 %s %s\n", keyPath, cfg.MasterKeyFile)
+		fmt.Fprintf(stdout, "enrolled as client %s in zone %s; waiting for approval by an administrator\n", id, zone)
+		fmt.Fprintf(stdout, "as root, install the master key: install -m 0644 %s %s\n", keyPath, cfg.MasterKeyFile)
 		return nil
 	case "daemon":
 		return client.Run(ctx, cfg)
@@ -102,10 +137,11 @@ func run(ctx context.Context, cmd string, args []string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Print(out)
+		fmt.Fprint(stdout, out)
 		return nil
+	default:
+		return fmt.Errorf("unknown command %q", cmd)
 	}
-	return fmt.Errorf("unknown command %q\n%s", cmd, usage)
 }
 
 // maxToken bounds the token file; tokens are short text.

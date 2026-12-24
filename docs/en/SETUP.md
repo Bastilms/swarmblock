@@ -128,8 +128,8 @@ Expected output (at the time of writing):
 0.2.1
 ```
 
-The binaries print no version yet. The version in the file name of the packages and the tag of the images is the
-only version information.
+Only the client prints its version (2.1); the other binaries print no version yet. For them, the version in the file name
+of the packages and the tag of the images is the only version information.
 
 ### 2.1 Client packages from the Forgejo registry
 
@@ -195,6 +195,8 @@ Expected output: `swarmblock-client-0.2.1-1.x86_64` (or `.aarch64`).
 If `dnf` or `apt` reports a signature or checksum error, stop and check the key URL and the registry before you change
 any setting. Both package managers refuse a changed index or a changed package; do not switch the checks off to get past
 such an error.
+
+The installed client reports its version with `swarmblock-client --version`; the output is `swarmblock-client` followed by the version of the package without the suffix `-1`.
 
 #### Private registry or its own certificate authority
 

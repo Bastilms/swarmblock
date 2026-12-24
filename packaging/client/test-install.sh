@@ -71,7 +71,7 @@ run_modes() {
     for mode in with-docker-group without-docker-group ctl-only; do
         name="swb-pkg-$kind-$tag-$mode"
         docker run --rm --name "$name" \
-            -v "$DIST":/pkgs:ro -v "$HERE/tests":/tests:ro \
+            -v "$DIST":/pkgs:ro -v "$HERE/tests":/tests:ro -e "SWB_EXPECTED_VERSION=$VERSION" \
             "$image" sh "/tests/$script" "/pkgs/$client" "/pkgs/$ctl" "$mode" \
             >"$WORK/$name.log" 2>&1 &
         started="$started $!:$name"

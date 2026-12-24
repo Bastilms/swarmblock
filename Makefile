@@ -29,6 +29,8 @@ GOVULNCHECK_VERSION ?= v1.11.0
 IMAGE_NS ?= swarmblock
 IMAGE_PLATFORM ?= $(shell $(DOCKER) version --format '{{.Server.Os}}/{{.Server.Arch}}')
 PKG_DIR ?= dist/client-packages
+# The version the client reports with --version (-X main.version).
+APP_VERSION := $(shell tr -d ' \n' < packaging/VERSION)
 
 PROJECT = -v "$(CURDIR)":/work -w /work
 GO_CACHE = -v swarmblock-gomod:/go/pkg/mod -v swarmblock-gocache:/root/.cache/go-build
@@ -63,7 +65,7 @@ vuln:
 	$(GO_RUN) go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
 
 build:
-	$(GO_RUN) sh -c 'go build -trimpath -ldflags="-s -w" -o dist/bin/ ./cmd/swarmblock-master ./cmd/swarmblock-client ./cmd/swarmblock-bouncer ./cmd/swarmblockctl'
+	$(GO_RUN) sh -c 'go build -trimpath -ldflags="-s -w -X main.version=$(APP_VERSION)" -o dist/bin/ ./cmd/swarmblock-master ./cmd/swarmblock-client ./cmd/swarmblock-bouncer ./cmd/swarmblockctl'
 
 # The bouncer runs on FreeBSD (pf) and Windows as an agent too; one directory per platform, no cgo.
 bouncer-cross:

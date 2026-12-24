@@ -56,7 +56,7 @@ CTL_BIN="$WORK/swarmblockctl"
 
 echo "build-client-packages: building swarmblock-client and swarmblockctl $VERSION for linux/$DEB_ARCH (static)"
 CGO_ENABLED=0 GOOS=linux GOARCH=$DEB_ARCH \
-    go build -trimpath -ldflags='-s -w' -o "$BIN" ./cmd/swarmblock-client
+    go build -trimpath -ldflags="-s -w -X main.version=$VERSION" -o "$BIN" ./cmd/swarmblock-client
 CGO_ENABLED=0 GOOS=linux GOARCH=$DEB_ARCH \
     go build -trimpath -ldflags='-s -w' -o "$CTL_BIN" ./cmd/swarmblockctl
 [ -x "$BIN" ] || fail "binary not built: $BIN"
