@@ -292,10 +292,10 @@ func TestTombstoneKeepsFirstRevocation(t *testing.T) {
 	ctx := context.Background()
 	st := openPeerStore(t)
 	first := Tombstone{Revocation: []byte(`{"key_id":"a"}`), UntilMs: 500, Sender: "alpha"}
-	if err := st.PutTombstone(ctx, peerDecisionID, "beta", first, 10); err != nil {
+	if err := st.PutTombstone(ctx, peerDecisionID, "beta", first, 0, 10); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.PutTombstone(ctx, peerDecisionID, "beta", Tombstone{Revocation: []byte(`{}`), UntilMs: 900, Sender: "alpha"}, 10); err != nil {
+	if err := st.PutTombstone(ctx, peerDecisionID, "beta", Tombstone{Revocation: []byte(`{}`), UntilMs: 900, Sender: "alpha"}, 0, 10); err != nil {
 		t.Fatal(err)
 	}
 	got, ok, err := st.Tombstone(ctx, peerDecisionID, "beta")
@@ -312,11 +312,11 @@ func TestTombstonesAreKeyedByOrigin(t *testing.T) {
 	ctx := context.Background()
 	st := openPeerStore(t)
 	forged := Tombstone{Revocation: []byte(`{"origin":"alpha"}`), UntilMs: 500, Sender: "alpha"}
-	if err := st.PutTombstone(ctx, peerDecisionID, "alpha", forged, 10); err != nil {
+	if err := st.PutTombstone(ctx, peerDecisionID, "alpha", forged, 0, 10); err != nil {
 		t.Fatal(err)
 	}
 	real := Tombstone{Revocation: []byte(`{"origin":"beta"}`), UntilMs: 900, Sender: "beta"}
-	if err := st.PutTombstone(ctx, peerDecisionID, "beta", real, 10); err != nil {
+	if err := st.PutTombstone(ctx, peerDecisionID, "beta", real, 0, 10); err != nil {
 		t.Fatal(err)
 	}
 	got, ok, err := st.Tombstone(ctx, peerDecisionID, "beta")
@@ -335,7 +335,7 @@ func TestPendingTombstonesAreCappedPerOriginAndSender(t *testing.T) {
 	st := openPeerStore(t)
 	put := func(n int, origin, sender string, pending bool) error {
 		return st.PutTombstone(ctx, fmt.Sprintf("%032x", n), origin,
-			Tombstone{Revocation: []byte(`{}`), UntilMs: 900, Sender: sender, Pending: pending}, 2)
+			Tombstone{Revocation: []byte(`{}`), UntilMs: 900, Sender: sender, Pending: pending}, 0, 2)
 	}
 	for _, n := range []int{1, 2} {
 		if err := put(n, "beta", "alpha", true); err != nil {

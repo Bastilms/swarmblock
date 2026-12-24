@@ -244,7 +244,7 @@ func (m *Master) receiveDecision(ctx context.Context, p store.Peer, rd wire.Rela
 			rejected = peer.Reject(peer.ReasonProtected, "%s", reason)
 			continue
 		}
-		if _, known, err := m.st.DecisionAny(ctx, zone, d.ID); err != nil {
+		if known, err := m.st.AdoptedDecision(ctx, zone, d.ID, d.Origin); err != nil {
 			return err
 		} else if known {
 			// Adopted or withdrawn before: a repeat adds nothing, but a running resync must still list it.
@@ -484,7 +484,7 @@ func (m *Master) receiveRevocation(ctx context.Context, p store.Peer, rs wire.Si
 	if _, err := m.st.DeleteReports(ctx, rev.Origin, rev.DecisionID); err != nil {
 		return err
 	}
-	known, err := m.st.KnownDecision(ctx, rev.DecisionID)
+	known, err := m.st.KnownDecision(ctx, rev.Origin, rev.DecisionID)
 	if err != nil {
 		return err
 	}
@@ -504,7 +504,7 @@ func (m *Master) receiveRevocation(ctx context.Context, p store.Peer, rs wire.Si
 	}
 	tomb := store.Tombstone{Revocation: raw, UntilMs: now + until, Sender: p.MasterID, Pending: !known}
 	// Pending tombstones are capped at the votes per sender: that bounds the disk a peer can fill with unseen IDs.
-	err = m.st.PutTombstone(ctx, rev.DecisionID, rev.Origin, tomb, reportPerSender)
+	err = m.st.PutTombstone(ctx, rev.DecisionID, rev.Origin, tomb, now, reportPerSender)
 	if errors.Is(err, store.ErrTombstoneLimit) {
 		return peer.Reject(peer.ReasonSenderLimit, "pending revocations of %s or %s at the limit", rev.Origin, p.MasterID)
 	}

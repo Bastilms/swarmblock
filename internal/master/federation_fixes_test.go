@@ -305,7 +305,7 @@ func TestRevocationsOfUnseenDecisionsAreCapped(t *testing.T) {
 	}
 	for i := range reportPerSender {
 		tomb := store.Tombstone{Revocation: []byte(`{}`), UntilMs: now + 1_000_000, Sender: "alpha", Pending: true}
-		if err := r.m.st.PutTombstone(ctx, fmt.Sprintf("%032x", i+1), "alpha", tomb, reportPerSender); err != nil {
+		if err := r.m.st.PutTombstone(ctx, fmt.Sprintf("%032x", i+1), "alpha", tomb, now, reportPerSender); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -343,7 +343,7 @@ func TestRevokedVoteCountsTowardTheTombstoneCap(t *testing.T) {
 	now := clk.Now().UnixMilli()
 	for i := range reportPerSender {
 		tomb := store.Tombstone{Revocation: []byte(`{}`), UntilMs: now + 1_000_000, Sender: "alpha", Pending: true}
-		if err := r.m.st.PutTombstone(ctx, fmt.Sprintf("%032x", i+1), "alpha", tomb, reportPerSender); err != nil {
+		if err := r.m.st.PutTombstone(ctx, fmt.Sprintf("%032x", i+1), "alpha", tomb, now, reportPerSender); err != nil {
 			t.Fatal(err)
 		}
 	}

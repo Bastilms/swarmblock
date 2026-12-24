@@ -53,7 +53,7 @@ func (f *federation) hourCount(from string, now int64) *sourceCount {
 // sourceAllows refuses a decision of a peer that would exceed the source limits. A decision that is already
 // adopted in the zone adds nothing and always passes.
 func (m *Master) sourceAllows(ctx context.Context, from, zone string, d wire.Decision, now int64) error {
-	_, known, err := m.st.DecisionAny(ctx, zone, d.ID)
+	known, err := m.st.AdoptedDecision(ctx, zone, d.ID, d.Origin)
 	if err != nil || known {
 		return err
 	}

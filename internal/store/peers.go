@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -253,8 +255,10 @@ func (s *sqliteStore) SetPeerOutCursor(ctx context.Context, masterID string, cur
 }
 
 // AdoptPeerDecision stores a block decision adopted from a peer with its chain in one transaction, as the next
-// version of the zone. An observe decision is stored but never shared. It returns false, and changes nothing,
-// if the zone already has a row with the ID, so repeated deliveries and withdrawn decisions are not stored again.
+// version of the zone. An observe decision is stored but never shared. It returns false, and changes nothing, if
+// the decision is already adopted from its origin (AdoptedDecision), so repeated deliveries and withdrawn decisions
+// are not stored again. If the zone holds the ID for another origin, or for a local or removed decision, the
+// decision is stored under a random local ID, and the original ID stays its origin_id (ADR-0022, as for a cut block).
 func (s *sqliteStore) AdoptPeerDecision(ctx context.Context, zone string, d wire.Decision, from string,
 	relay []byte, audit AuditEvent) (bool, error) {
 	p, err := prepare(zone, d)
@@ -264,21 +268,37 @@ func (s *sqliteStore) AdoptPeerDecision(ctx context.Context, zone string, d wire
 	if d.Action == wire.Observe {
 		p.d.Shareable = false
 	}
+	originID := p.id
 	stored := false
 	err = s.write(ctx, func(tx *sql.Tx) error {
-		var one int
-		err := tx.QueryRowContext(ctx, `SELECT 1 FROM decisions WHERE zone = ? AND id = ?`, zone, p.id).Scan(&one)
-		if err == nil {
-			return nil
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
+		done, err := adopted(ctx, tx, zone, originID, d.Origin)
+		if err != nil || done {
 			return err
+		}
+		held, err := heldIn(ctx, tx, zone, originID)
+		if err != nil {
+			return err
+		}
+		if held {
+			// Another origin or a local decision holds the origin's ID. A random local ID cannot be guessed by
+			// a peer, so a peer cannot take it away in turn.
+			if p.id, err = randomDecisionID(); err != nil {
+				return err
+			}
+			p.d.ID = hex.EncodeToString(p.id)
+			taken, err := heldIn(ctx, tx, zone, p.id)
+			if err != nil {
+				return err
+			}
+			if taken {
+				return errors.New("random decision ID is taken")
+			}
 		}
 		if _, err := storeTx(ctx, tx, zone, p, true); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO peer_chains (zone, decision_id, origin_id, from_peer, relay)
-			VALUES (?, ?, ?, ?, ?)`, zone, p.id, p.id, from, string(relay)); err != nil {
+			VALUES (?, ?, ?, ?, ?)`, zone, p.id, originID, from, string(relay)); err != nil {
 			return err
 		}
 		stored = true
@@ -286,6 +306,46 @@ func (s *sqliteStore) AdoptPeerDecision(ctx context.Context, zone string, d wire
 		return err
 	})
 	return stored, err
+}
+
+// randomDecisionID returns 16 random bytes for a local ID.
+func randomDecisionID() ([]byte, error) {
+	id := make([]byte, 16)
+	if _, err := rand.Read(id); err != nil {
+		return nil, fmt.Errorf("random decision id: %w", err)
+	}
+	return id, nil
+}
+
+// heldIn reports whether the zone has a row with the ID, in any state.
+func heldIn(ctx context.Context, q querier, zone string, id []byte) (bool, error) {
+	var one int
+	err := q.QueryRowContext(ctx, `SELECT 1 FROM decisions WHERE zone = ? AND id = ?`, zone, id).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// adopted reports whether the zone holds the decision with the ID from the origin, in any state: a row of that origin
+// with the ID, or a chain of the zone with origin_id = ID whose decision has that origin.
+func adopted(ctx context.Context, q querier, zone string, id []byte, origin string) (bool, error) {
+	var n int
+	err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM decisions
+			WHERE zone = ?1 AND id = ?2 AND json_extract(body, '$.origin') = ?3)
+		OR EXISTS (SELECT 1 FROM peer_chains c JOIN decisions d ON d.zone = c.zone AND d.id = c.decision_id
+			WHERE c.zone = ?1 AND c.origin_id = ?2 AND json_extract(d.body, '$.origin') = ?3)`,
+		zone, id, origin).Scan(&n)
+	return n == 1, err
+}
+
+// AdoptedDecision reports whether the zone holds the decision with the ID from the origin, in any state (see adopted).
+func (s *sqliteStore) AdoptedDecision(ctx context.Context, zone, id, origin string) (bool, error) {
+	raw, err := decodeDecisionID(id)
+	if err != nil {
+		return false, err
+	}
+	return adopted(ctx, s.r, zone, raw, origin)
 }
 
 // WithdrawPeerDecision removes an active decision as the next version of the zone. With forward, the removal is
@@ -546,7 +606,11 @@ func (s *sqliteStore) PruneReports(ctx context.Context, nowMs int64) (int64, err
 // PutTombstone records the revocation of a decision ID by its origin; the first tombstone of an ID and origin stays.
 // A pending tombstone is refused with ErrTombstoneLimit while its origin or its sender holds pendingLimit pending
 // tombstones. The counts use the indexes on origin and sender, so the check does not scan the table.
-func (s *sqliteStore) PutTombstone(ctx context.Context, id, origin string, t Tombstone, pendingLimit int) error {
+// A new tombstone queues one removal, at nowMs, for each zone where the origin's decision with the ID was removed
+// here: the removal of a copy that was already gone found no tombstone when it was sent, and was dropped (see
+// outboundMessage). The zones with an active copy are left to the withdrawal of that copy.
+func (s *sqliteStore) PutTombstone(ctx context.Context, id, origin string, t Tombstone, nowMs int64,
+	pendingLimit int) error {
 	raw, err := decodeDecisionID(id)
 	if err != nil {
 		return err
@@ -566,9 +630,29 @@ func (s *sqliteStore) PutTombstone(ctx context.Context, id, origin string, t Tom
 				return ErrTombstoneLimit
 			}
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO peer_tombstones (decision_id, origin, sender, pending, until_ms,
+		res, err := tx.ExecContext(ctx, `INSERT INTO peer_tombstones (decision_id, origin, sender, pending, until_ms,
 			revocation) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (decision_id, origin) DO NOTHING`,
 			raw, origin, t.Sender, b2i(t.Pending), t.UntilMs, string(t.Revocation))
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return err
+		}
+		if t.Pending {
+			return nil
+		}
+		// Every adopted decision and every part of a cut block has a chain, so the search starts at the chains of
+		// the ID (peer_chains_origin) and joins decisions by its key.
+		_, err = tx.ExecContext(ctx, `INSERT INTO outbox (kind, zone, decision_id, body, created_at_ms)
+			SELECT ?1, c.zone, lower(hex(min(d.id))), '{}', ?2 FROM peer_chains c
+			JOIN decisions d ON d.zone = c.zone AND d.id = c.decision_id
+			WHERE c.origin_id = ?4 AND d.removed_at_ms > 0 AND d.expires_at_ms > ?2
+			AND json_extract(d.body, '$.shareable') = 1 AND json_extract(d.body, '$.origin') = ?3
+			AND NOT EXISTS (SELECT 1 FROM peer_chains a_c CROSS JOIN decisions a
+				WHERE a_c.zone = c.zone AND a_c.origin_id = ?4 AND a.zone = a_c.zone AND a.id = a_c.decision_id
+				AND a.removed_at_ms = 0 AND json_extract(a.body, '$.origin') = ?3)
+			GROUP BY c.zone`, OutboxRemove, nowMs, origin, raw)
 		return err
 	})
 }
@@ -595,15 +679,18 @@ func (s *sqliteStore) Tombstone(ctx context.Context, id, origin string) (Tombsto
 	return t, true, nil
 }
 
-// KnownDecision reports whether a decision with the ID was adopted from a peer, in any state. A vote is not enough: a
-// peer can send any number of decisions and revoke each of them.
-func (s *sqliteStore) KnownDecision(ctx context.Context, id string) (bool, error) {
+// KnownDecision reports whether a decision with the ID that the origin signed was adopted from a peer, in any zone
+// and state. A vote is not enough: a peer can send any number of decisions and revoke each of them. Another origin's
+// decision with the same ID does not count.
+func (s *sqliteStore) KnownDecision(ctx context.Context, origin, id string) (bool, error) {
 	raw, err := decodeDecisionID(id)
 	if err != nil {
 		return false, err
 	}
 	var known int
-	err = s.r.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM peer_chains WHERE origin_id = ?)`, raw).Scan(&known)
+	err = s.r.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM peer_chains c
+		JOIN decisions d ON d.zone = c.zone AND d.id = c.decision_id
+		WHERE c.origin_id = ? AND json_extract(d.body, '$.origin') = ?)`, raw, origin).Scan(&known)
 	return known == 1, err
 }
 

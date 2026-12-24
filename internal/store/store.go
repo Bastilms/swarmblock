@@ -373,9 +373,10 @@ type Store interface {
 	Reports(ctx context.Context, zone string, target netip.Prefix, nowMs, windowStartMs int64) ([]Report, error)
 	PruneReports(ctx context.Context, nowMs int64) (int64, error)
 	PruneConfirmations(ctx context.Context, nowMs int64) (int64, error)
-	PutTombstone(ctx context.Context, id, origin string, t Tombstone, pendingLimit int) error
+	PutTombstone(ctx context.Context, id, origin string, t Tombstone, nowMs int64, pendingLimit int) error
 	Tombstone(ctx context.Context, id, origin string) (Tombstone, bool, error)
-	KnownDecision(ctx context.Context, id string) (bool, error)
+	KnownDecision(ctx context.Context, origin, id string) (bool, error)
+	AdoptedDecision(ctx context.Context, zone, id, origin string) (bool, error)
 	PruneTombstones(ctx context.Context, beforeMs int64) (int64, error)
 	// Full resync and its receiver side (federation_send.go, federation_resync.go). ShareableAfter pages the active
 	// shareable decisions; OutboxGap reports entries pruned after a position.
