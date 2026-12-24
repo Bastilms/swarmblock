@@ -188,7 +188,7 @@ func TestIssueDecisionsWithManyBlocksIsBounded(t *testing.T) {
 	if err := e.m.issueDecisions(e.ctx, "z1", props, now); err != nil {
 		t.Fatal(err)
 	}
-	if d := time.Since(start); d > 20*time.Second {
+	if d := time.Since(start); d > 5*time.Second {
 		t.Fatalf("500 proposals against %d blocks took %v", blocks, d)
 	}
 }

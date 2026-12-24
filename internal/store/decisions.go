@@ -330,6 +330,7 @@ func (s *sqliteStore) ListDecisions(ctx context.Context, zone string, f Decision
 // OverlappingDecisions uses the range columns: the decisions inside net, and the supernets of net, whose
 // start is the masked network address at one of the lengths up to net's own. Candidates are then checked
 // exactly. Active allow decisions are returned whether or not they overlap, as in the Rust master.
+// The indexes are fixed: for ORDER BY version SQLite would otherwise walk all active decisions of the zone.
 func (s *sqliteStore) OverlappingDecisions(ctx context.Context, zone string, net netip.Prefix,
 	nowMs int64) ([]wire.Decision, error) {
 	if err := checkID(zone); err != nil {
@@ -347,13 +348,13 @@ func (s *sqliteStore) OverlappingDecisions(ctx context.Context, zone string, net
 		args = append(args, start[:])
 		marks = append(marks, fmt.Sprintf("?%d", len(args)))
 	}
-	query := `SELECT version, body FROM decisions WHERE zone = ?1 AND removed_at_ms = 0 AND expires_at_ms > ?2
+	query := `SELECT version, body FROM decisions INDEXED BY decisions_allow WHERE zone = ?1 AND removed_at_ms = 0 AND expires_at_ms > ?2
 		AND action = 'allow'
 		UNION
-		SELECT version, body FROM decisions WHERE zone = ?1 AND removed_at_ms = 0 AND expires_at_ms > ?2
+		SELECT version, body FROM decisions INDEXED BY decisions_net WHERE zone = ?1 AND removed_at_ms = 0 AND expires_at_ms > ?2
 		AND net_start BETWEEN ?3 AND ?4
 		UNION
-		SELECT version, body FROM decisions WHERE zone = ?1 AND removed_at_ms = 0 AND expires_at_ms > ?2
+		SELECT version, body FROM decisions INDEXED BY decisions_net WHERE zone = ?1 AND removed_at_ms = 0 AND expires_at_ms > ?2
 		AND net_start IN (` + strings.Join(marks, ",") + `)
 		ORDER BY version`
 	rows, err := s.r.QueryContext(ctx, query, args...)
