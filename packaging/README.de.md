@@ -61,7 +61,7 @@ dieselben Architekturen. Es ist ein statisches Binary ohne Abhängigkeiten. Dahe
 Admin-Arbeitsstation ohne Client und neben `swarmblock-client`. Es installiert nur `/usr/bin/swarmblockctl` und die
 Lizenzdateien in `/usr/share/doc/swarmblockctl/`: kein Dienst, kein Benutzer, keine Konfiguration und kein
 Maintainer-Skript. Seine Metadaten (Version, Release, Maintainer, Homepage, Lizenz) sind die des Clients. Die Pakete
-kommen mit dem ersten Release-Tag nach `v0.2.0`; `v0.2.0` hat kein `swarmblockctl`-Paket.
+gibt es ab `v0.2.1`.
 
 Es installiert keine fertige `/etc/swarmblock/client.toml` oder `enforcer.toml`. Das Installationsskript legt die Benutzer
 (`systemd-sysusers`) und Verzeichnisse (`systemd-tmpfiles`) an und führt `daemon-reload` aus. Es aktiviert und startet keinen

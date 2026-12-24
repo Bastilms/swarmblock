@@ -128,7 +128,7 @@ cat packaging/VERSION
 Erwartete Ausgabe (zum Zeitpunkt der Erstellung):
 
 ```
-0.2.0
+0.2.1
 ```
 
 Die Binaries geben noch keine Version aus. Die Version im Dateinamen der Pakete und im Tag der Images ist die einzige Versionsangabe.
@@ -164,7 +164,7 @@ Prüfung:
 apt-cache policy swarmblock-client | head -3
 ```
 
-Erwartete Ausgabe: eine Zeile `Installed:` oder `Candidate:` mit der Version des Pakets (zum Beispiel `0.2.0-1`) und eine
+Erwartete Ausgabe: eine Zeile `Installed:` oder `Candidate:` mit der Version des Pakets (zum Beispiel `0.2.1-1`) und eine
 Quellzeile, die `git.ar21.de` nennt.
 
 #### Rocky, Alma, RHEL 9 (dnf)
@@ -192,7 +192,7 @@ Prüfung:
 rpm -q swarmblock-client
 ```
 
-Erwartete Ausgabe: `swarmblock-client-0.2.0-1.x86_64` (oder `.aarch64`).
+Erwartete Ausgabe: `swarmblock-client-0.2.1-1.x86_64` (oder `.aarch64`).
 
 Meldet `dnf` oder `apt` einen Signatur- oder Prüfsummenfehler, halte an und prüfe die Schlüssel-URL und die Registry, bevor du
 eine Einstellung änderst. Beide Paketverwalter lehnen einen geänderten Index und ein geändertes Paket ab; schalte die Prüfung
@@ -332,8 +332,7 @@ Unit mit dem Status `216/GROUP` fehl.
 #### swarmblockctl auf einer Admin-Arbeitsstation
 
 `swarmblockctl` hat ein eigenes Paket. Installiere es auf der Arbeitsstation, die den Master verwaltet, mit oder ohne Client.
-Es ist ab dem Release nach `v0.2.0` verfügbar; `v0.2.0` hat kein `swarmblockctl`-Paket. Bis zu diesem Release baue es selbst
-(2.3). Mit dem oben eingerichteten Repository:
+Es ist ab `v0.2.1` verfügbar. Mit dem oben eingerichteten Repository:
 
 ```sh
 sudo apt-get install swarmblockctl     # Debian, Ubuntu
@@ -357,17 +356,17 @@ Die Images werden nach `git.ar21.de/sebleh/` übertragen, wenn ein Release-Tag g
 
 | Image | Inhalt | Tag nach einem Release | Lokaler Build-Tag |
 |---|---|---|---|
-| `git.ar21.de/sebleh/swarmblock-master` | nur Master, ohne Panel | `0.2.0`, `latest` | `swarmblock-master:latest` |
-| `git.ar21.de/sebleh/swarmblock-master` | Master mit eingebautem Webpanel | `0.2.0-panel`, `panel` | `swarmblock-master:panel` |
-| `git.ar21.de/sebleh/swarmblock-panel` | statisches Panel hinter nginx, Port 8080 | `0.2.0`, `latest` | `swarmblock-panel:latest` |
+| `git.ar21.de/sebleh/swarmblock-master` | nur Master, ohne Panel | `0.2.1`, `latest` | `swarmblock-master:latest` |
+| `git.ar21.de/sebleh/swarmblock-master` | Master mit eingebautem Webpanel | `0.2.1-panel`, `panel` | `swarmblock-master:panel` |
+| `git.ar21.de/sebleh/swarmblock-panel` | statisches Panel hinter nginx, Port 8080 | `0.2.1`, `latest` | `swarmblock-panel:latest` |
 
 Ziehe ein Release-Image (ersetze die Version durch die in `packaging/VERSION`):
 
 ```sh
-docker pull git.ar21.de/sebleh/swarmblock-master:0.2.0
+docker pull git.ar21.de/sebleh/swarmblock-master:0.2.1
 ```
 
-Die erwartete Ausgabe endet mit `Status: Downloaded newer image for git.ar21.de/sebleh/swarmblock-master:0.2.0` (oder
+Die erwartete Ausgabe endet mit `Status: Downloaded newer image for git.ar21.de/sebleh/swarmblock-master:0.2.1` (oder
 `Image is up to date`).
 
 Baue vor dem ersten Release die Images auf deinem Docker-Host (2.3 erklärt die Docker-Voraussetzungen):
@@ -517,7 +516,7 @@ Erwartete Ausgabe: `5`. Ersetze `master.example.org` durch den Namen, über den 
 Setze den Image-Namen. Nutze das Release-Image oder das Image, das du in 2.2 gebaut hast (`swarmblock-master:latest`):
 
 ```sh
-export MASTER_IMAGE=git.ar21.de/sebleh/swarmblock-master:0.2.0
+export MASTER_IMAGE=git.ar21.de/sebleh/swarmblock-master:0.2.1
 # oder für einen lokalen Build:
 # export MASTER_IMAGE=swarmblock-master:latest
 docker compose config --quiet && echo "compose file ok"

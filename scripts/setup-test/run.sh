@@ -77,7 +77,7 @@ if [ "${SWB_SKIP_BUILD:-0}" != 1 ]; then
         || { echo "build failed: fix the tree or rerun with SWB_SKIP_BUILD=1"; exit 1; }
 fi
 chk "binaries built" test -x "$ROOT/dist/bin/swarmblock-master"
-chk "client .deb built" test -s "$ROOT/dist/client-packages/swarmblock-client_0.2.0-1_${ARCH_PKG}.deb"
+chk "client .deb built" test -s "$ROOT/dist/client-packages/swarmblock-client_0.2.1-1_${ARCH_PKG}.deb"
 for c in swb-set-master swb-set-c1 swb-set-c2 swb-set-att; do
     docker exec "$c" mkdir -p /root/swarmblock/packaging /root/swarmblock/scenarios /root/swarmblock/dist/bin
     docker cp "$ROOT/packaging/." "$c:/root/swarmblock/packaging/"
@@ -85,8 +85,8 @@ for c in swb-set-master swb-set-c1 swb-set-c2 swb-set-att; do
 done
 docker cp "$ROOT/dist/bin/swarmblock-master" swb-set-master:/usr/bin/swarmblock-master
 docker cp "$ROOT/dist/bin/swarmblockctl" swb-set-att:/usr/local/bin/swarmblockctl
-docker cp "$ROOT/dist/client-packages/swarmblock-client_0.2.0-1_${ARCH_PKG}.deb" swb-set-c1:/root/swarmblock-client.deb
-docker cp "$ROOT/dist/client-packages/swarmblock-client_0.2.0-1_${ARCH_PKG}.deb" swb-set-c2:/root/swarmblock-client.deb
+docker cp "$ROOT/dist/client-packages/swarmblock-client_0.2.1-1_${ARCH_PKG}.deb" swb-set-c1:/root/swarmblock-client.deb
+docker cp "$ROOT/dist/client-packages/swarmblock-client_0.2.1-1_${ARCH_PKG}.deb" swb-set-c2:/root/swarmblock-client.deb
 
 # ---------------------------------------------------------------- chapter 3.2: master as systemd service
 say "3.2: master"
@@ -368,7 +368,7 @@ docker exec swb-set-master sh -c 'cd / && tar -C / -czf /root/swarmblock-master-
 docker exec swb-set-master sh -c 'tar -C / -xzf /root/swarmblock-master-backup.tar.gz'
 docker exec swb-set-master systemctl start swarmblock-master.service; sleep 25
 chk "master restored from archive, clients still listed" sh -c "docker exec swb-set-att swarmblockctl client list --zone default | grep -c active | grep -q 2"
-docker cp "$ROOT/dist/client-packages/swarmblock-client_0.2.0-1_${ARCH_PKG}.deb" swb-set-c1:/root/swarmblock-client.deb
+docker cp "$ROOT/dist/client-packages/swarmblock-client_0.2.1-1_${ARCH_PKG}.deb" swb-set-c1:/root/swarmblock-client.deb
 docker exec swb-set-c1 sh -c 'dpkg -i /root/swarmblock-client.deb >/dev/null 2>&1; sleep 4; systemctl is-active --quiet swarmblock-enforcer.service && systemctl is-active --quiet swarmblock-client.service'
 chk "reinstall keeps the services and the config" sh -c "docker exec swb-set-c1 test -s /etc/swarmblock/client.toml -a -s /etc/swarmblock/enforcer.toml"
 docker exec swb-set-c2 sh -c 'systemctl disable --now swarmblock-client.service swarmblock-enforcer.service >/dev/null 2>&1; apt-get remove -y swarmblock-client >/dev/null 2>&1'

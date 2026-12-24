@@ -59,8 +59,8 @@ The admin CLI `swarmblockctl` (from `cmd/swarmblockctl`) has its own packages, `
 the same architectures. It is a static binary without dependencies, so it installs alone on an admin workstation
 without the client, and next to `swarmblock-client`. It installs only `/usr/bin/swarmblockctl` and the license files in
 `/usr/share/doc/swarmblockctl/`: no service, no user, no configuration and no maintainer script. Its metadata (version,
-release, maintainer, homepage, license) is the same as the client's. The packages come with the first release tag
-after `v0.2.0`; `v0.2.0` has no `swarmblockctl` package.
+release, maintainer, homepage, license) is the same as the client's. The packages are
+available from `v0.2.1`.
 
 It does not install a live `/etc/swarmblock/client.toml` or `enforcer.toml`. The install script creates the users
 (`systemd-sysusers`) and directories (`systemd-tmpfiles`) and runs `daemon-reload`. It enables and starts no service.
