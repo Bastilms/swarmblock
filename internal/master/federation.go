@@ -2,6 +2,7 @@ package master
 
 import (
 	"context"
+	"encoding/json"
 	"net/netip"
 	"slices"
 	"sync"
@@ -12,6 +13,7 @@ import (
 	"git.ar21.de/sebleh/swarmblock/internal/scoring"
 	"git.ar21.de/sebleh/swarmblock/internal/sign"
 	"git.ar21.de/sebleh/swarmblock/internal/store"
+	"git.ar21.de/sebleh/swarmblock/internal/wire"
 	"golang.org/x/time/rate"
 )
 
@@ -58,6 +60,7 @@ type federation struct {
 	protected    []netip.Prefix              // confirmed peer addresses last given to setPeerAddrsLocked
 	protectedNew []netip.Prefix              // all peer addresses last given to setPeerAddrsLocked
 	polling      map[string]bool             // a GET of the peer is running
+	posting      map[string]bool             // a POST of the peer is running
 	pollRates    map[string]*rate.Limiter    // GETs per peer
 	runs         map[string]resyncRun        // resync runs of this master in progress, by run ID
 	audited      map[string]int64            // last audit entry per peer and refusal reason
@@ -98,6 +101,7 @@ func newFederation(met *Metrics) *federation {
 		seen:      map[string][]netip.Addr{},
 		confirm:   map[string][]netip.Addr{},
 		polling:   map[string]bool{},
+		posting:   map[string]bool{},
 		pollRates: map[string]*rate.Limiter{},
 		runs:      map[string]resyncRun{},
 		retryMax:  time.Minute,
@@ -242,18 +246,41 @@ func identityKey(p store.Peer) string {
 }
 
 // countedVotes drops the votes that no longer count: those delivered by a peer, or signed by an origin, that was
-// disabled, removed or taken out of apply since. A peer that is cut off must not decide with its earlier votes.
+// disabled, removed or taken out of apply since, and those with a hop signed by a key that is no longer an enabled
+// peer's. A peer that is cut off must not decide with its earlier votes, nor through its relays.
 func (m *Master) countedVotes(ctx context.Context, reports []store.Report) ([]store.Report, error) {
 	ps, err := m.st.Peers(ctx)
 	if err != nil {
 		return nil, err
 	}
 	enabled, applies := map[string]bool{}, map[string]bool{}
+	keys := map[string]bool{}
 	for _, p := range ps {
 		enabled[p.MasterID] = p.Enabled
 		applies[p.MasterID] = p.Enabled && p.Receive == "apply"
+		if p.Enabled {
+			keys[p.KeyID] = true
+		}
 	}
-	return slices.DeleteFunc(reports, func(r store.Report) bool { return !applies[r.Sender] || !enabled[r.Origin] }), nil
+	return slices.DeleteFunc(reports, func(r store.Report) bool {
+		return !applies[r.Sender] || !enabled[r.Origin] || !hopsEnabled(r.Relay, keys)
+	}), nil
+}
+
+// hopsEnabled reports whether every hop of a stored relay is signed by one of the keys. It is the check that
+// peer.VerifyChain makes on arrival, without the signatures, which were checked then. A relay that cannot be parsed
+// does not count.
+func hopsEnabled(relay []byte, keys map[string]bool) bool {
+	var rd wire.RelayedDecision
+	if err := json.Unmarshal(relay, &rd); err != nil {
+		return false
+	}
+	for _, h := range rd.Hops {
+		if !keys[h.KeyID] {
+			return false
+		}
+	}
+	return true
 }
 
 // peerVerdict returns the lead vote when the live votes of one target reach the peer quorum (reference quorum.rs).

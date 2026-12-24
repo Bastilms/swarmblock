@@ -595,6 +595,20 @@ func (m *Master) receiveAggregates(ctx context.Context, p store.Peer, aggs []wir
 			return peer.Reject(peer.ReasonMalformed, "aggregate of %s", a.Target)
 		}
 	}
+	// A disable clears the aggregates of the peer under the decide lock. The row is read under the same lock, so a
+	// batch checked against the row from before the disable writes nothing after the disable has returned.
+	m.decide.Lock()
+	defer m.decide.Unlock()
+	cur, err := m.st.Peer(ctx, p.MasterID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !cur.Enabled || cur.Receive != "apply" {
+		return nil
+	}
 	now := m.Now()
 	f := m.fed
 	f.mu.Lock()
@@ -610,7 +624,7 @@ func (m *Master) receiveAggregates(ctx context.Context, p store.Peer, aggs []wir
 			if f.agg[zone][a.Target] == nil {
 				f.agg[zone][a.Target] = map[string]aggEntry{}
 			}
-			f.agg[zone][a.Target][p.MasterID] = aggEntry{count: a.Count, trust: p.Trust, expires: now + aggregateTTLMs}
+			f.agg[zone][a.Target][p.MasterID] = aggEntry{count: a.Count, trust: cur.Trust, expires: now + aggregateTTLMs}
 		}
 	}
 	return nil

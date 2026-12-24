@@ -79,18 +79,24 @@ const (
 	pollBurst      = 100
 )
 
-// limitPolls allows one running poll per peer (429 for a second one) and slows a peer over its rate down. Every
-// method except POST is a poll: the GET route also serves HEAD, so HEAD must not bypass the limits. It delays
-// instead of refusing, since a refused page would make an honest peer start its resync again.
+// limitPolls allows one running poll and one running batch per peer (429 for a second one) and slows a peer over its
+// rate down. Every method except POST is a poll: the GET route also serves HEAD, so HEAD must not bypass the limits.
+// It delays instead of refusing, since a refused page would make an honest peer start its resync again. A batch
+// holds its own slot, so a peer cannot hold any number of parallel batches (each up to wire.MaxPeerBytes).
 func (m *Master) limitPolls(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost {
-			next.ServeHTTP(w, r)
-			return
-		}
 		id, err := m.authPeer(r)
 		if err != nil {
 			// Not a peer: the handler refuses the request before it does any work.
+			next.ServeHTTP(w, r)
+			return
+		}
+		if r.Method == http.MethodPost {
+			if !m.fed.admitPost(id) {
+				http.Error(w, "another batch is running", http.StatusTooManyRequests)
+				return
+			}
+			defer m.fed.releasePost(id)
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -107,6 +113,24 @@ func (m *Master) limitPolls(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// admitPost takes the POST slot of a peer; releasePost frees it. The slot is not the poll slot: a batch does not refuse
+// a poll.
+func (f *federation) admitPost(id string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.posting[id] {
+		return false
+	}
+	f.posting[id] = true
+	return true
+}
+
+func (f *federation) releasePost(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.posting, id)
 }
 
 // admitPoll takes the GET slot of a peer and charges its rate: the GET may run after wait. release frees the slot.
@@ -319,6 +343,7 @@ func (m *Master) sendOnce(ctx context.Context, id string) error {
 	}
 	err = m.sendStep(ctx, p)
 	refused := errors.Is(err, peer.ErrRefused)
+	// The position of the run moved before the page was sent, so a run that failed must start again.
 	if err != nil && (p.OutResync != nil || refused) {
 		// A refused peer has dropped what it held from us: a full resync must follow.
 		if serr := m.st.SetPeerOutResync(ctx, id, nil, p.OutDue || refused); serr != nil {
