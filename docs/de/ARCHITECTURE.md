@@ -58,7 +58,11 @@ Der Docker-Reader ist ein dritter Prozess, damit auch der Daemon nie den Docker-
 | `internal/client` | Quellen, Erkennung, Outbox, Daemon, Status, Enrollment. `internal/client/source` liest die Quellen, `internal/client/detect` prüft Szenarien. |
 | `internal/enforce` | Enforcer-Kern (`core.go`), Backends (`nft.go`, `ipset.go`, `ufw.go`), lokale IPC (`ipc`). |
 | `internal/bouncer` | Remote-Bouncer: Engine, Ziele (Cloudflare, AWS WAF, OPNsense), Pull-Endpunkt, Metriken. `internal/bouncer/agent` ist der Agent. |
-| `internal/peer`, `internal/access`, `internal/portal` | Protokollhilfen der Föderation (`internal/peer`; die Master-Seite liegt in `internal/master/federation*.go`), Access-Master, Portal. Teilweise gebaut, siehe [STATUS.md](STATUS.md). |
+| `internal/peer` | Protokollhilfen der Föderation: Angebote, Richtlinien, signierte Hops, HTTP-Handler für Peers, Missbrauchszähler. Die Master-Seite liegt in `internal/master/federation*.go`. |
+| `internal/community` | Konsenskern des Community-Masters: Quorum je Szenario, Median von Bewertung und Lebensdauer, Canary, Einsprüche, Zurückziehen. Er kennt weder Netzwerk noch HTTP. |
+| `internal/access` | Access-Master: Konten, Registrierungstoken, Beitritt, Stimmen von Kleinstmastern, Vertrauensbuch. |
+| `internal/portal` | Access-Portal: E-Mail-Link, OIDC, Mail, Seiten. Es hat einen eigenen Listener. |
+| `internal/e2e` | End-to-End-Tests der Komponenten (nur Testdateien). |
 
 ## 3. Listener und Ports
 
@@ -169,8 +173,11 @@ Beide Teile müssen prüfen. Jeder Nachrichtentyp hat ein eigenes Kontextlabel:
 | `swarmblock-list-v1` | Snapshots und Deltas einer Zone | Client-Daemon, Remote-Bouncer, Bouncer-Agent |
 | `swarmblock-control-v1` | Dry-Run-Schalter | Client, Remote-Bouncer |
 | `swarmblock-scenarios-v1` | Szenariopakete | Client-Daemon |
-| `swarmblock-decision-v1`, `-hop-v1`, `-revocation-v1` | Decisions mit Herkunft, Hops, Widerrufe zwischen Mastern | Peers (in Arbeit) |
-| `swarmblock-directory-v1`, `-dispute-v1`, `-join-v1`, `-peer-offer-v1` | Schlüsselverzeichnis, Einsprüche, Beitritte, Peer-Angebote | Föderation und Access-Master (in Arbeit) |
+| `swarmblock-decision-v1`, `-hop-v1`, `-revocation-v1` | Decisions mit Herkunft, Hops, Widerrufe zwischen Mastern | Peers |
+| `swarmblock-dispute-v1` | Einsprüche eines Sub-Masters gegen eine Community-Entscheidung | Community-Master |
+| `swarmblock-join-v1` | Beitrittsnachweis eines Kleinstmasters | Access-Master |
+| `swarmblock-peer-offer-v1` | Peer-Angebote | Peers |
+| `swarmblock-directory-v1` | Schlüsselverzeichnis: definiert, nicht verwendet; empfangene Verzeichnis-Nachrichten werden ignoriert | noch keiner |
 
 Signale sind nicht signiert. Die Verbindung des Clients authentisiert ihn; der Master zählt und bewertet die Signale.
 
@@ -256,7 +263,7 @@ geprüft: im Master, bevor die Decision gespeichert wird, und im Enforcer, bevor
 | `builtin` | Loopback, privat, Link-Local, CGNAT, Multicast und ähnliche Bereiche | `netset.Builtin()` (`internal/netset/netset.go`) |
 | `allowlist` | globale und zonale Allowlists | Tabelle `allowlist`, Admin-API (noch nicht gestartet) und die Einstellung `allowlist` des Clients |
 | `admin_network` | die Admin-Netze des Masters | `admin_networks` in `master.toml` |
-| `peer` | Peer-Master | Föderation (in Arbeit) |
+| `peer` | Peer-Master | Föderation (`internal/master/federation*.go`) |
 | `own_address` | Adressen des Masters selbst | `internal/master/own.go`, alle 10 Minuten gelesen |
 | `known_service` | übernommene Listen von Anbietern und Crawlern (Umfang `global` oder `community`) | `known_services` in `master.toml`, `internal/master/known.go` |
 | `client_address` | Adressen, die zuletzt von aktiven Clients der Zone kamen | `internal/master/protect.go`: `shields` (nur bei Neuanlage) |
@@ -300,10 +307,17 @@ Liste eintrifft.
 Migrationen in `internal/store/migrations`: `0001_init.sql` (zones, clients, enrollment_tokens, revocations, decisions,
 decision_log, strikes, seen_batches, audit_events, master_state, api_tokens, users, sessions, allowlists) und `0002_outbox.sql`.
 Angewendete Migrationen ändern sich nie (ADR-0020). `store.Store` ist die Schnittstelle; der Large-Modus (PostgreSQL) wird eine
-zweite Implementierung derselben Schnittstelle. Die Migrationen 0003 (Föderation) und 0004 (Access-Master) sind im Baum; der Code, der sie nutzt, ist teilweise gebaut (siehe [STATUS.md](STATUS.md)).
+zweite Implementierung derselben Schnittstelle. Die Migrationen 0003 (Peers), 0004 (Access-Master), 0005 (Community-Entscheidungen), 0006 (Community-Einträge in der Outbox,
+mit den unten genannten Outbox-Arten) und 0007 (Mitgliedschaft eines Kleinstmasters bei einem Access-Master) sind im Baum; zum Stand des Codes, der sie nutzt, siehe [STATUS.md](STATUS.md).
 
 Audit-Ereignisse werden `audit_retention` lang aufbewahrt (Standard 365 Tage). Strikes werden 30 Tage, Outbox-Zeilen 7 Tage
 gehalten; beides wird stündlich gelöscht (`jobs.go`: `pruneJob`).
+
+Die Outbox des Masters (Tabelle `outbox`) kennt vier Arten. `upsert` und `remove` melden eine geteilte Entscheidung einer Zone
+an ihre Peers. `dispute` stellt einen Einspruch an einen vorgeordneten Community-Master in die Warteschlange. `community` trägt
+eine Version oder einen Widerruf einer Community-Entscheidung, an einen Sub-Master (gezielter Eintrag) oder an alle nachgeordneten
+Sub-Master. Ein Eintrag einer Community-Entscheidung wird in derselben Transaktion geschrieben wie die Änderung, die er meldet;
+die Bestätigung eines Peers hält seine Zustellung fest (ADR-0023).
 
 ### 9.2 Client (`state_dir/state.db`, SQLite im WAL-Modus)
 
@@ -351,7 +365,7 @@ Dateien werden atomar geschrieben (`internal/fsutil`: `WriteAtomic`) mit dem Mod
 ## 11. Bekannte Grenzen
 
 - Ohne `admin_listen` hat der Master keine Admin-API; Zonen, Benutzer, Policies und Client-Freigaben lassen sich dann nicht mit
-  `swarmblockctl` anlegen. Die Admin-Routen für Peers, Community und Access-Konten gibt es noch nicht. Siehe
+  `swarmblockctl` anlegen. Siehe
   [SETUP.md](SETUP.md) und [STATUS.md](STATUS.md).
 - Die Admin-API nimmt von Browsern auch klassischen Schlüsselaustausch an (Abschnitt 3, ADR-0028).
 - Die Verbindungsauthentisierung ruht allein auf ML-DSA-65, weil die Kanalbindung der Rust-Version entfallen ist. Signale sind

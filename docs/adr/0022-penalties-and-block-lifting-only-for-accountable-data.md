@@ -82,6 +82,17 @@ Chosen option as described above.
 * Good, because no honest peer is ever disconnected by mistake
 * Bad, because a peer could send invalid messages without limit, and the per-peer budgets would be the only protection
 
+## Amendment (2026-12-23)
+
+Amended 2026-12-23 for the community consensus of the Go version (`internal/community/`, `internal/master/federation_community.go`). The rule stays: a single operator, a single vote or a relay alone decides nothing. Concretely:
+
+- **Quorum per scenario.** A scenario is confirmed when at least `k` independent operators list it and their weights reach `t`. Votes for other scenarios neither help nor disturb this quorum. If the votes reach `k` and `t` in total but no scenario is confirmed, the outcome is `scenario_disagreement` and no decision is made.
+- **Median.** The score and the lifetime of a community decision are the median of the independent operators; with two operators, the lower value. Votes whose remaining life is not longer than the canary period do not count, and a report with such a remaining life is refused (`expired`).
+- **Limits.** An operator at its own hourly limit is left out for that target only. Global limits keep the candidates.
+- **Relays.** A relayed vote cannot replace a direct vote of the same operator, and it costs the relay no trust. A wider report does not confirm a narrower decision.
+
+Tests: `TestQuorumNeedsThreeIndependentOperatorsAndDuplicatesCountOnce`, `TestUnrelatedScenarioDoesNotSabotageTheDecision`, `TestDecisionTakesMedianScoreAndScenarioIntersection`, `TestReportWithoutCanaryLifetimeIsRefused`, `TestOperatorAtLimitIsRemovedFromVerdictNotTheTarget`, `TestRelayedVoteIsNotPenalizedWhenDecisionIsWithdrawn` and `TestWiderReportDoesNotConfirmNorDuplicateADecision` in `internal/community/community_test.go`.
+
 ## More Information
 
 Code references:

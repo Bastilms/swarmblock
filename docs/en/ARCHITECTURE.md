@@ -58,7 +58,11 @@ itself. The Docker reader is a third process, so the daemon never needs the Dock
 | `internal/client` | Sources, detection, outbox, daemon, status, enrollment. `internal/client/source` reads the sources, `internal/client/detect` matches scenarios. |
 | `internal/enforce` | Enforcer core (`core.go`), backends (`nft.go`, `ipset.go`, `ufw.go`), local IPC (`ipc`). |
 | `internal/bouncer` | Remote bouncer: engine, targets (Cloudflare, AWS WAF, OPNsense), pull endpoint, metrics. `internal/bouncer/agent` is the agent. |
-| `internal/peer`, `internal/access`, `internal/portal` | Protocol helpers of the federation (`internal/peer`; the master side is `internal/master/federation*.go`), access master, portal. Partly built, see [STATUS.md](STATUS.md). |
+| `internal/peer` | Protocol helpers of the federation: offers, policies, signed hops, peer HTTP handler, abuse counter. The master side is `internal/master/federation*.go`. |
+| `internal/community` | Consensus core of the community master: quorum per scenario, median score and lifetime, canary, disputes, withdrawal. It knows neither network nor HTTP. |
+| `internal/access` | Access master: accounts, enrollment tokens, join, votes of small masters, trust ledger. |
+| `internal/portal` | Access portal: e-mail link, OIDC, mail, pages. It has its own listener. |
+| `internal/e2e` | End-to-end tests of the components (test files only). |
 
 ## 3. Listeners and ports
 
@@ -169,8 +173,11 @@ Both parts must verify. Each message type has its own context label:
 | `swarmblock-list-v1` | snapshots and deltas of a zone | client daemon, remote bouncer, bouncer agent |
 | `swarmblock-control-v1` | dry-run switches | client, remote bouncer |
 | `swarmblock-scenarios-v1` | scenario packages | client daemon |
-| `swarmblock-decision-v1`, `-hop-v1`, `-revocation-v1` | decisions with their origin, hops, revocations between masters | peers (being written) |
-| `swarmblock-directory-v1`, `-dispute-v1`, `-join-v1`, `-peer-offer-v1` | key directory, disputes, joins, peer offers | federation and access master (being written) |
+| `swarmblock-decision-v1`, `-hop-v1`, `-revocation-v1` | decisions with their origin, hops, revocations between masters | peers |
+| `swarmblock-dispute-v1` | disputes of a sub-master about a community decision | community master |
+| `swarmblock-join-v1` | join proof of a small master | access master |
+| `swarmblock-peer-offer-v1` | peer offers | peers |
+| `swarmblock-directory-v1` | key directory: defined, not used; received directory messages are ignored | none yet |
 
 Signals are not signed. The client's connection authenticates it; the master counts and judges the signals.
 
@@ -245,7 +252,7 @@ rules, in the master before the decision is stored and in the enforcer before th
 | `builtin` | loopback, private, link-local, CGNAT, multicast and similar ranges | `netset.Builtin()` (`internal/netset/netset.go`) |
 | `allowlist` | global and zone allowlists | `allowlist` table, admin API (not yet started) and the `allowlist` setting of the client |
 | `admin_network` | the admin networks of the master | `admin_networks` in `master.toml` |
-| `peer` | peer masters | federation (being written) |
+| `peer` | peer masters | federation (`internal/master/federation*.go`) |
 | `own_address` | addresses of the master itself | `internal/master/own.go`, read every 10 minutes |
 | `known_service` | adopted vendor and crawler lists (scope `global` or `community`) | `known_services` in `master.toml`, `internal/master/known.go` |
 | `client_address` | addresses last seen from the zone's active clients | `internal/master/protect.go`: `shields` (creation only) |
@@ -285,11 +292,16 @@ the one accepted exception: a block that the master lifted during an outage stay
 Migrations in `internal/store/migrations`: `0001_init.sql` (zones, clients, enrollment_tokens, revocations, decisions,
 decision_log, strikes, seen_batches, audit_events, master_state, api_tokens, users, sessions, allowlists) and
 `0002_outbox.sql`. Applied migrations do not change (ADR-0020). `store.Store` is the interface; the large mode
-(PostgreSQL) will be a second implementation of the same interface. Migrations 0003 (federation) and 0004 (access master) are in the tree; the code that uses them is partly built (see
-[STATUS.md](STATUS.md)).
+(PostgreSQL) will be a second implementation of the same interface. Migrations 0003 (peers), 0004 (access master), 0005 (community decisions), 0006 (community entries in the outbox,
+with the outbox kinds below) and 0007 (membership of a small master at an access master) are in the tree; see [STATUS.md](STATUS.md) for the state of the code that uses them.
 
 Audit events are kept for `audit_retention` (default 365 days). Strikes are kept 30 days and outbox rows 7 days, both
 pruned hourly (`jobs.go`: `pruneJob`).
+
+The outbox of the master (table `outbox`) has four kinds. `upsert` and `remove` announce a shared decision of a zone to
+its peers. `dispute` queues a dispute for one upstream community master. `community` carries a version or a revocation of a
+community decision, to one sub-master (a targeted entry) or to all downstream sub-masters. An entry of a community decision
+is written in the same transaction as the change it reports, and a peer's acknowledgement records its delivery (ADR-0023).
 
 ### 9.2 Client (`state_dir/state.db`, SQLite WAL)
 
@@ -337,7 +349,7 @@ Files are written atomically (`internal/fsutil`: `WriteAtomic`) with the mode of
 ## 11. Known limits
 
 - Without `admin_listen` the master has no admin API, so zones, users, policies and client approvals cannot be made
-  with `swarmblockctl`. The admin routes for peers, community and access accounts do not exist yet. See
+  with `swarmblockctl`. See
   [SETUP.md](SETUP.md) and [STATUS.md](STATUS.md).
 - The admin API also accepts classical key exchange from browsers (section 3, ADR-0028).
 - Connection authentication rests on ML-DSA-65 alone, because the channel binding of the Rust version is gone. Signals

@@ -6,9 +6,6 @@
 > eine neue Einrichtung: neue Schlüssel, neue Datenbank, und jeder Client und Bouncer registriert sich neu. Übernimm nichts
 > aus einer Rust-Installation (Schlüssel, Datenbank, `swarmblockd`-Konfiguration).
 
-> **Wird portiert.** Kapitel 11 (Peers, Community-Master, Access-Master) ist in der Go-Version noch nicht fertig. Sein Text
-> beschreibt die Rust-Version und bleibt unverändert, mit einem Hinweis am Anfang.
-
 Diese Anleitung ist als Liste von Befehlen geschrieben. Kopiere sie in der angegebenen Reihenfolge. Jeder Schritt endet mit
 der erwarteten Ausgabe oder einer Prüfung. Werte in spitzen Klammern wie `<master-host>` musst du vor dem Befehl durch deine
 eigenen Werte ersetzen. Schlüssel und Standardwerte stammen aus dem Code: `internal/master/config.go`,
@@ -88,7 +85,7 @@ Arbeite die Kapitel in dieser Reihenfolge ab. Jede Zeile ist ein Kapitel.
 - [ ] 10 Bouncer (nur, wenn du einen nutzt).
 - [ ] 12 Fehlerbehebung, wenn etwas nicht der erwarteten Ausgabe entspricht.
 
-Kapitel 11 betrifft Peering und den Access-Master. Überspringe es, wenn du es nicht brauchst; es ist noch nicht fertig.
+Kapitel 11 betrifft Peering, den Community-Master, den Access-Master und den Beitritt zu einer Community. Überspringe es, wenn du es nicht brauchst.
 
 ### 1.4 Voraussetzungen
 
@@ -2134,285 +2131,486 @@ Der Agent und seine Backends sind durch die Tests des Repositorys geprüft, nich
 
 ## 11. Peering, Community-Master, Access-Master
 
-> **Wird portiert.** Die Go-Version hat den Code für Peers, Community und Access-Master in `internal/peer`, `internal/community` und
-> `internal/portal`. Der folgende Text beschreibt die Rust-Version und bleibt unverändert, bis der Go-Text geschrieben ist. Folge ihm noch
-> nicht als Go-Verfahren.
+Dieses Kapitel verbindet Master miteinander. Ein Peer ist ein anderer Master, der mit deinem Block-Entscheidungen über
+gegenseitiges TLS austauscht. Ein Community-Master erzeugt einen Block erst, wenn mehrere unabhängige Betreiber
+dasselbe Ziel melden. Ein Access-Master bedient Kleinstmaster, die keinen eigenen Betreiber haben und über ihn einer
+Community beitreten. Die Kapitel 1 bis 10 kommen zuerst: dieses Kapitel benutzt die Admin-API, `swarmblockctl` und eine
+Zone.
 
-### 11.1 Zwei Master peeren
-> **Wird portiert.** Text der Rust-Version, siehe Kapitel 11 oben.
+- 11.1 verbindet zwei Peers (a),
+- 11.2 richtet einen Community-Master mit Sub-Mastern und Canaries ein (b),
+- 11.3 richtet einen Access-Master mit seinem Portal ein (c); die OIDC-Anmeldung steht in 11.4, das Aufheben von Sperren in 11.5,
+- 11.6 tritt mit einem Kleinstmaster über einen Access-Master einer Community bei (d).
 
-Beide Master (A und B) brauchen: eindeutige `master_id`, `peer_listen` und `[peer] public_endpoint`
-(sowie Erreichbarkeit der Peer-Ports untereinander):
+Jeder Master in diesem Kapitel hat eine eigene CA und eigene Schlüssel. Kopiere `data_dir` oder den Schlüsselspeicher
+nicht von einem Master auf einen anderen.
+
+### 11.1 Zwei Peers
+
+Beide Master (A und B) brauchen eine eindeutige `master_id`, eine `operator_id` und, wenn Peers sie erreichen sollen,
+einen Peer-Listener. Der Peer-Port (Standard `7445`) muss vom anderen Master erreichbar sein. Beispiel für Master A
+(B wird genauso mit seinen eigenen Werten eingerichtet):
 
 ```toml
+operator_id = "operator-a"
+server_names = ["master-a.example.org"]
+enroll_public_endpoint = "master-a.example.org:7444"
 peer_listen = "0.0.0.0:7445"
-
-[peer]
-public_endpoint = "master-a.example.com:7445"   # kommt ins Peer-Angebot
-# tls_server_name = "master-a.example.com"      # Standard: erster Eintrag aus server_names
+peer_endpoint = "master-a.example.org:7445"
 ```
 
-(Weitere Schlüssel der Tabelle `[peer]`: siehe `examples/master.toml`.) Das Master-Zertifikat braucht
-`serverAuth` und `clientAuth`; ältere Zertifikate stellt `run` beim nächsten Start selbst neu aus.
+- `peer_listen`: Adresse des Listeners der Föderation mit gegenseitigem TLS. Leer: der Master hört nicht auf Peers.
+- `peer_endpoint`: `host:port`, unter dem Peers diesen Listener erreichen. Er geht in das Peer-Angebot. Leer: Peers
+  müssen sich zu diesem Master verbinden.
+- `operator_id`: der Betreiber dieses Masters. Master desselben Betreibers zählen als eine Stimme (siehe die Hinweise).
+- `server_names`: der erste Eintrag ist der TLS-Servername im Peer-Angebot; die Gegenseite prüft das Zertifikat dagegen.
 
-Ablauf (auf **beiden** Seiten durchführen, da Pinning bilateral ist):
+Füge die Schlüssel dieses Beispiels zur `master.toml` aus Kapitel 3 hinzu; behalte deren `master_id` und `data_dir`. Ein Schlüssel,
+der schon existiert, wird geändert und nicht ein zweites Mal eingetragen, denn TOML lehnt doppelte Schlüssel ab.
 
-1. Peer-Angebot exportieren (öffentlich, nicht geheim):
+Starte den Master nach der Änderung neu: `sudo systemctl restart swarmblock-master.service`.
+
+1. **Angebot auf jeder Seite exportieren.** Das Angebot ist öffentlich. Führe den Befehl als Master-Benutzer aus, wie in Kapitel 3:
    ```sh
-   swarmblock-master peer export --config /etc/swarmblock/master.toml > offer-a.txt
+   sudo -u swarmblock-master /usr/bin/swarmblock-master peer export --config /etc/swarmblock/master.toml --out /tmp/offer-a.json
    ```
-   Die Fingerprints (CA-Fingerprint, Master-Key-ID, Zertifikat-Fingerprint informativ) stehen auf stderr.
-2. Datei an den anderen Betreiber geben; **Fingerprints out-of-band abgleichen** (Telefon, Signal,
-   persönlich). Das ist die einzige Echtheitsprüfung.
-3. Import auf dem anderen Master (nur `admin@master`), mit restriktiven Voreinstellungen
-   (`peer`, `untrusted`, kein Senden, Empfang `none`), die Sie bewusst öffnen:
+   Die Datei enthält einen signierten JSON-Umschlag. Gib sie dem Betreiber des anderen Masters (etwa per
+   Dateiübertragung) und entferne die Kopie danach aus `/tmp`.
+
+2. **Auf der anderen Seite importieren und die Fingerabdrücke außerhalb des Kanals vergleichen.** `peer add` zeigt zuerst
+   den CA-Fingerabdruck und die Master-Schlüssel-ID des Angebots und fragt nach `yes`. Vergleiche beide Werte per Telefon,
+   Signal oder persönlich mit dem Betreiber des anbietenden Masters. Dieser Vergleich ist die einzige Echtheitsprüfung der
+   Peering-Beziehung.
    ```sh
-   swarmblockctl peer add offer-a.txt \
-     --role peer --trust-level trusted \
+   swarmblockctl peer add offer-a.json \
+     --role peer \
      --send-enabled true --receive-mode observe \
-     --operator-id betreiber-a \
+     --operator-id operator-a \
      --accept-policy accept.json --forward-policy forward.json
    ```
-   `accept.json` (Annahme; ohne Eintrag wird nichts angenommen):
+   Erwartete Ausgabe: die Vorschauzeilen `ca fingerprint: ...` und `master key id: ...`, danach die Frage
+   `Type yes to import:`. Tippe `yes` nur, wenn beide Werte übereinstimmen. Ein Skript kann stattdessen
+   `--fingerprint <ca>:<key-id>` übergeben; der Befehl lehnt ein Angebot ab, dessen Werte abweichen.
+
+   Die Import-Standards sind restriktiv: Rolle `peer`, Vertrauensstufe `observer` mit Vertrauenswert `0`, Empfangsmodus
+   `none`, Senden aus. Die Optionen oben öffnen den Peer Schritt für Schritt. `--trust-level` nimmt `untrusted`,
+   `observer`, `trusted` oder `core`; `--trust-score` nimmt eine Zahl. `--disabled` importiert den Peer, ohne ihn zu
+   aktivieren.
+
+   `accept.json` legt fest, welche Entscheidungen des Peers übernommen werden. Alles, was nicht erlaubt ist, wird
+   abgelehnt: ohne `scenarios` wird keine Entscheidung übernommen, ohne `target_zones` fließt nichts hinein.
    ```json
-   { "scenarios": ["ssh-bruteforce"], "max_ttl_secs": 86400, "min_score": 0.0,
-     "min_trust_level": "observer", "target_zones": ["default"] }
+   {
+     "scenarios": ["ssh-failed-password"],
+     "max_ttl_secs": 86400,
+     "min_score": 0,
+     "min_trust_level": "observer",
+     "target_zones": ["default"]
+   }
    ```
-   `forward.json`: `{ "only_local": true, "min_score": 0.0, "scenarios": ["ssh-bruteforce"], "max_ttl_secs": 86400 }`.
-   Manuelle Blocks haben kein Szenario; sie werden unter dem Pseudo-Szenario `"manual"` geprüft.
-   Sie werden nur angenommen, wenn `"manual"` in `accept.json` steht, und nur weitergeleitet, wenn `forward.json` `"manual"` erlaubt (leere Liste: keine Einschränkung).
-   Optional `--rate-limits <JSON>` (Schlüssel: `messages_per_minute`, `message_burst`,
-   `verify_per_minute`, `verify_burst`, `max_message_bytes`, `max_new_decisions_per_hour`,
-   `max_covered_addresses`), `--disabled` (importieren, aber nicht aktivieren), `--trust-score <f64>`.
-   Auch möglich per Panel (Seite „Peers“, mit Fingerprint-Anzeige und Pflicht-Checkbox) oder REST
-   (`POST /api/v1/peers`).
-4. Prüfen und verwalten:
+   `forward.json` legt fest, welche Entscheidungen dieses Masters zum Peer gehen. `only_local` ist standardmäßig `true`:
+   nur eigene Entscheidungen werden gesendet.
+   ```json
+   {
+     "only_local": true,
+     "scenarios": ["ssh-failed-password"],
+     "max_ttl_secs": 86400
+   }
+   ```
+   Die Szenarionamen sind die aus `scenarios/default.toml` oder aus deinem eigenen Szenario-Paket. Manuelle Sperren haben kein
+   Szenario; sie werden unter dem Pseudo-Szenario `manual` geprüft. Sie werden nur übernommen, wenn `accept.json` `manual` nennt,
+   und nur weitergegeben, wenn `forward.json` `manual` nennt oder keine Liste `scenarios` hat.
+
+   Optional: `--rate-limits <Datei>`, ein JSON-Objekt mit den Schlüsseln `messages_per_minute`, `message_burst`,
+   `verify_per_minute` und `verify_burst`. Unbekannte Schlüssel werden abgelehnt. Ohne die Option gelten die Standards.
+
+   Derselbe Import ist über die REST-API möglich (`POST /api/v1/peers/preview`, danach `POST /api/v1/peers`) und auf der
+   Panel-Seite **Peers**.
+
+3. **Peer prüfen.**
    ```sh
    swarmblockctl peer list
-   swarmblockctl peer show <peer-id>
-   swarmblockctl peer update <peer-id> --receive-mode apply   # erst nach Beobachtung
-   swarmblockctl peer disable <peer-id>   # trennt Streams
-   swarmblockctl peer enable <peer-id>
-   swarmblockctl peer withdraw <peer-id>  # Not-Aus: zieht übernommene Decisions zurück
-   swarmblockctl peer remove <peer-id>    # Schlüssel kommt auf die Sperrliste
-   swarmblockctl peer remove <peer-id> --keep-key   # nur vorläufig: Schlüssel bleibt gültig
+   swarmblockctl peer show master-b
    ```
+   Die Peer-ID ist die `master_id` des anderen Masters. `peer show` zeigt den Verbindungszustand, die Rolle, den
+   Empfangsmodus, das Vertrauen und die Policies.
+
+4. **Empfang nach der Beobachtung öffnen.** `observe` speichert nur, was der Peer sendet, zur Anzeige. Wenn die
+   Entscheidungen über eine Zeit richtig aussehen, schalte auf `apply` um:
+   ```sh
+   swarmblockctl peer update master-b --receive-mode apply
+   ```
+
+Betrieb eines Peers:
+
+```sh
+swarmblockctl peer disable master-b             # deaktiviert den Peer und trennt seine Streams
+swarmblockctl peer enable master-b
+swarmblockctl peer withdraw master-b            # Notbremse: nimmt alle vom Peer übernommenen Entscheidungen zurück
+swarmblockctl peer remove master-b              # entfernt den Peer; sein Schlüssel kommt auf die Widerrufsliste
+swarmblockctl peer remove master-b --keep-key   # entfernt den Peer, sein Schlüssel bleibt gültig (erneuter Import möglich)
+```
+
+`peer remove` und `peer withdraw` fragen nach einer Bestätigung, außer man gibt `--yes` an. `peer update` ändert außerdem
+`--endpoint` (die Adresse, zu der dieser Master verbindet) und `--tls-server-name` (den Namen, den er prüft).
 
 Hinweise:
 
-- **Wer verbindet:** die Seite mit der lexikografisch kleineren `master_id`; die andere akzeptiert nur.
-  Beide Seiten müssen den Peer importiert haben.
-- **Empfangsmodi:** `apply` (übernimmt nach Quorum), `observe` (nur anzeigen), `none` (verwerfen).
-  Zum Einstieg `observe`. Das Quorum auf Peer-Ebene (`k_peer`, `t_peer`, …) steht in der Zonen-Policy
-  (Abschnitt `peer`).
-- **`operator_id`:** Beiträge desselben Betreibers zählen als **eine** Stimme. `receive_mode = apply`
-  ohne `operator_id` nur für manuell als vertrauenswürdig geprüfte Peers; die API warnt und schreibt
-  einen Audit-Hinweis `peer.warning`.
-- **Trust:** Stufen `untrusted`, `observer`, `trusted`, `core`; `min_trust_level` der Annahme-Policy
-  filtert danach. Rollen: `peer`, `upstream_community`, `downstream_submaster` (die Community-/Sub-
-  Master-Logik ist nur mit `[community] enabled` aktiv, siehe STATUS.md).
-- **Community-Mitgliedschaft (`upstream_community`):** Ein Sub-Master pinnt den Community-Master mit dieser
-  Rolle. Der Community-Master sendet Block-Decisions erst, nachdem sein eigenes Unabhängigkeits-Quorum `k_c`
-  sie bestätigt hat (und nach der Canary-Phase). In der Zonen-Policy wird `peer.k_peer` (Standard 2) normalerweise
-  weiterhin verlangt; bei nur einem Community-Upstream bleibt eine solche Decision daher pending. `k_peer = 1`
-  würde das ermöglichen, gilt dann aber auch für alle gewöhnlichen Peers. Damit das Community-Quorum in einer Zone
-  allein zählt, setzen Sie `"community_counts_as_quorum": true` im Abschnitt `peer` der Zonen-Policy (Standard
-  `false`). Schalten Sie es nur ein, wenn diese Zone dem Quorum der Community-Betreiber vertrauen soll: Eine vom
-  Community-Master bestätigte Decision wird dann allein übernommen. Eine Community-Decision zählt nur dann allein,
-  wenn alle folgenden Bedingungen erfüllt sind:
-  - der Sender hat die Rolle `upstream_community`;
-  - der Origin ist der Sender selbst (nicht weitergeleitet, keine Provenance-Hops);
-  - die Decision ist nicht `single_source`;
-  - Quelle Community und Aktion Block;
-  - das Gewicht des Senders (`base_weight`: sein Trust-Score, durch Strafen gesenkt, höchstens der des Origin) erreicht
-    mindestens `peer.t_peer` der Zone (Standard `1.0`).
+- **Wer verbindet sich.** Haben beide Master ein `peer_endpoint`, verbindet sich der Master mit der lexikografisch kleineren
+  `master_id` mit dem anderen. Ein Master ohne `peer_endpoint` verbindet sich mit jedem Peer, der einen Endpunkt hat; so
+  funktionieren Sub-Master, die von außen nicht erreichbar sind (siehe 11.2). Beide Seiten müssen einander importieren.
+- **Empfangsmodi.** `apply` übernimmt die Entscheidungen, die das Quorum erreichen, `observe` speichert sie nur, `none`
+  verwirft sie. Beginne mit `observe`.
+- **Quorum der Zone.** Eine Entscheidung eines Peers wird nur dann zur Sperre, wenn die Policy-Sektion `peer` der Zone erfüllt
+  ist: `k_peer` Stimmen, die keine Einzelquellen sind (Standard 2), mit einer Gewichtssumme von mindestens `t_peer`
+  (Standard 1.0). Setze das in der Zonen-Policy mit `PUT /api/v1/zones/{zone}/policy` oder im Policy-Editor des Panels.
+  Eine Einzelquelle erhöht das Gewicht, zählt aber nie allein.
+- **`operator_id`.** Stimmen von Mastern mit demselben Betreiber zählen als eine Stimme.
+- **Vertrauen.** Die Stufen `untrusted`, `observer`, `trusted` und `core` setzt man beim Import oder mit `peer update`; den
+  Vertrauenswert setzt man mit `--trust-score`. Die Sektion `trust` der Zonen-Policy legt fest, wie sich das Vertrauen eines
+  Peers später ändert (`gain_per_confirmation`, `penalty` und weitere).
+- **Rollen.** `peer` ist ein gewöhnlicher Master. `upstream_community` ist der Community-Master eines Sub-Masters (11.2 und
+  11.6). `downstream_submaster` ist ein Sub-Master eines Community-Masters; nur diese Rolle darf Canary sein.
+- **Manuelle Sperren.** Eine enge manuelle Sperre (nicht admin-weit) wird an Peers mit `send_enabled` als Einzelquelle
+  weitergegeben. Admin-weite Sperren verlassen den Master nie. Wird eine geteilte Sperre entfernt, geht der Widerruf an die
+  Peers.
+- **Prüfung bestätigter Community-Entscheidungen.** Eine Community-Entscheidung, die Widersprüche nach ihrer Bestätigung
+  anfechten, wird in `GET /api/v1/community` mit `review_needed: true` angezeigt. Sie bleibt aktiv, bis ein Administrator sie mit
+  `POST /api/v1/community/decisions/{id}/withdraw` zurückzieht, mit optionalem JSON-Feld `reason` von höchstens 256 Zeichen.
+  Die ID ist die `observe_id` oder `block_id` der Entscheidung aus `GET /api/v1/community`. Die Antwort ist 204 bei Erfolg,
+  404 bei einer unbekannten oder abgelaufenen Entscheidung, 409, wenn sie schon zurückgezogen ist, und 403 für einen Benutzer
+  ohne Admin-Rolle. Kein Beitragender verliert in diesem Fall Vertrauen.
 
-  Darunter gilt der normale Quorum-Pfad; ein bestrafter Community-Peer zählt so nie allein. Annahme-Policy,
-  `min_score`, Allowlists und Never-Block bleiben in Kraft. Canary-Decisions (`observe`) und Decisions anderer Peers
-  zählen nie allein. Der Grund der Übernahme steht im Audit-Eintrag `peer.decision_applied` (Feld `adoption`:
-  `peer_quorum` oder `community_counts_as_quorum`).
-- **Manuelle Blocks:** Schmale manuelle Blocks (bis /24 bzw. /64) gehen an Peers mit `send_enabled` und
-  werden dort als `single_source` gewertet, also nie allein für eine Übernahme. Breite Admin-Blocks
-  (`admin_wide`) verlassen den Master dagegen nie. Wird ein geteilter Block entfernt, wird die Rücknahme an die Peers gesendet.
-  Das gilt auch für Allowlist-Änderungen: Das ursprüngliche Original wird zurückgenommen, ausgeschnittene Teile werden als neue Decisions gesendet.
-- **Vorläufig entfernen:** Mit `--keep-key` (API: `DELETE /api/v1/peers/{id}?keep_key=true`) wird der Peer entfernt, ohne seinen Schlüssel zu sperren; ein erneuter Import desselben Schlüssels ist danach möglich. Ohne die Option bleibt der Schlüssel gesperrt.
-- **Bestätigte Decisions prüfen:** Der Community-Admin sieht solche Prüffälle in `GET /api/v1/community` am Feld `review_needed: true` (im Panel als „Prüfung nötig“). Sie bleiben aktiv, bis der Admin sie zurückzieht. Das geht über `POST /api/v1/community/decisions/{id}/withdraw` mit optionalem Feld `reason` oder im Panel über „Zurückziehen“ (Begründung und Bestätigung). Der Rückzug ist nur dem Master-Admin erlaubt, gilt für bestätigte und unbestätigte Decisions und entfernt sie aus der Verteilung; Beitragende verlieren dabei keinen Trust. Die ID ist die `observe_id` aus `GET /api/v1/community`. Antworten: 204 bei Erfolg, 404 bei unbekannter oder abgelaufener Decision (auch wenn die Community-Rolle nicht aktiv ist), 409, wenn sie bereits zurückgezogen ist, 403 für Nicht-Admins.
-- **Nicht fertig:** Widerruf von Zertifikaten und Schlüsseln an Peers (siehe STATUS.md).
+### 11.2 Community-Master mit Sub-Mastern und Canaries
 
----
+Ein Community-Master sammelt Block-Entscheidungen seiner Sub-Master (Rolle `downstream_submaster`). Er erzeugt eine
+Community-Entscheidung erst, wenn mehrere unabhängige Betreiber dasselbe Ziel melden. Die Entscheidung geht zuerst als
+**Observe**-Version an einen Canary-Sub-Master. Nach der Canary-Zeit wird sie als **Block**-Version an alle Sub-Master
+verteilt. Ein Sub-Master hinterlegt den Community-Master als `upstream_community`; ob ein Community-Block allein wirkt,
+entscheidet seine eigene Zonen-Policy (Schritt 5).
 
-### 11.2 Community-Master aufsetzen
-> **Wird portiert.** Text der Rust-Version, siehe Kapitel 11 oben.
-
-Ein Community-Master stellt ein signiertes Schlüsselverzeichnis seiner Sub-Master (`downstream_submaster`) aus und
-bestätigt eine Block-Decision erst, wenn mindestens `k_c` unabhängige Operatoren sie tragen. Sub-Master erhalten die
-bestätigten Decisions als Upstream-Peer (`upstream_community`). Jeder Sub-Master entscheidet selbst über seine
-Zonen-Policy, ob eine solche Decision allein zählt. Die Konsens-Logik steht in `crates/swarmblock-master/src/peer/consensus.rs`.
-
-**Vor jeder Community-Decision müssen mindestens `k_c` unabhängige Operatoren** (verschiedene `operator_id`-Werte)
-beteiligt sein. Ein einzelner Operator kann nie ein Quorum bilden.
+**Vor mindestens `k` unabhängigen Betreibern** (verschiedene `operator_id`-Werte) entsteht keine Community-Entscheidung.
+Ein einzelner Betreiber kann nie ein Quorum bilden.
 
 1. **Voraussetzungen**
-   - Eine eigene Master-Instanz für den Community-Master, mit eigenem `init` (eigene CA und Schlüssel; den
-     Schlüsselspeicher eines Sub-Masters nicht kopieren).
-   - `peer_listen` und `[peer] public_endpoint`, von allen Sub-Mastern erreichbar (siehe Abschnitt 10).
-   - Je teilnehmendem Operator eine vereinbarte `operator_id`. Eine ASN-Gewichtung gibt es nicht (noch keine
-     ASN-Datenbank); `operator_id` ist das einzige Unabhängigkeitskriterium.
+   - Ein eigener Master für den Community-Master, mit eigenem `init` (eigene CA und eigene Schlüssel).
+   - `peer_listen` und `peer_endpoint`, von den Sub-Mastern erreichbar, die einen Listener haben (siehe 11.1; ein Sub-Master
+     ohne Endpunkt wird in Schritt 4 behandelt).
+   - Eine `operator_id` je beteiligtem Betreiber. Es gibt keine ASN-Gewichtung; der Betreiber ist das einzige
+     Unabhängigkeitskriterium.
 
-2. **`[community]` auf dem Community-Master aktivieren.** Die Tabelle ist in `crates/swarmblock-master/examples/master.toml`
-   beschrieben und in `crates/swarmblock-master/src/config.rs` (`CommunityConfig`) definiert. Nur `enabled = true` ist
-   Pflicht; die übrigen Schlüssel sind mit ihren Standardwerten gezeigt:
+2. **`[community]` auf dem Community-Master aktivieren.** Nötig ist nur `enabled = true`; die übrigen Schlüssel stehen mit
+   ihren Standardwerten. Der Abschnitt wird beim Start des Masters geprüft.
 
    ```toml
    [community]
    enabled = true
-   directory_validity = "7d"            # ausgestelltes Schlüsselverzeichnis; nach der Hälfte neu ausgestellt (Standard "7d")
-   k_c = 3                              # unabhängige operator_id-Werte (Standard 3, Minimum 2)
-   t_c = 1.0                            # Schwelle für die Summe der gewichteten Stimmen (Standard 1.0)
-   max_weight_per_vote = 0.6            # Obergrenze je Stimme, muss < t_c sein (Standard 0.6)
-   window = "1h"                        # Zeitfenster der Kandidatensammlung (Standard "1h")
-   canary_period = "1h"                 # Beobachtung vor der Hochstufung, mindestens "10m" (Standard "1h")
-   canary_required = true               # Hochstufung erst nach Zustellung an einen Canary-Peer (Standard true)
-   k_dispute = 3                        # 2 <= k_dispute <= k_c (Standard 3)
-   t_dispute = 0.8                      # muss > max_weight_per_vote sein (Standard 0.8)
-   max_new_per_hour = 200               # neue Community-Decisions je Stunde (Standard 200)
-   max_new_per_operator_per_hour = 50   # je operator_id und Stunde (Standard 50)
-   max_covered_addresses = 20000        # abgedeckte Adresseinheiten aktiver Decisions (Standard 20000)
-   allowlist_file = "/etc/swarmblock/community-allowlist.txt"  # Suchmaschinen, CDNs, Root-Server, Resolver
+   k = 3                              # unabhängige Betreiber je Szenario (Standard 3, Minimum 2)
+   t = 1.0                            # Summe der Stimmgewichte je Szenario (Standard 1.0)
+   max_weight_per_vote = 0.6          # Obergrenze einer Stimme, muss unter t liegen (Standard 0.6)
+   window = "1h"                      # Zeit, in der Beiträge zusammen zählen (Standard "1h")
+   canary_period = "1h"               # Beobachtungszeit vor der Freigabe, mindestens "10m" (Standard "1h")
+   canary_required = true             # Freigabe erst, wenn ein Canary-Sub-Master die Observe-Version bestätigt hat (Standard true)
+   k_dispute = 3                      # widersprechende Betreiber, 2 <= k_dispute <= k (Standard 3)
+   t_dispute = 0.8                    # Summe der Widerspruchsgewichte, muss über max_weight_per_vote liegen (Standard 0.8)
+   max_new_per_hour = 200             # neue Community-Entscheidungen je Stunde (Standard 200)
+   max_new_per_operator_per_hour = 50 # neue Entscheidungen je Betreiber und Stunde (Standard 50)
+   max_covered_addresses = 20000      # abgedeckte Adresseinheiten aktiver Entscheidungen (Standard 20000)
    ```
 
-   Weitere Schlüssel mit Standardwerten: `single_source_weight` (0.1; höchstes Gewicht eines `single_source`-Beitrags),
-   `max_candidates` und `max_decisions` (je 10000), `max_ttl` ("24h"), `dispute_pause` ("30m"), `dispute_pause_max`
-   ("24h"), `dispute_min_trust` (0.2), `dispute_max_per_hour` (10), `auto_dispute` (true; gilt auch auf Sub-Mastern),
-   `withdraw_cooldown` ("24h"), `penalize_contributors_on_withdraw` (true), `allowlist` (Liste von CIDR-Netzen).
+   Weitere Schlüssel mit Standardwerten: `single_source_weight` (`0.1`, das höchste Gewicht einer Einzelquellen-Stimme),
+   `max_per_sender` und `max_per_voter` (`1000`), `max_candidates` und `max_decisions` (`10000`), `max_ttl` (`"24h"`),
+   `dispute_pause` (`"30m"`), `dispute_pause_max` (`"24h"`), `dispute_min_trust` (`0.2`), `dispute_max_per_hour`
+   (`10`), `withdraw_cooldown` (`"24h"`), `decision_retention` (`"7d"`), `penalize_contributors_on_withdraw` (`true`),
+   `trust_penalty` (`0.1`) und `trust_penalty_interval` (`"10m"`).
 
-   Der Master lehnt die Konfiguration ab, wenn `k_c < 2`, `k_dispute < 2` oder `k_dispute > k_c`, `max_weight_per_vote >= t_c`,
+   Der Master startet nicht, wenn `k < 2`, `k_dispute < 2` oder `k_dispute > k`, `max_weight_per_vote >= t`,
    `t_dispute <= max_weight_per_vote`, `canary_period < 10m` oder `dispute_pause_max < dispute_pause` gilt.
-   Die Community-Allowlist besteht aus den reservierten und privaten Netzen (eingebaut) plus `allowlist` und
-   `allowlist_file`. Suchmaschinen, CDNs, Root-Server und große Resolver sind nicht eingebaut: Pflegen Sie sie dort.
-   Ohne eines von beiden warnt der Master beim Start. Die Datei wird alle 5 Minuten neu eingelesen.
 
-3. **Peer-Angebote austauschen und den Community-Master pinnen.** Vergleichen Sie die Fingerprints außerhalb des
-   Systems, wie in Abschnitt 10.
-   - Auf dem Community-Master das Angebot exportieren:
-     ```sh
-     swarmblock-master peer export --config /etc/swarmblock/master.toml > offer-community.txt
-     ```
-   - Auf jedem Sub-Master mit der Rolle `upstream_community` importieren. Der Sub-Master muss an ihn senden (seine
-     Decisions gehen nach oben zum Community-Master) und startet mit dem Empfangsmodus `observe`:
-     ```sh
-     swarmblockctl peer add offer-community.txt \
-       --role upstream_community --send-enabled true --receive-mode observe
-     ```
-   - Auf dem Community-Master jeden Sub-Master mit der Rolle `downstream_submaster`, einer eigenen `--operator-id` und
-     aktivem Senden importieren. Beginnen Sie mit dem Empfangsmodus `observe`. Nur Sub-Master mit dem Empfangsmodus
-     `apply` zählen zum Quorum:
-     ```sh
-     swarmblockctl peer add offer-submaster-a.txt \
-       --role downstream_submaster --operator-id betreiber-a \
-       --send-enabled true --receive-mode observe
-     ```
-   - Setzen Sie `--canary true` auf mindestens einem Sub-Master (nur die Rolle `downstream_submaster` akzeptiert es).
-     Canary-Peers erhalten neue Decisions zuerst als `observe`; bei gesetztem `canary_required` wartet die Hochstufung auf sie.
-   - Nach der Beobachtung auf `apply` umstellen:
-     ```sh
-     swarmblockctl peer update <peer-id> --receive-mode apply
-     ```
-   - Der Community-Master stellt ein signiertes Schlüsselverzeichnis seiner Sub-Master aus (mit deren `operator_id`) und
-     sendet es über die Peer-Verbindung. Die Sub-Master brauchen dafür keinen manuellen Schritt.
+   Eine Community entscheidet nie über ein geschütztes Ziel. Geschützt sind die eingebauten Never-Block-Netze, die
+   Admin-Netze, die eigenen Adressen dieses Masters, die Adressen seiner Peers, die globale Allowlist
+   (`PUT /api/v1/allowlist/global`) und die bekannten Dienste mit `scope = "community"`. Suchmaschinen, CDNs, Root-Server und
+   große Resolver sind nicht eingebaut: Trage sie in eine dieser Listen ein. Ein bekannter Dienst wird in `master.toml`
+   angelegt und wie in Abschnitt 9.4 verwaltet:
 
-4. **Vertrauen und Annahme-Policy.** Ein Import beginnt mit dem Vertrauensniveau `untrusted` und dem Trust-Score `0.0`;
-   eine Stimme wiegt so viel wie der Trust-Score ihres Senders. Das Vertrauen setzen Sie von Hand:
-   ```sh
-   swarmblockctl peer update <peer-id> --trust-level trusted --trust-score 0.8
+   ```toml
+   [[known_services]]
+   name = "search-crawler"
+   scope = "community"                          # schützt nur den Community-Master; nicht in die Zonen-Allowlists übernommen
+   urls = ["https://vendor.example.org/networks.json"]
    ```
-   - Auf dem Community-Master wiegt jede Stimme höchstens `max_weight_per_vote` (0.6). Die gewichteten Stimmen müssen
-     sich zu mindestens `t_c` (1.0) summieren und von mindestens `k_c` Operatoren stammen. Sub-Master mit Vertrauen 0
-     tragen nichts bei.
-   - Auf einem Sub-Master zählt eine Community-Decision nur dann allein, wenn das Vertrauen des Community-Masters
-     mindestens `peer.t_peer` (Standard `1.0`) beträgt und `community_counts_as_quorum` für die Zone gesetzt ist
-     (siehe den Punkt „Community-Mitgliedschaft“ in Abschnitt 10). Heben Sie das Vertrauen des Community-Peers nur an,
-     wenn Sie das wollen.
-   - Die Annahme-Policy eines Sub-Masters (`--accept-policy`, Abschnitt 10) bestimmt, was übernommen wird. Ohne Eintrag
-     wird nichts angenommen; eine leere Liste `scenarios` nimmt nichts an. Spätere Änderungen des Vertrauens kommen aus
-     der Vertrauensrückmeldung in `[peer]` (`trust_penalty`, `trust_gain`, `trust_floor`, `trust_cap`; Standard-Obergrenze 0.8).
 
-5. **Optional, auf Sub-Mastern:** Setzen Sie `"community_counts_as_quorum": true` im Abschnitt `peer` der Zonen-Policy,
-   nur wenn die Zone dem Quorum der Community-Betreiber vertrauen soll (siehe Abschnitt 10).
+   `urls` müssen HTTPS sein.
 
-6. **Prüfen, ob es funktioniert**
-   - `swarmblockctl community status` zeigt offene Kandidaten, Canary- und verteilte Decisions sowie Disputes. Dieselbe
-     Sicht liegt unter `GET /api/v1/community` und auf der Panel-Seite **Community** (Rolle `viewer` oder höher).
-   - `swarmblockctl peer list` und `swarmblockctl peer show <peer-id>` zeigen Verbindungszustand, Rolle, Empfangsmodus und Vertrauen.
-   - Audit-Einträge auf dem Community-Master: `community.key_directory_issued`, `community.decision_created`,
-     `community.decision_promoted`, `community.decision_confirmed`, `community.decision_withdrawn`, `community.dispute`.
-     Auf einem Sub-Master: `peer.key_directory_accepted`, `peer.decision_observed`, `peer.decision_applied` (Feld `adoption`:
-     `peer_quorum` oder `community_counts_as_quorum`), `peer.decision_dropped`.
-   - Metriken: Eine community-spezifische Metrik gibt es nicht. Verwenden Sie `swarmblock_peer_connected`,
-     `swarmblock_peer_decisions_received_total`, `swarmblock_peer_decisions_sent_total`,
-     `swarmblock_peer_decisions_applied_total` und `swarmblock_peer_messages_dropped_total`.
+3. **Angebote tauschen und die Sub-Master importieren.** Vergleiche die Fingerabdrücke außerhalb des Kanals, wie in 11.1.
 
-7. **Häufige Probleme**
+   - Exportiere das Angebot des Community-Masters (offline, wie in 11.1):
+     ```sh
+     sudo -u swarmblock-master /usr/bin/swarmblock-master peer export --config /etc/swarmblock/master.toml --out /tmp/offer-community.json
+     ```
+   - Importiere auf dem Community-Master jeden Sub-Master mit der Rolle `downstream_submaster`, seiner eigenen `operator_id`
+     und aktiviertem Senden. Die Community zählt den Beitrag eines Sub-Masters nur, wenn dessen Empfangsmodus `apply` ist;
+     Beiträge eines Sub-Masters mit `observe` oder `none` zählen nicht. Setze `apply`, sobald der Sub-Master vertrauenswürdig ist:
+     ```sh
+     swarmblockctl peer add offer-submaster-a1.json \
+       --role downstream_submaster --operator-id operator-a \
+       --trust-score 0.5 \
+       --send-enabled true --receive-mode apply
+     ```
+     `--trust-score` ist das Stimmgewicht des Sub-Masters, begrenzt auf `max_weight_per_vote`. Ein Sub-Master mit Vertrauen 0
+     trägt nichts bei.
+   - Setze `--canary true` auf mindestens einem Sub-Master (nur die Rolle `downstream_submaster` nimmt das an). Ein Sub-Master,
+     der später Canary wird, bekommt das mit `swarmblockctl peer update submaster-a1 --canary true`.
+   - Importiere auf jedem Sub-Master den Community-Master mit der Rolle `upstream_community`. Seine Entscheidungen gehen mit
+     `--send-enabled true` nach oben; der Empfangsmodus beginnt mit `observe`:
+     ```sh
+     swarmblockctl peer add offer-community.json \
+       --role upstream_community \
+       --send-enabled true --receive-mode observe \
+       --accept-policy accept-community.json
+     ```
+     Community-Versionen werden nach der Annahme-Policy dieses Peers übernommen, wie bei jeder Peer-Entscheidung (gleiches Format
+     wie `accept.json` in 11.1). Ohne `--accept-policy` wird nichts übernommen. Nach der Beobachtungszeit schalte auf
+     `apply` um: `swarmblockctl peer update community-c --receive-mode apply`.
+
+4. **Sub-Master, die nur nach außen wählen.** Ein Sub-Master, der von außen nicht erreichbar ist, setzt weder `peer_listen`
+   noch `peer_endpoint`. Er verbindet sich selbst mit dem Community-Master und empfängt die Community-Versionen über seine
+   eigene Verbindung (Abfrage oder Push). Der Community-Master muss ihn nicht erreichen. Seine `master.toml` braucht nur die
+   eigene `master_id`, `operator_id` und die übrigen Einstellungen aus Kapitel 3. Beim Import auf dem Community-Master hat der
+   Sub-Master keinen Endpunkt; der Community-Master wartet dann, bis der Sub-Master sich verbindet.
+
+5. **Community-Blöcke auf einem Sub-Master.** Auf einem Sub-Master entscheidet die Zonen-Policy, ob ein Community-Block allein
+   wirkt. Ihre Sektion `peer` braucht `"community_counts_as_quorum": true` (Standard `false`), und das Vertrauen des
+   Community-Peers muss `t_peer` erreichen (Standard `1.0`). Hebe das Vertrauen nur an, wenn die Zone Community-Blöcke allein
+   akzeptieren soll:
+   ```sh
+   swarmblockctl peer update community-c --trust-score 1.0
+   ```
+   Ein Community-Block wirkt nur dann allein, wenn alle diese Bedingungen erfüllt sind:
+   - der Absender hat die Rolle `upstream_community` und ist der Ursprung des Blocks (kein Weiterleiten, keine Hops);
+   - die Entscheidung ist ein Block, keine Observe-Version, und sie ist keine Einzelquelle;
+   - das Vertrauen des Community-Peers erreicht `t_peer`.
+
+   Sonst ist der Block eine Stimme im normalen Peer-Quorum der Zone, so dass ein Community-Peer mit niedrigem Wert nie allein
+   wirkt. Die Annahme-Policy, `min_score`, die Allowlists und die Never-Block-Menge gelten weiterhin. Der Audit-Eintrag
+   `decision.adopt` des Sub-Masters nennt den Grund im Feld `quorum`: `peer_quorum` oder `community_counts_as_quorum`.
+
+6. **So entscheidet der Konsens.** Das sind die Regeln des Community-Masters:
+   - **Quorum je Szenario.** Ein Szenario gilt als bestätigt, wenn mindestens `k` unabhängige Betreiber es melden und die Summe
+     ihrer Stimmgewichte `t` erreicht. Stimmen für andere Szenarien helfen diesem Quorum nicht und stören es nicht. Stimmen, die
+     eine Identität (einen Betreiber oder einen Master) teilen, zählen einmal.
+   - **Uneinigkeit.** Erreichen die Stimmen insgesamt `k` und `t`, aber kein einzelnes Szenario ist bestätigt, lautet das Ergebnis
+     `scenario_disagreement`. Es entsteht keine Entscheidung; die Kandidaten bleiben offen, bis sie ablaufen oder weitere Stimmen
+     kommen.
+   - **Median.** Bewertung und Lebensdauer einer Sperre sind der Median der unabhängigen Betreiber. Bei zwei Betreibern zählt der
+     niedrigere Wert. Empfehlung: `k >= 3`, damit ein Betreiber die Werte nicht allein setzen kann.
+   - **Lebensdauer.** Ein Bericht, dessen Restlaufzeit nicht länger als die Canary-Zeit ist, wird abgelehnt (`expired`). Eine
+     Stimme, deren Restlaufzeit auf die Canary-Zeit gefallen ist, zählt nicht mehr. Mit `canary_required = false` liegt die
+     Grenze bei einer Sekunde.
+   - **Grenzen.** Ein Betreiber an seiner eigenen Stundengrenze (`max_new_per_operator_per_hour`) wird nur für dieses Ziel
+     übergangen; die anderen Betreiber behalten ihre Kandidaten. Eine globale Grenze (`max_new_per_hour`, `max_covered_addresses`)
+     lehnt die Entscheidung ab und behält alle Kandidaten.
+   - **Weitergeleitete Stimmen.** Eine weitergeleitete Stimme kann eine direkte Stimme desselben Betreibers nicht ersetzen. Eine
+     weitergeleitete Stimme kostet den Weiterleitenden kein Vertrauen. Bestraft wird nur der Ursprung einer Stimme, und nur bei
+     Treffern der eigenen Allowlist oder der eigenen Clients.
+   - **Breiterer Bericht.** Ein Bericht für ein breiteres Ziel als eine bestehende Entscheidung bestätigt sie nicht und erzeugt
+     keine zweite Entscheidung. Nur eine Entscheidung, die den Bericht abdeckt, bestätigt ihn.
+   - **Freigabe.** Mit `canary_required = true` wird eine Entscheidung erst freigegeben, wenn ein Canary-Sub-Master die
+     Observe-Version bestätigt hat und seit dieser Zustellung die Canary-Zeit vergangen ist. Ein Sub-Master, der später Canary
+     wird, erhält die Observe-Version jeder Entscheidung, die noch im Canary-Stadium ist. Nach der Freigabe erhält jeder
+     Sub-Master die Block-Version.
+   - **Pause und Rücknahme.** Ein einzelner manueller Widerspruch pausiert eine Entscheidung für `dispute_pause`, insgesamt
+     höchstens `dispute_pause_max`. Ein Widerspruchs-Quorum von `k_dispute` Betreibern, deren Gewichte `t_dispute` erreichen,
+     nimmt eine nicht bestätigte Entscheidung zurück und sperrt das Ziel für `withdraw_cooldown`. Eine bestätigte Entscheidung
+     wird nicht automatisch zurückgenommen; sie geht in die Prüfung (`review_needed`, siehe 11.1).
+   - **Widersprüche.** Ein Widerspruch wird nur angenommen, wenn er von einem Sub-Master mit Empfangsmodus `apply`, einer
+     Betreiber-ID und einem Vertrauenswert von mindestens `dispute_min_trust` kommt und vom Ursprung stammt. Automatische
+     Widersprüche kommen nur von einem Sub-Master, dessen eigene Allowlist oder eigener Client getroffen wurde, und sie gehen nur an
+     den Upstream-Master, der die Entscheidung gesendet hat. Sie pausieren oder nehmen nie etwas zurück. Manuelle Widersprüche
+     kommen von Betreibern und haben ein eigenes Budget je Betreiber und Stunde, `dispute_max_per_hour`.
+   - **Ablehnungen.** Ein abgelehnter Beitrag wird je Peer und Grund höchstens einmal in 10 Minuten auditiert. Begrenzte
+     Widersprüche werden ebenso auditiert.
+
+7. **Prüfen, ob es funktioniert**
+   - `swarmblockctl community status` zeigt die offenen Kandidaten, die Canary- und verteilten Entscheidungen und die
+     Widersprüche. Dieselbe Ansicht gibt es unter `GET /api/v1/community` und auf der Panel-Seite **Community** (Rolle `viewer`
+     oder höher).
+   - `swarmblockctl peer list` und `swarmblockctl peer show <peer-id>` zeigen Verbindungszustand, Rolle, Empfangsmodus und Vertrauen
+     jedes Peers.
+   - Audit-Einträge des Community-Masters: `community.decision_created`, `community.decision_promoted`,
+     `community.decision_confirmed`, `community.decision_withdrawn`, `community.dispute`, `community.dispute_review`,
+     `community.contribution_rejected`, `community.limit_exceeded` und `community.trust_penalty`. Eines Sub-Masters:
+     `decision.adopt` (Feld `quorum`), `decision.withdraw` und `peer.reject`.
+   - Metriken: `swarmblock_peer_decisions_adopted_total` und `swarmblock_peer_decisions_withdrawn_total` (Label `zone`) sowie
+     `swarmblock_peer_messages_total` (Label `result`). Es gibt keine community-spezifischen Metriken und keine
+     Community-Alarme.
+
+8. **Häufige Probleme**
 
    | Symptom | Ursache und Prüfung |
    |---|---|
-   | Gar keine Community-Decision | Weniger als `k_c` verschiedene `operator_id`-Werte mit Gewicht. Prüfen Sie die `operator_id` jedes Downstream-Peers und dass sein Empfangsmodus `apply` ist. |
-   | Decision bleibt auf einem Sub-Master pending | Die Zone verlangt weiterhin `peer.k_peer`. Eine Community-Decision allein braucht `community_counts_as_quorum` und ein Community-Vertrauen von mindestens `t_peer`. `observe`-Decisions zählen nie allein. |
-   | Hochstufung findet nicht statt | Alarm `community_no_canary_peers`: kein verbundener Sub-Master mit `canary = true` oder keine verifizierte Zustellung an einen solchen. |
-   | Kandidaten abgelehnt | `community_limit` (stündliche oder Abdeckungs-Limits), `community_allowlisted` (Ziel steht in der Community-Allowlist), `cooldown` (Ziel wurde durch ein Dispute-Quorum zurückgezogen; warten Sie `withdraw_cooldown` ab), `scenario_disagreement` (kein Szenario, das allen Beiträgen gemeinsam ist). |
-   | Bestätigte Decision in Prüfung | Audit `community.dispute_review` und Alarm: Ein Administrator entscheidet mit `POST /api/v1/community/decisions/{id}/withdraw` (siehe den Absatz zur Prüfung in Abschnitt 10). |
-   | Decisions zurückgezogen | Grund `submaster_removed`: Ein Sub-Master wurde deaktiviert, entfernt oder ist nicht mehr im Empfangsmodus `apply`. |
-   | Warnung beim Import oder Update | `peer.warning`: Empfangsmodus `apply` ohne `operator_id`. |
-   | Peer verbindet sich nicht | Die Seite mit der lexikografisch kleineren `master_id` wählt die Verbindung. Beide Seiten müssen einander importiert haben. Ein geändertes Angebot oder ein Fingerprint-Konflikt heißt: Fingerprints erneut vergleichen. |
+   | Gar keine Community-Entscheidung | Weniger als `k` verschiedene `operator_id`-Werte mit einer Stimme. Prüfe, dass jeder Sub-Master den Empfangsmodus `apply` und ein Vertrauen über 0 hat. |
+   | Kandidaten bleiben offen | Stimmen erreichen `k` für kein Szenario, oder `scenario_disagreement`. Prüfe, welche Szenarien die Sub-Master melden. |
+   | Entscheidung bleibt in der Canary-Stufe | Kein Canary-Sub-Master hat die Observe-Version bestätigt, oder die Canary-Zeit ist nicht vergangen. Prüfe `--canary true` auf einem verbundenen Sub-Master. |
+   | Community-Block wartet auf einem Sub-Master | Die Zone setzt `community_counts_as_quorum` nicht, oder das Vertrauen des Community-Peers liegt unter `t_peer`. Das normale Quorum braucht dann `k_peer` Stimmen. |
+   | `peer.reject` auf einem Sub-Master | Eine Nachricht wurde abgelehnt, etwa mit dem Grund `bad_signature`. Vergleiche die Fingerabdrücke des Angebots erneut. |
+   | Peer verbindet sich nicht | Keine Seite erreicht den Endpunkt der anderen, oder die beiden Seiten haben einander nicht importiert. Der Master mit der kleineren `master_id` verbindet sich. |
+   | Bestätigte Entscheidung in Prüfung | Der Administrator entscheidet mit `POST /api/v1/community/decisions/{id}/withdraw` (siehe 11.1). |
 
-Kleine Master, die einer Community über einen Access-Master beitreten (`swarmblockctl community join`), sind eine eigene
-Rolle und von diesem Ablauf nicht erfasst. Zum Access-Portal siehe Abschnitt 11a.
+### 11.3 Access-Master mit Portal
 
----
+Ein Access-Master bedient Kleinstmaster: kleine Installationen ohne eigenen Betreiber. Er hält die Konten, stellt
+Registrierungstoken aus und betreibt das Portal, in dem sich Personen per E-Mail-Link oder mit OIDC registrieren und anmelden
+(11.4). Er ist ein gewöhnlicher Master mit `[access] enabled = true`.
 
-### 11.3 OIDC-Login am Access-Portal
-> **Wird portiert.** Text der Rust-Version, siehe Kapitel 11 oben.
+Der Access-Master hinterlegt seinen Community-Master: `community_id` nennt ihn, und `community_key_file` enthält dessen
+öffentlichen Schlüssel.
 
-Das Access-Portal (`[access.portal]`, siehe `examples/master.toml`) meldet Nutzer standardmäßig per
-einmaligem E-Mail-Link an. Zusätzlich können Sie Anbieter mit OpenID Connect (OIDC) einbinden, etwa
-Google, Microsoft Entra, GitLab oder Keycloak. Ohne `[[access.portal.oidc]]`-Einträge bleibt alles
-beim E-Mail-Link.
+1. **Den Community-Schlüssel holen.** Exportiere auf dem Community-Master das Angebot (11.2, Schritt 3) und kopiere es auf den
+   Access-Master. Das Angebot enthält den öffentlichen Schlüssel als Base64 im signierten Umschlag. Dieser Befehl dekodiert ihn in
+   die rohe Schlüsseldatei. Er braucht `python3`:
+   ```sh
+   python3 -c 'import base64, json, sys
+   env = json.load(open(sys.argv[1]))
+   offer = json.loads(base64.b64decode(env["payload"]))
+   sys.stdout.buffer.write(base64.b64decode(offer["public_key"]))' /tmp/offer-community.json \
+     | sudo tee /etc/swarmblock/community-c.pub > /dev/null
+   sudo chmod 0644 /etc/swarmblock/community-c.pub
+   wc -c /etc/swarmblock/community-c.pub
+   ```
+   Erwartete Ausgabe: `1984 /etc/swarmblock/community-c.pub`. Die Datei ist binär: der öffentliche Ed25519- und der
+   ML-DSA-65-Schlüssel. Ihre Schlüssel-ID ist die `key_id` des Angebots. Eine Datei anderer Länge wird beim Start abgelehnt.
 
-**Unterstützt werden nur Anbieter mit OIDC-Discovery** (sie veröffentlichen unter
-`<issuer>/.well-known/openid-configuration` ihre Endpunkte und Schlüssel). **GitHub wird nicht
-unterstützt:** GitHub bietet für Benutzeranmeldungen kein OIDC, nur OAuth2, und liefert eine
-verifizierte E-Mail-Adresse nur über einen zusätzlichen API-Aufruf.
+2. **`[access]` und `[access.portal]` konfigurieren** in der `master.toml` des Access-Masters. Füge diese Schlüssel zur Datei aus
+   Kapitel 3 hinzu und behalte deren `master_id` und `data_dir`; ein Schlüssel, der schon existiert, wird geändert, nicht ein
+   zweites Mal eingetragen.
 
-**Kanonisierung der E-Mail-Adressen:** Konten und Sperren hängen an einem Hash der kanonisierten
-Adresse. Die Einstellungen `dot_insensitive_domains` und `plus_insensitive` (Abschnitt `[access.portal]`)
-bestimmen, wie Adressen kanonisiert werden. Sie müssen vor der ersten Registrierung festgelegt sein. Der Master
-speichert beim ersten Portal-Start Version, Fingerabdruck und diese wirksamen Einstellungen. Findet ein späterer
-Start eine andere Implementierung oder andere Einstellungen, startet das Portal nicht (Audit
-`access.portal_refused`); der übrige Master läuft weiter. Wurden die Einstellungen geändert, setzt man sie auf
-die im Log genannten gespeicherten Werte zurück. Hat sich die Implementierung geändert, ist eine Migration nötig,
-die Konten und Sperren auf die neuen Regeln umstellt.
+   ```toml
+   operator_id = "operator-x"
+   server_names = ["access.example.org"]
+   enroll_public_endpoint = "access.example.org:7444"
 
-**Netzwerkziele:** Der Master prüft jede Adresse, zu der er sich verbindet (Discovery, Schlüssel, Token):
+   [access]
+   enabled = true
+   zone = "access"                                   # Zone der Access-Entscheidungen (Standard "access")
+   endpoint = "access.example.org:7444"              # host:port des Registrierungs-Listeners, wie Kleinstmaster ihn erreichen
+   client_endpoint = "access.example.org:7443"       # host:port des Client-Listeners, wie Kleinstmaster ihn erreichen (Pflicht)
+   community_id = "community-c"                      # master_id des Community-Masters
+   community_key_file = "/etc/swarmblock/community-c.pub"
+   reregister_cooldown = "7d"                        # Wartezeit nach einer Selbstlöschung (Standard "7d")
+
+   [access.portal]
+   enabled = true
+   listen = "0.0.0.0:8444"                           # TLS-Listener des Portals
+   public_url = "https://portal.example.org"         # https, ohne Pfad
+   cert_file = "/etc/swarmblock/portal.crt"          # TLS-Zertifikat des Portals
+   key_file = "/etc/swarmblock/portal.key"
+   link_ttl = "15m"                                  # Lebensdauer eines Anmeldelinks (Standard "15m")
+   trusted_proxies = []                              # Reverse-Proxys, deren X-Forwarded-For zählt
+   dot_insensitive_domains = ["gmail.com"]           # Standard ["gmail.com"]
+   plus_insensitive = false                          # Standard false
+
+   [access.portal.smtp]
+   host = "smtp.example.org"
+   port = 465
+   from = "accounts@example.org"
+   implicit = true                                   # TLS ab dem ersten Byte (Port 465); false: STARTTLS ist Pflicht
+   username = "swarmblock"
+   password_file = "/etc/swarmblock/smtp-password"
+   ```
+
+   - `access.endpoint` ist die Adresse des Registrierungs-Listeners (`enroll_listen`, Standard-Port `7444`), wie Kleinstmaster
+     ihn erreichen. Der Beitritt eines Kleinstmasters läuft über diesen Listener.
+   - `access.client_endpoint` ist die Adresse des Client-Listeners (`client_listen`, Standard-Port `7443`), wie Kleinstmaster
+     ihn erreichen. Nach dem Beitritt tauschen sie dort Nachrichten aus und erneuern ihr Zertifikat. Ohne diesen Schlüssel
+     startet der Access-Master nicht.
+   - Das Portal braucht `smtp` oder mindestens einen Anbieter `[[access.portal.oidc]]` (11.4). Ohne eines von beiden startet der
+     Master nicht.
+   - Mit `enabled = false` in `[access.portal]` läuft der Access-Master ohne Portal. Kleinstmaster können trotzdem mit einem
+     Token beitreten, das ein Administrator ausstellt (Schritt 3).
+   - `trusted_proxies` nennt die Reverse-Proxys vor dem Portal (Adressen oder Präfixe). Nur deren `X-Forwarded-For` benennt den
+     Client; anderen Peers wird nie vertraut.
+   - `disposable_domains_file` (optional) nennt eine Datei mit Wegwerf-Domains, die abgelehnt werden.
+
+   Geheimnisdateien (`password_file`, `client_secret_file`) und die Community-Schlüsseldatei werden nur gelesen, wenn es reguläre
+   Dateien ohne symbolischen Link sind, die dem Benutzer gehören, der den Master ausführt, oder root. Geheimnisdateien dürfen keine
+   Rechte für Gruppe oder andere haben, etwa Modus `0600`.
+
+   Starte den Master und prüfe das Protokoll:
+
+   ```sh
+   sudo systemctl restart swarmblock-master.service
+   sudo journalctl -u swarmblock-master.service -n 20 --no-pager
+   ```
+
+   Die Access-Zone wird beim ersten Start mit der Standard-Policy angelegt. Der Master startet nicht, wenn die
+   E-Mail-Kanonisierung von der beim ersten Start gespeicherten abweicht; die Fehlermeldung nennt `dot_insensitive_domains` und
+   `plus_insensitive`. Stelle die bisherigen Werte wieder her. Die Regeln dürfen sich nach der ersten Registrierung nicht ändern.
+
+3. **Erstes Konto und Token anlegen.** Führe das auf einem Arbeitsplatz aus, auf dem `swarmblockctl` für den Access-Master
+   eingerichtet ist. Die E-Mail-Adresse wird aus einer Datei gelesen, nie als Argument übergeben:
+   ```sh
+   printf '%s\n' 'person@example.org' > /tmp/identity.txt
+   swarmblockctl access create --identity-file /tmp/identity.txt
+   rm /tmp/identity.txt
+   swarmblockctl access list
+   ```
+   `access list` zeigt die Konten mit verdeckter Identität. Nimm daraus die Konto-ID und stelle ein Registrierungstoken aus.
+   Das Token wird einmal auf stdout ausgegeben. Speichere es in einer Datei mit Modus `0600`:
+   ```sh
+   swarmblockctl access token create <account-id> > /tmp/join-token.txt
+   chmod 0600 /tmp/join-token.txt
+   ```
+   Personen können sich auch selbst im Portal registrieren; ihre Konten erscheinen dann in `access list`.
+
+4. **Konten verwalten**
+
+   ```sh
+   swarmblockctl access show <account-id>
+   swarmblockctl access stats <account-id>
+   swarmblockctl access suspend <account-id>
+   swarmblockctl access resume <account-id>
+   ```
+
+   `access show` gibt das Konto mit seinen Schlüsseln und Zählern als JSON aus; `access stats` gibt die Zähler aus. `access suspend`
+   und `access resume` sperren und entsperren ein Konto. `access remove <account-id>` entfernt es. Mit `--ban` legt es außerdem einen
+   Sperreintrag an; bei einem Altkonto nimmt `--identity-file <datei>` zusammen mit `--ban` die Adresse für diesen Eintrag aus der Datei.
+
+5. **Eine Sperre aufheben.** Ein Administrator hebt den Sperreintrag einer Adresse auf. Die Adresse wird aus einer Datei gelesen
+   oder mit `-` von stdin, nie als Argument übergeben:
+   ```sh
+   printf '%s\n' 'person@example.org' | swarmblockctl access unban -
+   ```
+   Die Aufhebung wird im Audit-Protokoll vermerkt (`access.ban_removed`). Danach kann sich die Adresse wieder registrieren, sofern
+   keine Wartezeit nach einer Selbstlöschung mehr läuft.
+
+### 11.4 OIDC-Anmeldung am Portal
+
+Standardmäßig meldet das Portal Benutzer mit einem einmaligen E-Mail-Link an. Zusätzlich kannst du Identity-Provider mit
+OpenID Connect (OIDC) anbinden, zum Beispiel Google, Microsoft Entra, GitLab oder Keycloak. Ohne Einträge
+`[[access.portal.oidc]]` wird nur der E-Mail-Link angeboten.
+
+Unterstützt werden nur Provider mit OIDC-Discovery: Sie veröffentlichen ihre Endpunkte und Schlüssel unter
+`<issuer>/.well-known/openid-configuration`. GitHub wird nicht unterstützt, weil es für die Benutzeranmeldung kein OIDC anbietet.
+
+**Netzziele.** Der Master prüft jede Adresse, zu der er sich verbindet (Discovery, Schlüssel und Token):
 
 - Öffentliche Adressen sind erlaubt.
-- Private und andere nicht öffentliche Adressen (etwa 10.x, 172.16.x bis 172.31.x, 192.168.x, IPv6 fc00::/7) sind nur für den Host von `issuer_url` erlaubt. So funktioniert ein Anbieter im internen Netz, wenn seine Endpunkte auf diesem Host liegen. Endpunkte auf anderen Hosts mit privaten Adressen werden abgelehnt.
-- Loopback (127.0.0.0/8, ::1) und Link-Local-Adressen (169.254.0.0/16, fe80::/10, etwa Cloud-Metadaten wie 169.254.169.254) sind immer gesperrt.
+- Private Adressen (zum Beispiel 10.x, 172.16.x bis 172.31.x, 192.168.x, IPv6 fc00::/7) sind nur für den Host der
+  `issuer_url` erlaubt. Ein Provider im internen Netz funktioniert, wenn seine Endpunkte auf diesem Host liegen.
+- Loopback (127.0.0.0/8, ::1), Link-Local (169.254.0.0/16, fe80::/10, zum Beispiel der Metadatendienst eines Cloud-Anbieters) und
+  Multicast-Adressen werden immer abgelehnt.
+- Die Verbindung zu einem Provider ist direkt. Die Umgebungsvariablen `HTTP(S)_PROXY` werden nicht benutzt.
 
-#### 11a.1 Konfiguration
+#### 11.4.1 Konfiguration
 
 ```toml
-[access.portal]
-enabled = true
-public_url = "https://portal.example.org"   # https, ohne Pfad; Basis der Redirect-URI
-# ... übrige [access.portal]-Einstellungen wie oben ...
-
 [[access.portal.oidc]]
-name = "google"                              # Slug [a-z0-9-], eindeutig; Knopf auf der Anmeldeseite
+name = "google"                              # eindeutig; der Knopf des Providers trägt diesen Namen; kein "/"
 issuer_url = "https://accounts.google.com"   # nur https
 client_id = "1234-abc.apps.googleusercontent.com"
 client_secret_file = "/etc/swarmblock/oidc-google-secret"
-scopes = ["openid", "email"]                 # Standard; "openid" ist Pflicht
-allowed_email_domains = ["gmail.com"]        # Pflicht: erlaubte E-Mail-Domains dieses Anbieters
+allowed_email_domains = ["gmail.com"]        # Pflicht: die E-Mail-Domains, für die dieser Provider bürgt
 
 [[access.portal.oidc]]
 name = "keycloak"
@@ -2422,56 +2620,38 @@ client_secret_file = "/etc/swarmblock/oidc-keycloak-secret"
 allowed_email_domains = ["example.org"]
 ```
 
-- `name` erscheint als Beschriftung des Anmeldeknopfs und im Pfad
-  (`/oidc/<name>/start`). Namen müssen eindeutig sein.
-- `allowed_email_domains` ist **Pflichtfeld** (keine Voreinstellung; fehlt es oder ist die Liste leer,
-  startet der Dienst nicht). Es nennt die E-Mail-Domains, deren Adressen dieser Anbieter ausstellt.
-  Jeder Eintrag ist genau eine Domain, ohne Subdomains: `example.org` erlaubt nicht
-  `mail.example.org`. Die Domains werden wie die Adressen normalisiert (IDNA, Kleinschreibung);
-  doppelte Einträge und ungültige Domains weist die Konfiguration ab. Adressen anderer Domains
-  werden abgelehnt (Audit-Grund `domain_not_allowed`).
-- `allowed_email_domains = ["*"]` erlaubt **alle** Domains. Der Eintrag `"*"` muss dann allein stehen.
-  Verwenden Sie ihn nur bei Anbietern, die Adressen wirklich prüfen, etwa Google für `gmail.com`.
-  Bei einem selbst betriebenen Keycloak oder GitLab mit offener Registrierung, oder bei einer
-  weiterverkauften Domain kann ein Angreifer dort die Adresse `opfer@example.org` anlegen, die der
-  Anbieter als verifiziert meldet. Damit meldet er sich im Konto des Opfers an, oder er bindet sich
-  an die Adresse, bevor das Opfer sich registriert. Setzen Sie die Liste daher für jeden Anbieter einzeln.
-- `use_proxy` (Standard `false`) legt fest, ob der OIDC-Client die Umgebungsvariablen
-  `HTTP(S)_PROXY` nutzt. Standardmäßig verbindet er sich direkt, und der Schutz gegen interne Ziele
-  (SSRF) prüft jede Zieladresse. Mit `use_proxy = true` löst der Proxy die Adressen auf, und der
-  Schutz liegt beim Proxy. Der Master protokolliert dann beim Start eine Warnung. Der Schalter gilt
-  je Anbieter, weil jeder Anbieter seinen eigenen HTTP-Client hat.
-- Das Client-Secret steht **nie** in der Konfiguration, sondern in der Datei `client_secret_file`:
-  eine Zeile, reguläre Datei (keine Symlinks, keine Sonderdateien), höchstens 4 KiB. Die Datei muss
-  Modus `0600` haben (nur der Eigentümer hat Zugriff); andere Rechte weist der Dienst beim Start ab.
-  Das Secret landet nicht in Logs oder im Audit.
-- Der Dienst liest die Discovery-Daten beim Start und danach stündlich neu. Schlägt eine Auffrischung
-  fehl, bleibt der zuletzt gültige Stand in Gebrauch. Solange ein Anbieter nie erfolgreich geladen
-  wurde, ist sein Knopf nicht nutzbar (Meldung „nicht verfügbar“); das Portal selbst läuft weiter.
+- `name` ist die Beschriftung des Anmeldeknopfs und Teil des Startpfads (`/oidc/<name>/start`). Namen müssen eindeutig sein.
+- `allowed_email_domains` ist **Pflicht**: ohne sie startet der Master nicht. Jeder Eintrag ist genau eine Domain; Subdomains
+  sind nicht enthalten, also erlaubt `example.org` nicht `mail.example.org`. Eine Adresse aus einer anderen Domain wird abgelehnt
+  (Audit-Grund `domain`).
+- `allowed_email_domains = ["*"]` erlaubt alle Domains. Verwende das nur bei Providern, die Adressen wirklich prüfen. Bei einem
+  selbst betriebenen Keycloak oder GitLab mit offener Registrierung, oder bei einer Domain, die jemand anderes registrieren kann,
+  kann ein Angreifer dort `opfer@example.org` anlegen. Setze die Liste deshalb für jeden Provider einzeln.
+- Das Client-Geheimnis steht nie in der Konfiguration, sondern in `client_secret_file`: eine reguläre Datei ohne Rechte für Gruppe
+  oder andere, höchstens 4 KiB. Das Geheimnis landet nicht in Protokollen oder im Audit.
+- Das Discovery-Dokument wird beim Start des Masters gelesen. Ein nicht erreichbarer Provider wird jede Minute erneut versucht; das
+  Portal läuft solange ohne ihn, und sein Knopf wird nicht angezeigt. Nach einer erfolgreichen Discovery wird das Dokument nicht mehr
+  gelesen: Starte den Master nach einer Änderung der Endpunkte des Providers neu.
 
-#### 11a.2 Redirect-URI beim Anbieter eintragen
+#### 11.4.2 Redirect-URI beim Provider eintragen
 
-Die Redirect-URI ist fest und ergibt sich aus `public_url` und dem Namen des Anbieters:
+Alle Provider nutzen einen gemeinsamen Callback-Pfad, abgeleitet von `public_url`:
 
 ```
-<public_url>/oidc/<name>/callback
-# Beispiel: https://portal.example.org/oidc/google/callback
+<public_url>/oidc/callback
+# Beispiel: https://portal.example.org/oidc/callback
 ```
 
-Tragen Sie genau diese URI als „Authorized redirect URI“ (bzw. „Valid redirect URI“) bei dem
-Anbieter ein, mit demselben Schema, Host und Pfad. Der Login nutzt Authorization Code mit PKCE; ein
-Client-Secret ist dafür beim Anbieter als „Web-Anwendung“ anzulegen.
+Trage genau diese URI als autorisierte Redirect-URI beim Provider ein, mit demselben Schema, Host und Pfad. Die Anmeldung nutzt den
+Authorization-Code-Flow mit PKCE. Das Client-Geheimnis gehört zu einer Webanwendung beim Provider.
 
-#### 11a.3 Was akzeptiert wird
+#### 11.4.3 Was akzeptiert wird
 
-- **Nur verifizierte E-Mail-Adressen.** Der Anbieter muss `email` und `email_verified = true` im
-  ID-Token liefern. Ohne bestätigte Adresse gibt es keine Anmeldung (Audit-Grund
-  `email_unverified`). Prüfen Sie das für jeden Anbieter vor dem Einrichten.
-- **Microsoft Entra ID (eigener Firmen-Tenant).** Entra liefert `email_verified` in der Regel nicht.
-  Damit Anmeldungen über Entra funktionieren, setzen Sie für diesen Anbieter
-  `trust_unverified_email = true` und tragen in `allowed_email_domains` nur die eigenen Domains des
-  Tenants ein, etwa `["example.org"]`. Das Portal akzeptiert dann Adressen ohne `email_verified`, aber
-  nur auf diesen Domains; andere Domains werden wie gewohnt abgelehnt (`domain_not_allowed`).
+- **Nur verifizierte E-Mail-Adressen.** Das ID-Token muss `email` und `email_verified: true` tragen. Ohne bestätigte Adresse gibt es
+  keine Anmeldung (Audit-Grund `email_unverified`).
+- **Provider ohne `email_verified`** (zum Beispiel Microsoft Entra in einem Firmenmandanten) können mit `trust_unverified_email = true`
+  akzeptiert werden. Ein fehlender Anspruch wird dann angenommen; ein ausdrückliches `false` wird immer abgelehnt. Verwende den Schalter
+  nur für Mandanten, die zu deiner Organisation gehören, und nur mit den eigenen Domains des Mandanten:
   ```toml
   [[access.portal.oidc]]
   name = "entra"
@@ -2481,50 +2661,107 @@ Client-Secret ist dafür beim Anbieter als „Web-Anwendung“ anzulegen.
   allowed_email_domains = ["example.org"]
   trust_unverified_email = true
   ```
-  **Warnung:** Mit diesem Schalter vertrauen Sie dem Anbieter, dass er die Adressen dieser Domains
-  prüft. Ein Konto auf diesen Domains kann dann auch ohne bestätigte Adresse angelegt werden. Setzen
-  Sie den Schalter nur für Tenants ein, die Ihrer Organisation gehören, und nie zusammen mit `"*"`
-  (die Konfiguration weist das ab). Die Anmeldung wird im Audit-Eintrag `access.portal_login` mit
-  `email_trust = "provider_policy"` vermerkt.
-- **Wegwerf-Adressen** (Liste `disposable_domains_file`) werden auch beim OIDC-Login abgelehnt.
-- **Gesperrte Identitäten** werden abgewiesen, egal über welchen Weg: sowohl die E-Mail-Adresse als
-  auch das Anbieter-Konto (Aussteller und Subject) können gesperrt sein.
-- **Wartezeit nach Selbstlöschung** gilt auch für OIDC-Anmeldungen.
-- **Erste OIDC-Bindung wird per Mail gemeldet.** Wird ein Anbieter-Konto erstmals an ein bestehendes
-  Konto gebunden (siehe 11a.4), schickt das Portal eine Benachrichtigung an die Kontaktadresse des
-  Kontos. Sie nennt den Anbieter und bittet bei Unbekanntem, den Betreiber zu informieren. Die Mail
-  enthält weder das Subject noch einen Token. Hat das Konto keine Kontaktadresse, unterbleibt sie
-  stillschweigend. Ein Fehler beim Versand bricht den Login nicht ab.
-- **Tokens nur asymmetrisch signiert** (RS256, PS256, ES256, EdDSA u. a.). `alg: none` und HMAC-Tokens
-  werden zurückgewiesen.
+  **Warnung:** Mit diesem Schalter vertraust du dem Provider, dass er die Adressen dieser Domains prüft. Ein Konto auf diesen Domains
+  kann dann ohne bestätigte Adresse angelegt werden.
+- **Wegwerf-Adressen** (Liste `disposable_domains_file`) werden auch bei der OIDC-Anmeldung abgelehnt (Audit-Grund `disposable`).
+- **Gesperrte Identitäten** werden abgelehnt. Sowohl die E-Mail-Adresse als auch das Provider-Konto (Aussteller und Subjekt) können
+  gesperrt sein (Audit-Grund `banned`).
+- **Die Wartezeit nach einer Selbstlöschung** gilt auch für OIDC-Anmeldungen (Audit-Grund `cooldown`).
+- **Signaturverfahren.** Das ID-Token muss mit `ES256`, `ES384`, `RS256` oder `EdDSA` signiert sein. Token mit `alg: none` und
+  HMAC-Token werden abgelehnt.
 
-#### 11a.4 Ein Konto, zwei Anmeldewege
+#### 11.4.4 Ein Konto, zwei Anmeldewege
 
-Ein Konto gehört zu einer E-Mail-Adresse, unabhängig davon, wie man sich anmeldet:
+Ein Konto gehört zu einer E-Mail-Adresse, egal wie sich der Inhaber anmeldet:
 
-- Wer sich per E-Mail-Link registriert hat und sich danach per OIDC mit **derselben verifizierten
-  Adresse** anmeldet, landet im **selben Konto**. Beim ersten OIDC-Login wird das Anbieter-Konto
-  an dieses Konto gebunden.
-- Ein neuer Nutzer mit OIDC legt damit ein Konto an, wenn die Adresse noch unbekannt ist.
-- Ein Anbieter-Konto (Aussteller und Subject) gehört genau zu **einer** Adresse. Meldet sich
-  dasselbe Anbieter-Konto mit einer **anderen** Adresse an, wird das abgelehnt („an eine andere
-  Adresse gebunden; wenden Sie sich an den Betreiber“). Es entsteht kein zweites Konto. Dasselbe
-  gilt, wenn ein Konto bereits an ein anderes Anbieter-Konto gebunden ist.
-- Die Bindung wird nie im Klartext gespeichert, sondern als keyed Hash (BLAKE3 mit eigenem
-  Schlüsselkontext). Ein Audit-Eintrag mit Anbieter und Grund, aber ohne Adresse, hält jede
-  abgelehnte Anmeldung fest.
+- Wer sich mit einem E-Mail-Link registriert hat und später per OIDC mit **derselben verifizierten Adresse** anmeldet, landet im
+  **selben Konto**. Bei der ersten OIDC-Anmeldung wird das Provider-Konto daran gebunden, und der Inhaber wird per E-Mail
+  benachrichtigt (Audit-Aktion `access.oidc_bound`). Diese E-Mail nennt den Provider und enthält weder das Subjekt noch ein Token.
+- Eine neue Person, die sich per OIDC anmeldet, legt ein Konto an, wenn die Adresse noch unbekannt ist.
+- Ein Provider-Konto (Aussteller und Subjekt) ist genau **einem** Konto zugeordnet. Zeigt es später eine **andere** Adresse, wird die
+  Anmeldung abgelehnt (Grund `other_address`). Es entsteht kein zweites Konto. Dasselbe gilt, wenn das Konto schon an ein anderes
+  Provider-Konto gebunden ist (Grund `other_subject`).
+- Die Bindung wird als keyed Hash gespeichert, nie im Klartext. Eine abgelehnte Anmeldung einer schon bekannten Adresse wird als
+  `access.oidc_rejected` mit Provider, Grund und einem kurzen Hash der Adresse auditiert, höchstens einmal je Adresse und Stunde.
+  Die Adresse selbst wird nie geschrieben.
 
-#### 11a.5 Betrieb prüfen
+#### 11.4.5 Betrieb prüfen
 
-- In der Anmeldeseite erscheint pro konfiguriertem Anbieter ein Link; ohne Einträge gibt es keinen.
-- `curl`-Test der Discovery: `curl -fsS https://accounts.google.com/.well-known/openid-configuration`.
-- Schlägt der Login fehl, zeigt die Seite bewusst nur „fehlgeschlagen“. Den Grund nennt der
-  Audit-Eintrag `access.oidc_rejected` (Feld `reason`, z. B. `email_unverified`, `disposable`,
-  `subject_bound_elsewhere`, `domain_not_allowed`, `state_unknown`, `token_exchange`).
+- Die Anmeldeseite zeigt je einen Link für jeden bereiten Provider. Ohne bereiten Provider wird nur der E-Mail-Link angezeigt.
+- Das Discovery-Dokument eines Providers lässt sich prüfen mit
+  `curl -fsS https://accounts.google.com/.well-known/openid-configuration`.
+- Eine fehlgeschlagene Anmeldung zeigt nur eine allgemeine Meldung. Der Audit-Eintrag `access.oidc_rejected` (Feld `reason`) enthält
+  die Ablehnungen einer bekannten Adresse: `banned`, `other_address`, `cooldown`, `rate_limited` und `other_subject`. Ablehnungen,
+  die vor dem Bekanntwerden der Adresse passieren (zum Beispiel `email_unverified`, `domain`, `disposable` oder ein fehlgeschlagener
+  Token-Austausch), werden nicht im Audit-Protokoll festgehalten.
 
-#### 11a.6 Sperre aufheben
+### 11.5 Eine Sperre aufheben
 
-Eine Sperre hebt ein Admin mit `swarmblockctl access unban --identity-file <Datei|->` auf; die Adresse kommt aus einer Datei oder von stdin, nie als Argument. Der Befehl entfernt den Sperreintrag samt allen OIDC-Konten, die daran hängen, und schreibt die Aufhebung ohne die Adresse in das Audit (`access.ban_removed`). Danach kann sich die Adresse wieder registrieren, sofern keine Wartezeit nach einer Selbstlöschung noch läuft.
+Der Sperreintrag einer Adresse wird mit `swarmblockctl access unban -` aufgehoben, wie in 11.3, Schritt 5 beschrieben.
+
+### 11.6 Kleinstmaster tritt über einen Access-Master einer Community bei
+
+Ein Kleinstmaster ist ein gewöhnlicher Master aus den Kapiteln 1 bis 10 ohne eigenen Betreiber. Er tritt über einen Access-Master einer
+Community bei (ADR-0014). Nach dem Beitritt ist der Community-Master ein Peer des Kleinstmasters mit der Rolle `upstream_community`. Ein
+Master kann nur beitreten, wenn er kein Access-Master ist und keine Community-Rolle betreibt (`[community] enabled = false`).
+
+1. **Kleinstmaster vorbereiten.** Installiere und initialisiere ihn wie in den Kapiteln 3 und 4, mit eigener `master_id` und eigener
+   Admin-API (`admin_listen` und ein API-Token, für `swarmblockctl` eingerichtet wie in Kapitel 4.2). Er braucht keinen Abschnitt
+   `[access]` und keinen Abschnitt `[community]`.
+
+2. **Token vom Access-Master holen.** Das Token gehört zu einem Konto des Access-Masters (11.3, Schritt 3). Führe das auf dem
+   Arbeitsplatz aus, der für den Access-Master eingerichtet ist:
+   ```sh
+   swarmblockctl access token create <account-id> > /tmp/join-token.txt
+   chmod 0600 /tmp/join-token.txt
+   ```
+   Ein Token wird einmal benutzt. Lösche die Datei nach dem Beitritt.
+
+3. **Beitreten.** Führe den Befehl auf dem Arbeitsplatz aus, der für den Kleinstmaster eingerichtet ist (seine Admin-API steht in
+   `ctl.toml`, wie in Kapitel 4.2):
+   ```sh
+   swarmblockctl community join \
+     --token-file /tmp/join-token.txt \
+     --send --receive-mode observe \
+     --accept-policy accept-community.json
+   rm /tmp/join-token.txt
+   ```
+   - `--token-file` ist das Token aus Schritt 2; `-` liest es von stdin.
+   - `--send` sendet die Block-Entscheidungen dieses Masters an den Access-Master und über ihn an die Community. Ohne diese Option
+     empfängt der Kleinstmaster nur.
+   - `--receive-mode` ist `apply`, `observe` oder `none` für die Community-Vorschläge. Beginne mit `observe`.
+   - `--accept-policy` (JSON-Datei, gleiches Format wie `accept.json` in 11.1) begrenzt, welche weitergeleiteten Vorschläge übernommen
+     werden. Ohne Angabe wird keiner übernommen.
+
+   Die Ausgabe nennt den Access-Master, die Konto-ID und den Community-Master. Der private Schlüssel des Kleinstmasters bleibt in
+   seinem Schlüsselspeicher, und das Zertifikat des Kleinstmasters erneuert sich selbst.
+
+4. **Beitritt prüfen**
+
+   ```sh
+   swarmblockctl peer list
+   swarmblockctl peer show <community-master-id>
+   ```
+
+   Der Community-Master erscheint als Peer mit der Rolle `upstream_community`. Die Panel-Seite **Community** hat ein Formular für den
+   Beitritt mit denselben Optionen.
+
+5. **Austreten.** Austreten nimmt die von der Community übernommenen Entscheidungen zurück und entfernt den Peer, die
+   Mitgliedschaft und die Zugangsdaten des Kleinstmasters. Ein erneuter Beitritt braucht ein neues Token:
+   ```sh
+   swarmblockctl community leave
+   ```
+   Der Befehl fragt nach einer Bestätigung; in Skripten übergibst du `--yes`.
+
+Hinweise:
+
+- **Erneuter Beitritt.** Community-Sperren, die der Kleinstmaster vor dem Austritt übernommen hatte, werden nach einem erneuten
+  Beitritt nicht wieder übernommen. Sie fehlen bis zu ihrem Ablauf (`max_ttl` des Community-Masters, Standard 24 Stunden).
+- **Peer nicht lange deaktivieren.** Solange der Community-Peer deaktiviert ist, erneuert der Kleinstmaster sein Zertifikat nicht.
+  Läuft es ab, hilft nur Austreten und ein erneuter Beitritt mit einem neuen Token. Um nur den Empfang anzuhalten, setze
+  `swarmblockctl peer update <community-master-id> --receive-mode none`.
+
+---
 
 ## 12. Fehlerbehebung
 

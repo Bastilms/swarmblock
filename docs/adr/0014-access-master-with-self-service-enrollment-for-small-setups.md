@@ -49,6 +49,19 @@ Chosen option: "Self-service access master with enrollment token", because it ke
 
 Every token issuance, token redemption and key registration is reported to the account holder and written to the audit log (TECH_STACK.md §2.12). The access-master account handling is located in `access/accounts.rs` (ARCHITECTURE.md §7). Automated compliance checks are not documented in the source documents.
 
+## Amendment (2026-12-24)
+
+Amended 2026-12-24 for the join in the Go version (`internal/master/community_link.go`). The security check of the join showed that "can withhold, but not forge or alter" needs explicit rules, because only the messages are signed, not the answers that carry them:
+
+- **Resync flags are ignored.** A small master ignores the resync state in an answer of the access master. Otherwise an empty answer with an end flag would withdraw every adopted community block.
+- **The access master's CA authenticates no peer.** It is used only for connections that the small master opens.
+- **Redirects are refused** by every client of the project's own protocols, because a redirect could lead to another host or to plain HTTP (ADR-0028).
+- **No busy loops.** The small master pauses after every answer that is not full, and accepts a renewed certificate only if it outlasts the current one.
+- **Two endpoints.** The token names the enrollment endpoint. The join answer names the client endpoint (`access.client_endpoint`, required), where messages and renewals go. The small master shows it to the administrator and writes it to the audit log.
+- **Known limits, accepted.** After leaving and joining again, community blocks that were adopted before are not adopted again until they expire. A disabled link does not renew its certificate.
+
+Tests: `internal/master/community_link_test.go`, `internal/master/community_link_security_test.go` and `redirect_test.go` in `internal/peer`, `internal/session` and `internal/access`.
+
 ## Pros and Cons of the Options
 
 ### Self-service access master with enrollment token

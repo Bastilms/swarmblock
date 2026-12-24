@@ -6,10 +6,6 @@ English | [Deutsch](../de/SETUP.md)
 > setup: new keys, new database, and every client and bouncer enrolls again. Do not copy anything from a Rust
 > installation (keys, database, `swarmblockd` configuration).
 
-> **Being ported.** Chapter 11 (peers, community master, access master) is not finished in the Go version. Its text
-> describes the Rust version and is kept as it is, with a line at the top. Everything else in this guide is
-> the state of the Go code. The state of each part is in [STATUS.md](STATUS.md).
-
 This guide is written as a list of commands. Copy them in order. Each step ends with the output to expect or a
 check. Values in angle brackets such as `<master-host>` must be replaced with your own values before you run a
 command. Keys and defaults come from the code: `internal/master/config.go`, `internal/client/config.go`,
@@ -89,7 +85,7 @@ Work through the chapters in this order. Each line is one chapter.
 - [ ] 10 Bouncer (only if you use one).
 - [ ] 12 Troubleshooting when something does not match the expected output.
 
-Chapter 11 is for peering and the access master. Skip it unless you need it; it is not finished yet.
+Chapter 11 is for peering, the community master, the access master and joining a community. Skip it unless you need it.
 
 ### 1.4 Requirements
 
@@ -819,7 +815,7 @@ test certificate (not for production), run on the master host:
 sudo openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 365 \
   -keyout /etc/swarmblock/admin.key -out /etc/swarmblock/admin.crt \
   -subj "/CN=master.example.org" -addext "subjectAltName=DNS:master.example.org"
-sudo chown swarmblock:swarmblock /etc/swarmblock/admin.key
+sudo chown swarmblock-master:swarmblock-master /etc/swarmblock/admin.key
 sudo chmod 0600 /etc/swarmblock/admin.key
 sudo openssl x509 -in /etc/swarmblock/admin.crt -noout -subject -enddate
 ```
@@ -2142,285 +2138,479 @@ The agent and its backends are tested in the repository's tests, not on the host
 
 ## 11. Peers, community master, access master
 
-> **Being ported.** The Go version has the code for peers, community and access master in `internal/peer`,
-> `internal/community` and `internal/portal`. The text below describes the Rust version and stays as it is until the Go
-> text is written. Do not follow it as a Go procedure yet.
+This chapter connects masters to each other. A peer is another master that exchanges block decisions with yours over
+mutual TLS. A community master creates a block only when several independent operators report the same target. An
+access master serves small masters, which have no operator of their own and join a community through it. Chapters 1
+to 10 come first: this chapter uses the admin API, `swarmblockctl` and a zone.
 
-### 11.1 Peering two masters
-Both masters (A and B) need: a unique `master_id`, `peer_listen` and `[peer] public_endpoint` (and the peer
-ports must be reachable from each other):
+- 11.1 connects two peers (a),
+- 11.2 sets up a community master with sub-masters and canaries (b),
+- 11.3 sets up an access master with its portal (c), with the OIDC sign-in in 11.4 and the lifting of bans in 11.5,
+- 11.6 joins a small master to a community through an access master (d).
+
+Every master of this chapter has its own CA and keys. Do not copy `data_dir` or the key store from one master to
+another.
+
+### 11.1 Two peers
+
+Both masters (A and B) need a unique `master_id`, an `operator_id` and, if peers must reach them, a peer listener.
+The peer port (default `7445`) must be reachable from the other master. Example for master A (B is configured the
+same way with its own values):
 
 ```toml
+operator_id = "operator-a"
+server_names = ["master-a.example.org"]
+enroll_public_endpoint = "master-a.example.org:7444"
 peer_listen = "0.0.0.0:7445"
-
-[peer]
-public_endpoint = "master-a.example.com:7445"   # goes into the peer offer
-# tls_server_name = "master-a.example.com"      # default: first entry from server_names
+peer_endpoint = "master-a.example.org:7445"
 ```
 
-(For further keys of the `[peer]` table, see `examples/master.toml`.) The master certificate needs
-`serverAuth` and `clientAuth`; `run` re-issues older certificates itself at the next start.
+- `peer_listen`: address of the mutual TLS listener of the federation. Empty: the master does not listen for peers.
+- `peer_endpoint`: `host:port` under which peers reach this listener. It goes into the peer offer. Empty: peers must
+  dial this master.
+- `operator_id`: the operator of this master. Masters with the same operator count as one vote (see the notes).
+- `server_names`: the first entry is the TLS server name in the peer offer, so the other side checks the certificate
+  against it.
 
-Procedure (perform on **both** sides, since pinning is bilateral):
+Add the keys of this example to the `master.toml` of chapter 3 and keep its `master_id` and `data_dir`. A key that already
+exists is changed, not added a second time, because TOML refuses duplicate keys.
 
-1. Export the peer offer (public, not secret):
+Restart the master after the change: `sudo systemctl restart swarmblock-master.service`.
+
+1. **Export the offer on each side.** The offer is public. Run the command as the master user, as in chapter 3:
    ```sh
-   swarmblock-master peer export --config /etc/swarmblock/master.toml > offer-a.txt
+   sudo -u swarmblock-master /usr/bin/swarmblock-master peer export --config /etc/swarmblock/master.toml --out /tmp/offer-a.json
    ```
-   The fingerprints (CA fingerprint, master key ID; certificate fingerprint for information only) are printed
-   on stderr.
-2. Give the file to the other operator; **compare the fingerprints out-of-band** (phone, Signal, in person).
-   This is the only authenticity check.
-3. Import on the other master (`admin@master` only), with restrictive defaults (`peer`, `untrusted`, no
-   sending, receive `none`), which you open deliberately:
+   The file holds a signed JSON envelope. Give it to the operator of the other master (for example by a file
+   transfer), then remove the copy from `/tmp`.
+
+2. **Import on the other side and compare the fingerprints out of band.** `peer add` first shows the CA fingerprint
+   and the master key ID of the offer and asks for `yes`. Compare both values by phone, Signal or in person with the
+   operator of the offering master. This comparison is the only authenticity check of the peering.
    ```sh
-   swarmblockctl peer add offer-a.txt \
-     --role peer --trust-level trusted \
+   swarmblockctl peer add offer-a.json \
+     --role peer \
      --send-enabled true --receive-mode observe \
-     --operator-id betreiber-a \
+     --operator-id operator-a \
      --accept-policy accept.json --forward-policy forward.json
    ```
-   `accept.json` (acceptance; without an entry, nothing is accepted):
+   Expected output: the preview lines `ca fingerprint: ...` and `master key id: ...`, then the question
+   `Type yes to import:`. Type `yes` only if both values match. A script can pass `--fingerprint <ca>:<key-id>`
+   instead; the command then refuses an offer whose values differ.
+
+   The import defaults are restrictive: role `peer`, trust level `observer` with trust score `0`, receive mode `none`,
+   sending off. The options above open the peer step by step. `--trust-level` takes `untrusted`, `observer`,
+   `trusted` or `core`; `--trust-score` takes a number. `--disabled` imports the peer without activating it.
+
+   `accept.json` says which decisions of the peer are adopted. Anything that is not allowed is refused: without
+   `scenarios` no decision is adopted, and without `target_zones` nothing flows in.
    ```json
-   { "scenarios": ["ssh-bruteforce"], "max_ttl_secs": 86400, "min_score": 0.0,
-     "min_trust_level": "observer", "target_zones": ["default"] }
+   {
+     "scenarios": ["ssh-failed-password"],
+     "max_ttl_secs": 86400,
+     "min_score": 0,
+     "min_trust_level": "observer",
+     "target_zones": ["default"]
+   }
    ```
-   `forward.json`: `{ "only_local": true, "min_score": 0.0, "scenarios": ["ssh-bruteforce"], "max_ttl_secs": 86400 }`.
-   Manual blocks have no scenario; they are checked under the pseudo-scenario `"manual"`.
-   They are accepted only if `"manual"` is listed in `accept.json`, and forwarded only if `forward.json` allows
-   `"manual"` (empty list: no restriction).
-   Optional: `--rate-limits <JSON>` (keys: `messages_per_minute`, `message_burst`, `verify_per_minute`,
-   `verify_burst`, `max_message_bytes`, `max_new_decisions_per_hour`, `max_covered_addresses`), `--disabled`
-   (import, but do not activate), `--trust-score <f64>`.
-   Also possible via the panel (page „Peers“ (peers), with fingerprint display and a mandatory checkbox) or REST
-   (`POST /api/v1/peers`).
-4. Check and manage:
+   `forward.json` says which decisions of this master go to the peer. `only_local` is `true` by default: only own
+   decisions are sent.
+   ```json
+   {
+     "only_local": true,
+     "scenarios": ["ssh-failed-password"],
+     "max_ttl_secs": 86400
+   }
+   ```
+   Scenario names are those of `scenarios/default.toml` or of your own scenario package. Manual blocks have no
+   scenario; they are checked under the pseudo-scenario `manual`. They are accepted only if `accept.json` lists `manual`,
+   and forwarded only if `forward.json` lists `manual` or has no `scenarios` list.
+
+   Optional: `--rate-limits <file>`, a JSON object with the keys `messages_per_minute`, `message_burst`,
+   `verify_per_minute` and `verify_burst`. Unknown keys are refused. Without it, the defaults apply.
+
+   The same import is possible with the REST API (`POST /api/v1/peers/preview`, then `POST /api/v1/peers`) and on the
+   panel page **Peers**.
+
+3. **Check the peer.**
    ```sh
    swarmblockctl peer list
-   swarmblockctl peer show <peer-id>
-   swarmblockctl peer update <peer-id> --receive-mode apply   # only after observation
-   swarmblockctl peer disable <peer-id>   # disconnects streams
-   swarmblockctl peer enable <peer-id>
-   swarmblockctl peer withdraw <peer-id>  # emergency stop: withdraws adopted decisions
-   swarmblockctl peer remove <peer-id>    # key goes onto the revocation list
-   swarmblockctl peer remove <peer-id> --keep-key   # temporary only: key stays valid
+   swarmblockctl peer show master-b
    ```
+   The peer ID is the `master_id` of the other master. `peer show` gives the connection state, role, receive mode,
+   trust and the policies.
+
+4. **Open receiving after observation.** `observe` only stores what the peer sends, for display. After a period in
+   which the decisions look right, switch to `apply`:
+   ```sh
+   swarmblockctl peer update master-b --receive-mode apply
+   ```
+
+Operation of a peer:
+
+```sh
+swarmblockctl peer disable master-b             # deactivates the peer and disconnects its streams
+swarmblockctl peer enable master-b
+swarmblockctl peer withdraw master-b            # emergency stop: withdraws all decisions adopted from this peer
+swarmblockctl peer remove master-b              # removes the peer; its key goes onto the revocation list
+swarmblockctl peer remove master-b --keep-key   # removes the peer, its key stays valid (a re-import is possible)
+```
+
+`peer remove` and `peer withdraw` ask for confirmation unless `--yes` is given. `peer update` also changes
+`--endpoint` (the address this master dials) and `--tls-server-name` (the name it checks).
 
 Notes:
 
-- **Who connects:** the side with the lexicographically smaller `master_id`; the other side only accepts.
-  Both sides must have imported the peer.
-- **Receive modes:** `apply` (adopts after quorum), `observe` (display only), `none` (discard). As a starting
-  point, use `observe`. The quorum at peer level (`k_peer`, `t_peer`, …) is in the zone policy (section `peer`).
-- **`operator_id`:** contributions from the same operator count as **one** vote. `receive_mode = apply` without
-  an `operator_id` is only for peers that have been manually checked as trustworthy; the API warns and writes an
-  audit note `peer.warning`.
-- **Trust:** levels `untrusted`, `observer`, `trusted`, `core`; the `min_trust_level` of the accept policy then
-  filters on them. Roles: `peer`, `upstream_community`, `downstream_submaster` (the community logic is active only
-  with `[community] enabled`, see STATUS.md).
-- **Community membership (`upstream_community`):** a sub-master pins the community master with this role.
-  The community master sends block decisions only after its own independence quorum `k_c` has confirmed them
-  (and after the canary stage). In the zone policy, `peer.k_peer` (default 2) is normally still required, so a
-  single community upstream leaves such a decision pending; `k_peer = 1` would make it work, but it then applies
-  to all ordinary peers as well. To let the community quorum count alone in one zone, set
-  `"community_counts_as_quorum": true` in the zone's `peer` section (default `false`). Switch it on only if this
-  zone should trust the community operators' quorum. A community decision counts alone only if all of these hold:
-  - the sender has role `upstream_community`;
-  - the origin equals the sender (not relayed, no provenance hops);
-  - the decision is not `single_source`;
-  - source community and action block;
-  - the sender's weight (`base_weight`: its trust score, lowered by penalties, at most that of the origin) is at
-    least the zone's `peer.t_peer` (default `1.0`).
+- **Who dials.** If both masters have a `peer_endpoint`, the master with the lexicographically smaller `master_id`
+  dials the other one. A master without `peer_endpoint` dials every peer that has an endpoint; this is how
+  sub-masters that cannot be reached from outside work (see 11.2). Both sides must import each other.
+- **Receive modes.** `apply` adopts the decisions that pass the quorum, `observe` only stores them, `none` discards
+  them. Start with `observe`.
+- **Quorum of the zone.** A decision from a peer becomes a block only if the zone's `peer` policy is met: `k_peer`
+  votes that are not single sources (default 2), with a weight sum of at least `t_peer` (default 1.0). Set these in the
+  zone policy with `PUT /api/v1/zones/{zone}/policy` or in the policy editor of the panel. A single source adds weight
+  but never counts alone.
+- **`operator_id`.** Votes of masters with the same operator count as one vote.
+- **Trust.** The levels `untrusted`, `observer`, `trusted` and `core` are set on import or with `peer update`, and the
+  trust score is set with `--trust-score`. The `trust` section of the zone policy sets how the trust of a peer changes
+  later (`gain_per_confirmation`, `penalty` and others).
+- **Roles.** `peer` is an ordinary master. `upstream_community` is the community master of a sub-master (11.2 and
+  11.6). `downstream_submaster` is a sub-master of a community master; only this role may be a canary.
+- **Manual blocks.** A narrow manual block (not admin-wide) is shared with peers that have `send_enabled`, as a single
+  source. Admin-wide blocks never leave the master. Removing a shared block sends the withdrawal to the peers.
+- **Review of confirmed community decisions.** A community decision that disputes contest after its confirmation is
+  shown with `review_needed: true` in `GET /api/v1/community`. It stays active until an administrator withdraws it with
+  `POST /api/v1/community/decisions/{id}/withdraw`, with an optional JSON field `reason` of at most 256 characters.
+  The ID is the `observe_id` or `block_id` of the decision in `GET /api/v1/community`. The response is 204 on success,
+  404 for an unknown or expired decision, 409 if it is already withdrawn, and 403 for a user without the admin role.
+  No contributor loses trust in this case.
 
-  Below the threshold the normal quorum path applies, so a penalized community peer never counts alone. The accept
-  policy, `min_score`, allowlists and never-block still apply. Canary decisions (`observe`) and decisions from other
-  peers never count alone. The adoption reason appears in the audit entry `peer.decision_applied` (field `adoption`:
-  `peer_quorum` or `community_counts_as_quorum`).
-- **Manual blocks:** narrow manual blocks (up to /24 or /64) go to peers with `send_enabled` and are counted there
-  as `single_source`, so they are never sufficient on their own for adoption. Wide admin blocks (`admin_wide`),
-  by contrast, never leave the master. If a shared block is removed, the withdrawal is sent to the peers.
-  This also applies to allowlist changes: the original decision is withdrawn, and the cut-out parts are sent as
-  new decisions.
-- **Remove for now:** with `--keep-key` (API: `DELETE /api/v1/peers/{id}?keep_key=true`), the peer is removed
-  without revoking its key; re-importing the same key afterwards is possible. Without the option, the key stays
-  revoked.
-- **Review confirmed decisions:** the community admin sees such review cases in `GET /api/v1/community` in the
-  field `review_needed: true` (in the panel as „Prüfung nötig“ (review needed)). They remain active until the
-  admin withdraws them. This is done via `POST /api/v1/community/decisions/{id}/withdraw` with an optional field
-  `reason`, or in the panel via „Zurückziehen“ (withdraw) (reason and confirmation). The withdrawal is allowed
-  only for the master admin, applies to confirmed and unconfirmed decisions, and removes them from distribution;
-  contributors do not lose any trust in the process. The ID is the `observe_id` from `GET /api/v1/community`.
-  Responses: 204 on success, 404 for an unknown or expired decision (also when the community role is not active),
-  409 if it has already been withdrawn, 403 for non-admins.
-- **Not finished:** revocation of certificates and keys to peers (see STATUS.md).
+### 11.2 Community master with sub-masters and canaries
 
----
+A community master gathers block decisions of its sub-masters (role `downstream_submaster`). It creates a community
+decision only when several independent operators report the same target. The decision first goes out as an
+**observe** version to a canary sub-master. After the canary period it becomes a **block** version for all
+sub-masters. A sub-master pins the community master as `upstream_community`; whether a community block is enforced
+alone is decided by its own zone policy (step 5).
 
-### 11.2 Setting up a community master
-> **Being ported.** Text of the Rust version, see chapter 11 above.
-
-A community master issues a signed key directory of its sub-masters (`downstream_submaster`) and confirms a
-block decision only when at least `k_c` independent operators contribute to it. Sub-masters receive the
-confirmed decisions as an upstream peer (`upstream_community`). Each sub-master decides itself, through its zone
-policy, whether such a decision counts alone. The consensus logic is in `crates/swarmblock-master/src/peer/consensus.rs`.
-
-**No community decision appears before at least `k_c` independent operators** (distinct `operator_id` values)
-are involved. A single operator can never form a quorum.
+**No community decision appears before at least `k` independent operators** (distinct `operator_id` values) are
+involved. A single operator can never form a quorum.
 
 1. **Prerequisites**
-   - A separate master instance for the community master, with its own `init` (its own CA and keys; do not copy
-     the key store of a sub-master).
-   - `peer_listen` and `[peer] public_endpoint` reachable from all sub-masters (see section 10).
-   - One agreed `operator_id` per participating operator. There is no ASN weighting (no ASN database yet);
-     `operator_id` is the only independence criterion.
+   - A separate master for the community master, with its own `init` (its own CA and keys).
+   - `peer_listen` and `peer_endpoint` reachable from the sub-masters that listen (see 11.1; a sub-master without an
+     endpoint is covered in step 4).
+   - One `operator_id` per participating operator. There is no ASN weighting; the operator is the only independence
+     criterion.
 
-2. **Enable `[community]` on the community master.** The table is described in `crates/swarmblock-master/examples/master.toml`
-   and defined in `crates/swarmblock-master/src/config.rs` (`CommunityConfig`). Only `enabled = true` is required; the
-   other keys are shown with their defaults:
+2. **Enable `[community]` on the community master.** Only `enabled = true` is required; the other keys are shown with
+   their defaults. The section is checked when the master starts.
 
    ```toml
    [community]
    enabled = true
-   directory_validity = "7d"            # issued key directory; reissued after half of it (default "7d")
-   k_c = 3                              # independent operator_id values (default 3, minimum 2)
-   t_c = 1.0                            # threshold for the sum of the weighted votes (default 1.0)
-   max_weight_per_vote = 0.6            # cap per vote, must be < t_c (default 0.6)
-   window = "1h"                        # time window of candidate collection (default "1h")
-   canary_period = "1h"                 # observation before promotion, at least "10m" (default "1h")
-   canary_required = true               # promote only after delivery to a canary peer (default true)
-   k_dispute = 3                        # 2 <= k_dispute <= k_c (default 3)
-   t_dispute = 0.8                      # must be > max_weight_per_vote (default 0.8)
-   max_new_per_hour = 200               # new community decisions per hour (default 200)
-   max_new_per_operator_per_hour = 50   # per operator_id and hour (default 50)
-   max_covered_addresses = 20000        # covered address units of active decisions (default 20000)
-   allowlist_file = "/etc/swarmblock/community-allowlist.txt"  # search engines, CDNs, root servers, resolvers
+   k = 3                              # independent operators per scenario (default 3, minimum 2)
+   t = 1.0                            # sum of the vote weights per scenario (default 1.0)
+   max_weight_per_vote = 0.6          # cap of one vote, must be below t (default 0.6)
+   window = "1h"                      # time in which contributions count together (default "1h")
+   canary_period = "1h"               # observation time before promotion, at least "10m" (default "1h")
+   canary_required = true             # promote only after a canary sub-master has acknowledged the observe version (default true)
+   k_dispute = 3                      # disputing operators, 2 <= k_dispute <= k (default 3)
+   t_dispute = 0.8                    # sum of the dispute weights, must be above max_weight_per_vote (default 0.8)
+   max_new_per_hour = 200             # new community decisions per hour (default 200)
+   max_new_per_operator_per_hour = 50 # new decisions per operator and hour (default 50)
+   max_covered_addresses = 20000      # covered address units of active decisions (default 20000)
    ```
 
-   Further keys with defaults: `single_source_weight` (0.1; the maximum weight of a `single_source` contribution),
-   `max_candidates` and `max_decisions` (10000 each), `max_ttl` ("24h"), `dispute_pause` ("30m"), `dispute_pause_max` ("24h"), `dispute_min_trust` (0.2), `dispute_max_per_hour` (10),
-   `auto_dispute` (true; applies on sub-masters too), `withdraw_cooldown` ("24h"),
-   `penalize_contributors_on_withdraw` (true), `allowlist` (list of CIDR networks).
+   More keys with their defaults: `single_source_weight` (`0.1`, the maximum weight of a single-source vote),
+   `max_per_sender` and `max_per_voter` (`1000`), `max_candidates` and `max_decisions` (`10000`), `max_ttl` (`"24h"`),
+   `dispute_pause` (`"30m"`), `dispute_pause_max` (`"24h"`), `dispute_min_trust` (`0.2`), `dispute_max_per_hour`
+   (`10`), `withdraw_cooldown` (`"24h"`), `decision_retention` (`"7d"`), `penalize_contributors_on_withdraw` (`true`),
+   `trust_penalty` (`0.1`) and `trust_penalty_interval` (`"10m"`).
 
-   The master rejects the configuration if `k_c < 2`, `k_dispute < 2` or `k_dispute > k_c`, `max_weight_per_vote >= t_c`,
+   The master refuses to start if `k < 2`, `k_dispute < 2` or `k_dispute > k`, `max_weight_per_vote >= t`,
    `t_dispute <= max_weight_per_vote`, `canary_period < 10m`, or `dispute_pause_max < dispute_pause`.
-   The community allowlist consists of the reserved and private networks (built in) plus `allowlist` and
-   `allowlist_file`. Search engines, CDNs, root servers and large resolvers are not built in: maintain them there.
-   Without either, the master warns at startup. The file is re-read every 5 minutes.
 
-3. **Exchange peer offers and pin the community master.** Compare the fingerprints out of band, as in section 10.
-   - On the community master, export its offer:
-     ```sh
-     swarmblock-master peer export --config /etc/swarmblock/master.toml > offer-community.txt
-     ```
-   - On each sub-master, import it with role `upstream_community`. The sub-master must send to it (its decisions
-     go up to the community master) and starts with receive mode `observe`:
-     ```sh
-     swarmblockctl peer add offer-community.txt \
-       --role upstream_community --send-enabled true --receive-mode observe
-     ```
-   - On the community master, import each sub-master with role `downstream_submaster`, its own `--operator-id`,
-     and sending enabled. Start with receive mode `observe`. Only sub-masters with receive mode `apply` count toward
-     the quorum:
-     ```sh
-     swarmblockctl peer add offer-submaster-a.txt \
-       --role downstream_submaster --operator-id betreiber-a \
-       --send-enabled true --receive-mode observe
-     ```
-   - Set `--canary true` on at least one sub-master (only role `downstream_submaster` accepts it). Canary peers
-     receive new decisions first as `observe`; promotion waits for them if `canary_required` is set.
-   - After observation, switch to `apply`:
-     ```sh
-     swarmblockctl peer update <peer-id> --receive-mode apply
-     ```
-   - The community master issues a signed key directory of its sub-masters (each with its `operator_id`) and
-     sends it over the peer link. Sub-masters need no manual step for it.
+   A community never decides on a protected target. Protected are the built-in never-block networks, the admin networks,
+   this master's own addresses, the addresses of its peers, the global allowlist (`PUT /api/v1/allowlist/global`) and
+   the known services with `scope = "community"`. Search engines, CDNs, root servers and large resolvers are not built
+   in: put them into one of these lists. A known service is declared in `master.toml` and managed as in section 9.4:
 
-4. **Trust and accept policy.** An import starts with trust level `untrusted` and trust score `0.0`, and a vote
-   weighs its trust score. Trust is raised by hand:
-   ```sh
-   swarmblockctl peer update <peer-id> --trust-level trusted --trust-score 0.8
+   ```toml
+   [[known_services]]
+   name = "search-crawler"
+   scope = "community"                          # protects the community master only; not put into the zone allowlists
+   urls = ["https://vendor.example.org/networks.json"]
    ```
-   - On the community master, each vote weighs at most `max_weight_per_vote` (0.6). The weighted votes must add up
-     to at least `t_c` (1.0) and come from at least `k_c` operators. Sub-masters with trust 0 contribute nothing.
-   - On a sub-master, a community decision counts alone only if the community master's trust is at least
-     `peer.t_peer` (default `1.0`) and `community_counts_as_quorum` is set for the zone (see the bullet
-     "Community membership" in section 10). Raise the trust of the community peer only if you want that.
-   - The accept policy of a sub-master (`--accept-policy`, section 10) decides what is taken over. Without an
-     entry nothing is accepted, and an empty `scenarios` list accepts nothing. Trust changes later come from trust
-     feedback in `[peer]` (`trust_penalty`, `trust_gain`, `trust_floor`, `trust_cap`; default cap 0.8).
 
-5. **Optional, on sub-masters:** set `"community_counts_as_quorum": true` in the zone's `peer` section, only if the
-   zone should trust the quorum of the community operators (see section 10).
+   `urls` must be HTTPS.
 
-6. **Check that it works**
-   - `swarmblockctl community status` shows open candidates, canary and distributed decisions and disputes. The same
-     view is at `GET /api/v1/community` and on the panel page **Community** (role `viewer` or higher).
-   - `swarmblockctl peer list` and `swarmblockctl peer show <peer-id>` show connection state, role, receive mode and trust.
-   - Audit entries on the community master: `community.key_directory_issued`, `community.decision_created`,
-     `community.decision_promoted`, `community.decision_confirmed`, `community.decision_withdrawn`, `community.dispute`.
-     On a sub-master: `peer.key_directory_accepted`, `peer.decision_observed`, `peer.decision_applied` (field `adoption`:
-     `peer_quorum` or `community_counts_as_quorum`), `peer.decision_dropped`.
-   - Metrics: there is no community-specific metric. Use `swarmblock_peer_connected`, `swarmblock_peer_decisions_received_total`,
-     `swarmblock_peer_decisions_sent_total`, `swarmblock_peer_decisions_applied_total` and `swarmblock_peer_messages_dropped_total`.
+3. **Exchange offers and import the sub-masters.** Compare the fingerprints out of band, as in 11.1.
 
-7. **Common problems**
+   - On the community master, export its offer (offline, as in 11.1):
+     ```sh
+     sudo -u swarmblock-master /usr/bin/swarmblock-master peer export --config /etc/swarmblock/master.toml --out /tmp/offer-community.json
+     ```
+   - On the community master, import each sub-master with role `downstream_submaster`, its own `operator_id` and sending
+     enabled. The community counts a sub-master's contribution only if the sub-master's receive mode is `apply`;
+     contributions of a sub-master with `observe` or `none` are not counted. Set `apply` for a sub-master once it is
+     trusted:
+     ```sh
+     swarmblockctl peer add offer-submaster-a1.json \
+       --role downstream_submaster --operator-id operator-a \
+       --trust-score 0.5 \
+       --send-enabled true --receive-mode apply
+     ```
+     `--trust-score` is the vote weight of the sub-master, cut to `max_weight_per_vote`. A sub-master with trust 0
+     contributes nothing.
+   - Set `--canary true` on at least one sub-master (only role `downstream_submaster` accepts it). A sub-master that
+     becomes a canary later is set with `swarmblockctl peer update submaster-a1 --canary true`.
+   - On each sub-master, import the community master with role `upstream_community`. Its decisions are sent up with
+     `--send-enabled true`; the receive mode starts with `observe`:
+     ```sh
+     swarmblockctl peer add offer-community.json \
+       --role upstream_community \
+       --send-enabled true --receive-mode observe \
+       --accept-policy accept-community.json
+     ```
+     Community versions are adopted under the accept policy of this peer, as for any peer decision (same format as
+     `accept.json` in 11.1). Without `--accept-policy`, nothing is adopted. After the observation period, switch to
+     `apply`: `swarmblockctl peer update community-c --receive-mode apply`.
+
+4. **Sub-masters that only dial out.** A sub-master that cannot be reached from outside sets neither `peer_listen` nor
+   `peer_endpoint`. It dials the community master itself and receives the community versions over its own
+   connection (poll or push). The community master does not need to reach it. Its `master.toml` needs only its own
+   `master_id`, `operator_id` and the other settings of chapter 3. In the import on the community master, the
+   sub-master has no endpoint; the community master then waits for the sub-master to connect.
+
+5. **Community blocks on a sub-master.** On a sub-master, the zone policy decides whether a community block counts
+   alone. Its `peer` section needs `"community_counts_as_quorum": true` (default `false`), and the trust score of the
+   community peer must reach `t_peer` (default `1.0`). Raise the trust only if the zone should accept community
+   blocks alone:
+   ```sh
+   swarmblockctl peer update community-c --trust-score 1.0
+   ```
+   A community block counts alone only if all of these hold:
+   - the sender has role `upstream_community` and is the origin of the block (no relay, no hops);
+   - the decision is a block, not an observe version, and it is not a single source;
+   - the trust score of the community peer reaches `t_peer`.
+
+   Otherwise the block is one vote of the zone's normal peer quorum, so a community peer with a low score never counts
+   alone. The accept policy, `min_score`, the allowlists and the never-block set still apply. The audit entry
+   `decision.adopt` of the sub-master records the reason in the field `quorum`: `peer_quorum` or
+   `community_counts_as_quorum`.
+
+6. **How the consensus decides.** These are the rules of the community master:
+   - **Quorum per scenario.** A scenario is confirmed when at least `k` independent operators list it and the sum of
+     their vote weights reaches `t`. Votes for other scenarios neither help nor disturb this quorum. Votes that share an
+     identity (an operator or a master) count once.
+   - **Disagreement.** If the votes reach `k` and `t` in total, but no single scenario is confirmed, the outcome is
+     `scenario_disagreement`. No decision is created; the candidates stay open until they expire or more votes arrive.
+   - **Median.** The score and the lifetime of a block are the median of the independent operators. With two operators,
+     the lower value counts. Recommendation: `k >= 3`, so that one operator cannot set the values alone.
+   - **Lifetime.** A report whose remaining life is not longer than the canary period is refused (`expired`). A vote
+     whose remaining life has fallen to the canary period no longer counts. With `canary_required = false`, the bound
+     is one second.
+   - **Limits.** An operator at its own hourly limit (`max_new_per_operator_per_hour`) is left out for this target only;
+     the other operators keep their candidates. A global limit (`max_new_per_hour`, `max_covered_addresses`) refuses the
+     decision and keeps all candidates.
+   - **Relays.** A relayed vote cannot replace a direct vote of the same operator. A relayed vote costs the relay no
+     trust. Only the origin of a vote is penalized, and only for hits of its own allowlist or of its own clients.
+   - **Wider report.** A report for a wider target than an existing decision does not confirm it and creates no second
+     decision. Only a decision that covers the report confirms it.
+   - **Promotion.** With `canary_required = true`, a decision is promoted only when a canary sub-master has acknowledged
+     the observe version and the canary period has passed since that delivery. A sub-master that becomes canary later
+     receives the observe version of each decision that is still in the canary stage. After promotion, every sub-master
+     receives the block version.
+   - **Pause and withdrawal.** A single manual dispute pauses a decision for `dispute_pause`, up to `dispute_pause_max`
+     in total. A dispute quorum of `k_dispute` operators whose weights reach `t_dispute` withdraws a decision that is not
+     confirmed, and the target is locked for `withdraw_cooldown`. A confirmed decision is not withdrawn automatically; it
+     goes to review (`review_needed`, see 11.1).
+   - **Disputes.** A dispute is accepted only from a downstream sub-master with receive mode `apply`, an operator ID and a
+     trust score of at least `dispute_min_trust`, and only if it comes from its origin. Automatic disputes come only
+     from a sub-master whose own allowlist or own client was hit, and they go only to the upstream master that sent
+     the decision. They never pause or withdraw anything. Manual disputes come from operators and have their own
+     budget per operator and hour, `dispute_max_per_hour`.
+   - **Refusals.** A refused contribution is audited once per 10 minutes for each peer and reason. Rate-limited disputes
+     are audited the same way.
+
+7. **Check that it works**
+   - `swarmblockctl community status` shows the open candidates, the canary and distributed decisions and the disputes.
+     The same view is at `GET /api/v1/community` and on the panel page **Community** (role `viewer` or higher).
+   - `swarmblockctl peer list` and `swarmblockctl peer show <peer-id>` show the connection state, role, receive mode and
+     trust of each peer.
+   - Audit entries of the community master: `community.decision_created`, `community.decision_promoted`,
+     `community.decision_confirmed`, `community.decision_withdrawn`, `community.dispute`, `community.dispute_review`,
+     `community.contribution_rejected`, `community.limit_exceeded` and `community.trust_penalty`. Of a sub-master:
+     `decision.adopt` (field `quorum`), `decision.withdraw` and `peer.reject`.
+   - Metrics: `swarmblock_peer_decisions_adopted_total` and `swarmblock_peer_decisions_withdrawn_total` (label `zone`),
+     and `swarmblock_peer_messages_total` (label `result`). There are no community-specific metrics and no community
+     alarms.
+
+8. **Common problems**
 
    | Symptom | Cause and check |
    |---|---|
-   | No community decision at all | Fewer than `k_c` distinct `operator_id` values with weight. Check the `operator_id` of each downstream peer and that its receive mode is `apply`. |
-   | Decision stays pending on a sub-master | The zone still requires `peer.k_peer`. A community decision alone needs `community_counts_as_quorum` and community trust at least `t_peer`. `observe` decisions never count alone. |
-   | Promotion does not happen | Alarm `community_no_canary_peers`: no connected sub-master with `canary = true`, or no verified delivery to one. |
-   | Candidates rejected | `community_limit` (hourly or coverage limits), `community_allowlisted` (target is in the community allowlist), `cooldown` (target was withdrawn by a dispute quorum; wait for `withdraw_cooldown`), `scenario_disagreement` (no scenario common to all contributions). |
-   | Confirmed decision under review | Audit `community.dispute_review` and alarm: an administrator decides with `POST /api/v1/community/decisions/{id}/withdraw` (see the review paragraph in section 10). |
-   | Decisions withdrawn | Reason `submaster_removed`: a sub-master was disabled, removed or no longer in receive mode `apply`. |
-   | Warning on import or update | `peer.warning`: receive mode `apply` without `operator_id`. |
-   | Peer does not connect | The side with the lexicographically smaller `master_id` dials. Both sides must have imported each other. A changed offer or fingerprint mismatch means: compare the fingerprints again. |
+   | No community decision at all | Fewer than `k` distinct `operator_id` values with a vote. Check that each sub-master has receive mode `apply` and a trust score above 0. |
+   | Candidates stay open | Votes that do not reach `k` for one scenario, or `scenario_disagreement`. Check which scenarios the sub-masters report. |
+   | Decision stays in the canary stage | No canary sub-master has acknowledged the observe version, or the canary period has not passed. Check `--canary true` on a connected sub-master. |
+   | Community block pending on a sub-master | The zone does not set `community_counts_as_quorum`, or the trust score of the community peer is below `t_peer`. The normal quorum then needs `k_peer` votes. |
+   | `peer.reject` on a sub-master | A message was refused, for example with reason `bad_signature`. Compare the fingerprints of the offer again. |
+   | Peer does not connect | Neither side can reach the other's endpoint, or the two sides have not imported each other. The side with the smaller `master_id` dials. |
+   | Confirmed decision under review | The administrator decides with `POST /api/v1/community/decisions/{id}/withdraw` (see 11.1). |
 
-Small masters that join a community through an access master (`swarmblockctl community join`) are a separate role and
-not covered by this procedure. For the access portal, see section 11a.
+### 11.3 Access master with portal
 
----
+An access master serves small masters: small setups without an operator of their own. It holds the accounts, issues
+enrollment tokens and runs the portal, where people register and sign in with an e-mail link or with OIDC (11.4). It
+is a normal master with `[access] enabled = true`.
 
-### 11.3 OIDC login at the access portal
-> **Being ported.** Text of the Rust version, see chapter 11 above.
+The access master pins its community master: `community_id` names it, and `community_key_file` holds its public key.
 
-By default, the access portal (`[access.portal]`, see `examples/master.toml`) signs users in via a one-time
-email link. In addition, you can connect providers with OpenID Connect (OIDC), for example Google, Microsoft
-Entra, GitLab or Keycloak. Without `[[access.portal.oidc]]` entries, everything stays with the email link.
+1. **Get the community key.** On the community master, export the offer (11.2, step 3) and copy it to the access
+   master. The offer holds the public key as base64 inside the signed envelope. This command decodes it into the raw key
+   file. It needs `python3`:
+   ```sh
+   python3 -c 'import base64, json, sys
+   env = json.load(open(sys.argv[1]))
+   offer = json.loads(base64.b64decode(env["payload"]))
+   sys.stdout.buffer.write(base64.b64decode(offer["public_key"]))' /tmp/offer-community.json \
+     | sudo tee /etc/swarmblock/community-c.pub > /dev/null
+   sudo chmod 0644 /etc/swarmblock/community-c.pub
+   wc -c /etc/swarmblock/community-c.pub
+   ```
+   Expected output: `1984 /etc/swarmblock/community-c.pub`. The file is binary: the Ed25519 and the ML-DSA-65 public key.
+   Its key ID equals the `key_id` of the offer. A file of another length is refused at start.
 
-**Only providers with OIDC discovery are supported** (they publish their endpoints and keys under
-`<issuer>/.well-known/openid-configuration`). **GitHub is not supported:** for user sign-in, GitHub offers no
-OIDC, only OAuth2, and it provides a verified email address only through an additional API call.
+2. **Configure `[access]` and `[access.portal]`** in `master.toml` of the access master. Add these keys to the file of chapter 3
+   and keep its `master_id` and `data_dir`. A key that already exists is changed, not added a second time.
 
-**Canonicalization of email addresses:** accounts and bans are tied to a hash of the canonicalized address. The
-settings `dot_insensitive_domains` and `plus_insensitive` (section `[access.portal]`) decide how addresses are
-canonicalized. They must be fixed before the first registration. On the portal's first start, the master stores
-the version, the fingerprint and these effective settings. If a later start finds a different implementation or
-different settings, the portal does not start (audit `access.portal_refused`); the rest of the master keeps
-running. If the settings were changed, set them back to the stored values named in the log. If the implementation
-changed, a migration is needed that moves accounts and bans to the new rules.
+   ```toml
+   operator_id = "operator-x"
+   server_names = ["access.example.org"]
+   enroll_public_endpoint = "access.example.org:7444"
 
-**Network targets:** the master checks every address it connects to (discovery, keys, token):
+   [access]
+   enabled = true
+   zone = "access"                                   # zone of the access decisions (default "access")
+   endpoint = "access.example.org:7444"              # host:port of the enrollment listener as small masters reach it
+   client_endpoint = "access.example.org:7443"       # host:port of the client listener as small masters reach it (required)
+   community_id = "community-c"                      # master_id of the community master
+   community_key_file = "/etc/swarmblock/community-c.pub"
+   reregister_cooldown = "7d"                        # waiting time after a self-deletion (default "7d")
+
+   [access.portal]
+   enabled = true
+   listen = "0.0.0.0:8444"                           # TLS listener of the portal
+   public_url = "https://portal.example.org"         # https, without a path
+   cert_file = "/etc/swarmblock/portal.crt"          # TLS certificate of the portal
+   key_file = "/etc/swarmblock/portal.key"
+   link_ttl = "15m"                                  # lifetime of a sign-in link (default "15m")
+   trusted_proxies = []                              # reverse proxies whose X-Forwarded-For counts
+   dot_insensitive_domains = ["gmail.com"]           # default ["gmail.com"]
+   plus_insensitive = false                          # default false
+
+   [access.portal.smtp]
+   host = "smtp.example.org"
+   port = 465
+   from = "accounts@example.org"
+   implicit = true                                   # TLS from the first byte (port 465); false: STARTTLS is required
+   username = "swarmblock"
+   password_file = "/etc/swarmblock/smtp-password"
+   ```
+
+   - `access.endpoint` is the address of the enrollment listener (`enroll_listen`, default port `7444`) as small masters
+     reach it. The join of a small master runs on this listener.
+   - `access.client_endpoint` is the address of the client listener (`client_listen`, default port `7443`) as small masters
+     reach it. After the join they exchange messages and renew their certificate there. Without this key the access master
+     refuses to start.
+   - The portal needs `smtp` or at least one `[[access.portal.oidc]]` provider (11.4). The master refuses to start with
+     neither.
+   - With `enabled = false` in `[access.portal]`, the access master runs without a portal. Small masters can still join
+     with a token that an administrator issues (step 3).
+   - `trusted_proxies` lists the reverse proxies in front of the portal (addresses or prefixes). Only their
+     `X-Forwarded-For` names the client; other peers are never trusted.
+   - `disposable_domains_file` (optional) names a file with disposable e-mail domains that are refused.
+
+   Secret files (`password_file`, `client_secret_file`) and the community key file are read only if they are regular
+   files, without symlinks, owned by root or by the user that runs the master. Secret files must have no permission
+   for group or others, for example mode `0600`.
+
+   Start the master and check the log:
+
+   ```sh
+   sudo systemctl restart swarmblock-master.service
+   sudo journalctl -u swarmblock-master.service -n 20 --no-pager
+   ```
+
+   The access zone is created at the first start, with the default policy. The master refuses to start if the e-mail
+   canonicalization differs from the one stored at the first start; the error names `dot_insensitive_domains` and
+   `plus_insensitive`. Restore the values that were in use. The rules must not change after the first registration.
+
+3. **Create the first account and a token.** Run this on a workstation with `swarmblockctl` configured for the access
+   master. The e-mail address is read from a file, never passed as an argument:
+   ```sh
+   printf '%s\n' 'person@example.org' > /tmp/identity.txt
+   swarmblockctl access create --identity-file /tmp/identity.txt
+   rm /tmp/identity.txt
+   swarmblockctl access list
+   ```
+   `access list` shows the accounts with the identity masked. Take the account ID from it and issue an enrollment token.
+   The token is printed once, on stdout. Store it in a file with mode `0600`:
+   ```sh
+   swarmblockctl access token create <account-id> > /tmp/join-token.txt
+   chmod 0600 /tmp/join-token.txt
+   ```
+   People can also register themselves in the portal; their accounts then appear in `access list`.
+
+4. **Administer accounts**
+
+   ```sh
+   swarmblockctl access show <account-id>
+   swarmblockctl access stats <account-id>
+   swarmblockctl access suspend <account-id>
+   swarmblockctl access resume <account-id>
+   ```
+
+   `access show` prints the account with its keys and counters as JSON; `access stats` prints the counters. `access
+   suspend` and `access resume` stop and restore an account. `access remove <account-id>` removes it. With `--ban` it also
+   creates a block entry; for a legacy account, `--identity-file <file>` together with `--ban` takes the address for that entry from the file.
+
+5. **Lift a ban.** An administrator lifts the block entry of an address. The address is read from a file, or from stdin
+   with `-`, and is never passed as an argument:
+   ```sh
+   printf '%s\n' 'person@example.org' | swarmblockctl access unban -
+   ```
+   The lifting is written to the audit log (`access.ban_removed`). Afterwards the address can register again, unless a
+   waiting period after a self-deletion is still running.
+
+### 11.4 OIDC sign-in at the portal
+
+By default the portal signs users in with a one-time e-mail link. In addition, you can connect identity providers with
+OpenID Connect (OIDC), for example Google, Microsoft Entra, GitLab or Keycloak. Without `[[access.portal.oidc]]`
+entries, only the e-mail link is offered.
+
+Only providers with OIDC discovery are supported: they publish their endpoints and keys under
+`<issuer>/.well-known/openid-configuration`. GitHub is not supported, because it offers no OIDC for user sign-in.
+
+**Network targets.** The master checks every address it connects to (discovery, keys and token):
 
 - Public addresses are allowed.
-- Private and other non-public addresses (for example 10.x, 172.16.x to 172.31.x, 192.168.x, IPv6 fc00::/7) are allowed only for the host of `issuer_url`. So a provider in the internal network works if its endpoints are on that host. Endpoints on other hosts with private addresses are refused.
-- Loopback (127.0.0.0/8, ::1) and link-local addresses (169.254.0.0/16, fe80::/10, for example cloud metadata such as 169.254.169.254) are always refused.
+- Private addresses (for example 10.x, 172.16.x to 172.31.x, 192.168.x, IPv6 fc00::/7) are allowed only for the host of
+  `issuer_url`. A provider in the internal network works if its endpoints are on that host.
+- Loopback (127.0.0.0/8, ::1), link-local (169.254.0.0/16, fe80::/10, for example the metadata service of a cloud provider)
+  and multicast addresses are always refused.
+- The connection to a provider is direct. The environment variables `HTTP(S)_PROXY` are not used.
 
-#### 11a.1 Configuration
+#### 11.4.1 Configuration
 
 ```toml
-[access.portal]
-enabled = true
-public_url = "https://portal.example.org"   # https, no path; base of the redirect URI
-# ... other [access.portal] settings as above ...
-
 [[access.portal.oidc]]
-name = "google"                              # slug [a-z0-9-], unique; button on the sign-in page
+name = "google"                              # unique; the button of the provider is named after it; no "/"
 issuer_url = "https://accounts.google.com"   # https only
 client_id = "1234-abc.apps.googleusercontent.com"
 client_secret_file = "/etc/swarmblock/oidc-google-secret"
-scopes = ["openid", "email"]                 # default; "openid" is required
-allowed_email_domains = ["gmail.com"]        # required: allowed email domains of this provider
+allowed_email_domains = ["gmail.com"]        # required: the e-mail domains this provider may vouch for
 
 [[access.portal.oidc]]
 name = "keycloak"
@@ -2430,50 +2620,38 @@ client_secret_file = "/etc/swarmblock/oidc-keycloak-secret"
 allowed_email_domains = ["example.org"]
 ```
 
-- `name` appears as the label of the sign-in button and in the path (`/oidc/<name>/start`). Names must be unique.
-- `allowed_email_domains` is a **required field** (no default; if it is missing or the list is empty, the service
-  does not start). It lists the email domains whose addresses this provider issues. Each entry is exactly one
-  domain, without subdomains: `example.org` does not allow `mail.example.org`. Domains are normalized like the
-  addresses (IDNA, lowercase); the configuration rejects duplicate entries and invalid domains. Addresses from
-  other domains are rejected (audit reason `domain_not_allowed`).
-- `allowed_email_domains = ["*"]` allows **all** domains. The entry `"*"` must then stand alone. Use it only with
-  providers that really verify addresses, such as Google for `gmail.com`. With a self-hosted Keycloak or GitLab
-  with open registration, or with a resold domain, an attacker can create the address `victim@example.org` there,
-  which the provider reports as verified. With it, they sign in to the victim's account, or they bind themselves
-  to the address before the victim registers. Therefore set the list for each provider individually.
-- `use_proxy` (default `false`) determines whether the OIDC client uses the environment variables `HTTP(S)_PROXY`.
-  By default it connects directly, and the protection against internal targets (SSRF) checks every target address.
-  With `use_proxy = true`, the proxy resolves the addresses, and the protection lies with the proxy. The master then
-  logs a warning at startup. The switch applies per provider, because each provider has its own HTTP client.
-- The client secret is **never** in the configuration, but in the file `client_secret_file`: one line, a regular
-  file (no symlinks, no special files), at most 4 KiB. The file must have mode `0600` (only the owner has access);
-  the service rejects other permissions at startup. The secret does not end up in logs or in the audit.
-- The service reads the discovery data at startup and then re-reads it hourly. If a refresh fails, the last valid
-  state stays in use. As long as a provider has never been loaded successfully, its button is not usable (message
-  „nicht verfügbar“ (not available)); the portal itself keeps running.
+- `name` is the label of the sign-in button and part of the start path (`/oidc/<name>/start`). Names must be unique.
+- `allowed_email_domains` is **required**: without it the master does not start. Each entry is one exact domain; it
+  does not cover subdomains, so `example.org` does not allow `mail.example.org`. An address from another domain is
+  refused (audit reason `domain`).
+- `allowed_email_domains = ["*"]` allows all domains. Use it only with providers that really verify addresses. With a
+  self-hosted Keycloak or GitLab with open registration, or with a domain that someone else can register, an attacker
+  can create `victim@example.org` at that provider. Therefore set the list for each provider individually.
+- The client secret is never in the configuration, but in `client_secret_file`: a regular file with no permission for
+  group or others, at most 4 KiB. The secret does not end up in logs or in the audit.
+- The discovery document is read when the master starts. A provider that cannot be reached is retried every minute; the
+  portal runs without it meanwhile, and its button is not shown. After a successful discovery the document is not read
+  again: restart the master after a change of the provider's endpoints.
 
-#### 11a.2 Register the redirect URI with the provider
+#### 11.4.2 Register the redirect URI with the provider
 
-The redirect URI is fixed and is derived from `public_url` and the provider's name:
+All providers use one callback path, derived from `public_url`:
 
 ```
-<public_url>/oidc/<name>/callback
-# example: https://portal.example.org/oidc/google/callback
+<public_url>/oidc/callback
+# example: https://portal.example.org/oidc/callback
 ```
 
-Enter exactly this URI as the „Authorized redirect URI“ (or „Valid redirect URI“) with the provider, with the same
-scheme, host and path. The login uses the authorization code flow with PKCE; for this, a client secret must be
-created at the provider as a „Web-Anwendung“ (web application).
+Enter exactly this URI as the authorized redirect URI at the provider, with the same scheme, host and path. The login
+uses the authorization code flow with PKCE. The client secret belongs to a web application at the provider.
 
-#### 11a.3 What is accepted
+#### 11.4.3 What is accepted
 
-- **Only verified email addresses.** The provider must deliver `email` and `email_verified = true` in the ID token.
-  Without a confirmed address, there is no sign-in (audit reason `email_unverified`). Check this for each provider
-  before setting it up.
-- **Microsoft Entra ID (own company tenant).** Entra usually does not deliver `email_verified`. For sign-ins via
-  Entra to work, set `trust_unverified_email = true` for this provider, and enter only the tenant's own domains in
-  `allowed_email_domains`, for example `["example.org"]`. The portal then accepts addresses without
-  `email_verified`, but only on these domains; other domains are rejected as usual (`domain_not_allowed`).
+- **Only verified e-mail addresses.** The ID token must carry `email` and `email_verified: true`. Without a confirmed
+  address there is no sign-in (audit reason `email_unverified`).
+- **Providers without `email_verified`** (for example Microsoft Entra in a company tenant) can be accepted with
+  `trust_unverified_email = true`. A missing claim is then accepted; an explicit `false` is always refused. Use this
+  switch only for tenants that belong to your organization, and only with the tenant's own domains:
   ```toml
   [[access.portal.oidc]]
   name = "entra"
@@ -2483,51 +2661,107 @@ created at the provider as a „Web-Anwendung“ (web application).
   allowed_email_domains = ["example.org"]
   trust_unverified_email = true
   ```
-  **Warning:** with this switch, you trust the provider to verify the addresses of these domains. An account on
-  these domains can then also be created without a confirmed address. Use the switch only for tenants that belong
-  to your organization, and never together with `"*"` (the configuration rejects that). The sign-in is recorded in
-  the audit entry `access.portal_login` with `email_trust = "provider_policy"`.
-- **Disposable addresses** (list `disposable_domains_file`) are also rejected at OIDC sign-in.
-- **Banned identities** are rejected, regardless of the route: both the email address and the provider account
-  (issuer and subject) can be banned.
-- **The waiting period after self-deletion** also applies to OIDC sign-ins.
-- **The first OIDC binding is reported by email.** If a provider account is bound to an existing account for the
-  first time (see 11a.4), the portal sends a notification to the account's contact address. It names the provider
-  and asks the recipient to inform the operator if they do not recognize it. The email contains neither the subject
-  nor a token. If the account has no contact address, the notification is silently omitted. A failure to send does
-  not abort the login.
-- **Only asymmetrically signed tokens** (RS256, PS256, ES256, EdDSA, among others). `alg: none` and HMAC tokens are
-  rejected.
+  **Warning:** with this switch you trust the provider to verify the addresses of these domains. An account on these
+  domains can then be created without a confirmed address.
+- **Disposable addresses** (list `disposable_domains_file`) are refused at OIDC sign-in too (audit reason `disposable`).
+- **Banned identities** are refused. Both the e-mail address and the provider account (issuer and subject) can be banned
+  (audit reason `banned`).
+- **The waiting period after a self-deletion** applies to OIDC sign-ins too (audit reason `cooldown`).
+- **Signing algorithms.** The ID token must be signed with `ES256`, `ES384`, `RS256` or `EdDSA`. Tokens with `alg: none`
+  and HMAC tokens are refused.
 
-#### 11a.4 One account, two ways to sign in
+#### 11.4.4 One account, two ways to sign in
 
-An account belongs to one email address, regardless of how one signs in:
+An account belongs to one e-mail address, whichever way its owner signs in:
 
-- Whoever registered via an email link and afterwards signs in via OIDC with the **same verified address** ends up
-  in the **same account**. At the first OIDC sign-in, the provider account is bound to this account.
-- A new user signing in with OIDC thereby creates an account if the address is still unknown.
-- A provider account (issuer and subject) belongs to exactly **one** address. If the same provider account signs in
-  with a **different** address, this is rejected („an eine andere Adresse gebunden; wenden Sie sich an den
-  Betreiber“ (bound to another address; contact the operator)). No second account is created. The same applies if an
-  account is already bound to another provider account.
-- The binding is never stored in plain text, but as a keyed hash (BLAKE3 with its own key context). An audit entry
-  with provider and reason, but without the address, records every rejected sign-in.
+- A person who registered with an e-mail link and later signs in with OIDC using the **same verified address** gets the
+  **same account**. At the first OIDC sign-in the provider account is bound to it, and the owner is told by e-mail
+  (audit action `access.oidc_bound`). That e-mail names the provider and contains neither the subject nor a token.
+- A new person who signs in with OIDC creates an account if the address is still unknown.
+- A provider account (issuer and subject) is bound to exactly **one** account. If it later shows a **different** address,
+  the sign-in is refused (reason `other_address`). No second account is created. The same applies if the account is
+  already bound to another provider account (reason `other_subject`).
+- The binding is stored as a keyed hash, never in plain text. A refused sign-in of an address that is already known is audited
+  as `access.oidc_rejected` with the provider, the reason and a short hash of the address, at most once per address and hour.
+  The address itself is never written.
 
-#### 11a.5 Verify operation
+#### 11.4.5 Verify operation
 
-- The sign-in page shows one link per configured provider; without entries there are none.
-- `curl` test of the discovery document: `curl -fsS https://accounts.google.com/.well-known/openid-configuration`.
-- If the login fails, the page deliberately shows only „fehlgeschlagen“ (failed). The reason is given in the audit
-  entry `access.oidc_rejected` (field `reason`, e.g. `email_unverified`, `disposable`, `subject_bound_elsewhere`,
-  `domain_not_allowed`, `state_unknown`, `token_exchange`).
+- The sign-in page shows one link per provider that is ready. Without a ready provider, only the e-mail link is shown.
+- The discovery document of a provider can be checked with
+  `curl -fsS https://accounts.google.com/.well-known/openid-configuration`.
+- A failed login shows only a generic message. The audit entry `access.oidc_rejected` (field `reason`) holds the refusals
+  of a known address: `banned`, `other_address`, `cooldown`, `rate_limited` and `other_subject`. Refusals before the address
+  is known (for example `email_unverified`, `domain`, `disposable` or a failed token exchange) are not written to the audit log.
 
-#### 11a.6 Lift a ban
+### 11.5 Lift a ban
 
-An admin lifts a ban with `swarmblockctl access unban --identity-file <file|->`; the address comes from a file or
-from stdin, never as an argument. The command removes the ban entry together with all OIDC accounts attached to it,
-and writes the lifting to the audit log without the address (`access.ban_removed`). Afterwards the address can
-register again, provided no waiting period after a self-deletion is still running.
+The block entry of an address is lifted with `swarmblockctl access unban -`, as described in 11.3, step 5.
 
+### 11.6 Small master joins a community through an access master
+
+A small master is an ordinary master of chapters 1 to 10 without an operator of its own. It joins a community through
+an access master (ADR-0014). After the join, the community master is a peer of the small master with role
+`upstream_community`. A master can join only if it is not an access master and does not run the community role
+(`[community] enabled = false`).
+
+1. **Prepare the small master.** Install and initialise it as in chapters 3 and 4, with its own `master_id` and its own
+   admin API (`admin_listen` and an API token, configured for `swarmblockctl` as in chapter 4.2). It needs no `[access]`
+   section and no `[community]` section.
+
+2. **Get a token from the access master.** The token belongs to an account of the access master (11.3, step 3). Run this
+   on the workstation configured for the access master:
+   ```sh
+   swarmblockctl access token create <account-id> > /tmp/join-token.txt
+   chmod 0600 /tmp/join-token.txt
+   ```
+   A token is used once. Delete the file after the join.
+
+3. **Join.** Run the command on the workstation configured for the small master (its admin API is set in `ctl.toml`, as
+   in chapter 4.2):
+   ```sh
+   swarmblockctl community join \
+     --token-file /tmp/join-token.txt \
+     --send --receive-mode observe \
+     --accept-policy accept-community.json
+   rm /tmp/join-token.txt
+   ```
+   - `--token-file` is the token of step 2; `-` reads it from stdin.
+   - `--send` sends this master's block decisions to the access master, and through it to the community. Without it, the
+     small master only receives.
+   - `--receive-mode` is `apply`, `observe` or `none` for the community proposals. Start with `observe`.
+   - `--accept-policy` (JSON file, same format as `accept.json` in 11.1) limits which relayed proposals are adopted.
+     Without it, none is adopted.
+
+   The output names the access master, the account ID and the community master. The private key of the small master stays
+   in its key store, and the certificate of the small master renews itself.
+
+4. **Check the join**
+
+   ```sh
+   swarmblockctl peer list
+   swarmblockctl peer show <community-master-id>
+   ```
+
+   The community master appears as a peer with role `upstream_community`. The panel page **Community** has a form for the
+   join with the same options.
+
+5. **Leave.** Leaving withdraws the decisions adopted from the community and removes the peer, the membership and the
+   credentials of the small master. Joining again needs a new token:
+   ```sh
+   swarmblockctl community leave
+   ```
+   The command asks for confirmation; pass `--yes` in scripts.
+
+Notes:
+
+- **Joining again.** Community blocks that the small master had adopted before it left are not adopted again after a new join.
+  They are missing until they expire (`max_ttl` of the community master, default 24 hours).
+- **Do not disable the peer for long.** While the community peer is disabled, the small master does not renew its certificate.
+  Once it has expired, only leaving and joining again with a new token helps. To stop only the receiving, set
+  `swarmblockctl peer update <community-master-id> --receive-mode none`.
+
+---
 
 ## 12. Troubleshooting
 

@@ -73,6 +73,18 @@ Chosen option as described above.
 * Good, because all sides change together
 * Bad, because the peers are independent masters and no such mechanism exists in the federation
 
+## Amendment (2026-12-23)
+
+Amended 2026-12-23 for the community outbox of the Go version (`internal/store/community.go`, `internal/store/outbox.go`, `internal/master/federation_community.go`). The outbox has four kinds: `upsert` and `remove` for shared decisions, `dispute` for one upstream community master, and `community` for the versions and revocations of community decisions. Concretely:
+
+- **Same transaction.** A community version or a revocation is an outbox entry that is written in the same transaction as the state change it reports. A crash leaves both or neither.
+- **Delivery by acknowledgement.** A delivery is recorded when the peer acknowledges it: a poll cursor that passes the entry, or a push that the peer accepted. Only entries that the peer may hold at that time are recorded.
+- **Pauses.** A dispute pause voids the community entries of the decision that are still in the outbox, so that they cannot count as delivered later. When the pause ends, the due version is queued once.
+- **Targeted entries.** A sub-master that becomes a canary or a downstream sub-master later receives the versions it needs, and the revocations of withdrawn decisions that have not expired, as entries for that peer only.
+- **Known limit, accepted.** If a dispute pause starts after a block has reached a sub-master and before that sub-master acknowledged it, and a full resync runs during the pause, the sub-master drops the block until it expires (at most the TTL, default 24 hours).
+
+Tests: `TestRevocationSurvivesRestartBeforeAcknowledgement`, `TestPausedBlockHeldByPeerStaysListedAndIsNotResent`, `TestPausedBlockNotHeldIsSentOnceAfterThePause`, `TestTargetedEntryIsSentOnlyToItsPeer` and `TestPollingLateCanaryGetsObserve` in `internal/master/`.
+
 ## More Information
 
 Code references:

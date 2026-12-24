@@ -41,11 +41,11 @@ Working now:
 - **Admin CLI** `swarmblockctl` for zones, clients, decisions, allowlists, statistics, audit and users.
 - **Remote bouncer** for Cloudflare, AWS WAF and OPNsense, with a pull endpoint, and the **bouncer agent** for FreeBSD and
   Windows.
+- **Federation** between masters, the **community master** with canary stage, and the **access master** with its portal,
+  through which small masters join a community.
 
-Being written or planned: federation between masters and the access master with self-service enrollment (partly built),
-the community master, the large mode with PostgreSQL, NATS JetStream and Valkey (part of the tech stack, built after the
-rest), OIDC for the admin panel, and tracing, ASN data, HSM, proxy plugins, Helm and Grafana. The exact state of each part
-is in [docs/en/STATUS.md](docs/en/STATUS.md).
+Planned: the large mode with PostgreSQL, NATS JetStream and Valkey (part of the tech stack, built after the rest), OIDC
+for the admin panel, and tracing, ASN data, HSM, proxy plugins, Helm and Grafana. The exact state of each part is in [docs/en/STATUS.md](docs/en/STATUS.md).
 
 The Rust version, release **v0.1.2**, is kept in branch `rust`.
 
@@ -55,7 +55,7 @@ Install the client from the packages (`.deb` or `.rpm`), set up the master with 
 client with a one-time token. Step by step, with the commands of the Go version:
 
 - [docs/en/SETUP.md](docs/en/SETUP.md) – installation, master, admin access, zones and enrollment, client, enforcer,
-  scenarios, bouncers
+  scenarios, bouncers, peers, community master and access master
 - [packaging/README.md](packaging/README.md) – Docker Compose and systemd for the master
 
 The client needs no admin access; the master needs an administrator for zones and for approving clients.

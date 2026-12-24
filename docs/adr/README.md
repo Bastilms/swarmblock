@@ -115,7 +115,7 @@ The chosen option is per-connection `send_enabled` and `receive_mode` settings w
 
 ### ADR-0014: Access master with self-service enrollment for small setups
 
-The chosen option is a self-service access master with single-use enrollment tokens for small setups.
+The chosen option is a self-service access master with single-use enrollment tokens for small setups; a small master trusts the access master only with relaying signed messages (amendment of 2026-12-24).
 
 ### ADR-0015: Admin authentication and role-based authorization
 
@@ -147,11 +147,11 @@ The chosen option is a byte limit per RPC and message type, checked before decod
 
 ### ADR-0022: Penalties and block lifting only for data the actor is accountable for
 
-The chosen option is to penalize a peer only for its own signature, origin or message format, and to change existing blocks only on operator-verified or authenticated data, so a changed client address raises an alarm until an operator confirms it.
+The chosen option is to penalize a peer only for its own signature, origin or message format, and to change existing blocks only on operator-verified or authenticated data, so a changed client address raises an alarm until an operator confirms it, and to let a community decision need a quorum per scenario, with medians of score and lifetime and no trust penalty for relays (amendment of 2026-12-23).
 
 ### ADR-0023: Revocation before removal; multi-step state changes are atomic and retried
 
-The chosen option is to store the revocation before any local removal (fail-closed), to apply a local multi-step change in one store transaction, and to record failed steps and retry them with backoff.
+The chosen option is to store the revocation before any local removal (fail-closed), to apply a local multi-step change in one store transaction, and to record failed steps and retry them with backoff, and to write community versions and revocations as outbox entries in the same transaction as the state change (amendment of 2026-12-23).
 
 ### ADR-0024: Design rules for the web panel
 
