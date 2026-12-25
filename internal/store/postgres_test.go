@@ -220,13 +220,23 @@ func TestPostgresOutboxReaderNeverSkipsAnEntry(t *testing.T) {
 
 // Two administrators removed at the same time: the last one stays.
 func TestConcurrentLastAdminRemovalsLeaveOneAdmin(t *testing.T) {
+	checkConcurrentLastAdminRemovals(t, openStore(t), nil)
+}
+
+// checkConcurrentLastAdminRemovals removes the last two admins at once; one removal must be refused. If hold is
+// given, it takes the write lock first: both removals then wait for it, and their snapshots, if any, are taken
+// before either commits.
+func checkConcurrentLastAdminRemovals(t *testing.T, s Store, hold func() func()) {
 	ctx := context.Background()
-	s := openStore(t)
 	for _, name := range []string{"ops-a", "ops-b"} {
 		if err := s.CreateUser(ctx, User{Name: name, PasswordHash: "h", Role: RoleAdmin, Scope: "master",
 			TOTPSecret: []byte("s"), CreatedMs: now}); err != nil {
 			t.Fatal(err)
 		}
+	}
+	var release func()
+	if hold != nil {
+		release = hold()
 	}
 	var wg sync.WaitGroup
 	errs := make([]error, 2)
@@ -236,6 +246,10 @@ func TestConcurrentLastAdminRemovalsLeaveOneAdmin(t *testing.T) {
 			defer wg.Done()
 			errs[i] = s.DeleteUser(ctx, name, true)
 		}(i, name)
+	}
+	if release != nil {
+		time.Sleep(300 * time.Millisecond)
+		release()
 	}
 	wg.Wait()
 	ok, refused := 0, 0

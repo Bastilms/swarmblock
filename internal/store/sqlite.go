@@ -54,6 +54,11 @@ type querier interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
+// execer runs one write statement; see wq.
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
 const pragmas = "_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)&_txlock=immediate"
 
 // Open opens the database at path (created with mode 0600 in a private directory) and applies the
@@ -243,7 +248,13 @@ func applyMigration(ctx context.Context, db *sql.DB, m migrationFile) error {
 // write runs fn in one transaction; an error from fn rolls all of its changes back. PostgreSQL takes the write
 // lock first, so the transaction is serial with the writes of every other instance.
 func (s *sqlStore) write(ctx context.Context, fn func(tx *sql.Tx) error) error {
-	tx, err := s.w.BeginTx(ctx, nil)
+	var opts *sql.TxOptions
+	if s.pg {
+		// The lock is taken first, so each statement after it must see the commits before it. The database
+		// default (repeatable read, serializable) would take the snapshot before the lock.
+		opts = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
+	}
+	tx, err := s.w.BeginTx(ctx, opts)
 	if err != nil {
 		return err
 	}
@@ -258,6 +269,31 @@ func (s *sqlStore) write(ctx context.Context, fn func(tx *sql.Tx) error) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// wq is the querier for statements that touch several rows or must commit in order. On PostgreSQL each statement
+// runs in a write transaction, so it takes the write lock; SQLite is serial on its writer connection anyway.
+func (s *sqlStore) wq() execer {
+	if s.pg {
+		return lockedExec{s}
+	}
+	return s.w
+}
+
+// rq is the connection for reads that must see the latest commit. PostgreSQL reads on the reader pool, so writers
+// waiting for the lock cannot block them. SQLite reads on the writer connection, which sees its own writes.
+func (s *sqlStore) rq() querier {
+	if s.pg {
+		return s.r
+	}
+	return s.w
+}
+
+// lockedExec runs each statement in a write transaction (see write).
+type lockedExec struct{ s *sqlStore }
+
+func (l lockedExec) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	return l.s.exec(ctx, query, args...)
 }
 
 // read runs fn in one read transaction, so that several queries see the same state.
@@ -752,7 +788,7 @@ func setStrike(ctx context.Context, q querier, st Strike) error {
 }
 
 func (s *sqlStore) PruneStrikes(ctx context.Context, beforeMs int64) (int64, error) {
-	return execCount(ctx, s.w, `DELETE FROM strikes WHERE last_expires_at_ms < ?`, beforeMs)
+	return execCount(ctx, s.wq(), `DELETE FROM strikes WHERE last_expires_at_ms < ?`, beforeMs)
 }
 
 func (s *sqlStore) HasSeenBatch(ctx context.Context, client string, batch []byte) (bool, error) {
@@ -766,22 +802,22 @@ func (s *sqlStore) HasSeenBatch(ctx context.Context, client string, batch []byte
 }
 
 func (s *sqlStore) RecordBatch(ctx context.Context, client string, batch []byte, nowMs int64) (bool, error) {
-	n, err := execCount(ctx, s.w, `INSERT INTO seen_batches (client, batch, seen_at_ms) VALUES (?, ?, ?)
+	n, err := execCount(ctx, s.wq(), `INSERT INTO seen_batches (client, batch, seen_at_ms) VALUES (?, ?, ?)
 		ON CONFLICT (client, batch) DO NOTHING`, client, batch, nowMs)
 	return n == 1, err
 }
 
 func (s *sqlStore) ForgetBatch(ctx context.Context, client string, batch []byte) (bool, error) {
-	n, err := execCount(ctx, s.w, `DELETE FROM seen_batches WHERE client = ? AND batch = ?`, client, batch)
+	n, err := execCount(ctx, s.wq(), `DELETE FROM seen_batches WHERE client = ? AND batch = ?`, client, batch)
 	return n == 1, err
 }
 
 func (s *sqlStore) PruneSeenBatches(ctx context.Context, beforeMs int64) (int64, error) {
-	return execCount(ctx, s.w, `DELETE FROM seen_batches WHERE seen_at_ms < ?`, beforeMs)
+	return execCount(ctx, s.wq(), `DELETE FROM seen_batches WHERE seen_at_ms < ?`, beforeMs)
 }
 
 // execCount runs a statement and returns the number of affected rows.
-func execCount(ctx context.Context, q querier, query string, args ...any) (int64, error) {
+func execCount(ctx context.Context, q execer, query string, args ...any) (int64, error) {
 	res, err := q.ExecContext(ctx, query, args...)
 	if err != nil {
 		return 0, err
@@ -792,7 +828,13 @@ func execCount(ctx context.Context, q querier, query string, args ...any) (int64
 // ---------------------------------------------------------------- audit log and state
 
 func (s *sqlStore) AppendAudit(ctx context.Context, ev AuditEvent) (int64, error) {
-	return appendAudit(ctx, s.w, ev)
+	var id int64
+	err := s.write(ctx, func(tx *sql.Tx) error {
+		var err error
+		id, err = appendAudit(ctx, tx, ev)
+		return err
+	})
+	return id, err
 }
 
 func appendAudit(ctx context.Context, q querier, ev AuditEvent) (int64, error) {
@@ -873,7 +915,7 @@ func (s *sqlStore) AuditEvents(ctx context.Context, f AuditFilter, limit int, be
 }
 
 func (s *sqlStore) PruneAudit(ctx context.Context, beforeMs int64) (int64, error) {
-	return execCount(ctx, s.w, `DELETE FROM audit_events WHERE at_ms < ?`, beforeMs)
+	return execCount(ctx, s.wq(), `DELETE FROM audit_events WHERE at_ms < ?`, beforeMs)
 }
 
 func (s *sqlStore) State(ctx context.Context, key string) (string, error) {
@@ -950,7 +992,7 @@ func (s *sqlStore) APITokens(ctx context.Context) ([]APIToken, error) {
 
 // RevokeAPIToken reports whether an active token was revoked.
 func (s *sqlStore) RevokeAPIToken(ctx context.Context, id string, nowMs int64) (bool, error) {
-	n, err := execCount(ctx, s.w, `UPDATE api_tokens SET revoked_at_ms = ? WHERE id = ? AND revoked_at_ms = 0`,
+	n, err := execCount(ctx, s.wq(), `UPDATE api_tokens SET revoked_at_ms = ? WHERE id = ? AND revoked_at_ms = 0`,
 		nowMs, id)
 	return n == 1, err
 }
@@ -1077,7 +1119,7 @@ func (s *sqlStore) ReplaceUserTOTP(ctx context.Context, name string, secret []by
 }
 
 func (s *sqlStore) ConsumeTOTPStep(ctx context.Context, name string, step int64) (bool, error) {
-	n, err := execCount(ctx, s.w, `UPDATE users SET totp_last_step = ? WHERE name = ? AND totp_last_step < ?`,
+	n, err := execCount(ctx, s.wq(), `UPDATE users SET totp_last_step = ? WHERE name = ? AND totp_last_step < ?`,
 		step, name, step)
 	return n == 1, err
 }
@@ -1123,12 +1165,12 @@ func (s *sqlStore) TouchSession(ctx context.Context, hash [32]byte, nowMs int64)
 }
 
 func (s *sqlStore) DeleteSession(ctx context.Context, hash [32]byte) (bool, error) {
-	n, err := execCount(ctx, s.w, `DELETE FROM sessions WHERE session_hash = ?`, hash[:])
+	n, err := execCount(ctx, s.wq(), `DELETE FROM sessions WHERE session_hash = ?`, hash[:])
 	return n == 1, err
 }
 
 func (s *sqlStore) PruneSessions(ctx context.Context, nowMs, idleBeforeMs int64) (int64, error) {
-	return execCount(ctx, s.w, `DELETE FROM sessions WHERE expires_at_ms <= ? OR last_seen_ms < ?`,
+	return execCount(ctx, s.wq(), `DELETE FROM sessions WHERE expires_at_ms <= ? OR last_seen_ms < ?`,
 		nowMs, idleBeforeMs)
 }
 

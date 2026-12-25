@@ -773,6 +773,6 @@ func (s *sqlStore) CommunityRevocations(ctx context.Context, id int64) (json.Raw
 }
 
 func (s *sqlStore) PruneCommunityDecisions(ctx context.Context, beforeMs, nowMs int64) (int64, error) {
-	return execCount(ctx, s.w, `DELETE FROM community_decisions WHERE expires_at_ms < ?
+	return execCount(ctx, s.wq(), `DELETE FROM community_decisions WHERE expires_at_ms < ?
 		OR (state = 'withdrawn' AND withdrawn_at_ms < ? AND expires_at_ms <= ?)`, beforeMs, beforeMs, nowMs)
 }

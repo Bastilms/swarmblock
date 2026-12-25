@@ -19,34 +19,49 @@ import (
 //go:embed migrations_pg/*.sql
 var migrationsPG embed.FS
 
-// Advisory lock keys of one database. Every write transaction takes the write key first, so writes are serial
-// across all master instances: outbox IDs commit in order and read-then-write code needs no row locks.
+// Advisory lock keys of one database. The transactions of write() take the write key first, so they are serial
+// across all master instances: outbox IDs commit in order and read-then-write code needs no row locks. Single-row
+// updates run outside the lock and rely on the row lock of the database.
 // shortcut: one lock for all writes of the database; throughput is that of one writer, as with SQLite.
 const (
 	pgWriteLockKey   = 0x5357_4231
 	pgMigrateLockKey = 0x5357_4232
 )
 
+// Writers wait for the write lock while holding their connection, so they get their own small pool: readers
+// must not queue behind them. Writes are serial anyway, so two connections are enough.
 const (
+	pgWriteConns     = 2
 	pgMaxConns       = 8
 	pgConnectTimeout = 10 * time.Second
 	pgStatementLimit = "30000"
+	// A frozen instance must not keep the write lock or a snapshot.
+	pgIdleTxLimit    = "30000"
 	pgUniqueViolated = "23505"
 )
 
 // OpenPostgres opens the PostgreSQL database of a large-mode master and applies its migrations. The DSN may name a
 // Unix socket or a loopback host without TLS; any other host needs tlsConf, and the connection is then only accepted
-// with the hybrid key exchange X25519MLKEM768 over TLS 1.3 (ADR-0028). The DSN is never part of an error.
+// with the hybrid key exchange X25519MLKEM768 over TLS 1.3 (ADR-0028). Errors never contain the password; connection
+// errors may name the host, user and database.
 func OpenPostgres(ctx context.Context, dsn string, tlsConf *tls.Config) (Store, error) {
-	db, err := connectPostgres(dsn, tlsConf)
+	w, err := connectPostgres(dsn, tlsConf)
 	if err != nil {
 		return nil, err
 	}
-	if err := migratePG(ctx, db); err != nil {
-		_ = db.Close()
+	w.SetMaxOpenConns(pgWriteConns)
+	w.SetMaxIdleConns(pgWriteConns)
+	r, err := connectPostgres(dsn, tlsConf)
+	if err != nil {
+		_ = w.Close()
 		return nil, err
 	}
-	return &sqlStore{w: db, r: db, pg: true}, nil
+	if err := migratePG(ctx, w); err != nil {
+		_ = w.Close()
+		_ = r.Close()
+		return nil, err
+	}
+	return &sqlStore{w: w, r: r, pg: true}, nil
 }
 
 // connectPostgres returns a pool for the database with the TLS rules of OpenPostgres. It connects on first use.
@@ -82,9 +97,15 @@ func parsePostgresConfig(dsn string, tlsConf *tls.Config) (*pgx.ConnConfig, erro
 		cfg.RuntimeParams = map[string]string{}
 	}
 	cfg.RuntimeParams["statement_timeout"] = pgStatementLimit
+	cfg.RuntimeParams["idle_in_transaction_session_timeout"] = pgIdleTxLimit
+	// A commit is durable when it returns, whatever the server or the DSN says (SQLite runs with synchronous=FULL).
+	cfg.RuntimeParams["synchronous_commit"] = "on"
 
 	switch {
 	case tlsConf != nil:
+		if tlsConf.InsecureSkipVerify {
+			return nil, errors.New("PostgreSQL TLS must verify the server certificate")
+		}
 		c := tlsConf.Clone()
 		if c.ServerName == "" {
 			c.ServerName = cfg.Host
@@ -94,12 +115,13 @@ func parsePostgresConfig(dsn string, tlsConf *tls.Config) (*pgx.ConnConfig, erro
 		cfg.TLSConfig = c
 		prev := cfg.ValidateConnect
 		cfg.ValidateConnect = func(ctx context.Context, pc *pgconn.PgConn) error {
-			if prev != nil {
-				if err := prev(ctx, pc); err != nil {
-					return err
-				}
+			if err := requireMLKEM(ctx, pc); err != nil {
+				return err
 			}
-			return requireMLKEM(ctx, pc)
+			if prev != nil {
+				return prev(ctx, pc)
+			}
+			return nil
 		}
 	case isLocalHost(cfg.Host):
 		// Plain connections stay on this host, so they cannot be sniffed on the network.
@@ -107,6 +129,8 @@ func parsePostgresConfig(dsn string, tlsConf *tls.Config) (*pgx.ConnConfig, erro
 			return nil, errors.New("PostgreSQL asks for TLS but no TLS configuration is given")
 		}
 		cfg.TLSConfig = nil
+		// Checked before the startup message, which carries the password: "localhost" may resolve elsewhere.
+		cfg.DialFunc = dialLoopback
 	default:
 		return nil, errors.New("PostgreSQL on a remote host needs TLS: no TLS configuration given")
 	}
@@ -121,6 +145,20 @@ func requireMLKEM(_ context.Context, pc *pgconn.PgConn) error {
 		return errors.New("PostgreSQL connection is not protected by X25519MLKEM768")
 	}
 	return nil
+}
+
+// dialLoopback dials like net.Dialer and refuses a TCP connection that does not reach a loopback address.
+func dialLoopback(ctx context.Context, network, addr string) (net.Conn, error) {
+	var d net.Dialer
+	conn, err := d.DialContext(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	if tcp, ok := conn.RemoteAddr().(*net.TCPAddr); ok && !tcp.IP.IsLoopback() {
+		_ = conn.Close()
+		return nil, errors.New("PostgreSQL without TLS only on a loopback address")
+	}
+	return conn, nil
 }
 
 // isLocalHost reports whether host is a Unix socket directory or a loopback address.

@@ -289,6 +289,9 @@ func (s *sqlStore) AdoptPeerDecision(ctx context.Context, zone string, d wire.De
 	if err != nil {
 		return false, err
 	}
+	if err := checkRelayJSON(relay); err != nil {
+		return false, err
+	}
 	if d.Action == wire.Observe {
 		p.d.Shareable = false
 	}
@@ -554,6 +557,9 @@ func (s *sqlStore) AddReport(ctx context.Context, r Report, windowStartMs int64,
 	if err != nil {
 		return err
 	}
+	if err := checkRelayJSON(r.Relay); err != nil {
+		return err
+	}
 	target := r.Target.String()
 	return s.write(ctx, func(tx *sql.Tx) error {
 		var oldSender string
@@ -630,7 +636,7 @@ func (s *sqlStore) checkReportLimits(ctx context.Context, tx *sql.Tx, zone, send
 
 // ClearReports removes the votes of a zone and target, once their decision is adopted.
 func (s *sqlStore) ClearReports(ctx context.Context, zone string, target netip.Prefix) error {
-	_, err := execCount(ctx, s.w, `DELETE FROM peer_reports WHERE zone = ? AND target = ?`, zone, target.String())
+	_, err := execCount(ctx, s.wq(), `DELETE FROM peer_reports WHERE zone = ? AND target = ?`, zone, target.String())
 	return err
 }
 
@@ -641,7 +647,7 @@ func (s *sqlStore) DeleteReports(ctx context.Context, origin, id string) (int64,
 	if err != nil {
 		return 0, err
 	}
-	return execCount(ctx, s.w, `DELETE FROM peer_reports WHERE decision_id = ? AND origin = ?`, raw, origin)
+	return execCount(ctx, s.wq(), `DELETE FROM peer_reports WHERE decision_id = ? AND origin = ?`, raw, origin)
 }
 
 // Reports returns the live votes for a zone and target: not expired and seen at or after windowStartMs.
@@ -671,7 +677,7 @@ func (s *sqlStore) Reports(ctx context.Context, zone string, target netip.Prefix
 
 // PruneReports deletes the votes whose decision has expired and returns their number.
 func (s *sqlStore) PruneReports(ctx context.Context, nowMs int64) (int64, error) {
-	return execCount(ctx, s.w, `DELETE FROM peer_reports WHERE expires_ms <= ?`, nowMs)
+	return execCount(ctx, s.wq(), `DELETE FROM peer_reports WHERE expires_ms <= ?`, nowMs)
 }
 
 // PutTombstone records the revocation of a decision ID by its origin; the first tombstone of an ID and origin stays.
@@ -767,7 +773,7 @@ func (s *sqlStore) KnownDecision(ctx context.Context, origin, id string) (bool, 
 
 // PruneTombstones deletes tombstones that expire before beforeMs and returns their number.
 func (s *sqlStore) PruneTombstones(ctx context.Context, beforeMs int64) (int64, error) {
-	return execCount(ctx, s.w, `DELETE FROM peer_tombstones WHERE until_ms < ?`, beforeMs)
+	return execCount(ctx, s.wq(), `DELETE FROM peer_tombstones WHERE until_ms < ?`, beforeMs)
 }
 
 // SetPeerOutResync stores the state of the run in which this master sends to the peer (JSON of wire.Resync, nil
@@ -786,6 +792,9 @@ func (s *sqlStore) SetPeerInResync(ctx context.Context, masterID string, state [
 // StartRxRun makes run the resync run whose IDs the peer lists. The IDs staged for another run are dropped in the
 // same transaction, so a new run starts with an empty list.
 func (s *sqlStore) StartRxRun(ctx context.Context, masterID, run string) error {
+	if !ValidText(run) {
+		return fmt.Errorf("resync run: %w", ErrInvalid)
+	}
 	return s.write(ctx, func(tx *sql.Tx) error {
 		if err := updateOne(ctx, tx, `UPDATE peers SET rx_run = ? WHERE master_id = ?`, run, masterID); err != nil {
 			return err

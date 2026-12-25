@@ -56,6 +56,15 @@ func prepare(zone string, d wire.Decision) (prepared, error) {
 	if d.ExpiresAtMs <= 0 {
 		return prepared{}, fmt.Errorf("decision expiry: %w", ErrInvalid)
 	}
+	// A NUL is stored as \u0000 in the body, which PostgreSQL's jsonb casts reject.
+	if strings.ContainsRune(d.Origin, 0) {
+		return prepared{}, fmt.Errorf("decision origin holds a NUL: %w", ErrInvalid)
+	}
+	for _, sc := range d.Scenarios {
+		if strings.ContainsRune(sc, 0) {
+			return prepared{}, fmt.Errorf("decision scenario holds a NUL: %w", ErrInvalid)
+		}
+	}
 	lo, hi := prefixRange(d.Target)
 	return prepared{d: d, id: id, lo: lo, hi: hi}, nil
 }

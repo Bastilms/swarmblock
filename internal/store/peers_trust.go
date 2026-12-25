@@ -89,7 +89,7 @@ func (s *sqlStore) ConfirmPeerDecision(ctx context.Context, zone, id string, pee
 func (s *sqlStore) PruneConfirmations(ctx context.Context, nowMs int64) (int64, error) {
 	// Two EXISTS conditions, each an index lookup: the decision itself (primary key), or a part whose chain names the
 	// confirmed decision as its origin (peer_chains_origin), with the part looked up by its primary key.
-	return execCount(ctx, s.w, `DELETE FROM peer_confirmations WHERE NOT EXISTS (
+	return execCount(ctx, s.wq(), `DELETE FROM peer_confirmations WHERE NOT EXISTS (
 		SELECT 1 FROM decisions d WHERE d.zone = peer_confirmations.zone AND d.id = peer_confirmations.decision_id
 		AND d.removed_at_ms = 0 AND d.expires_at_ms > ?1)
 		AND NOT EXISTS (

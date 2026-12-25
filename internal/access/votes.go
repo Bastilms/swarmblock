@@ -121,7 +121,7 @@ func (s *Service) receiveDecision(ctx context.Context, m Member, remote netip.Ad
 
 func (s *Service) receiveAggregate(ctx context.Context, m Member, remote netip.Addr, a wire.Aggregate) string {
 	key, ok := counting(a.Target)
-	if !ok || a.Scenario == "" || len(a.Scenario) > maxScenarioLen || a.Count < 1 || a.Clients < 1 {
+	if !ok || !validScenario(a.Scenario) || a.Count < 1 || a.Clients < 1 {
 		return OutcomeInvalid
 	}
 	return s.cast(ctx, m, remote, key, []string{a.Scenario})
@@ -136,7 +136,7 @@ func checkDecision(d wire.Decision, now time.Time) (netip.Prefix, []string, bool
 		return netip.Prefix{}, nil, false
 	}
 	for _, sc := range d.Scenarios {
-		if sc == "" || len(sc) > maxScenarioLen {
+		if !validScenario(sc) {
 			return netip.Prefix{}, nil, false
 		}
 	}
@@ -147,6 +147,12 @@ func checkDecision(d wire.Decision, now time.Time) (netip.Prefix, []string, bool
 	}
 	key, ok := counting(d.Target)
 	return key, d.Scenarios, ok
+}
+
+// validScenario checks a scenario name of a member. A control character or invalid UTF-8 is refused: the name is
+// stored in JSON that the database queries later.
+func validScenario(s string) bool {
+	return s != "" && len(s) <= maxScenarioLen && store.ValidText(s)
 }
 
 // counting maps a target to its counting key: IPv4 /32, IPv6 /64.

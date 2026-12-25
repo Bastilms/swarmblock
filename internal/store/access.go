@@ -218,16 +218,16 @@ func nullBlob(b []byte) any {
 }
 
 func (s *sqlStore) AccessAccount(ctx context.Context, id string) (AccessAccount, error) {
-	return scanAccessAccount(s.w.QueryRowContext(ctx, `SELECT `+accountCols+` FROM access_accounts WHERE account_id = ?`, id))
+	return scanAccessAccount(s.rq().QueryRowContext(ctx, `SELECT `+accountCols+` FROM access_accounts WHERE account_id = ?`, id))
 }
 
 func (s *sqlStore) AccessAccountByIdentity(ctx context.Context, hash []byte) (AccessAccount, error) {
-	return scanAccessAccount(s.w.QueryRowContext(ctx, `SELECT `+accountCols+` FROM access_accounts
+	return scanAccessAccount(s.rq().QueryRowContext(ctx, `SELECT `+accountCols+` FROM access_accounts
 		WHERE identity_hash = ? AND status <> 'removed'`, hash))
 }
 
 func (s *sqlStore) AccessAccountByOIDC(ctx context.Context, hash []byte) (AccessAccount, error) {
-	return scanAccessAccount(s.w.QueryRowContext(ctx, `SELECT `+accountCols+` FROM access_accounts
+	return scanAccessAccount(s.rq().QueryRowContext(ctx, `SELECT `+accountCols+` FROM access_accounts
 		WHERE oidc_hash = ? AND status <> 'removed'`, hash))
 }
 
@@ -286,7 +286,7 @@ func (s *sqlStore) SetAccessOIDC(ctx context.Context, id string, hash []byte, no
 
 func (s *sqlStore) AccessContact(ctx context.Context, id string) ([]byte, error) {
 	var sealed []byte
-	err := s.w.QueryRowContext(ctx, `SELECT contact_sealed FROM access_accounts WHERE account_id = ?`, id).Scan(&sealed)
+	err := s.rq().QueryRowContext(ctx, `SELECT contact_sealed FROM access_accounts WHERE account_id = ?`, id).Scan(&sealed)
 	return sealed, notFound(err)
 }
 
@@ -315,7 +315,7 @@ func (s *sqlStore) CreateAccessToken(ctx context.Context, hash []byte, accountID
 
 func (s *sqlStore) AccessTokenAccount(ctx context.Context, hash []byte, nowMs int64) (string, error) {
 	var id string
-	err := s.w.QueryRowContext(ctx, `SELECT t.account_id FROM access_tokens t
+	err := s.rq().QueryRowContext(ctx, `SELECT t.account_id FROM access_tokens t
 		JOIN access_accounts a ON a.account_id = t.account_id
 		WHERE t.token_hash = ? AND t.used = 0 AND t.expires_at_ms > ? AND a.status = 'active'`, hash, nowMs).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -388,17 +388,17 @@ func scanAccessKey(sc rowScanner) (AccessKey, error) {
 }
 
 func (s *sqlStore) AccessKey(ctx context.Context, keyID []byte) (AccessKey, error) {
-	return scanAccessKey(s.w.QueryRowContext(ctx, `SELECT `+keyCols+` FROM access_keys WHERE key_id = ?`, keyID))
+	return scanAccessKey(s.rq().QueryRowContext(ctx, `SELECT `+keyCols+` FROM access_keys WHERE key_id = ?`, keyID))
 }
 
 func (s *sqlStore) AccessKeyByCertSerial(ctx context.Context, serial []byte) (AccessKey, error) {
-	return scanAccessKey(s.w.QueryRowContext(ctx, `SELECT `+keyCols+` FROM access_keys WHERE cert_serial = ?`, serial))
+	return scanAccessKey(s.rq().QueryRowContext(ctx, `SELECT `+keyCols+` FROM access_keys WHERE cert_serial = ?`, serial))
 }
 
 // AccessKeyByPrevCertSerial returns the key whose serial before its last renewal is serial, if that renewal
 // happened at or after sinceMs.
 func (s *sqlStore) AccessKeyByPrevCertSerial(ctx context.Context, serial []byte, sinceMs int64) (AccessKey, error) {
-	return scanAccessKey(s.w.QueryRowContext(ctx, `SELECT `+keyCols+` FROM access_keys
+	return scanAccessKey(s.rq().QueryRowContext(ctx, `SELECT `+keyCols+` FROM access_keys
 		WHERE prev_cert_serial = ? AND cert_renewed_ms >= ?`, serial, sinceMs))
 }
 
@@ -463,7 +463,7 @@ func (s *sqlStore) RetryAccessKeyCert(ctx context.Context, keyID, presented, ser
 }
 
 func (s *sqlStore) AccessKeys(ctx context.Context, accountID string) ([]AccessKey, error) {
-	rows, err := s.w.QueryContext(ctx, `SELECT `+keyCols+` FROM access_keys WHERE account_id = ? ORDER BY registered_at_ms`, accountID)
+	rows, err := s.rq().QueryContext(ctx, `SELECT `+keyCols+` FROM access_keys WHERE account_id = ? ORDER BY registered_at_ms`, accountID)
 	if err != nil {
 		return nil, err
 	}
@@ -545,7 +545,7 @@ func accessBanned(ctx context.Context, q querier, identity, oidc []byte, nowMs i
 }
 
 func (s *sqlStore) AccessBanned(ctx context.Context, identityHash, oidcHash []byte, nowMs int64) (bool, error) {
-	return accessBanned(ctx, s.w, identityHash, oidcHash, nowMs)
+	return accessBanned(ctx, s.rq(), identityHash, oidcHash, nowMs)
 }
 
 func (s *sqlStore) RemoveAccessBan(ctx context.Context, identityHash []byte, ev AuditEvent) error {
@@ -570,7 +570,7 @@ func (s *sqlStore) PutAccessCooldown(ctx context.Context, hash []byte, nowMs, un
 
 func (s *sqlStore) AccessCooldownActive(ctx context.Context, hash []byte, nowMs int64) (bool, error) {
 	var n int
-	err := s.w.QueryRowContext(ctx, `SELECT COUNT(*) FROM access_cooldowns WHERE identity_hash = ? AND until_ms > ?`,
+	err := s.rq().QueryRowContext(ctx, `SELECT COUNT(*) FROM access_cooldowns WHERE identity_hash = ? AND until_ms > ?`,
 		hash, nowMs).Scan(&n)
 	return n > 0, err
 }
@@ -629,7 +629,7 @@ func (s *sqlStore) PruneAccess(ctx context.Context, nowMs int64) (int64, error) 
 		`DELETE FROM access_tokens WHERE expires_at_ms <= ?1`,
 		`DELETE FROM access_votes WHERE expires_at_ms <= ?1`,
 	} {
-		n, err := execCount(ctx, s.w, q, nowMs)
+		n, err := execCount(ctx, s.wq(), q, nowMs)
 		if err != nil {
 			return total, err
 		}
@@ -656,7 +656,7 @@ func (s *sqlStore) AccessEvents(ctx context.Context, accountID string, limit int
 	if limit < 1 || limit > accessEventsKept {
 		limit = accessEventsKept
 	}
-	rows, err := s.w.QueryContext(ctx, `SELECT at_ms, kind, actor_kind FROM access_events
+	rows, err := s.rq().QueryContext(ctx, `SELECT at_ms, kind, actor_kind FROM access_events
 		WHERE account_id = ? ORDER BY id DESC LIMIT ?`, accountID, limit)
 	if err != nil {
 		return nil, err
@@ -691,7 +691,7 @@ func (s *sqlStore) AccessVoteRecordsFor(ctx context.Context, target string, nowM
 }
 
 func (s *sqlStore) accessVotes(ctx context.Context, query string, args ...any) ([]AccessVoteRecord, error) {
-	rows, err := s.w.QueryContext(ctx, query, args...)
+	rows, err := s.rq().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -735,7 +735,7 @@ func (s *sqlStore) Downstream(ctx context.Context, after int64, limit int) ([]Do
 	if limit < 1 || limit > accessMaxPage {
 		limit = accessMaxPage
 	}
-	rows, err := s.w.QueryContext(ctx, `SELECT id, body FROM access_downstream WHERE id > ? ORDER BY id LIMIT ?`, after, limit)
+	rows, err := s.rq().QueryContext(ctx, `SELECT id, body FROM access_downstream WHERE id > ? ORDER BY id LIMIT ?`, after, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -755,7 +755,7 @@ func (s *sqlStore) Downstream(ctx context.Context, after int64, limit int) ([]Do
 
 // AccessAccountsPage returns up to limit accounts after the ID after, in ID order (all states).
 func (s *sqlStore) AccessAccountsPage(ctx context.Context, after string, limit int) ([]AccessAccount, error) {
-	rows, err := s.w.QueryContext(ctx, `SELECT `+accountCols+` FROM access_accounts WHERE account_id > ?
+	rows, err := s.rq().QueryContext(ctx, `SELECT `+accountCols+` FROM access_accounts WHERE account_id > ?
 		ORDER BY account_id LIMIT ?`, after, limit)
 	if err != nil {
 		return nil, err
@@ -810,12 +810,12 @@ func (s *sqlStore) AddAccessDecision(ctx context.Context, accountID string, nowM
 // AccessStatsOf returns the statistics of an account; zero values if none were recorded.
 func (s *sqlStore) AccessStatsOf(ctx context.Context, accountID string) (AccessStatRow, error) {
 	st := AccessStatRow{Rejected: map[string]int64{}}
-	err := s.w.QueryRowContext(ctx, `SELECT accepted, decisions, last_accepted_ms FROM access_stats WHERE account_id = ?`,
+	err := s.rq().QueryRowContext(ctx, `SELECT accepted, decisions, last_accepted_ms FROM access_stats WHERE account_id = ?`,
 		accountID).Scan(&st.Accepted, &st.Decisions, &st.LastAcceptedMs)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return st, err
 	}
-	rows, err := s.w.QueryContext(ctx, `SELECT reason, count FROM access_stat_rejects WHERE account_id = ?`, accountID)
+	rows, err := s.rq().QueryContext(ctx, `SELECT reason, count FROM access_stat_rejects WHERE account_id = ?`, accountID)
 	if err != nil {
 		return st, err
 	}

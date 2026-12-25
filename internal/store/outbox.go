@@ -88,5 +88,5 @@ func (s *sqlStore) Outbox(ctx context.Context, after int64, limit int) ([]Outbox
 
 // PruneOutbox deletes the entries created before beforeMs and returns their number.
 func (s *sqlStore) PruneOutbox(ctx context.Context, beforeMs int64) (int64, error) {
-	return execCount(ctx, s.w, `DELETE FROM outbox WHERE created_at_ms < ?`, beforeMs)
+	return execCount(ctx, s.wq(), `DELETE FROM outbox WHERE created_at_ms < ?`, beforeMs)
 }
