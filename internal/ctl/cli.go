@@ -228,6 +228,7 @@ func printHelp(e *env) error {
 	(&globals{}).register(fs)
 	fs.SetOutput(w)
 	fs.PrintDefaults()
+	fmt.Fprintln(w, "\nversion: print the version (also --version, -version)")
 	fmt.Fprintln(w, "\nexit codes: 0 ok, 1 error, 2 usage. Destructive commands ask first unless --yes.")
 	return nil
 }

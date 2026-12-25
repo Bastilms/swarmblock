@@ -3,8 +3,8 @@
 # Packaging
 
 Die Version steht an einer Stelle: `packaging/VERSION` (MAJOR.MINOR.PATCH). Release-Tags sind `v<VERSION>`; Build,
-Pakete und Veröffentlichung lehnen einen Tag ab, der nicht dazu passt. Die Binaries haben noch kein Versions-Flag:
-`cmd/` bräuchte `var version string` und beim Bauen `-ldflags "-X main.version=<VERSION>"`.
+Pakete und Veröffentlichung lehnen einen Tag ab, der nicht dazu passt. Jedes Programm gibt sie mit `version`,
+`--version` oder `-version` aus; jeder Bau setzt sie mit `-ldflags "-X main.version=<VERSION>"`.
 
 ## Dateien
 
@@ -74,8 +74,11 @@ Backends iptables/ipset und ufw brauchen weitere Werkzeuge und sind nicht deklar
 
 ### Dateien in `client/`
 
-- `build.sh <x86_64|aarch64> [Ausgabeverzeichnis]`: baut die statischen Binaries von `swarmblock-client` und `swarmblockctl`
-  (`go build -trimpath -ldflags "-s -w"`) und danach von jedem `.deb` und `.rpm` mit nfpm, insgesamt vier Dateien.
+- `build.sh <x86_64|aarch64|darwin> [Ausgabeverzeichnis]`: baut die statischen Binaries von `swarmblock-client` und `swarmblockctl`
+  (`go build -trimpath -ldflags "-s -w -X main.version=<VERSION>"`) und danach von jedem `.deb` und `.rpm` mit nfpm, insgesamt
+  vier Dateien. Mit `darwin` baut es nur `swarmblockctl` für macOS, als einfache statische Dateien ohne Paket:
+  `swarmblockctl_<VERSION>_darwin_arm64` und `swarmblockctl_<VERSION>_darwin_amd64` (`CGO_ENABLED=0`; nicht signiert, nicht
+  notarisiert).
   nfpm ist fest versioniert (`NFPM_VERSION` in `build.sh`) und läuft als
   `go run github.com/goreleaser/nfpm/v2/cmd/nfpm@<Version>`, daher gelangt es nicht in `go.mod`. Die Konfigurationen sind
   `client/nfpm.yaml` und `ctl/nfpm.yaml`. Die Platzhalter setzt das Skript, weil nfpm Umgebungsvariablen nicht expandiert.
@@ -85,7 +88,9 @@ Backends iptables/ipset und ufw brauchen weitere Werkzeuge und sind nicht deklar
   RPM-Header, genaue Dateiliste, nichts unterhalb von `/etc` in den Paketen, das Binary ist statisch (kein Interpreter, keine
   `NEEDED`-Bibliothek), ELF-Maschinentyp, dasselbe Binary (MD5) in `.deb` und `.rpm` sowie dieselben Angaben zu Maintainer,
   Homepage, Version und Lizenz in beiden Paketen. Das RPM darf weder `group(docker)` noch eine C-Bibliothek als Abhängigkeit
-  haben. `swarmblockctl` hat gar keine Abhängigkeiten.
+  haben. `swarmblockctl` hat gar keine Abhängigkeiten. Mit `darwin` prüft es die beiden macOS-Binaries: 64-Bit-Mach-O für die
+  richtige CPU, für darwin mit `CGO_ENABLED=0` gebaut und mit der Versionszeichenkette darin. Die Prüfung läuft unter Linux;
+  kein macOS-Binary wird ausgeführt.
 - `test-install.sh <Paketverzeichnis> <Architektur>`: Installationstests nur mit der Docker-CLI. `.deb` in `debian:12-slim`,
   `debian:13-slim`, `ubuntu:24.04` und `ubuntu:26.04`; `.rpm` in `rockylinux:9`. Pro System laufen drei Container gleichzeitig:
   Client und `swarmblockctl` zusammen mit Gruppe `docker`, dasselbe ohne sie und `swarmblockctl` allein. Geprüft werden Benutzer,
@@ -93,7 +98,8 @@ Backends iptables/ipset und ufw brauchen weitere Werkzeuge und sind nicht deklar
   Nutzungsausgabe (2, ohne Argumente), `swarmblockctl --help` (Exit-Status 0), Neuinstallation und Entfernung. Konfigurations-
   und Zustandsmarker müssen die Entfernung überstehen. Kein Test braucht einen laufenden systemd. Nur Pakete der Host-Architektur
   laufen (aarch64 auf einem aarch64-Host; x86_64 wird dort übersprungen).
-- `publish.sh <Paketverzeichnis>`: lädt die acht Pakete hoch und hängt sie mit `SHA256SUMS` an das Release (siehe unten).
+- `publish.sh <Paketverzeichnis>`: lädt die acht Pakete hoch und hängt sie zusammen mit den beiden macOS-Binaries und
+  `SHA256SUMS` an das Release (siehe unten).
 - `scripts/postinst`, `scripts/prerm`, `scripts/postrm`: Maintainer-Skripte. Sie dienen als Debian-Maintainer-Skripte und als
   RPM-Scriptlets (beide Aufrufkonventionen werden behandelt).
 - `sysusers.conf`, `tmpfiles.conf`: die Benutzer, Gruppen und Verzeichnisse des Clients (unter den oben genannten Namen
@@ -109,8 +115,8 @@ Auf dem Host wird außer Docker nichts installiert. Das Makefile führt den Bau 
 der Makefile-Variable `GO_IMAGE`):
 
 ```sh
-make client-packages                # .deb und .rpm von swarmblock-client und swarmblockctl, x86_64 und aarch64, nach dist/client-packages/
-make client-packages-test           # statische Prüfungen für beide Architekturen
+make client-packages                # .deb und .rpm von swarmblock-client und swarmblockctl, x86_64 und aarch64, dazu die macOS-Binaries von swarmblockctl, nach dist/client-packages/
+make client-packages-test           # statische Prüfungen für beide Architekturen und die macOS-Binaries
 make client-packages-install-test   # Installationstests in Containern (aarch64 auf einem aarch64-Host)
 make client-publish-test            # publish.sh gegen den lokalen Mock
 make client-packages-repo-test      # Repository-Test mit echter Forgejo und systemd-Gästen (mehrere Minuten)
@@ -127,7 +133,8 @@ Datei: `.woodpecker/client-packages.yml` (Woodpecker-3.x-Syntax). Die Schritte r
 |---|---|---|
 | `build-x86_64` | `golang:1.27.5-trixie`, per Digest gepinnt | `build.sh x86_64`: Binary und Pakete |
 | `build-aarch64` | gleich | `build.sh aarch64` |
-| `test-packages` | gleich | `install-tools.sh`, statische Prüfungen für beide Architekturen |
+| `build-macos` | gleich | `build.sh darwin`: die beiden macOS-Binaries von `swarmblockctl` |
+| `test-packages` | gleich | `install-tools.sh`, statische Prüfungen für beide Architekturen und die macOS-Binaries |
 | `publish` | `alpine:3.22`, per Digest gepinnt | `publish.sh`; nur für `event: tag` mit `ref: refs/tags/v*` |
 
 Auslöser: ein Push auf den Branch `go` oder `dev` baut und testet nur. Ein Tag `v*` baut, testet und veröffentlicht.
@@ -157,7 +164,8 @@ Phase 2 lädt hoch und hängt an, was fehlt:
 3. Die `.deb`-Dateien nach `PUT /api/packages/<Eigentümer>/debian/pool/stable/main/upload`.
 4. Die `.rpm`-Dateien nach `PUT /api/packages/<Eigentümer>/rpm/upload` (keine RPM-Gruppe).
 5. Das Release, falls es noch nicht existiert (`POST /api/v1/repos/<Eigentümer>/<Repository>/releases`).
-6. Die acht Pakete und `SHA256SUMS` als Release-Assets (`POST .../releases/<id>/assets?name=...`).
+6. Die acht Pakete, die beiden macOS-Binaries und `SHA256SUMS` als Release-Assets (`POST .../releases/<id>/assets?name=...`).
+   Die macOS-Binaries liegen in keinem Register.
 
 Erneute Läufe mit identischen Dateien überspringen alles („identischer SHA-256“) und erzeugen keine Duplikate. Ein
 fehlgeschlagener Aufruf (4xx oder 5xx) stoppt das Skript mit dem HTTP-Status. Ein 409 beim Hochladen bedeutet, dass während

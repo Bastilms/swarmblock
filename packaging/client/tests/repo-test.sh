@@ -2,8 +2,8 @@
 # Repository test of the swarmblock-client and swarmblockctl packages, as users get them from the Forgejo package registry.
 #
 # What it does (all in Docker, all named swb-client-repo-*, everything removed at the end):
-#   1. builds the packages of packaging/VERSION with packaging/client/build.sh, and a test-only next patch version
-#      from a copy of the tree (the copy is never published outside the test),
+#   1. builds the packages and the macOS binaries of packaging/VERSION with packaging/client/build.sh, and a test-only
+#      next patch version from a copy of the tree (the copy is never published outside the test),
 #   2. starts a real Forgejo (pinned image, SQLite) on an internal Docker network, behind a TLS front that
 #      answers for git.ar21.de with a test CA; creates a test owner "sebleh" and repository "swarmblock",
 #   3. publishes the version of the tree with packaging/client/publish.sh (the real script, in the alpine image of the pipeline),
@@ -74,15 +74,15 @@ mkdir -p "$WORK"
 umask 077
 
 # ---- 1. packages ----------------------------------------------------------------------------------
-# build SOURCE-DIR OUT-DIR: both architectures in the Go image, the same build.sh as the pipeline.
+# build SOURCE-DIR OUT-DIR: both Linux architectures and the macOS binaries in the Go image, the same build.sh as the pipeline.
 build() {
     mkdir -p "$2"
     $DOCKER run --rm --name "$PFX-build" --cpus 2 -e GOFLAGS=-p=2 -e CGO_ENABLED=0 \
         -v "$1":/work -v "$2":/out -w /work \
         -v swarmblock-gomod:/go/pkg/mod -v swarmblock-gocache:/root/.cache/go-build \
-        "$GO_IMAGE" sh -c 'sh packaging/client/build.sh x86_64 /out && sh packaging/client/build.sh aarch64 /out' \
+        "$GO_IMAGE" sh -c 'sh packaging/client/build.sh x86_64 /out && sh packaging/client/build.sh aarch64 /out && sh packaging/client/build.sh darwin /out' \
         >"$WORK/build-$(basename "$2").log" 2>&1 || { cat "$WORK/build-$(basename "$2").log" >&2; fail "build failed"; }
-    [ "$(ls "$2" | wc -l | tr -d ' ')" -eq 8 ] || fail "build produced other than eight packages in $2"
+    [ "$(ls "$2" | wc -l | tr -d ' ')" -eq 10 ] || fail "build produced other than ten files (eight packages, two macOS binaries) in $2"
 }
 
 say "building $OLD (from the tree) and $NEW (test copy)"

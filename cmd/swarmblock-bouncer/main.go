@@ -34,6 +34,7 @@ commands:
   agent-token  create a one-time token for a bouncer agent (--config FILE --name NAME [--ttl 1h])
   pull-token   manage pull tokens: create|list|revoke (--config FILE ...)
   agent        bouncer agent: enroll (--config FILE --token-file FILE), fetch, apply (--config FILE)
+  version      print the version (also --version, -version)
 `
 
 func main() {
@@ -48,6 +49,9 @@ func run(args []string, out io.Writer) error {
 		return errors.New(usage)
 	}
 	switch args[0] {
+	case "--version", "-version", "version":
+		fmt.Fprintf(out, "swarmblock-bouncer %s\n", version)
+		return nil
 	case "run":
 		return cmdRun(args[1:])
 	case "enroll":

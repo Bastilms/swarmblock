@@ -14,8 +14,9 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd ./cmd
 COPY internal ./internal
+COPY packaging/VERSION ./packaging/VERSION
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
-      go build -trimpath -ldflags="-s -w" -o /out/swarmblock-master ./cmd/swarmblock-master \
+      go build -trimpath -ldflags="-s -w -X main.version=$(cat packaging/VERSION)" -o /out/swarmblock-master ./cmd/swarmblock-master \
  && mkdir -p /rootfs/var/lib && mkdir -m 0700 /rootfs/var/lib/swarmblock
 
 FROM --platform=$BUILDPLATFORM node:22-bookworm@sha256:9e8b1147e80ab337b0f2f41bfac690fea276ca07260da6131096cee403152d63 AS panel-build

@@ -10,8 +10,9 @@
 #   make migrations                     applied SQL migrations unchanged since the last release tag (ADR-0020)
 #   make images                         master, master-panel and panel images (docker build, IMAGE_PLATFORM)
 #   make lint-ci                        Woodpecker lint, hadolint
-#   make client-packages                .deb and .rpm of swarmblock-client and swarmblockctl, x86_64 and aarch64
-#   make client-packages-test           static checks of the packages
+#   make client-packages                .deb and .rpm of swarmblock-client and swarmblockctl, x86_64 and aarch64,
+#                                       and the macOS binaries of swarmblockctl (darwin arm64 and amd64)
+#   make client-packages-test           static checks of the packages and the macOS binaries
 #   make client-packages-install-test   install tests in debian 12/13, ubuntu 24.04/26.04 and rockylinux:9
 #   make client-publish-test            publish.sh against the local Forgejo mock (alpine)
 #   make client-packages-repo-test      repository test: real Forgejo, guests install, upgrade and remove (slow)
@@ -37,7 +38,7 @@ GO_CACHE = -v swarmblock-gomod:/go/pkg/mod -v swarmblock-gocache:/root/.cache/go
 GO_RUN = $(DOCKER) run --rm $(PROJECT) $(GO_CACHE) -e CGO_ENABLED=0 $(GO_IMAGE)
 
 .PHONY: check fmt-check vet test test-root race vuln build bouncer-cross web migrations images lint-ci \
-        client-packages client-packages-x86_64 client-packages-aarch64 \
+        client-packages client-packages-x86_64 client-packages-aarch64 client-packages-darwin \
         client-packages-test client-packages-install-test client-publish-test client-packages-repo-test
 
 check: fmt-check vet test
@@ -59,7 +60,7 @@ race:
 test-root:
 	$(DOCKER) run --rm $(PROJECT) $(GO_CACHE) -e CGO_ENABLED=0 -e SWARMBLOCK_SERVICE_USER=svc \
 	  -e SWARMBLOCK_ROOT_ENROLL_BIN=/opt/swb/swarmblock-client -e SWARMBLOCK_BOUNCER_BIN=/opt/swb/swarmblock-bouncer $(GO_IMAGE) \
-	  sh -c 'useradd -r svc && mkdir -p /opt/swb && go build -o /opt/swb/ ./cmd/swarmblock-client ./cmd/swarmblock-bouncer && go test -count=1 -v -run AsRootAndAsServiceUser ./internal/client'
+	  sh -c 'useradd -r svc && mkdir -p /opt/swb && go build -ldflags="-X main.version=$(APP_VERSION)" -o /opt/swb/ ./cmd/swarmblock-client ./cmd/swarmblock-bouncer && go test -count=1 -v -run AsRootAndAsServiceUser ./internal/client'
 
 vuln:
 	$(GO_RUN) go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
@@ -93,7 +94,7 @@ lint-ci:
 	$(DOCKER) run --rm -i $(HADOLINT_IMAGE) < docker/bouncer.Dockerfile
 
 # Client packages (see packaging/README.md). One architecture per container run.
-client-packages: client-packages-x86_64 client-packages-aarch64
+client-packages: client-packages-x86_64 client-packages-aarch64 client-packages-darwin
 
 client-packages-x86_64:
 	$(GO_RUN) sh packaging/client/build.sh x86_64 $(PKG_DIR)
@@ -101,8 +102,11 @@ client-packages-x86_64:
 client-packages-aarch64:
 	$(GO_RUN) sh packaging/client/build.sh aarch64 $(PKG_DIR)
 
+client-packages-darwin:
+	$(GO_RUN) sh packaging/client/build.sh darwin $(PKG_DIR)
+
 client-packages-test:
-	$(GO_RUN) sh -c 'sh packaging/client/install-tools.sh && sh packaging/client/test-packages.sh $(PKG_DIR) x86_64 && sh packaging/client/test-packages.sh $(PKG_DIR) aarch64'
+	$(GO_RUN) sh -c 'sh packaging/client/install-tools.sh && sh packaging/client/test-packages.sh $(PKG_DIR) x86_64 && sh packaging/client/test-packages.sh $(PKG_DIR) aarch64 && sh packaging/client/test-packages.sh $(PKG_DIR) darwin'
 
 # Runs natively only for the host architecture; test-install.sh skips the other one.
 client-packages-install-test:

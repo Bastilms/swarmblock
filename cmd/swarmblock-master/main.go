@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -24,6 +25,9 @@ import (
 	"git.ar21.de/sebleh/swarmblock/internal/wire"
 )
 
+// version is set at build time with -X main.version=<packaging/VERSION>.
+var version = "dev"
+
 const usage = `usage: swarmblock-master <command> -config master.toml [flags]
 
 commands:
@@ -34,18 +38,25 @@ commands:
   token create -zone ZONE -kind client|bouncer -ttl DURATION   enrollment token, printed once
   api-token create -name NAME -ttl DURATION  admin API token, printed once
   peer export -out FILE                     signed peer offer
+  version                                   print the version (also --version, -version)
 `
 
 func main() {
-	if err := run(os.Args[1:]); err != nil {
+	if err := run(os.Args[1:], os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "swarmblock-master:", err)
 		os.Exit(1)
 	}
 }
 
-func run(args []string) error {
+// run executes one command. Version needs no configuration file.
+func run(args []string, w io.Writer) error {
 	if len(args) == 0 {
 		return errors.New(usage)
+	}
+	switch args[0] {
+	case "--version", "-version", "version":
+		fmt.Fprintf(w, "swarmblock-master %s\n", version)
+		return nil
 	}
 	cmd, rest := args[0], args[1:]
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)

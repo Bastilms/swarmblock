@@ -2,7 +2,10 @@
 # Builds the swarmblock-client and swarmblockctl binaries for one Linux architecture and their .deb and
 # .rpm packages (four files).
 #
-# Usage: packaging/client/build.sh <x86_64|aarch64> [output-dir]
+# With the argument darwin it builds only swarmblockctl for macOS, as plain static binaries (two files,
+# no package): swarmblockctl_<VERSION>_darwin_arm64 and swarmblockctl_<VERSION>_darwin_amd64.
+#
+# Usage: packaging/client/build.sh <x86_64|aarch64|darwin> [output-dir]
 #
 # Output directory default: <repo>/dist/client-packages (git-ignored).
 #
@@ -25,14 +28,15 @@ fail() {
     exit 1
 }
 
-[ $# -ge 1 ] || fail "usage: build.sh <x86_64|aarch64> [output-dir]"
+[ $# -ge 1 ] || fail "usage: build.sh <x86_64|aarch64|darwin> [output-dir]"
 ARCH=$1
 OUT=${2:-$ROOT/dist/client-packages}
 
 case "$ARCH" in
     x86_64) DEB_ARCH=amd64 ;;
     aarch64) DEB_ARCH=arm64 ;;
-    *) fail "unsupported architecture: $ARCH (expected x86_64 or aarch64)" ;;
+    darwin) ;;
+    *) fail "unsupported architecture: $ARCH (expected x86_64, aarch64 or darwin)" ;;
 esac
 
 VERSION=$(tr -d ' \n' < "$ROOT/packaging/VERSION")
@@ -49,6 +53,20 @@ if [ -n "${RELEASE_TAG:-}" ]; then
     fi
 fi
 
+if [ "$ARCH" = darwin ]; then
+    mkdir -p "$OUT"
+    for mac_arch in arm64 amd64; do
+        MAC_BIN="$OUT/swarmblockctl_${VERSION}_darwin_${mac_arch}"
+        echo "build-client-packages: building swarmblockctl $VERSION for darwin/$mac_arch (static)"
+        CGO_ENABLED=0 GOOS=darwin GOARCH=$mac_arch \
+            go build -trimpath -ldflags="-s -w -X main.version=$VERSION" -o "$MAC_BIN" ./cmd/swarmblockctl
+        [ -s "$MAC_BIN" ] || fail "binary not built: $MAC_BIN"
+    done
+    echo "build-client-packages: done"
+    ls -l "$OUT"/swarmblockctl_*_darwin_*
+    exit 0
+fi
+
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 BIN="$WORK/swarmblock-client"
@@ -58,7 +76,7 @@ echo "build-client-packages: building swarmblock-client and swarmblockctl $VERSI
 CGO_ENABLED=0 GOOS=linux GOARCH=$DEB_ARCH \
     go build -trimpath -ldflags="-s -w -X main.version=$VERSION" -o "$BIN" ./cmd/swarmblock-client
 CGO_ENABLED=0 GOOS=linux GOARCH=$DEB_ARCH \
-    go build -trimpath -ldflags='-s -w' -o "$CTL_BIN" ./cmd/swarmblockctl
+    go build -trimpath -ldflags="-s -w -X main.version=$VERSION" -o "$CTL_BIN" ./cmd/swarmblockctl
 [ -x "$BIN" ] || fail "binary not built: $BIN"
 [ -x "$CTL_BIN" ] || fail "binary not built: $CTL_BIN"
 

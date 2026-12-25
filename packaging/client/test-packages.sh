@@ -11,7 +11,11 @@
 #
 # The container install tests are in test-install.sh (they need only the docker CLI).
 #
-# Usage: packaging/client/test-packages.sh <dist-dir> <x86_64|aarch64>
+# With the architecture darwin it checks the two macOS binaries of swarmblockctl instead (no package): they
+# exist, are 64-bit Mach-O files for the right CPU, are built for darwin/<arch> with CGO_ENABLED=0 (go version -m
+# reads these build settings from a binary of any platform) and contain the version string.
+#
+# Usage: packaging/client/test-packages.sh <dist-dir> <x86_64|aarch64|darwin>
 set -eu
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -39,6 +43,8 @@ case "$ARCH" in
         DEB_ARCH=arm64
         MACHINE='AArch64'
         ;;
+    darwin)
+        ;;
     *)
         fail "unsupported architecture: $ARCH"
         ;;
@@ -49,6 +55,31 @@ printf '%s\n' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || fail "packagin
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
+
+if [ "$ARCH" = darwin ]; then
+    for mac_arch in arm64 amd64; do
+        BIN="$DIST/swarmblockctl_${VERSION}_darwin_${mac_arch}"
+        [ -s "$BIN" ] || fail "missing $BIN"
+        # Mach-O 64-bit little-endian magic, then cputype: ARM64 0x0100000c, X86_64 0x01000007.
+        case "$mac_arch" in
+            arm64) WANT_CPU='0c 00 00 01' ;;
+            amd64) WANT_CPU='07 00 00 01' ;;
+        esac
+        head_bytes=$(od -An -tx1 -N8 "$BIN" | tr -s ' ' | sed 's/^ //')
+        [ "$head_bytes" = "cf fa ed fe $WANT_CPU" ] \
+            || fail "$BIN is not a 64-bit Mach-O file for darwin/$mac_arch (first bytes: $head_bytes)"
+        built=$(go version -m "$BIN") || fail "go version -m failed for $BIN"
+        printf '%s\n' "$built" | grep -Fqx "	build	GOOS=darwin" || fail "$BIN is not built for GOOS=darwin"
+        printf '%s\n' "$built" | grep -Fqx "	build	GOARCH=$mac_arch" || fail "$BIN is not built for GOARCH=$mac_arch"
+        printf '%s\n' "$built" | grep -Fqx "	build	CGO_ENABLED=0" || fail "$BIN is not built with CGO_ENABLED=0"
+        # The -X value is stored in the binary as a string; go version -m does not list it. A build without
+        # -X contains no "$VERSION" string, so this check fails for a missing version.
+        grep -aqF -- "$VERSION" "$BIN" || fail "$BIN does not contain the version string $VERSION"
+        pass "$(basename "$BIN"): Mach-O for darwin/$mac_arch, static build, version $VERSION"
+    done
+    echo "test-client-packages: static checks passed for darwin (swarmblockctl binaries, no package)"
+    exit 0
+fi
 
 # check_package PKG: all static checks of one package (.deb and .rpm of PKG for this architecture).
 # Expected contents are read from $WORK/expected-PKG.txt, written by the caller.

@@ -1,8 +1,9 @@
 #!/bin/sh
-# Publishes the swarmblock-client and swarmblockctl packages of one release tag to Forgejo (eight files):
+# Publishes the swarmblock-client and swarmblockctl packages of one release tag to Forgejo (eight packages):
 #   1. the four .deb files to the Debian registry (distribution stable, component main),
 #   2. the four .rpm files to the RPM registry (no group),
-#   3. a Forgejo release for the tag with the eight packages and SHA256SUMS attached.
+#   3. a Forgejo release for the tag with SHA256SUMS attached first, then the eight packages and the two macOS
+#      binaries of swarmblockctl (swarmblockctl_<VERSION>_darwin_arm64 and _amd64, plain files, not in a registry).
 #
 # Every file that already exists is checked BEFORE anything is uploaded: the existing registry package
 # or release asset is downloaded and its SHA-256 is compared with the local file. An identical file is
@@ -109,15 +110,17 @@ for PKG_NAME in $PACKAGES; do
     FILES="$FILES $DEB_AMD64 $DEB_ARM64 $RPM_X86_64 $RPM_AARCH64"
 done
 
-for name in $FILES; do
+MAC_FILES="swarmblockctl_${VERSION}_darwin_arm64 swarmblockctl_${VERSION}_darwin_amd64"
+
+for name in $FILES $MAC_FILES; do
     [ -s "$DIST/$name" ] || fail "missing package: $DIST/$name"
 done
 
-# SHA256SUMS is generated here from exactly the eight packages, then verified.
+# SHA256SUMS is generated here from exactly the eight packages and the two macOS binaries, then verified.
 (
     cd "$DIST"
-    # shellcheck disable=SC2086 # FILES is a list of file names without spaces
-    sha256sum $FILES > SHA256SUMS
+    # shellcheck disable=SC2086 # FILES and MAC_FILES are lists of file names without spaces
+    sha256sum $FILES $MAC_FILES > SHA256SUMS
     sha256sum -c SHA256SUMS
 )
 
@@ -246,7 +249,8 @@ check_asset() {
     fi
 }
 
-for name in $FILES SHA256SUMS; do
+# SHA256SUMS is checked and attached first: a run that stops half-way must not leave the public release without its checksums.
+for name in SHA256SUMS $FILES $MAC_FILES; do
     check_asset "$name"
 done
 

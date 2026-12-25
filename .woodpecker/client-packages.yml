@@ -1,5 +1,6 @@
 # Woodpecker 3.x pipeline: builds and tests the swarmblock-client and swarmblockctl .deb and .rpm packages
-# (x86_64 and aarch64). Tags v* also publish them. Pushes to branches go and dev build and test only.
+# (x86_64 and aarch64) and the macOS binaries of swarmblockctl (darwin arm64 and amd64, no package).
+# Tags v* also publish them. Pushes to branches go and dev build and test only.
 #
 # Images are pinned by tag and by digest (multi-arch index digest, read from the registry).
 # The logic lives in packaging/client/*.sh (CI-neutral); this file only wires the steps together.
@@ -28,13 +29,22 @@ steps:
     commands:
       - sh packaging/client/build.sh aarch64 dist/client-packages
 
-  test-packages:
+  build-macos:
     image: *golang
     depends_on: [build-aarch64]
+    environment:
+      RELEASE_TAG: ${CI_COMMIT_TAG}
+    commands:
+      - sh packaging/client/build.sh darwin dist/client-packages
+
+  test-packages:
+    image: *golang
+    depends_on: [build-macos]
     commands:
       - sh packaging/client/install-tools.sh
       - sh packaging/client/test-packages.sh dist/client-packages x86_64
       - sh packaging/client/test-packages.sh dist/client-packages aarch64
+      - sh packaging/client/test-packages.sh dist/client-packages darwin
 
   # Container install tests (packaging/client/test-install.sh) need Docker access and are not run here.
   publish:

@@ -75,7 +75,7 @@ say "binaries and client packages (SETUP.md, appendix A and B)"
 if [ "${SWB_SKIP_BUILD:-0}" != 1 ]; then
     docker run --rm --name swb-set-build --cpus 2 -e GOFLAGS=-p=2 -e CGO_ENABLED=0 \
         -v "$ROOT":/work -v swarmblock-gomod:/go/pkg/mod -v swarmblock-gocache:/root/.cache/go-build -w /work golang:1 \
-        sh -c 'mkdir -p dist/bin && go build -trimpath -ldflags="-s -w" -o dist/bin/ ./cmd/swarmblock-master ./cmd/swarmblock-client ./cmd/swarmblock-bouncer ./cmd/swarmblockctl && sh packaging/client/build.sh "$(uname -m)"' \
+        sh -c 'mkdir -p dist/bin && go build -trimpath -ldflags="-s -w -X main.version=$(cat packaging/VERSION)" -o dist/bin/ ./cmd/swarmblock-master ./cmd/swarmblock-client ./cmd/swarmblock-bouncer ./cmd/swarmblockctl && sh packaging/client/build.sh "$(uname -m)"' \
         || { echo "build failed: fix the tree or rerun with SWB_SKIP_BUILD=1"; exit 1; }
 fi
 chk "binaries built" test -x "$ROOT/dist/bin/swarmblock-master"

@@ -3,8 +3,8 @@ English | [Deutsch](README.de.md)
 # Packaging
 
 The version is in one place: `packaging/VERSION` (MAJOR.MINOR.PATCH). Release tags are `v<VERSION>`; the build,
-the packages and the publish step refuse a tag that does not match it. The binaries carry no version flag yet:
-`cmd/` would need `var version string` and `-ldflags "-X main.version=<VERSION>"` in the build.
+the packages and the publish step refuse a tag that does not match it. Each program prints it with `version`,
+`--version` or `-version`; every build sets it with `-ldflags "-X main.version=<VERSION>"`.
 
 ## Files
 
@@ -73,8 +73,11 @@ iptables/ipset and ufw backends need further tools and are not declared; see `do
 
 ### Files in `client/`
 
-- `build.sh <x86_64|aarch64> [output-dir]`: builds the static binaries of `swarmblock-client` and `swarmblockctl`
-  (`go build -trimpath -ldflags "-s -w"`) and then the `.deb` and the `.rpm` of each, four files in all, with nfpm.
+- `build.sh <x86_64|aarch64|darwin> [output-dir]`: builds the static binaries of `swarmblock-client` and `swarmblockctl`
+  (`go build -trimpath -ldflags "-s -w -X main.version=<VERSION>"`) and then the `.deb` and the `.rpm` of each, four files
+  in all, with nfpm. With `darwin` it builds only `swarmblockctl` for macOS, as plain static files without a package:
+  `swarmblockctl_<VERSION>_darwin_arm64` and `swarmblockctl_<VERSION>_darwin_amd64` (`CGO_ENABLED=0`; not signed, not
+  notarised).
   nfpm is pinned (`NFPM_VERSION` in `build.sh`) and runs as
   `go run github.com/goreleaser/nfpm/v2/cmd/nfpm@<version>`, so it does not enter `go.mod`. The configurations are
   `client/nfpm.yaml` and `ctl/nfpm.yaml`. The placeholders are filled in by the script, because nfpm does not expand
@@ -85,6 +88,8 @@ iptables/ipset and ufw backends need further tools and are not declared; see `do
   nothing below `/etc` in the packages, the binary is static (no interpreter, no `NEEDED` library), ELF machine type,
   the same binary (MD5) in `.deb` and `.rpm`, and the same maintainer, homepage, version and license in both packages.
   The rpm must not require `group(docker)` or a shared C library. `swarmblockctl` has no dependencies at all.
+  With `darwin` it checks the two macOS binaries: 64-bit Mach-O for the right CPU, built for darwin with
+  `CGO_ENABLED=0`, and the version string inside. The check runs on Linux; no macOS binary is executed.
 - `test-install.sh <dist-dir> <arch>`: install tests with the Docker CLI only. `.deb` in `debian:12-slim`,
   `debian:13-slim`, `ubuntu:24.04` and `ubuntu:26.04`; `.rpm` in `rockylinux:9`. Per system three containers run at
   the same time: client and `swarmblockctl` together with the group `docker`, the same without it, and `swarmblockctl`
@@ -92,7 +97,8 @@ iptables/ipset and ufw backends need further tools and are not declared; see `do
   the usage exit status (2, no arguments), `swarmblockctl --help` (exit 0), reinstall, and removal. The config and
   state markers must survive removal. No test needs a running systemd. Only packages of the host architecture run
   (aarch64 on an aarch64 host; x86_64 is skipped there).
-- `publish.sh <dist-dir>`: uploads the eight packages and attaches them with `SHA256SUMS` to the release (see below).
+- `publish.sh <dist-dir>`: uploads the eight packages and attaches them, with the two macOS binaries and `SHA256SUMS`,
+  to the release (see below).
 - `scripts/postinst`, `scripts/prerm`, `scripts/postrm`: maintainer scripts. They serve as Debian maintainer scripts
   and as RPM scriptlets (both argument conventions are handled).
 - `sysusers.conf`, `tmpfiles.conf`: the client's users, groups and directories (installed under the names above).
@@ -107,8 +113,8 @@ Nothing is installed on the host beyond Docker. The Makefile runs the build in `
 tag of the Makefile variable `GO_IMAGE`):
 
 ```sh
-make client-packages                # .deb and .rpm of swarmblock-client and swarmblockctl, x86_64 and aarch64, into dist/client-packages/
-make client-packages-test           # static checks for both architectures
+make client-packages                # .deb and .rpm of swarmblock-client and swarmblockctl, x86_64 and aarch64, and the macOS binaries of swarmblockctl, into dist/client-packages/
+make client-packages-test           # static checks for both architectures and the macOS binaries
 make client-packages-install-test   # install tests in containers (aarch64 on an aarch64 host)
 make client-publish-test            # publish.sh against the local mock
 make client-packages-repo-test      # repository test with a real Forgejo and systemd guests (several minutes)
@@ -125,7 +131,8 @@ File: `.woodpecker/client-packages.yml` (Woodpecker 3.x syntax). The steps call 
 |---|---|---|
 | `build-x86_64` | `golang:1.27.5-trixie`, pinned by digest | `build.sh x86_64`: binary and packages |
 | `build-aarch64` | same | `build.sh aarch64` |
-| `test-packages` | same | `install-tools.sh`, static checks for both architectures |
+| `build-macos` | same | `build.sh darwin`: the two macOS binaries of `swarmblockctl` |
+| `test-packages` | same | `install-tools.sh`, static checks for both architectures and the macOS binaries |
 | `publish` | `alpine:3.22`, pinned by digest | `publish.sh`; only for `event: tag` with `ref: refs/tags/v*` |
 
 Triggers: a push to branch `go` or `dev` builds and tests only. A tag `v*` builds, tests and publishes. Pull
@@ -155,7 +162,8 @@ Phase 2 uploads and attaches what is missing:
 3. The `.deb` files to `PUT /api/packages/<owner>/debian/pool/stable/main/upload`.
 4. The `.rpm` files to `PUT /api/packages/<owner>/rpm/upload` (no RPM group).
 5. The release, if it does not exist yet (`POST /api/v1/repos/<owner>/<repo>/releases`).
-6. The eight packages and `SHA256SUMS` as release assets (`POST .../releases/<id>/assets?name=...`).
+6. The eight packages, the two macOS binaries and `SHA256SUMS` as release assets (`POST .../releases/<id>/assets?name=...`).
+   The macOS binaries are not in a registry.
 
 Re-runs with identical files skip everything ("identical SHA-256") and create no duplicates. A failed request (4xx or
 5xx) stops the script with the HTTP status. A 409 during an upload means that a file appeared during the run and was
