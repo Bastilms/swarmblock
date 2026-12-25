@@ -56,7 +56,10 @@ func (s *Server) login(c *call) error {
 		return errRateLimited()
 	}
 	origin := c.r.Header.Get("Origin")
-	if origin == "" || !s.origins[lower(origin)] {
+	if origin != "" && !s.origins[lower(origin)] {
+		return refuseOrigin(ip, origin)
+	}
+	if origin == "" {
 		return errForbidden()
 	}
 	nameOK := validUserName(req.Name)

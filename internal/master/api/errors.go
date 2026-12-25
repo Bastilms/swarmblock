@@ -30,6 +30,13 @@ func (e *apiError) Error() string { return e.code + ": " + e.message }
 func errUnauthorized() error { return &apiError{status: http.StatusUnauthorized, code: "unauthorized"} }
 func errForbidden() error    { return &apiError{status: http.StatusForbidden, code: "forbidden"} }
 func errNotFound() error     { return &apiError{status: http.StatusNotFound, code: "not_found"} }
+
+// errOriginNotAllowed is the 403 of a request whose Origin is not in admin_allowed_origins. Its code tells
+// the panel what to fix; the received origin is not sent back.
+func errOriginNotAllowed() error {
+	return &apiError{status: http.StatusForbidden, code: "origin_not_allowed",
+		message: "origin is not listed in admin_allowed_origins in master.toml"}
+}
 func errMethodNotAllowed() error {
 	return &apiError{status: http.StatusMethodNotAllowed, code: "method_not_allowed"}
 }

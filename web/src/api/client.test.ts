@@ -62,6 +62,14 @@ describe('api client', () => {
     expect(describeError(new ApiError(429, 'rate_limited', undefined))).toMatch(/Rate-Limit/);
   });
 
+  it('nennt bei origin_not_allowed die Adresse und admin_allowed_origins', () => {
+    const msg = describeError(new ApiError(403, 'origin_not_allowed', 'origin is not listed in admin_allowed_origins in master.toml'));
+    expect(msg).toContain('admin_allowed_origins');
+    expect(msg).toContain('master.toml');
+    expect(msg).toContain(window.location.origin);
+    expect(msg).not.toMatch(/Berechtigung/);
+  });
+
   it('buildQuery kodiert Werte', () => {
     expect(buildQuery({ a: 'x y', b: false })).toBe('?a=x+y&b=false');
     expect(buildQuery()).toBe('');

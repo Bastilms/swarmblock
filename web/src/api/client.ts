@@ -86,6 +86,11 @@ export function createApiClient(auth: AuthAdapter, opts: ClientOptions = {}): Ap
 export function describeError(e: unknown): string {
   if (!(e instanceof ApiError)) return e instanceof Error ? e.message : 'Unbekannter Fehler.';
   const m = e.message !== e.code ? ` (${e.message})` : '';
+  if (e.status === 403 && e.code === 'origin_not_allowed') {
+    const origin = window.location.origin;
+    return `Diese Adresse des Panels ist nicht in admin_allowed_origins in master.toml eingetragen. `
+      + `Trage genau ${origin} ein und starte den Master neu.`;
+  }
   switch (e.status) {
     case 0: return 'Master nicht erreichbar.';
     case 400: return `Ungültige Eingabe${m}.`;

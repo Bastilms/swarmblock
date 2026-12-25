@@ -58,6 +58,39 @@ describe('Benutzer anlegen', () => {
   });
 });
 
+describe('Passwort-Hinweis beim Anlegen', () => {
+  it('zeigt einen Hinweis, solange das Passwort kürzer als 12 Zeichen ist', async () => {
+    const fetchImpl = vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+      const path = url.split('?')[0]!.replace('/api/v1', '');
+      const method = init?.method ?? 'GET';
+      if (path === '/me') return json(ME);
+      if (path === '/zones') return json([]);
+      if (method === 'GET' && path === '/users') return json([]);
+      return json([]);
+    });
+    const a = new MemoryTokenAdapter();
+    a.login('swbt1.ok');
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <AuthProvider adapter={a}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <ApiProvider options={{ fetchImpl: fetchImpl as unknown as typeof fetch }}>
+              <Users />
+            </ApiProvider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </AuthProvider>,
+    );
+    expect(screen.queryByText(/mindestens 12 Zeichen/)).toBeNull();
+    await userEvent.type(screen.getByLabelText(/Anfangspasswort/), 'elevenchars');
+    expect(screen.getByText(/Passwort: mindestens 12 Zeichen/)).toHaveClass('field-error');
+    expect(screen.getByRole('button', { name: 'Benutzer anlegen' })).toBeDisabled();
+    await userEvent.type(screen.getByLabelText(/Anfangspasswort/), 'x');
+    expect(screen.queryByText(/mindestens 12 Zeichen/)).toBeNull();
+  });
+});
+
 describe('Zwei-Faktor zurücksetzen', () => {
   it('fragt zweimal nach und zeigt das neue Geheimnis einmalig an', async () => {
     const other = { name: 'bob', role: 'viewer', scope: 'master', disabled: false, created_at_ms: 1, last_login_ms: null };

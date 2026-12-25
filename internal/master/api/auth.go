@@ -115,7 +115,7 @@ func authenticate(c *call) (*principal, error) {
 	origin := c.r.Header.Get("Origin")
 	switch {
 	case origin != "" && !s.origins[strings.ToLower(origin)]:
-		return nil, errForbidden()
+		return nil, refuseOrigin(c.ip, origin)
 	case origin == "" && p.kind == "session":
 		return nil, errForbidden()
 	}
@@ -123,6 +123,15 @@ func authenticate(c *call) (*principal, error) {
 		return nil, errForbidden()
 	}
 	return p, nil
+}
+
+// maxLoggedOrigin bounds the untrusted Origin header in the log.
+const maxLoggedOrigin = 200
+
+// refuseOrigin logs a refused Origin once and returns its 403.
+func refuseOrigin(ip netip.Addr, origin string) error {
+	slog.Warn("admin api: origin not allowed", "client", ip, "origin", truncate(origin, maxLoggedOrigin))
+	return errOriginNotAllowed()
 }
 
 func isWrite(method string) bool {

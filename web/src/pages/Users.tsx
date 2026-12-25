@@ -89,6 +89,7 @@ export function Users() {
         </Field>
         <button type="submit" className="primary" disabled={!valid || create.isPending}>Benutzer anlegen</button>
         {name && !NAME_RE.test(name) && <span className="field-error">Name: [a-z0-9._-]{'{1,64}'}</span>}
+        {password && [...password].length < MIN_PASSWORD && <span className="field-error">Passwort: mindestens {MIN_PASSWORD} Zeichen</span>}
       </form>
       <ErrorView error={createError ?? disable.error ?? remove.error ?? resetTotp.error} />
       {secret && (
