@@ -134,8 +134,9 @@ func newWorldCfg(t *testing.T, change func(*master.Config)) *world {
 	}
 	ln, enrollPort := listen(t, "0")
 	_ = ln.Close()
-	w := &world{t: t, dir: dir, pass: pass, enrollPort: enrollPort}
-	_, w.clientPort = listen(t, "0")
+	cln, clientPort := listen(t, "0")
+	_ = cln.Close()
+	w := &world{t: t, dir: dir, pass: pass, enrollPort: enrollPort, clientPort: clientPort}
 	w.cfg = master.DefaultConfig()
 	w.cfg.MasterID = "m1"
 	w.cfg.DataDir = filepath.Join(dir, "master")
