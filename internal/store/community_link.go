@@ -49,5 +49,5 @@ func (s *sqlStore) PutCommunityLink(ctx context.Context, p Peer, l CommunityLink
 
 // SetCommunityLinkCert stores the certificate of a renewal.
 func (s *sqlStore) SetCommunityLinkCert(ctx context.Context, der []byte) error {
-	return updateOne(ctx, s.w, `UPDATE community_link SET cert = ? WHERE id = 1`, der)
+	return updateOne(ctx, s.wq(), `UPDATE community_link SET cert = ? WHERE id = 1`, der)
 }

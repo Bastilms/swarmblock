@@ -20,6 +20,8 @@ var (
 	ErrTokenInvalid = errors.New("enrollment token unknown, used or expired")
 	ErrLastAdmin    = errors.New("would leave no active admin")
 	ErrNeedSnapshot = errors.New("cursor too old or invalid: snapshot needed")
+	// ErrNotLeader: another master took over the database, so this one may not write any more.
+	ErrNotLeader = errors.New("not the leader: another master holds the database")
 )
 
 type ClientKind string

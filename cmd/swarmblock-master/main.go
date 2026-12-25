@@ -124,11 +124,21 @@ func load(path string) (master.Config, []byte, error) {
 
 // serve runs the listeners and the jobs until a signal ends the process.
 func serve(ctx context.Context, cfg master.Config, pass []byte, log *slog.Logger) error {
-	m, err := master.Open(ctx, cfg, pass)
+	m, err := master.Open(ctx, cfg, pass, func() {
+		log.Info("standby: another master holds the leader lock", "master", cfg.MasterID)
+	})
 	if err != nil {
 		return err
 	}
+	if m == nil {
+		return nil // stopped while on standby
+	}
 	defer m.Close()
+	log.Info("leader", "master", cfg.MasterID)
+	// Deferred calls run in reverse order: this cancel runs before m.Close, so the listeners and jobs stop before the
+	// store is closed. A lost leader lock ends them at once, not after the next period.
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
 	cl, err := net.Listen("tcp", cfg.ClientListen)
 	if err != nil {
 		return err
@@ -155,7 +165,7 @@ func serve(ctx context.Context, cfg master.Config, pass []byte, log *slog.Logger
 	}
 	log.Info("master running", "master", cfg.MasterID, "clients", cfg.ClientListen, "enroll", cfg.EnrollListen)
 	// The access master mounts its join path before the enrollment listener serves.
-	ks, err := master.KeyStore(cfg, pass)
+	ks, err := master.KeyStore(cfg, pass, m.Store())
 	if err != nil {
 		return err
 	}
@@ -189,6 +199,8 @@ func serve(ctx context.Context, cfg master.Config, pass []byte, log *slog.Logger
 	select {
 	case <-ctx.Done():
 		return nil
+	case <-m.LeaseLost():
+		return errors.New("leader lock lost: exiting so that a standby takes over")
 	case err := <-errs:
 		return err
 	}
@@ -204,7 +216,7 @@ func serveAdmin(ctx context.Context, cfg master.Config, pass []byte, m *master.M
 	if err != nil {
 		return fmt.Errorf("admin_listen: %w", err)
 	}
-	ks, err := master.KeyStore(cfg, pass)
+	ks, err := master.KeyStore(cfg, pass, m.Store())
 	if err != nil {
 		return err
 	}
@@ -351,7 +363,7 @@ func tokenCreate(ctx context.Context, cfgPath, zone, kind string, ttl time.Durat
 	if err != nil {
 		return err
 	}
-	st, err := store.Open(ctx, cfg.DataDir+"/master.db")
+	st, err := master.OpenOffline(ctx, cfg, pass)
 	if err != nil {
 		return err
 	}
@@ -373,11 +385,11 @@ func apiTokenCreate(ctx context.Context, cfgPath, name string, ttl time.Duration
 	if name == "" {
 		return errors.New("api-token create needs -name")
 	}
-	cfg, _, err := load(cfgPath)
+	cfg, pass, err := load(cfgPath)
 	if err != nil {
 		return err
 	}
-	st, err := store.Open(ctx, cfg.DataDir+"/master.db")
+	st, err := master.OpenOffline(ctx, cfg, pass)
 	if err != nil {
 		return err
 	}

@@ -32,6 +32,7 @@ Question: which third-party packages are allowed, which Rust libraries are repla
 Chosen option: "Allowed list of packages; everything else needs a new ADR; interfaces `Store`, `Bus` and `KeyStore` kept", because the allowed list fixes the dependencies, and the three interfaces keep the planned large mode possible without a second design. Concretely:
 
 * Allowed packages: `modernc.org/sqlite`, `github.com/BurntSushi/toml`, `golang.org/x/crypto` (argon2), `golang.org/x/time/rate`, `golang.org/x/net/idna`, `golang.org/x/text` (NFKC), `github.com/coreos/go-oidc/v3`, `golang.org/x/oauth2`. `github.com/go-jose/go-jose/v4` comes with `go-oidc`. Any other package needs its own ADR.
+* Added for the large mode on 2026-12-25: `github.com/jackc/pgx/v5` (PostgreSQL driver, used through `database/sql`). The standard library has no PostgreSQL driver.
 * Large mode only: `github.com/jackc/pgx/v5` (with its `pgconn` and `stdlib` packages, used through `database/sql`) for the PostgreSQL implementation of `Store`. It is pure Go, maintained, and takes the `tls.Config` that the required hybrid TLS needs (`X25519MLKEM768` only, TLS 1.3). It comes with `jackc/pgpassfile`, `jackc/pgservicefile`, `jackc/puddle/v2` and `golang.org/x/sync`; no other package is added.
 * `CGO_ENABLED=0` for all builds.
 * SQLite through `modernc.org/sqlite`, for master and client state. This replaces `sqlx` ([ADR-0005](0005-one-master-binary-with-storage-traits.md)). There is no ORM and no compile-time query check.

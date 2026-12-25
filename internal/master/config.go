@@ -77,6 +77,8 @@ type Config struct {
 	Access AccessConfig `toml:"access"`
 	// Community is the [community] section; enabled makes this master a community master (community.go).
 	Community CommunityConfig `toml:"community"`
+	// Postgres is the [postgres] section; with dsn_file the master uses PostgreSQL instead of SQLite (storage.go).
+	Postgres PostgresConfig `toml:"postgres"`
 
 	CertValidity    Duration `toml:"cert_validity"`  // client certificates
 	ListValidity    Duration `toml:"list_validity"`  // valid_until of lists and control frames
@@ -100,6 +102,17 @@ type Config struct {
 	Limits        Limits               `toml:"limits"`
 	KnownServices []KnownServiceConfig `toml:"known_services"`
 }
+
+// PostgresConfig is [postgres], the large-mode database.
+type PostgresConfig struct {
+	// DSNFile holds the connection string, including the password. Its presence selects PostgreSQL.
+	DSNFile string `toml:"dsn_file"`
+	// CAFile is the CA of the server certificate; needed for a host that is not local.
+	CAFile string `toml:"ca_file"`
+}
+
+// Enabled reports whether the master uses PostgreSQL.
+func (p PostgresConfig) Enabled() bool { return p.DSNFile != "" }
 
 // KnownServiceConfig is one [[known_services]] entry: a list of networks downloaded from its vendor (HTTPS only).
 // Scope "global" puts the entries into the allowlist of all zones; "community" only protects locally.
@@ -195,6 +208,9 @@ func (c Config) Validate() error {
 	}
 	if err := validateKnownServices(c.KnownServices); err != nil {
 		return err
+	}
+	if c.Postgres.CAFile != "" && c.Postgres.DSNFile == "" {
+		return errors.New("postgres ca_file needs dsn_file")
 	}
 	if err := c.Community.Validate(); err != nil {
 		return fmt.Errorf("community: %w", err)

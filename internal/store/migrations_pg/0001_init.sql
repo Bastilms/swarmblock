@@ -171,6 +171,13 @@ CREATE TABLE master_state (
     value TEXT COLLATE "C" NOT NULL
 );
 
+-- Key store entries that are not files (ADR-0031): sealed with the passphrase in the file format, so every
+-- instance that starts with the same passphrase can open them.
+CREATE TABLE key_entries (
+    name   TEXT COLLATE "C" PRIMARY KEY CHECK (length(name) BETWEEN 1 AND 64),
+    sealed BYTEA NOT NULL CHECK (length(sealed) > 0)
+);
+
 CREATE TABLE api_tokens (
     id              TEXT COLLATE "C" PRIMARY KEY CHECK (length(id) BETWEEN 8 AND 64),
     -- SHA-256 of the token secret.
@@ -598,3 +605,13 @@ CREATE TABLE stats (
 
 -- Pruning by hour. The key starts with the metric, so a query reads only the metrics it names.
 CREATE INDEX stats_hour ON stats (hour);
+
+-- The leader epoch: a take-over of the leader lock raises it, and every write of the leader checks it after the
+-- write lock, so a cut-off leader cannot write any more. One row.
+CREATE TABLE leader (
+    id       SMALLINT PRIMARY KEY CHECK (id = 1),
+    epoch    BIGINT NOT NULL,
+    instance TEXT NOT NULL,
+    since_ms BIGINT NOT NULL
+);
+INSERT INTO leader (id, epoch, instance, since_ms) VALUES (1, 0, '', 0);

@@ -52,6 +52,7 @@ type Options struct {
 type Master struct {
 	cfg    Config
 	st     store.Store
+	lost   <-chan struct{}        // closed when the leader lock is lost; nil without PostgreSQL
 	join   http.Handler           // join path of the access master, nil if off (access.go)
 	access atomic.Pointer[Access] // running access master, nil if off (access.go)
 	keys   *sign.KeyPair
@@ -199,11 +200,31 @@ func New(opt Options) (*Master, error) {
 	return m, nil
 }
 
-// Close writes the pending statistics and releases the store. The listeners are closed by Run.
+// LeaseLost is closed when the leader lock of PostgreSQL is lost. The process must then stop: a standby takes over.
+// It is nil, and never closes, without PostgreSQL.
+func (m *Master) LeaseLost() <-chan struct{} { return m.lost }
+
+// Close writes the pending statistics and releases the store and the leader lock. The listeners are closed by Run.
+// After the leader lock is lost nothing is written: another instance owns the database, and the write would be
+// refused in any case, but it would hold the process for the length of the timeout.
 func (m *Master) Close() error {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	return errors.Join(m.flushStats(ctx), m.st.Close())
+	var flush error
+	if !m.leaseLost() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		flush = m.flushStats(ctx)
+	}
+	return errors.Join(flush, m.st.Close())
+}
+
+// leaseLost reports whether the leader lock is known to be lost. Without PostgreSQL it is never lost.
+func (m *Master) leaseLost() bool {
+	select {
+	case <-m.lost:
+		return true
+	default:
+		return false
+	}
 }
 
 // Store is the persistent state of the master, for the admin API.

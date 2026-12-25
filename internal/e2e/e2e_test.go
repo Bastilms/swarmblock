@@ -140,7 +140,7 @@ func TestMasterRestartKeepsBlocksAndCatchesUp(t *testing.T) {
 		t.Fatal("block lost while the master is down")
 	}
 	// The change is made by a second instance on the same database while the first one is stopped.
-	m2, err := master.Open(ctx, w.cfg, w.pass)
+	m2, err := master.Open(ctx, w.cfg, w.pass, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

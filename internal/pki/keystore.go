@@ -68,12 +68,57 @@ func NewFileKeyStore(dir string, passphrase []byte) (*FileKeyStore, error) {
 
 // Load reads and decrypts an entry.
 func (s *FileKeyStore) Load(_ context.Context, name string) ([]byte, error) {
+	// Checked before the path is built, so a name cannot point outside the directory.
 	if !validID(name) {
 		return nil, fmt.Errorf("entry name %q: %w", name, ErrFormat)
 	}
 	data, err := fsutil.ReadLimited(s.path(name), maxEntryBytes, fsutil.ForbidSecret)
 	if err != nil {
 		return nil, err
+	}
+	return OpenEntry(s.passphrase, name, data)
+}
+
+// Store encrypts and writes an entry atomically with mode 0600.
+func (s *FileKeyStore) Store(_ context.Context, name string, secret []byte) error {
+	out, err := SealEntry(s.passphrase, name, secret)
+	if err != nil {
+		return err
+	}
+	return fsutil.WriteAtomic(s.path(name), out, 0o600)
+}
+
+// SealEntry returns the sealed form of a secret entry in the file format: the header, then the ciphertext. The
+// name is authenticated, so an entry cannot be moved under another name.
+func SealEntry(passphrase []byte, name string, secret []byte) ([]byte, error) {
+	if !validID(name) {
+		return nil, fmt.Errorf("entry name %q: %w", name, ErrFormat)
+	}
+	hdr := make([]byte, headerLen)
+	copy(hdr, magic)
+	hdr[4] = formatVersion
+	binary.BigEndian.PutUint32(hdr[5:9], kdfMemoryKiB)
+	binary.BigEndian.PutUint32(hdr[9:13], kdfTime)
+	binary.BigEndian.PutUint32(hdr[13:17], kdfThreads)
+	salt := hdr[17 : 17+saltLen]
+	nonce := hdr[17+saltLen : headerLen]
+	if _, err := rand.Read(salt); err != nil {
+		return nil, err
+	}
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, err
+	}
+	aead, err := newAEAD(passphrase, kdfMemoryKiB, kdfTime, kdfThreads, salt)
+	if err != nil {
+		return nil, err
+	}
+	return aead.Seal(hdr, nonce, secret, aad(hdr, name)), nil
+}
+
+// OpenEntry reverses SealEntry. A wrong passphrase, another name or a corrupt entry gives ErrDecrypt.
+func OpenEntry(passphrase []byte, name string, data []byte) ([]byte, error) {
+	if !validID(name) {
+		return nil, fmt.Errorf("entry name %q: %w", name, ErrFormat)
 	}
 	if len(data) < headerLen+tagLen || string(data[:4]) != magic || data[4] != formatVersion {
 		return nil, ErrFormat
@@ -86,7 +131,7 @@ func (s *FileKeyStore) Load(_ context.Context, name string) ([]byte, error) {
 	}
 	salt := data[17 : 17+saltLen]
 	nonce := data[17+saltLen : headerLen]
-	aead, err := s.aead(mem, tm, par, salt)
+	aead, err := newAEAD(passphrase, mem, tm, par, salt)
 	if err != nil {
 		return nil, err
 	}
@@ -95,33 +140,6 @@ func (s *FileKeyStore) Load(_ context.Context, name string) ([]byte, error) {
 		return nil, ErrDecrypt
 	}
 	return plain, nil
-}
-
-// Store encrypts and writes an entry atomically with mode 0600.
-func (s *FileKeyStore) Store(_ context.Context, name string, secret []byte) error {
-	if !validID(name) {
-		return fmt.Errorf("entry name %q: %w", name, ErrFormat)
-	}
-	hdr := make([]byte, headerLen)
-	copy(hdr, magic)
-	hdr[4] = formatVersion
-	binary.BigEndian.PutUint32(hdr[5:9], kdfMemoryKiB)
-	binary.BigEndian.PutUint32(hdr[9:13], kdfTime)
-	binary.BigEndian.PutUint32(hdr[13:17], kdfThreads)
-	salt := hdr[17 : 17+saltLen]
-	nonce := hdr[17+saltLen : headerLen]
-	if _, err := rand.Read(salt); err != nil {
-		return err
-	}
-	if _, err := rand.Read(nonce); err != nil {
-		return err
-	}
-	aead, err := s.aead(kdfMemoryKiB, kdfTime, kdfThreads, salt)
-	if err != nil {
-		return err
-	}
-	out := aead.Seal(hdr, nonce, secret, aad(hdr, name))
-	return fsutil.WriteAtomic(s.path(name), out, 0o600)
 }
 
 func (s *FileKeyStore) path(name string) string {
@@ -140,8 +158,8 @@ func kdfParamsOK(mem, tm, par uint32) bool {
 		mem >= 8*par && mem <= maxMemoryKiB
 }
 
-func (s *FileKeyStore) aead(mem, tm, par uint32, salt []byte) (cipher.AEAD, error) {
-	key := argon2.IDKey(s.passphrase, salt, tm, mem, uint8(par), 32)
+func newAEAD(passphrase []byte, mem, tm, par uint32, salt []byte) (cipher.AEAD, error) {
+	key := argon2.IDKey(passphrase, salt, tm, mem, uint8(par), 32)
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, err
@@ -153,14 +171,17 @@ func aad(header []byte, name string) []byte {
 	return append(bytes.Clone(header), name...)
 }
 
-// SaveCA stores the CA certificate and its key seed in the entry "ca".
+// CAEntry is the key store entry of the CA: its certificate and key seed.
+const CAEntry = "ca"
+
+// SaveCA stores the CA certificate and its key seed in the entry CAEntry.
 func SaveCA(ctx context.Context, ks KeyStore, ca *CA) error {
-	return ks.Store(ctx, "ca", append(bytes.Clone(ca.Seed()), ca.DER()...))
+	return ks.Store(ctx, CAEntry, append(bytes.Clone(ca.Seed()), ca.DER()...))
 }
 
 // LoadCA reads the CA stored by SaveCA.
 func LoadCA(ctx context.Context, ks KeyStore) (*CA, error) {
-	b, err := ks.Load(ctx, "ca")
+	b, err := ks.Load(ctx, CAEntry)
 	if err != nil {
 		return nil, err
 	}

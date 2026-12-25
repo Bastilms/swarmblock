@@ -21,6 +21,7 @@ Architektur des Codes in [ARCHITECTURE.md](ARCHITECTURE.md).
 | Bewertung | `internal/scoring/` | ja | Master | Policy, Score-Board, Trust-Werte, Decay |
 | Szenarien | `internal/scenario/` | ja | Master (`scenario sign`, `scenario verify`), Client | Format, Validierung, signierte Pakete |
 | Store (SQLite) | `internal/store/` | ja | Master | Schnittstelle `Store`; Migrationen 0001 bis 0008 sind im Baum: 0002 Outbox, 0003 Peers, 0004 Access-Master, 0005 Community-Entscheidungen, 0006 Community-Einträge in der Outbox, 0007 Mitgliedschaft bei einem Access-Master, 0008 Statistik-Verlauf und Programmversion des Clients. Outbox-Arten: `upsert`, `remove`, `dispute`, `community` |
+| Store (PostgreSQL) | `internal/store/postgres.go`, `leader.go`, `migrations_pg/`; `internal/master/storage.go`, `keystore.go` | ja, mit Test-DSN | `swarmblock-master`, wenn `[postgres]` gesetzt ist | Hauptmaster und Standby über eine Leader-Sperre, Epoche gegen verspätete Schreibvorgänge ([SETUP.md](SETUP.md) Abschnitt 13) |
 | Client-Identität | `internal/session/` | ja | Client | Identitätsschlüssel, Enrollment mit Token, TLS-Client |
 | Client-Daemon | `internal/client/` (`daemon.go`, `loops.go`, `store.go`, `status.go`, `auth.go`) | ja | `swarmblock-client daemon`, `enroll`, `status` | Outbox, Offsets, Laden und Neuladen der Szenarien, Stream |
 | Client-Quellen | `internal/client/source/` | ja | Client | Dateien, journald, Docker-Reader, Syslog, Kubernetes |
@@ -52,9 +53,9 @@ Architektur des Codes in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 | Funktion | Reihenfolge | Anmerkung |
 |---|---|---|
-| Großer Modus: PostgreSQL hinter `Store` | nach dem Go-Kern | Zweite Implementierung von `store.Store`. Teil des Techstacks ([TECH_STACK.md](TECH_STACK.md) 2.5). Der Treiber wird mit ADR-0029 festgehalten, wenn er dazukommt. |
-| Großer Modus: NATS JetStream hinter `Bus` | nach dem Go-Kern | Zweite Implementierung von `master.Bus`. Heute gibt es nur den In-Prozess-Bus (`internal/master/bus.go`). |
-| Großer Modus: Valkey für gemeinsame Zähler und Rate-Limits | nach dem Go-Kern | Zähler und Rate-Limits liegen heute im Speicher. |
+| Großer Modus: Helfer, die die Client-Verbindungen bedienen | nach dem Community-Mesh | PostgreSQL mit einem Hauptmaster und einem Standby ist gebaut (ADR-0031, [SETUP.md](SETUP.md) Abschnitt 13). Als Nächstes kommen die Helfer; sie brauchen den Bus. |
+| Großer Modus: NATS JetStream hinter `Bus` | mit den Helfern | Zweite Implementierung von `master.Bus`. Heute gibt es nur den In-Prozess-Bus (`internal/master/bus.go`). |
+| Großer Modus: Valkey für gemeinsame Zähler und Rate-Limits | mit den Helfern | Zähler und Rate-Limits liegen heute im Speicher. |
 | Großer Modus: Secret-Manager oder HSM hinter `KeyStore` | nach dem Go-Kern | PKCS#11 steht nicht auf der Liste erlaubter Pakete (ADR-0029). Vorhanden ist nur die verschlüsselte Datei. |
 | OIDC-Anmeldung für das Admin-Panel | später | ADR-0015. Nur das Access-Portal hat OIDC. |
 | ASN-Datenbank für Diversität und Trust | später | Der GeoLite2-ASN-Leser braucht ein eigenes Paket und einen ADR (ADR-0029). Den ASN-Bonus gibt es noch nicht. |

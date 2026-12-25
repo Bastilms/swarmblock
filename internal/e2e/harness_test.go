@@ -171,7 +171,7 @@ func newWorldCfg(t *testing.T, change func(*master.Config)) *world {
 func (w *world) start() {
 	w.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	m, err := master.Open(ctx, w.cfg, w.pass)
+	m, err := master.Open(ctx, w.cfg, w.pass, nil)
 	if err != nil {
 		cancel()
 		w.t.Fatal(err)

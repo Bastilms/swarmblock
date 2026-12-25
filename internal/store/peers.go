@@ -182,7 +182,7 @@ func insertPeer(ctx context.Context, q querier, p Peer) error {
 
 // SetPeerConfirmedAddrs stores the confirmed addresses of a peer's host name; nil clears them.
 func (s *sqlStore) SetPeerConfirmedAddrs(ctx context.Context, masterID string, addrs []byte) error {
-	return updateOne(ctx, s.w, `UPDATE peers SET confirmed_addrs = ? WHERE master_id = ?`, string(addrs), masterID)
+	return updateOne(ctx, s.wq(), `UPDATE peers SET confirmed_addrs = ? WHERE master_id = ?`, string(addrs), masterID)
 }
 
 // UpdatePeer changes the modes, policies, endpoint and confirmed addresses of a peer; keys, cursors and resync
@@ -270,11 +270,11 @@ func dropPeerVotes(ctx context.Context, tx *sql.Tx, masterID string, full bool) 
 }
 
 func (s *sqlStore) SetPeerInCursor(ctx context.Context, masterID string, cursor int64) error {
-	return updateOne(ctx, s.w, `UPDATE peers SET in_cursor = ? WHERE master_id = ?`, cursor, masterID)
+	return updateOne(ctx, s.wq(), `UPDATE peers SET in_cursor = ? WHERE master_id = ?`, cursor, masterID)
 }
 
 func (s *sqlStore) SetPeerOutCursor(ctx context.Context, masterID string, cursor int64) error {
-	return updateOne(ctx, s.w, `UPDATE peers SET out_cursor = ? WHERE master_id = ?`, cursor, masterID)
+	return updateOne(ctx, s.wq(), `UPDATE peers SET out_cursor = ? WHERE master_id = ?`, cursor, masterID)
 }
 
 // AdoptPeerDecision stores a block decision adopted from a peer with its chain in one transaction, as the next
@@ -779,13 +779,13 @@ func (s *sqlStore) PruneTombstones(ctx context.Context, beforeMs int64) (int64, 
 // SetPeerOutResync stores the state of the run in which this master sends to the peer (JSON of wire.Resync, nil
 // if none) and whether a run is still due.
 func (s *sqlStore) SetPeerOutResync(ctx context.Context, masterID string, state []byte, due bool) error {
-	return updateOne(ctx, s.w, `UPDATE peers SET out_resync = ?, out_due = ? WHERE master_id = ?`,
+	return updateOne(ctx, s.wq(), `UPDATE peers SET out_resync = ?, out_due = ? WHERE master_id = ?`,
 		string(state), b2i(due), masterID)
 }
 
 // SetPeerInResync stores the state of the run in which the peer sends to us (see SetPeerOutResync).
 func (s *sqlStore) SetPeerInResync(ctx context.Context, masterID string, state []byte, due bool) error {
-	return updateOne(ctx, s.w, `UPDATE peers SET in_resync = ?, in_due = ? WHERE master_id = ?`,
+	return updateOne(ctx, s.wq(), `UPDATE peers SET in_resync = ?, in_due = ? WHERE master_id = ?`,
 		string(state), b2i(due), masterID)
 }
 

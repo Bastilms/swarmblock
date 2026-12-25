@@ -45,6 +45,10 @@ type sqlStore struct {
 	r *sql.DB
 	// pg selects the PostgreSQL behaviour of write, read and the few statements that differ.
 	pg bool
+	// epoch is the leader epoch of this instance (PostgreSQL only); 0 means no check (offline commands).
+	epoch int64
+	// lead holds the leader lock; Close releases it.
+	lead *Leadership
 }
 
 // querier is implemented by *sql.DB (autocommit) and *sql.Tx.
@@ -126,6 +130,9 @@ func (s *sqlStore) Close() error {
 		if err2 := s.r.Close(); err == nil {
 			err = err2
 		}
+	}
+	if s.lead != nil {
+		_ = s.lead.Close()
 	}
 	return err
 }
@@ -263,6 +270,10 @@ func (s *sqlStore) write(ctx context.Context, fn func(tx *sql.Tx) error) error {
 			_ = tx.Rollback()
 			return err
 		}
+		if err := s.checkEpoch(ctx, tx); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
 	}
 	if err := fn(tx); err != nil {
 		_ = tx.Rollback()
@@ -333,7 +344,7 @@ func unique(err error) bool {
 }
 
 // updateOne runs an update that must match exactly one row.
-func updateOne(ctx context.Context, q querier, query string, args ...any) error {
+func updateOne(ctx context.Context, q execer, query string, args ...any) error {
 	res, err := q.ExecContext(ctx, query, args...)
 	if err != nil {
 		return err
@@ -478,7 +489,7 @@ func (s *sqlStore) SetZonePolicy(ctx context.Context, zone string, policy json.R
 	if !json.Valid(policy) {
 		return fmt.Errorf("policy is not JSON: %w", ErrInvalid)
 	}
-	return updateOne(ctx, s.w, `UPDATE zones SET policy = ? WHERE zone = ?`, string(policy), zone)
+	return updateOne(ctx, s.wq(), `UPDATE zones SET policy = ? WHERE zone = ?`, string(policy), zone)
 }
 
 // ---------------------------------------------------------------- clients and enrollment
@@ -650,11 +661,11 @@ func (s *sqlStore) SetClientTrust(ctx context.Context, zone, id string, trust fl
 	if math.IsNaN(trust) || math.IsInf(trust, 0) || trust < 0 {
 		return fmt.Errorf("trust must be finite and >= 0: %w", ErrInvalid)
 	}
-	return updateOne(ctx, s.w, `UPDATE clients SET trust = ? WHERE zone = ? AND id = ?`, trust, zone, id)
+	return updateOne(ctx, s.wq(), `UPDATE clients SET trust = ? WHERE zone = ? AND id = ?`, trust, zone, id)
 }
 
 func (s *sqlStore) SetClientLastAddr(ctx context.Context, zone, id, addr string) error {
-	return updateOne(ctx, s.w, `UPDATE clients SET last_addr = ? WHERE zone = ? AND id = ?`, addr, zone, id)
+	return updateOne(ctx, s.wq(), `UPDATE clients SET last_addr = ? WHERE zone = ? AND id = ?`, addr, zone, id)
 }
 
 func (s *sqlStore) TouchClient(ctx context.Context, zone, id string, nowMs int64) error {
@@ -721,10 +732,10 @@ func (s *sqlStore) RemoveClient(ctx context.Context, zone, id string, revoke []R
 // ---------------------------------------------------------------- tokens and revocations
 
 func (s *sqlStore) Revoke(ctx context.Context, r Revocation) error {
-	return insertRevocation(ctx, s.w, r)
+	return insertRevocation(ctx, s.wq(), r)
 }
 
-func insertRevocation(ctx context.Context, q querier, r Revocation) error {
+func insertRevocation(ctx context.Context, q execer, r Revocation) error {
 	if err := checkRevocation(r); err != nil {
 		return err
 	}
@@ -773,10 +784,10 @@ func (s *sqlStore) GetStrike(ctx context.Context, target netip.Prefix) (Strike, 
 }
 
 func (s *sqlStore) SetStrike(ctx context.Context, st Strike) error {
-	return setStrike(ctx, s.w, st)
+	return setStrike(ctx, s.wq(), st)
 }
 
-func setStrike(ctx context.Context, q querier, st Strike) error {
+func setStrike(ctx context.Context, q execer, st Strike) error {
 	if !st.Target.IsValid() {
 		return fmt.Errorf("strike target: %w", ErrInvalid)
 	}
@@ -925,10 +936,10 @@ func (s *sqlStore) State(ctx context.Context, key string) (string, error) {
 }
 
 func (s *sqlStore) SetState(ctx context.Context, key, value string) error {
-	return setState(ctx, s.w, key, value)
+	return setState(ctx, s.wq(), key, value)
 }
 
-func setState(ctx context.Context, q querier, key, value string) error {
+func setState(ctx context.Context, q execer, key, value string) error {
 	_, err := q.ExecContext(ctx, `INSERT INTO master_state (key, value) VALUES (?, ?)
 		ON CONFLICT (key) DO UPDATE SET value = excluded.value`, key, value)
 	return err

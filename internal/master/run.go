@@ -34,7 +34,8 @@ func dbPath(cfg Config) string  { return filepath.Join(cfg.DataDir, dbFileName) 
 func keysDir(cfg Config) string { return filepath.Join(cfg.DataDir, keysDirName) }
 
 // Init creates the CA, the master signing key and the database of a new master. It refuses to run again on an
-// initialised data directory, because a second CA would orphan every issued certificate.
+// initialised data directory, because a second CA would orphan every issued certificate. The database is opened
+// and checked before any key is written, so a failed database step leaves no key files behind.
 func Init(ctx context.Context, cfg Config, passphrase []byte) error {
 	if err := cfg.Validate(); err != nil {
 		return err
@@ -52,23 +53,40 @@ func Init(ctx context.Context, cfg Config, passphrase []byte) error {
 	if _, err := pki.LoadCA(ctx, ks); err == nil {
 		return errors.New("master already initialised")
 	}
-	ca, err := pki.NewCA(cfg.MasterID)
+	st, err := openInitStore(ctx, cfg)
 	if err != nil {
 		return err
 	}
-	if err := pki.SaveCA(ctx, ks, ca); err != nil {
+	fail := func(err error) error {
+		_ = st.Close()
 		return err
+	}
+	ca, err := pki.NewCA(cfg.MasterID)
+	if err != nil {
+		return fail(err)
+	}
+	if err := pki.SaveCA(ctx, ks, ca); err != nil {
+		return fail(err)
 	}
 	kp, err := sign.GenerateKeyPair()
 	if err != nil {
-		return err
+		return fail(err)
 	}
 	if err := ks.Store(ctx, keySignName, kp.Seed()); err != nil {
-		return err
+		return fail(err)
 	}
-	st, err := store.Open(ctx, dbPath(cfg))
-	if err != nil {
-		return err
+	if cfg.Postgres.Enabled() {
+		bind, ok := st.(store.StateInserter)
+		if !ok {
+			return fail(errors.New("the PostgreSQL store cannot bind the database"))
+		}
+		// An insert, not an upsert: a racing Init that got past the check above loses here and changes nothing.
+		if err := bind.InsertState(ctx, keyIDState, kp.Public().KeyID()); err != nil {
+			if errors.Is(err, store.ErrExists) {
+				return fail(errors.New("master already initialised: the database holds a key binding"))
+			}
+			return fail(err)
+		}
 	}
 	return st.Close()
 }
@@ -94,20 +112,16 @@ func OpenKeys(ctx context.Context, cfg Config, passphrase []byte) (*pki.CA, *sig
 	return ca, kp, nil
 }
 
-// KeyStore opens the file key store of an initialised master. The admin API seals its secrets with it.
-func KeyStore(cfg Config, passphrase []byte) (*pki.FileKeyStore, error) {
-	return pki.NewFileKeyStore(keysDir(cfg), passphrase)
-}
-
 // Open opens an initialised master: store, keys, state and startup adjustment. The listeners are started by Serve
-// calls and the jobs by RunJobs.
-func Open(ctx context.Context, cfg Config, passphrase []byte) (*Master, error) {
+// calls and the jobs by RunJobs. With PostgreSQL, Open first waits for the leader lock and calls standby once while
+// another instance holds it. It returns nil, nil if ctx ends during that wait.
+func Open(ctx context.Context, cfg Config, passphrase []byte, standby func()) (*Master, error) {
 	ca, kp, err := OpenKeys(ctx, cfg, passphrase)
 	if err != nil {
 		return nil, err
 	}
-	st, err := store.Open(ctx, dbPath(cfg))
-	if err != nil {
+	st, lead, err := runStore(ctx, cfg, kp, standby)
+	if err != nil || st == nil {
 		return nil, err
 	}
 	m, err := New(Options{Config: cfg, Store: st, Keys: kp, CA: ca})
@@ -115,6 +129,7 @@ func Open(ctx context.Context, cfg Config, passphrase []byte) (*Master, error) {
 		_ = st.Close()
 		return nil, err
 	}
+	m.lost = lead.Lost()
 	if err := m.IssueServerCert(); err != nil {
 		_ = st.Close()
 		return nil, err

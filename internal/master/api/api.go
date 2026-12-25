@@ -429,6 +429,8 @@ func totpKey(ctx context.Context, ks pki.KeyStore) ([]byte, error) {
 		if err := ks.Store(ctx, totpKeyName, key); err != nil {
 			return nil, fmt.Errorf("create totp key: %w", err)
 		}
+		slog.Warn("key entry created; if this master had one before, the two-factor secrets of the users no longer work",
+			"entry", totpKeyName)
 	} else if err != nil {
 		return nil, fmt.Errorf("load totp key: %w", err)
 	}

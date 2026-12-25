@@ -64,6 +64,8 @@ Dropped (§8 no. 6). Valkey serves exclusively as KV store (§2.5, §2.6).
 
 Amended 2026-12-22 for the Go version: NATS JetStream and Valkey stay the planned large-mode technologies. They are part of the tech stack and are built as soon as the rest is finished; their Go client packages are added to the allowed list then ([ADR-0029](0029-dependencies-and-storage-for-go.md)). The small mode keeps in-process fan-out and in-memory counters.
 
+Amended 2026-12-25: with one main master ([ADR-0031](0031-one-main-master-with-helpers-in-the-large-mode.md)), counters and limits stay in the memory of that master. NATS JetStream and Valkey are needed only when helpers serve the client connections. How they are used then is decided with the helpers.
+
 ## More Information
 
 * [TECH_STACK.md §2.5 (Valkey row and PQ note), §2.6, §8 no. 6, no. 7, no. 30](../en/TECH_STACK.md)

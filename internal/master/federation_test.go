@@ -76,7 +76,7 @@ func listenLoopback(t *testing.T) net.Listener {
 // open opens the master on its data directory; the zone must exist already.
 func (n *fedNode) open() {
 	n.t.Helper()
-	m, err := Open(context.Background(), n.cfg, []byte(fedPass))
+	m, err := Open(context.Background(), n.cfg, []byte(fedPass), nil)
 	if err != nil {
 		n.t.Fatal(err)
 	}

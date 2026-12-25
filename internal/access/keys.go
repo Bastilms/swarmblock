@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 
 	"git.ar21.de/sebleh/swarmblock/internal/pki"
 )
@@ -36,6 +37,8 @@ func LoadKeys(ctx context.Context, ks pki.KeyStore) (*Keys, error) {
 		if err := ks.Store(ctx, rootEntry, root); err != nil {
 			return nil, fmt.Errorf("store access root key: %w", err)
 		}
+		slog.Warn("key entry created; if this master had one before, the data sealed with the old entry no longer works",
+			"entry", rootEntry)
 	} else if err != nil {
 		return nil, fmt.Errorf("load access root key: %w", err)
 	}

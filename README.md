@@ -38,14 +38,16 @@ Working now:
   Kubernetes log sources, journald, file and syslog sources.
 - **Master**: enrollment, zones, quorum and decisions, signed lists and streams, protected addresses, known-service
   lists, certificate renewal, admin API with TOTP-protected users and API tokens, and the web panel.
+  The master runs on SQLite, or on PostgreSQL with a standby master (SETUP, section 13).
 - **Admin CLI** `swarmblockctl` for zones, clients, decisions, allowlists, statistics, audit and users.
 - **Remote bouncer** for Cloudflare, AWS WAF and OPNsense, with a pull endpoint, and the **bouncer agent** for FreeBSD and
   Windows.
 - **Federation** between masters, the **community master** with canary stage, and the **access master** with its portal,
   through which small masters join a community.
 
-Planned: the large mode with PostgreSQL, NATS JetStream and Valkey (part of the tech stack, built after the rest), OIDC
-for the admin panel, and tracing, ASN data, HSM, proxy plugins, Helm and Grafana. The exact state of each part is in [docs/en/STATUS.md](docs/en/STATUS.md).
+Planned: helpers for the large mode that serve client connections (ADR-0031), NATS JetStream and Valkey (part of the
+tech stack, built after the rest), OIDC for the admin panel, and tracing, ASN data, HSM, proxy plugins, Helm and
+Grafana. The exact state of each part is in [docs/en/STATUS.md](docs/en/STATUS.md).
 
 The Rust version, release **v0.1.2**, is kept in branch `rust`.
 

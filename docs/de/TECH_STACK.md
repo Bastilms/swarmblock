@@ -176,7 +176,7 @@ Das Webpanel ist ein eigenes Frontend-Projekt (React/TypeScript) und nicht Teil 
 | Hintergrund-Jobs | Goroutinen mit `time.Ticker` und einem Kontext (`internal/master/jobs.go`) | Decay, TTL-Expiry, Kompaktierung. |
 | Zertifikate | Eigene interne CA pro Master (`internal/pki/ca.go`) für dessen Clients und Bouncer; Rotation über Enrollment-API. Zertifikate sind ML-DSA-65-Zertifikate (ADR-0028), ausgestellt und geprüft mit `crypto/x509`; die Authentisierung der Verbindung ruht allein auf ML-DSA-65, eine gesonderte Kanalbindung gibt es nicht (5.11). Master-zu-Master per gepinntem Zertifikat und gepinntem hybridem Schlüssel (Peer-Pinning); keine gemeinsame Root-CA. | Kurzlebige Client-Zertifikate (z. B. 24 h bis 7 d). Sofortiger Widerruf: Der Master führt eine Sperrliste (Zertifikats-Seriennummern und hybride Public Keys (Ed25519 + ML-DSA-65) gesperrter oder entfernter Clients/Bouncer/Peers sowie widerrufene Pull-Tokens als Token-Hashes), die bei jedem Verbindungsaufbau und jeder Signaturprüfung geprüft wird; bei Widerruf oder Status `suspended` beendet der Master laufende Streams des Betroffenen aktiv, nicht erst beim nächsten Verbindungsaufbau; Widerruf wird an Peers als hybrid signierte Nachricht propagiert; die Sperrliste wird zusätzlich an den Remote-Bouncer verteilt, der an seinem Pull-Endpunkt die Pull-Tokens prüft (2.10). Nicht-Erneuerung bleibt als zusätzlicher Mechanismus. Erneuerung: `ClientService.Renew` auf dem Strict-mTLS-Listener (Identität aus dem noch gültigen Zertifikat, neuer TLS-Schlüssel, Proof mit hybridem Schlüssel und TLS-Exporter, Kontext `swarmblock-renew-v1`); das Master-Serverzertifikat wird vor Ablauf automatisch mit derselben CA neu ausgestellt und ohne Neustart nachgeladen; die CA (10 Jahre) wird überwacht, ihre Rotation ist nicht automatisiert. |
 | ASN-Zuordnung (Diversität, Trust) | GeoLite2-ASN-Datenbank (noch nicht gebaut; ein Leser braucht ein eigenes Paket und einen ADR, ADR-0029) | Auf jedem Master für die Subnetz-/ASN-Prüfung von Client-Bestätigungen (5.4) und für den ASN-Bonus (5.8); gleiche Crate, Details und Lizenz-/Update-Hinweise in 2.4. |
-| CA- und Signaturschlüssel | CA-Schlüssel und Master-Signaturschlüssel liegen getrennt vom TLS-Schlüssel des Servers hinter einem abstrakten Schlüsselspeicher (Schnittstelle `KeyStore`, Entscheidung Nr. 25). Standard: verschlüsselte Datei (256-Bit-symmetrische Verschlüsselung, PQ-ausreichend) mit strikten Dateirechten (Small-Setup); die Master-Signaturidentität ist ein hybrides Schlüsselpaar (Ed25519 + ML-DSA-65); optional Anbindung an einen Secret-Manager oder ein HSM für den großen Modus (geplant; PKCS#11 steht nicht auf der Liste erlaubter Pakete, ADR-0029). Dokumentiertes Rotationsverfahren. | Kompromittierung des Server-TLS-Schlüssels darf nicht zur Kompromittierung der CA oder der Signaturidentität führen. |
+| CA- und Signaturschlüssel | CA-Schlüssel und Master-Signaturschlüssel liegen getrennt vom TLS-Schlüssel des Servers hinter einem abstrakten Schlüsselspeicher (Schnittstelle `KeyStore`, Entscheidung Nr. 25). Standard: verschlüsselte Datei (256-Bit-symmetrische Verschlüsselung, PQ-ausreichend) mit strikten Dateirechten (Small-Setup); die Master-Signaturidentität ist ein hybrides Schlüsselpaar (Ed25519 + ML-DSA-65). Im großen Modus werden CA- und Signaturschlüssel als Dateien einmal auf jede Instanz kopiert; später erzeugte Schlüssel liegen in der Datenbank, mit der Passphrase verschlüsselt (ADR-0031). Anbindung an einen Secret-Manager oder ein HSM ist geplant (PKCS#11 steht nicht auf der Liste erlaubter Pakete, ADR-0029). Dokumentiertes Rotationsverfahren. | Kompromittierung des Server-TLS-Schlüssels darf nicht zur Kompromittierung der CA oder der Signaturidentität führen. |
 
 ### 2.4 Community-Master
 
@@ -195,22 +195,22 @@ Gleiches Binary und gleiche Pakete wie der Master. Der Betrieb ist föderiert: m
 | Modus | Technologie | Begründung |
 |---|---|---|
 | Small | SQLite über `modernc.org/sqlite`, WAL-Modus | Eingebettet, null Betriebsaufwand, ein Binary. |
-| Large (geplant) | PostgreSQL hinter der Schnittstelle `Store` (Treiber wird mit ADR-0029 festgehalten, wenn er dazukommt) | Replikation, Partitionierung, Betriebserfahrung. |
+| Large (gebaut, Schritt 1) | PostgreSQL hinter der Schnittstelle `Store`, Treiber `github.com/jackc/pgx/v5` (ADR-0029). Ein Leader hält eine Sitzungs-Advisory-Sperre, ein Standby wartet (ADR-0031). Einrichtung: SETUP, Abschnitt 13. | Eine gemeinsame Datenbank für Leader und Standby. Replikate und Partitionen sind nicht gebaut. |
 | Migrationen | Eigener Migrationslauf über SQL-Dateien, je Backend ein Satz (ADR-0020) | Eine Toolchain für beide Backends. |
-| Zähler/Rate-Limits (Large, geplant) | Valkey (Client-Paket wird mit ADR-0029 festgehalten, wenn es dazukommt) | Geteilte Zähler, Dedup-Sets und Rate-Limit-Zustand über Instanzen hinweg. |
+| Zähler/Rate-Limits (Large, geplant) | Valkey (Client-Paket wird mit ADR-0029 festgehalten, wenn es dazukommt) | Geteilte Zähler, Dedup-Sets und Rate-Limit-Zustand über Helfer hinweg. Mit einem Hauptmaster nicht nötig (ADR-0031). |
 | Statistik-Tabellen (geplant) | Periodisch verdichtete Tabellen in SQLite/PostgreSQL | Grundlage der Statistik-Endpunkte (2.3). |
-| Zeitreihen/Archiv | optional Partitionierung in PostgreSQL (nach Zeit) | Alte Signale werden verworfen/aggregiert, nicht ewig vorgehalten; Aufbewahrungsfristen konfigurierbar (5.10). |
+| Zeitreihen/Archiv | Partitionierung in PostgreSQL nach Zeit (geplant, nicht gebaut) | Alte Signale werden verworfen/aggregiert, nicht ewig vorgehalten; Aufbewahrungsfristen konfigurierbar (5.10). |
 
 Hinweis: Die Queries werden je Backend von Hand hinter der Schnittstelle `Store` geschrieben; es gibt kein ORM und keine Prüfung der Queries zur Compile-Zeit (ADR-0029).
 
-Hinweis PQ: Die Clients für PostgreSQL und Valkey verbinden sich mit TLS 1.3 und bieten nur X25519MLKEM768 an (geplant); PostgreSQL und Valkey müssen daher gegen OpenSSL ≥ 3.5 gebaut und mit X25519MLKEM768 konfiguriert sein (5.11).
+Hinweis PQ: Die PostgreSQL-Verbindung nutzt TLS 1.3 und bietet nur X25519MLKEM768 an (gebaut, SETUP 13.1); der Valkey-Client folgt mit Valkey (geplant). PostgreSQL muss daher gegen OpenSSL ≥ 3.5 gebaut und mit X25519MLKEM768 konfiguriert sein (5.11).
 
 ### 2.6 Messaging (Fan-out)
 
 | Modus | Technologie | Begründung |
 |---|---|---|
 | Small | In-Process (`internal/master/bus.go`) | Keine externe Abhängigkeit. |
-| Large (geplant) | NATS JetStream (Client-Paket wird mit ADR-0029 festgehalten, wenn es dazukommt) | Persistente Streams mit Consumer-Cursors; natürliche Abbildung von „Delta ab Version X“. |
+| Large (geplant, mit Helfern) | NATS JetStream (Client-Paket wird mit ADR-0029 festgehalten, wenn es dazukommt) | Persistente Streams mit Consumer-Cursors; natürliche Abbildung von „Delta ab Version X“. |
 
 Beide Modi liegen hinter derselben Schnittstelle `Bus`. Valkey dient im Large-Setup ausschließlich als KV-Store (2.5), nicht als Bus.
 
@@ -237,7 +237,7 @@ Hinweis PQ: Der NATS-Client verbindet sich mit TLS 1.3 und bietet nur X25519MLKE
 | Signierte Releases und Updates | Geplant: signierte Release-Archive, Code-Signatur des Windows-Binaries und Updates des Bouncer-Agents nur über signierte Pakete, die vor der Installation geprüft werden. | Der Bouncer-Agent läuft mit erhöhten Rechten auf dem Zielhost; manipulierte Binaries oder Updates dürfen nicht installierbar sein. |
 | Container | OCI-Images (distroless/scratch), Build mit Docker/Podman | Standard. |
 | Pakete | .deb und .rpm über nfpm (ADR-0030); systemd-Unit mit Hardening-Direktiven (`NoNewPrivileges`, `ProtectSystem=strict`, `CapabilityBoundingSet` auf das Nötige begrenzt, `SystemCallFilter`) | Client läuft meist auf Bare-Metal/VMs. Anforderung vom 2026-12-21: Der Client-Daemon muss als Paket installierbar sein. Die Pipeline läuft auf Woodpecker. |
-| Cluster (geplant) | Helm-Chart/Kustomize für Large-Setup | Master als Deployment (zustandslos), PostgreSQL/NATS extern oder per Operator. |
+| Cluster (geplant) | Helm-Chart/Kustomize für Large-Setup | Hauptmaster mit Standby, Helfer als Deployment; PostgreSQL/NATS extern oder per Operator. |
 | Load Balancer | L4-LB mit TCP-Passthrough (Envoy, HAProxy, Cloud-NLB); L7 nur für die Admin-API zulässig | Für Client-, Bouncer- und Peer-Datenpfad ist **L4-Passthrough Pflicht**, damit das Client-Zertifikat am Master geprüft wird; TLS-Terminierung am LB wird für den Datenpfad nicht unterstützt. |
 | Webpanel | Statische Dateien (Vite-Build), eigenes Deployment auf beliebigem Webserver/Reverse-Proxy | Bevorzugt gleiche Origin wie die Admin-API (2.11). |
 
@@ -250,7 +250,7 @@ Hinweis PQ: Der NATS-Client verbindet sich mit TLS 1.3 und bietet nur X25519MLKE
 | Fuzzing (geplant) | `go test -fuzz` | Log-Parser und JSON-Eingaben. |
 | Simulation (geplant) | eigener Test-Harness: viele simulierte Clients/Master in-process (Goroutinen und eine simulierte Uhr) | Poisoning-/Sybil-Szenarien reproduzierbar testen. |
 | Lasttests (geplant) | `testing.B`-Benchmarks (Mikro) bzw. eigener Lastgenerator für Stream-Fan-out | Signaldurchsatz und Stream-Fan-out messen. |
-| DB-/Bus-Tests (geplant) | Container für PostgreSQL, NATS und Valkey (Large-Modus) | Reale Backends in CI. |
+| DB-/Bus-Tests | Tests gegen echtes PostgreSQL, wenn eine Test-DSN gesetzt ist (`internal/store/postgres_test.go`); NATS und Valkey (geplant) | Reale Backends. Die Tests laufen lokal, nicht in der Pipeline (README). |
 | Frontend-Tests | `vitest` (Unit); Playwright (E2E) geplant | Webpanel-Tests; Lint mit `eslint` (2.11). |
 | Lint/Sicherheit | `go vet`, `gofmt`, `govulncheck` | Schwachstellenprüfung der Go-Module (ADR-0030). |
 | CI | Woodpecker für die Client-Pakete und die Container-Images (`.woodpecker/`); Tests und Prüfungen laufen lokal mit `make` | Entscheidung Nr. 18, ADR-0019. |
@@ -374,36 +374,37 @@ type KeyStore interface {       // internal/pki/keystore.go
 }
 ```
 
-| Schnittstelle | Small (gebaut) | Large (geplant) |
+| Schnittstelle | Small (gebaut) | Large (Schritt 1 gebaut, Rest geplant) |
 |---|---|---|
-| `Store` | SQLite (`modernc.org/sqlite`) | PostgreSQL |
-| `Bus` | In-Prozess (`memBus`) | NATS JetStream |
-| Zähler/Rate-Limits | Im Speicher (`x/time/rate`, Maps) | Valkey |
-| `KeyStore` | Verschlüsselte Datei (AES-256-GCM, Argon2id) | Secret Manager oder HSM |
+| `Store` | SQLite (`modernc.org/sqlite`) | PostgreSQL (gebaut) |
+| `Bus` | In-Prozess (`memBus`) | NATS JetStream (geplant) |
+| Zähler/Rate-Limits | Im Speicher (`x/time/rate`, Maps) | Valkey (geplant) |
+| `KeyStore` | Verschlüsselte Datei (AES-256-GCM, Argon2id) | Dateien, dazu in der Datenbank versiegelte Schlüssel (gebaut); Secret Manager oder HSM (geplant) |
 
 ### 4.2 Setups
 
-| Eigenschaft | Small | Large (geplant) |
+| Eigenschaft | Small | Large (Schritt 1 gebaut, Rest geplant) |
 |---|---|---|
-| Prozesse | 1 Master-Binary (optional Client auf demselben Host) | N zustandslose Master-Instanzen hinter LB |
-| Storage | SQLite-Datei | PostgreSQL (Primary + Replicas) |
-| Fan-out | in-process | NATS JetStream |
-| Clients pro Master | 1 bis einige hundert | bis 10.000+ (und mehr durch zusätzliche Instanzen) |
-| Betrieb | `systemctl start`, eine Config-Datei | Helm/Kustomize, externe Abhängigkeiten |
-| HA | keine (Backup der SQLite-Datei, z. B. `litestream` optional) | Instanzen redundant; DB und Bus nach deren eigenen HA-Mechanismen |
+| Prozesse | 1 Master-Binary (optional Client auf demselben Host) | 1 Hauptmaster mit Standby (gebaut); Helfer für Client-Verbindungen (geplant, ADR-0031) |
+| Storage | SQLite-Datei | PostgreSQL, eine Datenbank für Leader und Standby |
+| Fan-out | in-process | NATS JetStream (geplant) |
+| Clients pro Master | 1 bis einige hundert | Ziel bis 10.000+ mit Helfern (geplant); das Scoring bleibt bei einem Hauptmaster |
+| Betrieb | `systemctl start`, eine Config-Datei | `master.toml` mit DSN- und CA-Datei, PostgreSQL extern; Helm/Kustomize (geplant) |
+| HA | keine (Backup der SQLite-Datei, z. B. `litestream` optional) | Standby übernimmt nach Ausfall des Leaders (gebaut, SETUP 13); Scores im Speicher gehen dabei verloren, aktive Sperren bleiben in der Datenbank. Hochverfügbarkeit der Datenbank liegt beim Betreiber. |
 
-### 4.3 Horizontale Skalierung im Large-Setup
+Der große Modus folgt ADR-0031: Ein Hauptmaster führt Scoring, Jobs und Peer-Verbindungen aus; ein Standby übernimmt bei Ausfall. Helfer, die nur Client-Verbindungen bedienen, sind geplant. Was gebaut ist, steht in SETUP, Abschnitt 13.
+
+### 4.3 Skalierung im Large-Setup (Helfer geplant)
+
+Das Scoring wächst nicht über einen Prozess hinaus (ADR-0031). Die Maßnahmen unten betreffen die Helfer, die noch nicht gebaut sind.
 
 | Maßnahme | Beschreibung |
 |---|---|
-| Zustandslose Instanzen | Jede Instanz hält nur Caches; Wahrheit liegt in DB/Bus. Neustart/Skalierung jederzeit. |
-| Streams verteilen | Jeder Client hält einen Server-Stream zu *einer* Instanz; der LB verteilt per Connection (least-connections). Reconnect mit `from_version` ist verlustfrei. |
-| Schreibpfad | Signale werden gebatcht und per Bulk-Insert in PostgreSQL geschrieben; Scoring-Aggregation inkrementell. |
-| Sharding nach IP-Präfix | Aggregations-Schlüssel ist ein Hash über das Präfix (IPv4 /24-Bucket, IPv6 /64-Bucket) → gleiche Quelle landet im selben Shard (NATS-Subject-Partitionierung bzw. PostgreSQL-Partitionen nach Hash). Scoring-Worker arbeiten pro Shard. |
-| Lese-Entlastung | Blocklist-Reads aus Replicas und einem Cache im Prozess; Deltas aus dem Bus statt aus der DB. |
+| Streams verteilen (geplant) | Helfer nehmen die Client-Streams an und lesen aus der Datenbank; der LB verteilt per Connection. Reconnect mit `from_version` ist verlustfrei. |
+| Signale (geplant) | Helfer reichen Signale an den Hauptmaster weiter. Nur der Hauptmaster bewertet sie und schreibt Entscheidungen (ADR-0031). |
 | Master-Hierarchie als Skalierung | Mehrere Master (Zonen) entlasten sich gegenseitig; Community-Master verarbeitet nur aggregierte Signale. |
 
-Bewusst nicht Teil des Entwurfs: verteilter Konsens zwischen Master-Instanzen (Raft o. Ä.). Die Datenbank ist die einzige Koordinationsstelle.
+Bewusst nicht Teil des Entwurfs: verteilter Konsens zwischen Master-Instanzen (Raft o. Ä.). Koordiniert wird über die Datenbank: Leader-Sperre und Epoche (SETUP, Abschnitt 13).
 
 ---
 
@@ -566,7 +567,7 @@ decision  = score >= T  AND  distinct_clients >= k  AND  not allowlisted(ip)
 | Krypto-Bibliothek | Go-Standardbibliothek (`crypto/mldsa`, `crypto/ed25519`, `crypto/tls`, `crypto/x509`) und `golang.org/x/crypto/argon2` | Keine C-Abhängigkeit (ADR-0026, ADR-0029). |
 | Hashes, Tokens, Schlüsselspeicher | SHA-256 für Token-Hashes; API-Tokens mit 256 Bit Zufall; Schlüsselspeicher mit AES-256-GCM verschlüsselt | Als PQ-ausreichend gekennzeichnet. |
 | Passwörter, TOTP | Argon2id für Passwörter. TOTP nutzt HMAC-SHA-1, den Standard-Default von RFC 6238, den Authenticator-Apps erwarten (`internal/master/api/totp.go`) | Offener Punkt für den Eigentümer: HMAC-SHA-1 ist kein Signaturverfahren und kein Hash von Daten; die Vorgabe verlangt aber für Hashes SHA-256 oder besser. Ein TOTP mit SHA-256 bräuchte Unterstützung in den Authenticator-Apps. |
-| Fremdkomponenten: Infrastruktur (Pflicht) | PostgreSQL und Valkey gegen OpenSSL ≥ 3.5 gebaut und mit X25519MLKEM768 konfiguriert; NATS-Server mit Go ≥ 1.24; Reverse-Proxy des Webpanels muss X25519MLKEM768 zum Master anbieten | Für den Large-Modus geplant: Die Client-Pakete müssen mit TLS 1.3 verbinden und nur die hybride Gruppe anbieten. |
+| Fremdkomponenten: Infrastruktur (Pflicht) | PostgreSQL und Valkey gegen OpenSSL ≥ 3.5 gebaut und mit X25519MLKEM768 konfiguriert; NATS-Server mit Go ≥ 1.24; Reverse-Proxy des Webpanels muss X25519MLKEM768 zum Master anbieten | PostgreSQL ist gebaut (SETUP 13); für Valkey und NATS gilt: Die Client-Pakete müssen mit TLS 1.3 verbinden und nur die hybride Gruppe anbieten. |
 | Fremdkomponenten: extern (Best Effort) | Standard-TLS-Einstellungen von Go; hybride Gruppe bevorzugt, klassischer Fallback erlaubt. Eine klassische Verbindung wird in `swarmblock_external_classical_tls_total` gezählt und je Ziel einmal protokolliert (`internal/master/known_fetch.go`) | Browser ↔ Access-Portal, Cloudflare, AWS WAF, OPNsense-APIs, Downloads der Anbieterlisten, OIDC-Anbieter, SMTP. Syslog über TLS kann mit `tls_pq_only` eingeschränkt werden. Web-PKI-Zertifikate im Browser sind klassisch. |
 | Grundsatz | Eigene Pfade strikt, Infrastruktur Pflicht, extern Best Effort | ADR-0028. |
 
@@ -695,7 +696,7 @@ Nur am Access-Master (`[access] enabled = true`); ein Account = eine Betreiberid
 | Austausch zwischen Betreibern | über zentrale Community-API | Master-zu-Master (Peers) und föderierte Community-Master; kein zentraler Betreiber |
 | Entscheidungshoheit | lokale Policy plus Community-Listen | explizit pro Master: Fremdsignale sind Eingaben mit Trust-Gewicht |
 | Anti-Poisoning | Reputationsmechanismen auf Seiten der zentralen Plattform | im Protokoll verankert: Handshake-Pflicht, Diversitäts-Quorum, signierte Herkunft, Peer-Trust, Canary |
-| Skalierung | zentral betrieben | Small (SQLite, ein Binary) bis Large (PostgreSQL + Bus, stateless Master) |
+| Skalierung | zentral betrieben | Small (SQLite, ein Binary) bis Large (PostgreSQL mit Standby; Helfer und Bus geplant) |
 | Bouncer | separate Bouncer-Komponenten | Client-Enforcer (nftables, iptables/ipset, ufw) auf Linux plus separater Remote-Bouncer für Appliances, WAFs und Proxys |
 | Verwaltung | CLI (`cscli`) und optionale Web-Konsole | CLI, REST-API und optionales, separat betriebenes Webpanel |
 
@@ -714,8 +715,8 @@ Stand: 2026-12-22. Die Zeilen 2, 6, 10, 15, 19, 21, 25 bis 29 wurden mit ADR-002
 | 3 | Community-Betrieb | Föderiert: mehrere gleichwertige Community-Master verschiedener Betreiber peeren einander; kein zentraler Betreiber. |
 | 4 | Aufnahme neuer Sub-Master | Auf Community-Ebene: Vouching durch bestehenden Teilnehmer + Freigabe durch den Community-Betreiber, der die `operator_id` vergibt; Start mit niedrigem Trust. Kleine Setups nehmen alternativ über einen Access-Master teil (Nr. 32). |
 | 5 | Datenschutz | An Peers/Community: IP + Szenario + Zeit + Aggregat-Evidenz; keine Client-IDs/Hostnamen; Absender nur als Master-/`operator_id`-Schlüssel; Rohlogs bleiben lokal; Aufbewahrungsfristen konfigurierbar (5.10). |
-| 6 | Bus im Large-Setup | NATS JetStream hinter der Schnittstelle `Bus` (Client-Paket wird mit ADR-0029 festgehalten, wenn es dazukommt); der In-Prozess-Bus ist der Small-Modus. Valkey-Streams als Bus entfallen. |
-| 7 | KV-Store im Large-Setup | Valkey (geteilte Zähler/Rate-Limits). |
+| 6 | Bus im Large-Setup (geplant, mit Helfern) | NATS JetStream hinter der Schnittstelle `Bus` (Client-Paket wird mit ADR-0029 festgehalten, wenn es dazukommt); der In-Prozess-Bus ist der Small-Modus. Valkey-Streams als Bus entfallen. |
+| 7 | KV-Store im Large-Setup (geplant, mit Helfern) | Valkey (geteilte Zähler/Rate-Limits, ADR-0031). |
 | 8 | Mindestanzahl Clients (`k`) | Skaliert mit der Zonengröße (Clients im Status `active`) über Stufen mit Hysterese; bei Änderung von `k` werden bestehende Decisions neu bewertet (5.3). `k = 1` bei kleinen Zonen zulässig, solche Decisions bleiben zonenintern (`shareable = false`); Nachrichten ohne volles Quorum gehen nur als `single_source` hinaus (Nr. 31). |
 | 9 | Log-Quellen | Logdateien (inkl. Rotation), journald, Docker/Kubernetes-Container-Logs, Syslog-Empfang (nur TCP, empfohlen TLS mit Client-Zertifikat, Absender-Allowlist, Ingest-Rate-Limit pro Absender; ohne TLS reduziertes Vertrauen; kein UDP). |
 | 10 | Zeit | Standardbibliothek `time`. |
@@ -733,7 +734,7 @@ Stand: 2026-12-22. Die Zeilen 2, 6, 10, 15, 19, 21, 25 bis 29 wurden mit ADR-002
 | 22 | Admin-Autorisierung | Rollenmodell: `viewer`, `operator`, `admin`, je Rolle pro Zone oder master-weit vergeben; API-Tokens an Rolle und Geltungsbereich gebunden, mit Ablaufdatum (5.9). |
 | 23 | Share-only/Empfangsmodus | Pro Peer-/Community-Verbindung getrennt: Senden (`send_enabled`) ja/nein; Empfangen (`receive_mode`) `apply`/`observe`/`none`. „Share-only" ist nur eine Voreinstellung (Senden = ja, Empfangen = `none`/`observe`). Gleiches Gewicht und alle Schutzmechanismen unverändert; Senden nach der Regel für ausgehende Nachrichten (5.3, Nr. 31) und nach 5.10 (5.7, 5.8, 6.4). |
 | 24 | Ziele ohne Remote-API | Pull-Endpunkt + Hilfsdienst: Reverse-Proxys (nginx, Traefik, Envoy) holen die Blockliste vom Remote-Bouncer (Plugin oder Datei-/HTTP-Provider); BSD pf und Windows-Firewall bedient ein nur lesender Bouncer-Agent auf dem Zielhost. Kein SSH-Push. Der Bouncer-Agent ist das einzige Binary für FreeBSD/Windows (2.10). |
-| 25 | Speicherort CA-/Signaturschlüssel | Abstrakter Schlüsselspeicher (Schnittstelle `KeyStore`). Standard: verschlüsselte Datei (AES-256-GCM, Argon2id) mit strikten Dateirechten. Ein HSM oder ein Secret Manager kommt mit dem Large-Modus; PKCS#11 steht nicht auf der Liste erlaubter Pakete (ADR-0029). |
+| 25 | Speicherort CA-/Signaturschlüssel | Abstrakter Schlüsselspeicher (Schnittstelle `KeyStore`). Standard: verschlüsselte Datei (AES-256-GCM, Argon2id) mit strikten Dateirechten. Im großen Modus werden die Schlüssel-Dateien einmal kopiert; später erzeugte Schlüssel liegen in der Datenbank, mit der Passphrase verschlüsselt (ADR-0031). HSM oder Secret Manager sind geplant; PKCS#11 steht nicht auf der Liste erlaubter Pakete (ADR-0029). |
 | 26 | TLS-Schlüsselaustausch | Go-Standardbibliothek `crypto/tls`, nur TLS 1.3, einzige Gruppe X25519MLKEM768 (hybrid, kein klassischer Fallback) auf allen eigenen Pfaden (ADR-0028). |
 | 27 | Kanal-Authentifizierung | Gegenseitige TLS-Authentisierung mit ML-DSA-65-Zertifikaten aus der eigenen CA. Die gesonderte hybride Kanalbindung vom 2026-12-18 entfällt (ADR-0028). |
 | 28 | Signaturen und Parameter | Hybrid (AND) nur für weitergereichte und dauerhafte Daten: Listen, Steuerframes, Szenariopakete, Decisions, Widerrufe, Schlüsselverzeichnis, Community-Nachrichten. Ed25519 + ML-DSA-65; Public Key 1.984 B, Signatur 3.373 B (ADR-0028). |

@@ -1813,6 +1813,145 @@ Master-Anleitung, Abschnitt „Fehlerbehebung“.
 
 ---
 
+## 13. PostgreSQL und ein Standby-Master
+
+Im großen Modus speichert der Master seine Daten in PostgreSQL. Zwei Master-Instanzen können sich eine Datenbank teilen:
+Der Leader erledigt alles, und der Standby wartet, bis der Leader weg ist. Helfer, die Clients parallel bedienen, sind
+noch nicht gebaut (siehe 13.6). Deshalb hat nur der Leader offene Ports.
+
+### 13.1 Voraussetzungen
+
+- PostgreSQL 18 mit OpenSSL 3.5 oder neuer. Der Server bietet nur den hybriden Schlüsselaustausch `X25519MLKEM768` über
+  TLS 1.3 an.
+- Ein Serverzertifikat mit einem ECDSA-Schlüssel. Go und OpenSSL sind sich bei ML-DSA-Zertifikaten für den Server noch
+  nicht einig ([ADR-0028](../adr/0028-ml-dsa-65-certificates-and-signatures-for-relayed-data.md)). Deshalb bleibt diese
+  eine Ausnahme von der ML-DSA-Regel, bis beide Seiten es unterstützen.
+- Ein Linux-Server: Der Master setzt `client_connection_check_interval` auf jeder Session, das braucht `POLLRDHUP`.
+- Verbinde den Master direkt mit PostgreSQL. Ein Connection-Pooler im Transaktionsmodus (PgBouncer) funktioniert nicht,
+  weil der Master Session-Locks auf seiner Verbindung hält.
+
+Server-Einstellungen (getestet mit `postgres:18-trixie`):
+
+```
+ssl = on
+ssl_cert_file = 'server.pem'
+ssl_key_file = 'server.key'
+ssl_groups = 'X25519MLKEM768'
+ssl_min_protocol_version = 'TLSv1.3'
+```
+
+Serverzertifikat (der Name im Zertifikat muss der Hostname im DSN sein):
+
+```
+openssl ecparam -name prime256v1 -genkey -noout -out server.key
+openssl req -new -key server.key -subj "/CN=db.example.org" -out server.csr
+openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 365 -sha256 \
+  -extfile ext.cnf -out server.pem    # ext.cnf: subjectAltName=DNS:db.example.org
+```
+
+Lege eine leere Datenbank für swarmblock an, zum Beispiel mit `CREATE DATABASE swarmblock OWNER swarmblock;`. Die Rolle
+`swarmblock` ist dann Besitzerin der Datenbank.
+
+### 13.2 Konfiguration
+
+In der `master.toml`:
+
+```toml
+[postgres]
+dsn_file = "/etc/swarmblock/postgres.dsn"    # Verbindungszeichenfolge mit Passwort, Modus 0600
+ca_file  = "/etc/swarmblock/postgres-ca.pem" # CA des Serverzertifikats; nötig für einen Host, der nicht lokal ist
+```
+
+Die DSN-Datei enthält eine Zeile, zum Beispiel `postgres://swarmblock:PASSWORT@db.example.org:5432/swarmblock`. Ein Host,
+der nicht lokal ist, wird nur über TLS 1.3 mit `X25519MLKEM768` angenommen. Ohne `ca_file` wird so ein Host abgelehnt,
+mit einer Fehlermeldung, die `ca_file` nennt. Ein lokaler Socket oder eine Loopback-Adresse funktioniert ohne `ca_file`. Eine Loopback-Adresse ohne TLS verlangt
+SCRAM-Passwort-Authentifizierung, damit ein anderer lokaler Benutzer, der den Port übernimmt, das Passwort nicht im
+Klartext bekommt; ein Unix-Socket bleibt bei der Peer-Authentifizierung.
+Ohne Abschnitt `[postgres]` nutzt der Master wie bisher SQLite. Das Passwort erscheint nie in einer Fehlermeldung oder
+einer Logzeile.
+
+### 13.3 Init und Schlüssel
+
+1. Auf dem ersten Host: `swarmblock-master init -config master.toml`. Der Befehl öffnet die Datenbank, erzeugt die CA und
+   den Signierschlüssel und bindet die Datenbank an den Signierschlüssel. Eine schon initialisierte Datenbank wird
+   abgelehnt.
+2. Kopiere genau zwei Dateien aus `data_dir/keys` des ersten Hosts in dasselbe Verzeichnis auf dem Standby-Host:
+   `keys/ca.key` und `keys/signing.key`, Modus 0600. Kopiere nicht das ganze Verzeichnis. Die anderen Schlüssel (der
+   TOTP-Schlüssel des Panels, der Access-Root-Schlüssel und der Community-Link-Schlüssel) entstehen später und liegen in
+   der Datenbank, verschlüsselt mit der Passphrase. Eine Übernahme findet sie dort.
+3. Beide Hosts nutzen dieselbe Passphrase, in `passphrase_file` oder im systemd-Credential. Ohne sie kann der Standby die
+   Schlüssel nicht öffnen.
+4. Die Datenbank enthält auch die verschlüsselten Einträge. Wer die Datenbank lesen kann, kann offline Passphrasen dagegen
+   ausprobieren. Nimm deshalb eine zufällige Passphrase, zum Beispiel aus `openssl rand -base64 32`, und schütze
+   Datenbank-Backups wie die Schlüsseldateien.
+
+### 13.4 Start, Standby und Umschalten
+
+Starte `swarmblock-master run -config master.toml` auf beiden Hosts:
+
+- Die erste Instanz nimmt den Leader-Lock (ein Session-Advisory-Lock von PostgreSQL), migriert die Datenbank und bedient
+  Anfragen.
+- Die andere Instanz schreibt `standby: another master holds the leader lock` ins Log und wartet. Sie öffnet keinen
+  Listener, startet keinen Job und migriert nicht. Sie versucht es alle 2 Sekunden erneut.
+- Wenn der Leader aufhört, geht der Lock mit seiner Datenbank-Session. Stirbt der Host des Leaders, ohne die Verbindung zu
+  schließen, merkt der Server das nach etwa 9 Sekunden über TCP-Keepalives. Die Keepalives sind auf jeder Session des
+  Masters gesetzt, nicht nur auf dem Lock.
+- Der Standby nimmt den Lock, erhöht die Leader-Epoche und startet den Dienst.
+- Ein Leader, der den Lock verliert (zum Beispiel nach einem Neustart der Datenbank oder einem Netzabbruch), beendet
+  seine Listener und Jobs sofort, schreibt nichts mehr und endet mit einem Fehler. systemd startet ihn nach 5 Sekunden neu
+  (`Restart=on-failure` in der Unit), Docker startet ihn neu (`restart: unless-stopped` in der Compose-Datei). Er kommt als
+  Standby wieder.
+- Jeder Schreibvorgang, der Daten ändert, prüft die Epoche nach dem Schreib-Lock. Ein Leader, der abgeschnitten war, kann
+  Daten deshalb nicht mehr ändern. Vier Zeitstempel-Aktualisierungen (letzte Sicht von Clients und Sitzungen, letzte Nutzung
+  von API-Tokens, letzte Anmeldung von Benutzern) prüfen sie nicht; ein abgeschnittener Leader kann diese Werte noch setzen,
+  das schadet nicht.
+
+Bekannte Grenze: Eine Transaktion, die auf dem toten Host im Leerlauf ist, beenden die Keepalives. Ein Statement, das auf
+dem toten Host noch läuft, endet, sobald die Keepalives den Host für tot erklärt haben und der Server die Verbindung prüft
+(alle 2 Sekunden, `client_connection_check_interval`). Das braucht einen Linux-Server; sonst wartet der Standby bis zum
+Statement-Timeout (30 Sekunden). Gemessen einmal am 25. Dezember 2026 mit PostgreSQL 18.7 in einem eigenen Container: Der
+Lock ging 5,8 Sekunden nach dem Netzabbruch an den Standby, ohne die Einstellung nach 25,8 Sekunden.
+
+Getestet am 25. Dezember 2026 mit zwei `swarmblock-master`-Prozessen in Containern auf PostgreSQL 18, mit einem
+Panel-Benutzer und einem angemeldeten Client:
+
+| Ereignis | Zeit bis der Standby antwortet |
+|---|---|
+| Leader mit `kill -9` beendet | etwa 0,4 s |
+| Leader vom Netz getrennt, während eine Schreibtransaktion offen ist | etwa 11 s |
+
+Nach dem Kill war der angemeldete Client etwa 1 s nach der Übernahme wieder am neuen Leader. Nach dem Netzabbruch war er
+etwa 22 s nach dem Abbruch wieder da: Das Erkennen der verlorenen Verbindung dauert beim Client etwa 10 s. Der Client
+behielt seine Identität, eine neue Anmeldung war nicht nötig. Der Panel-Benutzer, der auf dem ersten Leader angelegt wurde,
+meldete sich nach der Übernahme mit seinem TOTP-Code am Standby an.
+
+Signale im Speicher gehen bei einer Übernahme verloren, wie bei einem Neustart. Aktive Sperren liegen in der Datenbank und
+bleiben.
+
+### 13.5 Clients und Offline-Befehle
+
+Nur der Leader hat offene Ports (`client_listen`, `enroll_listen`, die Admin-API). Der Standby schließt sie, deshalb wird
+eine Verbindung zu ihm abgelehnt.
+
+- Nutze einen Namen für beide Master: einen DNS-Eintrag mit einer Adresse je Master. Trage diesen Namen in `[master] url`
+  und `addr` der `client.toml` ein und in `enroll_public_endpoint`. Der Name muss in `server_names` stehen. Ein Client
+  probiert die Adressen nacheinander: Lehnt der Standby ab, geht er zum Leader weiter. Wir haben das mit beiden Adressen im
+  Namen getestet.
+- Trage in der `enforcer.toml` die IP-Adresse jedes Masters in `master_endpoints` ein. Host-Namen werden dort abgelehnt.
+  Steht die Adresse eines Masters nicht in `master_endpoints`, schützt der Enforcer sie erst nach seiner Ratenbegrenzung von
+  einer Minute. Bis dahin steht die Warnung `master protection: enforcer did not accept the addresses` im Log.
+- Ist kein Master erreichbar, hat der Name keine erreichbare Adresse. Der Client versucht es mit wachsenden Wartezeiten,
+  bis zu 60 Sekunden.
+
+`swarmblock-master token create` und `api-token create` funktionieren mit derselben `master.toml`, während der Leader läuft.
+Sie migrieren nicht: Eine Datenbank mit ausstehenden Migrationen wird abgelehnt.
+
+### 13.6 Noch nicht möglich
+
+- Helfer, die Clients parallel bedienen. Ein Leader bedient alle Clients.
+- Eine bestehende SQLite-Datenbank nach PostgreSQL verschieben. Beginne mit einer leeren PostgreSQL-Datenbank.
+- Zurück von PostgreSQL zu SQLite.
+
 ## Anhang
 
 ### A. Aus dem Quellcode bauen

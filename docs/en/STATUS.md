@@ -21,6 +21,7 @@ architecture of the code in [ARCHITECTURE.md](ARCHITECTURE.md).
 | Scoring | `internal/scoring/` | yes | master | policy, score board, trust values, decay |
 | Scenarios | `internal/scenario/` | yes | master (`scenario sign`, `scenario verify`), client | format, validation, signed packages |
 | Store (SQLite) | `internal/store/` | yes | master | `Store` interface; migrations 0001 to 0008 are in the tree: 0002 outbox, 0003 peers, 0004 access master, 0005 community decisions, 0006 community entries in the outbox, 0007 membership at an access master, 0008 statistics history and the client program version. Outbox kinds: `upsert`, `remove`, `dispute`, `community` |
+| Store (PostgreSQL) | `internal/store/postgres.go`, `leader.go`, `migrations_pg/`; `internal/master/storage.go`, `keystore.go` | yes, with a test DSN | `swarmblock-master` when `[postgres]` is set | main master and standby through a leader lock, epoch against late writes ([SETUP.md](SETUP.md) section 13) |
 | Client identity | `internal/session/` | yes | client | identity key, enrollment with a token, TLS client |
 | Client daemon | `internal/client/` (`daemon.go`, `loops.go`, `store.go`, `status.go`, `auth.go`) | yes | `swarmblock-client daemon`, `enroll`, `status` | outbox, offsets, scenario loading and reload, stream |
 | Client sources | `internal/client/source/` | yes | client | files, journald, Docker reader, syslog, Kubernetes |
@@ -52,9 +53,9 @@ architecture of the code in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 | Feature | Order | Remark |
 |---|---|---|
-| Large mode: PostgreSQL behind `Store` | after the Go core | Second implementation of `store.Store`. Part of the tech stack ([TECH_STACK.md](TECH_STACK.md) 2.5). The driver is recorded in ADR-0029 when it is added. |
-| Large mode: NATS JetStream behind `Bus` | after the Go core | Second implementation of `master.Bus`. Only the in-process bus exists today (`internal/master/bus.go`). |
-| Large mode: Valkey for shared counters and rate limits | after the Go core | Counters and rate limits are in memory today. |
+| Large mode: helpers that serve the client connections | after the community mesh | PostgreSQL with one main master and a standby is built (ADR-0031, [SETUP.md](SETUP.md) section 13). Helpers come next; they need the bus. |
+| Large mode: NATS JetStream behind `Bus` | with the helpers | Second implementation of `master.Bus`. Only the in-process bus exists today (`internal/master/bus.go`). |
+| Large mode: Valkey for shared counters and rate limits | with the helpers | Counters and rate limits are in memory today. |
 | Large mode: secret manager or HSM behind `KeyStore` | after the Go core | PKCS#11 is not on the list of allowed packages (ADR-0029). Only the encrypted file exists. |
 | OIDC login for the admin panel | later | ADR-0015. Only the access portal has OIDC. |
 | ASN database for diversity and trust | later | GeoLite2-ASN reader needs its own package and an ADR (ADR-0029). The ASN bonus does not exist. |

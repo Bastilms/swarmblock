@@ -50,7 +50,7 @@ Der Docker-Reader ist ein dritter Prozess, damit auch der Daemon nie den Docker-
 | `internal/liststore` | Persistenter Zustand des Enforcers: Einträge, Dry-Run-Zustand, Schreibzeiten. |
 | `internal/scoring` | Policy, Punktetafel, Vertrauensbuch. |
 | `internal/scenario` | Szenarioformat, Prüfung, signierte Szenariopakete. |
-| `internal/store` | Schnittstelle `Store` und ihre SQLite-Implementierung (Master). Migrationen in `internal/store/migrations`. |
+| `internal/store` | Schnittstelle `Store` mit SQLite- und PostgreSQL-Implementierung (Master, Abschnitte 9.1 und 9.4). Migrationen in `internal/store/migrations` (SQLite) und `internal/store/migrations_pg` (PostgreSQL). |
 | `internal/session` | Identität des Clients und Enrollment mit einem Token, TLS-Client für den Master. |
 | `internal/master` | Master-Logik: Signale, Scoring, Decisions, Streams, Enrollment, Heartbeats, Jobs, bekannte Dienste. |
 | `internal/master/api` | Admin-API und Panel, aufgebaut aus der Routentabelle in `routes.go`; `run` startet sie, wenn `admin_listen` gesetzt ist (siehe 3). |
@@ -295,7 +295,7 @@ Liste eintrifft.
 | Client-Daemon startet neu | Outbox und Quell-Positionen stammen aus `state.db`; noch nicht gesendete Signale werden gesendet. |
 | Enforcer startet neu | Stellt seine Einträge aus `blocklist-state.json` im `state_dir` wieder her und setzt sie ohne Steuerframe, außer der Master war beim Speichern im Dry-Run. Einträge gelten bis zu ihrem eigenen Ablauf. Solange die Uhr hinter dem letzten Schreibzeitpunkt liegt (kein NTP nach dem Booten), wird nichts entfernt. |
 | Enforcer stoppt | Bestehende Firewall-Einträge bleiben bis zum Ablauf ihrer TTL (`internal/enforce/run.go`). |
-| Master startet neu | Zonen, Clients, Decisions und die Szenarioversion werden aus `master.db` geladen (`loadState`). Das Serverzertifikat wird neu ausgestellt. |
+| Master startet neu | Zonen, Clients, Decisions und die Szenarioversion werden aus `master.db` (SQLite) bzw. der Datenbank (PostgreSQL) geladen (`loadState`). Das Serverzertifikat wird neu ausgestellt. |
 | Remote-Bouncer startet neu | Die Liste liegt nur im Speicher. Er liefert keine Liste, bis er den Master wieder erreicht. `run --reset-rollback-state` löscht `state.json` bewusst. |
 | Bouncer-Agent startet neu | `apply` stellt seine angewendeten Einträge aus `apply_state_dir` nach denselben Regeln wie der Enforcer wieder her. |
 | Szenariopaket ist älter als das gespeicherte | Abgelehnt (Rollback-Schutz, `internal/client/daemon.go`: `verifyPackage`). |
@@ -306,8 +306,8 @@ Liste eintrifft.
 
 Migrationen in `internal/store/migrations`: `0001_init.sql` (zones, clients, enrollment_tokens, revocations, decisions,
 decision_log, strikes, seen_batches, audit_events, master_state, api_tokens, users, sessions, allowlists) und `0002_outbox.sql`.
-Angewendete Migrationen ändern sich nie (ADR-0020). `store.Store` ist die Schnittstelle; der Large-Modus (PostgreSQL) wird eine
-zweite Implementierung derselben Schnittstelle. Die Migrationen 0003 (Peers), 0004 (Access-Master), 0005 (Community-Entscheidungen), 0006 (Community-Einträge in der Outbox,
+Angewendete Migrationen ändern sich nie (ADR-0020). `store.Store` ist die Schnittstelle; PostgreSQL ist die zweite
+Implementierung (Abschnitt 9.4). Die Migrationen 0003 (Peers), 0004 (Access-Master), 0005 (Community-Entscheidungen), 0006 (Community-Einträge in der Outbox,
 mit den unten genannten Outbox-Arten) und 0007 (Mitgliedschaft eines Kleinstmasters bei einem Access-Master) sind im Baum; zum Stand des Codes, der sie nutzt, siehe [STATUS.md](STATUS.md).
 
 Audit-Ereignisse werden `audit_retention` lang aufbewahrt (Standard 365 Tage). Strikes werden 30 Tage, Outbox-Zeilen 7 Tage
@@ -338,6 +338,18 @@ Tabellen `offsets` (Position je Logdatei oder Journal-Cursor), `outbox` (Signale
 
 Dateien werden atomar geschrieben (`internal/fsutil`: `WriteAtomic`) mit dem Modus ihres Zwecks; Geheimnisse liegen mit
 0600 in 0700-Verzeichnissen.
+
+### 9.4 PostgreSQL, Leader, Standby und Epoche (`internal/store/postgres.go`, `internal/store/leader.go`)
+
+Gebaut als Schritt 1 des Large-Modus (ADR-0031). Die Einstellungen stehen im Abschnitt `[postgres]` (`dsn_file`, `ca_file`, `internal/master/config.go`), die Einrichtung in SETUP, Abschnitt 13. Ohne `[postgres]` bleibt es bei SQLite.
+
+- Treiber `github.com/jackc/pgx/v5`, Migrationen in `internal/store/migrations_pg`. Schreibende Transaktionen laufen unter einer gemeinsamen Advisory-Sperre; sie sind damit über alle Instanzen einer Datenbank seriell.
+- Leader: `leader.go` hält eine Sitzungs-Advisory-Sperre auf einer eigenen Verbindung. Nur der Leader führt Scoring, Jobs, Peer-Verbindungen und Admin-API aus.
+- Standby: Die andere Instanz wartet ohne Listener, ohne Jobs und ohne Migration und versucht es alle 2 Sekunden. Sie übernimmt die Sperre, sobald der Leader ausfällt (`runStore` in `internal/master/storage.go`).
+- Epoche: Jede Übernahme erhöht die Epoche in der Tabelle `leader`. Jede schreibende Transaktion prüft sie nach der Schreibsperre (`checkEpoch`). Eine abgeschnittene Leader-Instanz kann danach nichts mehr schreiben; sie beendet sich, sobald sie die Sperre verliert.
+- Schlüssel (`internal/master/keystore.go`): CA- und Signaturschlüssel sind Dateien, die der Betreiber einmal auf jede Instanz kopiert. Später erzeugte Schlüssel (TOTP, Access-Root, Community-Link) liegen in der Datenbank, mit der Passphrase verschlüsselt, und ein Übernehmer findet sie dort.
+- Die Datenbank ist an den Signaturschlüssel gebunden (`checkKeyBinding` in `storage.go`); eine fremde Datenbank wird abgelehnt.
+- Nicht gebaut: Helfer für Client-Verbindungen, Replikate, Partitionen, NATS und Valkey (siehe [TECH_STACK.md](TECH_STACK.md), Abschnitte 4.2 und 4.3).
 
 ## 10. Jobs und Perioden
 

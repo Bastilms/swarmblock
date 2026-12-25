@@ -40,6 +40,7 @@ An Architectural Decision Record (ADR) captures an important architectural decis
 | [0028](0028-ml-dsa-65-certificates-and-signatures-for-relayed-data.md) | ML-DSA-65 certificates and signatures for relayed data | accepted | 2026-12-22 |
 | [0029](0029-dependencies-and-storage-for-go.md) | Dependencies and storage for Go | accepted | 2026-12-22 |
 | [0030](0030-packaging-and-ci-for-go.md) | Packaging and CI for Go | accepted | 2026-12-22 |
+| [0031](0031-one-main-master-with-helpers-in-the-large-mode.md) | One main master with helpers in the large mode | accepted | 2026-12-25 |
 
 ## Status Legend
 
@@ -79,11 +80,11 @@ The chosen option is a federated community of equal community masters from diffe
 
 ### ADR-0005: One master binary with small and large mode behind storage traits
 
-The chosen option is one master binary whose mode is selected by configuration and Cargo features, with storage and bus behind traits. Amended 2026-12-22: in Go the traits stay, SQLite uses `modernc.org/sqlite`, and the large-mode backends come later (ADR-0029).
+The chosen option is one master binary whose mode is selected by configuration and Cargo features, with storage and bus behind traits. Amended 2026-12-22: in Go the traits stay, SQLite uses `modernc.org/sqlite`, and the large-mode backends come later (ADR-0029). Amended 2026-12-25: PostgreSQL is built, with one main master and a standby (ADR-0031).
 
 ### ADR-0006: NATS JetStream as bus and Valkey as KV store in the large setup
 
-The chosen option is NATS JetStream via `async-nats` as the bus and Valkey as the KV store for counters and rate limits. Amended 2026-12-22: both stay the planned large-mode technologies, not built now (ADR-0029).
+The chosen option is NATS JetStream via `async-nats` as the bus and Valkey as the KV store for counters and rate limits. Amended 2026-12-22: both stay the planned large-mode technologies, not built now (ADR-0029). Amended 2026-12-25: they are needed only with helpers (ADR-0031).
 
 ### ADR-0007: gRPC data path, REST admin API and signed blocklist distribution
 
@@ -171,12 +172,16 @@ The chosen option is JSON over HTTP/2 with `net/http` for all own paths, a long-
 
 ### ADR-0028: ML-DSA-65 certificates and signatures for relayed data
 
-The chosen option is TLS 1.3 with `X25519MLKEM768` only, mutual TLS with ML-DSA-65 certificates from the internal CA, and hybrid signatures (Ed25519 AND ML-DSA-65) only for lists, control frames, scenario packages, decisions, revocations, the key directory and community messages. The self-made channel binding and the per-batch signatures are dropped; the security change is stated in the ADR. Supersedes ADR-0008.
+The chosen option is TLS 1.3 with `X25519MLKEM768` only, mutual TLS with ML-DSA-65 certificates from the internal CA, and hybrid signatures (Ed25519 AND ML-DSA-65) only for lists, control frames, scenario packages, decisions, revocations, the key directory and community messages. The self-made channel binding and the per-batch signatures are dropped; the security change is stated in the ADR. Amended 2026-12-25: the PostgreSQL server may use an ECDSA certificate, the key exchange stays `X25519MLKEM768`. Supersedes ADR-0008.
 
 ### ADR-0029: Dependencies and storage for Go
 
-The chosen option is an allowed list of Go packages (everything else needs an ADR), `CGO_ENABLED=0`, SQLite through `modernc.org/sqlite`, and the interfaces `Store`, `Bus` and `KeyStore` kept for the planned large mode. Amends ADR-0005, ADR-0006 and ADR-0009.
+The chosen option is an allowed list of Go packages (everything else needs an ADR), `CGO_ENABLED=0`, SQLite through `modernc.org/sqlite`, and the interfaces `Store`, `Bus` and `KeyStore` kept for the planned large mode. Amended 2026-12-25: `jackc/pgx/v5` for PostgreSQL. Amends ADR-0005, ADR-0006 and ADR-0009.
 
 ### ADR-0030: Packaging and CI for Go
 
 The chosen option is static Go binaries built by `GOOS` and `GOARCH` without zig or a glibc floor, `.deb` and `.rpm` packages of the client and of `swarmblockctl` for `x86_64` and `aarch64` built with nfpm (pinned, run through `go run`), Woodpecker images for `linux/amd64` and `linux/arm64`, and `govulncheck` as the vulnerability check. Amended 2026-12-22 with the package tool and the image platforms (ADR-0030). Amended 2026-12-23: `swarmblockctl` packages. Amends ADR-0019.
+
+### ADR-0031: One main master with helpers in the large mode
+
+The chosen option is one main master per installation, elected by an advisory lock in PostgreSQL, with a standby that takes over, an epoch that stops late writes of an old main master, and helpers for the client connections later. Amends ADR-0005 and ADR-0006.

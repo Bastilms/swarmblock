@@ -30,7 +30,7 @@ func TestFedCrashChild(t *testing.T) {
 	cfg.MasterID = "alpha"
 	cfg.OperatorID = "op-alpha"
 	cfg.DataDir = dir
-	m, err := Open(context.Background(), cfg, []byte(fedPass))
+	m, err := Open(context.Background(), cfg, []byte(fedPass), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

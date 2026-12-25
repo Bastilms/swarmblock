@@ -50,7 +50,7 @@ itself. The Docker reader is a third process, so the daemon never needs the Dock
 | `internal/liststore` | Persistent state of the enforcer: entries, dry-run state, write times. |
 | `internal/scoring` | Policy, score board, trust ledger. |
 | `internal/scenario` | Scenario format, validation, signed scenario packages. |
-| `internal/store` | `Store` interface and its SQLite implementation (master). Migrations in `internal/store/migrations`. |
+| `internal/store` | `Store` interface with SQLite and PostgreSQL implementations (master, sections 9.1 and 9.4). Migrations in `internal/store/migrations` (SQLite) and `internal/store/migrations_pg` (PostgreSQL). |
 | `internal/session` | Client identity and enrollment with a token, TLS client for the master. |
 | `internal/master` | Master logic: signals, scoring, decisions, streams, enrollment, heartbeats, jobs, known services. |
 | `internal/master/api` | Admin API and the panel, built from the route table in `routes.go`; `run` starts it when `admin_listen` is set (see 3). |
@@ -280,7 +280,7 @@ the one accepted exception: a block that the master lifted during an outage stay
 | Client daemon restarts | Outbox and source offsets come from `state.db`; signals that were not sent yet are sent. |
 | Enforcer restarts | Restores its entries from `blocklist-state.json` in `state_dir` and sets them without a control frame, unless the master was in dry run when they were stored. Entries stay until their own expiry. While the clock is behind the last write (no NTP after a boot), nothing is removed. |
 | Enforcer stops | Existing firewall entries stay until their TTL expires (`internal/enforce/run.go`). |
-| Master restarts | Zones, clients, decisions and the scenario version are loaded from `master.db` (`loadState`). The server certificate is issued again. |
+| Master restarts | Zones, clients, decisions and the scenario version are loaded from `master.db` (SQLite) or the database (PostgreSQL) (`loadState`). The server certificate is issued again. |
 | Remote bouncer restarts | The list is in memory only. It serves no list until it reaches the master again. `run --reset-rollback-state` deletes `state.json` deliberately. |
 | Bouncer agent restarts | `apply` restores its applied entries from `apply_state_dir` with the same rules as the enforcer. |
 | Scenario package is older than the stored one | Refused (rollback protection, `internal/client/daemon.go`: `verifyPackage`). |
@@ -291,8 +291,8 @@ the one accepted exception: a block that the master lifted during an outage stay
 
 Migrations in `internal/store/migrations`: `0001_init.sql` (zones, clients, enrollment_tokens, revocations, decisions,
 decision_log, strikes, seen_batches, audit_events, master_state, api_tokens, users, sessions, allowlists) and
-`0002_outbox.sql`. Applied migrations do not change (ADR-0020). `store.Store` is the interface; the large mode
-(PostgreSQL) will be a second implementation of the same interface. Migrations 0003 (peers), 0004 (access master), 0005 (community decisions), 0006 (community entries in the outbox,
+`0002_outbox.sql`. Applied migrations do not change (ADR-0020). `store.Store` is the interface; PostgreSQL is the second
+implementation (section 9.4). Migrations 0003 (peers), 0004 (access master), 0005 (community decisions), 0006 (community entries in the outbox,
 with the outbox kinds below) and 0007 (membership of a small master at an access master) are in the tree; see [STATUS.md](STATUS.md) for the state of the code that uses them.
 
 Audit events are kept for `audit_retention` (default 365 days). Strikes are kept 30 days and outbox rows 7 days, both
@@ -321,6 +321,18 @@ Tables `offsets` (position per log file or journal cursor), `outbox` (signals wa
 
 Files are written atomically (`internal/fsutil`: `WriteAtomic`) with the mode of their purpose; secrets are 0600 in
 0700 directories.
+
+### 9.4 PostgreSQL, leader, standby and epoch (`internal/store/postgres.go`, `internal/store/leader.go`)
+
+Built as step 1 of the large mode (ADR-0031). The settings are in the `[postgres]` section (`dsn_file`, `ca_file`, `internal/master/config.go`), the setup in SETUP, section 13. Without `[postgres]` the master keeps SQLite.
+
+- Driver `github.com/jackc/pgx/v5`, migrations in `internal/store/migrations_pg`. Write transactions run under one shared advisory lock; across all instances of one database they are serial.
+- Leader: `leader.go` holds a session advisory lock on a dedicated connection. Only the leader runs scoring, jobs, peer connections and the admin API.
+- Standby: the other instance waits without listeners, without jobs and without migration, and tries every 2 seconds. It takes the lock when the leader fails (`runStore` in `internal/master/storage.go`).
+- Epoch: each takeover raises the epoch in the table `leader`. Every write transaction checks it after the write lock (`checkEpoch`). A leader that was cut off cannot write any more; it exits as soon as it loses the lock.
+- Keys (`internal/master/keystore.go`): the CA and signing keys are files that the operator copies once to each instance. Keys created later (TOTP, access root, community link) are in the database, sealed with the passphrase, and a takeover finds them there.
+- The database is bound to the signing key (`checkKeyBinding` in `storage.go`); a foreign database is refused.
+- Not built: helpers for client connections, replicas, partitions, NATS and Valkey (see [TECH_STACK.md](TECH_STACK.md), sections 4.2 and 4.3).
 
 ## 10. Jobs and periods
 

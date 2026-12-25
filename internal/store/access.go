@@ -243,7 +243,7 @@ func (s *sqlStore) SetAccessStatus(ctx context.Context, id string, status Access
 }
 
 func (s *sqlStore) SetAccessTrust(ctx context.Context, id string, trust float64) error {
-	return updateOne(ctx, s.w, `UPDATE access_accounts SET trust = ? WHERE account_id = ?`, trust, id)
+	return updateOne(ctx, s.wq(), `UPDATE access_accounts SET trust = ? WHERE account_id = ?`, trust, id)
 }
 
 func (s *sqlStore) SetAccessIdentity(ctx context.Context, id string, hash []byte, masked string, sealed []byte, nowMs int64, ev AuditEvent) error {
@@ -291,7 +291,7 @@ func (s *sqlStore) AccessContact(ctx context.Context, id string) ([]byte, error)
 }
 
 func (s *sqlStore) SetAccessContact(ctx context.Context, id string, sealed []byte) error {
-	return updateOne(ctx, s.w, `UPDATE access_accounts SET contact_sealed = ? WHERE account_id = ?`, nullBlob(sealed), id)
+	return updateOne(ctx, s.wq(), `UPDATE access_accounts SET contact_sealed = ? WHERE account_id = ?`, nullBlob(sealed), id)
 }
 
 func (s *sqlStore) CreateAccessToken(ctx context.Context, hash []byte, accountID string, expiresMs int64, maxOpen int, nowMs int64, ev AuditEvent) error {
@@ -538,8 +538,8 @@ func (s *sqlStore) RemoveAccessAccount(ctx context.Context, accountID string, ba
 func accessBanned(ctx context.Context, q querier, identity, oidc []byte, nowMs int64) (bool, error) {
 	var n int
 	err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM access_bans b
-		WHERE (b.identity_hash = ?1 OR (?2 IS NOT NULL AND b.identity_hash IN
-			(SELECT identity_hash FROM access_ban_subjects WHERE oidc_hash = ?2)))
+		WHERE (b.identity_hash = ?1 OR b.identity_hash IN
+			(SELECT identity_hash FROM access_ban_subjects WHERE oidc_hash = ?2))
 		AND (b.expires_at_ms = 0 OR b.expires_at_ms > ?3)`, nullBlob(identity), nullBlob(oidc), nowMs).Scan(&n)
 	return n > 0, err
 }
@@ -783,7 +783,7 @@ func (s *sqlStore) RecordAccessOutcomes(ctx context.Context, accountID string, o
 				accepted += n
 			default:
 				if _, err := tx.ExecContext(ctx, `INSERT INTO access_stat_rejects (account_id, reason, count) VALUES (?, ?, ?)
-					ON CONFLICT (account_id, reason) DO UPDATE SET count = count + excluded.count`, accountID, outcome, n); err != nil {
+					ON CONFLICT (account_id, reason) DO UPDATE SET count = access_stat_rejects.count + excluded.count`, accountID, outcome, n); err != nil {
 					return err
 				}
 			}
@@ -792,7 +792,7 @@ func (s *sqlStore) RecordAccessOutcomes(ctx context.Context, accountID string, o
 			return nil
 		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO access_stats (account_id, accepted, last_accepted_ms) VALUES (?, ?, ?)
-			ON CONFLICT (account_id) DO UPDATE SET accepted = accepted + excluded.accepted, last_accepted_ms = excluded.last_accepted_ms`,
+			ON CONFLICT (account_id) DO UPDATE SET accepted = access_stats.accepted + excluded.accepted, last_accepted_ms = excluded.last_accepted_ms`,
 			accountID, accepted, nowMs)
 		return err
 	})
@@ -802,7 +802,7 @@ func (s *sqlStore) RecordAccessOutcomes(ctx context.Context, accountID string, o
 func (s *sqlStore) AddAccessDecision(ctx context.Context, accountID string, nowMs int64) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO access_stats (account_id, decisions, last_accepted_ms) VALUES (?, 1, 0)
-			ON CONFLICT (account_id) DO UPDATE SET decisions = decisions + 1`, accountID)
+			ON CONFLICT (account_id) DO UPDATE SET decisions = access_stats.decisions + 1`, accountID)
 		return err
 	})
 }
