@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -194,7 +195,7 @@ func TestLocalScenarioPackageWinsOverStream(t *testing.T) {
 	d.cfg.StateDir = t.TempDir()
 	d.cfg.ScenarioPackage = filepath.Join(d.cfg.StateDir, "local.pkg")
 	pkg := signedPackage(t, master, 2)
-	if _, err := d.handleSync(context.Background(), wire.SyncMessage{Scenarios: &pkg}); err != nil {
+	if _, err := d.handleSync(context.Background(), wire.SyncMessage{Scenarios: &pkg}, new(atomic.Bool)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(d.cfg.StateDir, scenarioFile)); err == nil {

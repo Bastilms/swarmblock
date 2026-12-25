@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,7 +42,7 @@ func TestForwardSyncWaitsBeforeRetry(t *testing.T) {
 			}()
 			d := &daemon{cfg: Config{EnforcerSocket: socket}}
 			start := time.Now()
-			needSnap, err := d.forwardSync(ctx, wire.SyncMessage{Control: &wire.Signed{}})
+			needSnap, err := d.forwardSync(ctx, wire.SyncMessage{Control: &wire.Signed{}}, new(atomic.Bool))
 			if waited := time.Since(start); waited < retryWait {
 				t.Fatalf("returned after %v, want a wait of %v", waited, retryWait)
 			}

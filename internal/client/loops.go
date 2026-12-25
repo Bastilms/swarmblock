@@ -3,9 +3,11 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"git.ar21.de/sebleh/swarmblock/internal/enforce/ipc"
@@ -106,9 +108,52 @@ func (d *daemon) pushOnce(ctx context.Context, cl *http.Client) (int, error) {
 	return len(rows), nil
 }
 
-// streamSync is the stream hook: it forwards each list, control frame or scenario package.
+// errEnforcerRestarted ends a session whose enforcer lost its list; the reconnect asks for a snapshot.
+var errEnforcerRestarted = errors.New("enforcer restarted without its list; reconnecting for a snapshot")
+
+// streamSync is the stream hook: it forwards each list, control frame or scenario package. Ending the stream ends
+// the session, so the reconnect resumes from resumeCursor.
 func (d *daemon) streamSync(ctx context.Context, cl *http.Client) error {
-	return session.StreamLoop(ctx, cl, d.cfg.Master.URL, d.resumeCursor, d.handleSync)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var applied, lost atomic.Bool // per stream: a new stream starts with no list applied
+	go d.watchEnforcer(ctx, cancel, &applied, &lost)
+	err := session.StreamLoop(ctx, cl, d.cfg.Master.URL, d.resumeCursor, func(ctx context.Context, sm wire.SyncMessage) (bool, error) {
+		return d.handleSync(ctx, sm, &applied)
+	})
+	if lost.Load() {
+		return errEnforcerRestarted
+	}
+	return err
+}
+
+// watchEnforcer ends the stream when the enforcer restarts alone: it has lost the list this stream applied, and
+// nothing else would ask the master for a snapshot until the next change. It polls at the heartbeat interval and
+// only after the stream applied a list, so an empty enforcer at start is not a restart. "expired" is not a restart:
+// the master is out and there is nothing to send.
+func (d *daemon) watchEnforcer(ctx context.Context, stop context.CancelFunc, applied, lost *atomic.Bool) {
+	t := time.NewTicker(time.Duration(d.cfg.Master.HeartbeatSecs) * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		if !applied.Load() {
+			continue
+		}
+		cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		resp, err := ipc.Call(cctx, d.cfg.EnforcerSocket, ipc.Request{Kind: ipc.KindStatus}, maxFrame)
+		cancel()
+		if err != nil || resp.Status == nil || resp.Status.ListState != "empty" { // "empty": enforce listStateName
+			continue
+		}
+		slog.Warn("enforcer restarted without its list; asking the master for a snapshot")
+		lost.Store(true)
+		stop()
+		return
+	}
 }
 
 // resumeCursor is the version the stream resumes from. An enforcer without a valid list has only the entries of its
@@ -141,7 +186,7 @@ func (d *daemon) resumeCursor(ctx context.Context) (uint64, error) {
 }
 
 // handleSync takes one message of the stream. Lists and controls go to the enforcer unchanged.
-func (d *daemon) handleSync(ctx context.Context, sm wire.SyncMessage) (bool, error) {
+func (d *daemon) handleSync(ctx context.Context, sm wire.SyncMessage, applied *atomic.Bool) (bool, error) {
 	switch {
 	case sm.Scenarios != nil:
 		if d.cfg.ScenarioPackage != "" {
@@ -152,7 +197,7 @@ func (d *daemon) handleSync(ctx context.Context, sm wire.SyncMessage) (bool, err
 		}
 		return false, nil
 	case sm.Snapshot != nil, sm.Delta != nil, sm.Control != nil:
-		return d.forwardSync(ctx, sm)
+		return d.forwardSync(ctx, sm, applied)
 	}
 	slog.Warn("empty sync message ignored")
 	return false, nil
@@ -174,7 +219,7 @@ func sleep(ctx context.Context, d time.Duration) error {
 // forwardSync passes one signed list or control frame to the enforcer. The cursor moves only after the enforcer
 // has applied the list. A snapshot request or an enforcer error waits retryWait; an error ends the stream, and the
 // reconnect resumes from the cursor, so the master sends the list again.
-func (d *daemon) forwardSync(ctx context.Context, sm wire.SyncMessage) (bool, error) {
+func (d *daemon) forwardSync(ctx context.Context, sm wire.SyncMessage, applied *atomic.Bool) (bool, error) {
 	var msg string
 	var s wire.Signed
 	switch {
@@ -194,6 +239,7 @@ func (d *daemon) forwardSync(ctx context.Context, sm wire.SyncMessage) (bool, er
 		if msg == ipc.MsgControl {
 			return false, nil
 		}
+		applied.Store(true)
 		var l wire.List // the enforcer has verified the payload; its version only moves the cursor
 		if err := json.Unmarshal(s.Payload, &l); err != nil {
 			return false, nil
