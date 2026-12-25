@@ -58,7 +58,10 @@ type env struct {
 func newEnv(t *testing.T) *env { return newEnvID(t, "m1") }
 
 // newEnvID is newEnv with the master ID id.
-func newEnvID(t *testing.T, id string) *env {
+func newEnvID(t *testing.T, id string) *env { return newEnvTweak(t, id, nil) }
+
+// newEnvTweak is newEnvID with the configuration changed by tweak before the listeners start.
+func newEnvTweak(t *testing.T, id string, tweak func(*Config)) *env {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -82,6 +85,9 @@ func newEnvID(t *testing.T, id string) *env {
 	cfg.MasterID = id
 	cfg.DataDir = dir
 	cfg.ServerNames = []string{"localhost"}
+	if tweak != nil {
+		tweak(&cfg)
+	}
 	clock := &fakeClock{t: time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)}
 	m, err := New(Options{Config: cfg, Store: st, Keys: keys, CA: ca, Clock: clock.Now})
 	if err != nil {
@@ -262,7 +268,7 @@ func (e *env) stream(c *cred, from string) (<-chan wire.SyncMessage, func(), err
 	go func() {
 		defer close(out)
 		sc := bufio.NewScanner(resp.Body)
-		sc.Buffer(make([]byte, 1<<20), wire.MaxListBytes)
+		sc.Buffer(make([]byte, 0, 64<<10), wire.MaxListBytes) // grows to a line on demand
 		for sc.Scan() {
 			var msg wire.SyncMessage
 			if json.Unmarshal(sc.Bytes(), &msg) == nil {

@@ -34,6 +34,31 @@ type snapshotCache struct {
 	entries map[string]snapEntry
 }
 
+// maxDeltaFroms bounds the delta lines kept per zone. All of them lead to the zone's current version; the streams of
+// one change wave start from one or two versions, so a few slots serve them and the memory stays small.
+const maxDeltaFroms = 4
+
+// deltaEntry is the signed delta of a zone from one version to the zone's current version, shared by the streams at
+// that cursor. Like snapEntry it is reused only while its valid_until lies in the future.
+type deltaEntry struct {
+	validUntil int64
+	line       []byte
+}
+
+// zoneDeltas holds the delta lines of one zone. version is the version all lines lead to; a newer version drops them.
+type zoneDeltas struct {
+	build   sync.Mutex // held while a delta is built, so the streams at one cursor share one build
+	version uint64
+	lines   map[uint64]deltaEntry // by from version
+}
+
+// deltaCache holds the delta lines per zone. Its mutex guards the maps and is never held during a build, so a build
+// in one zone does not block another zone.
+type deltaCache struct {
+	mu    sync.Mutex
+	zones map[string]*zoneDeltas
+}
+
 // handleStream sends the state of one zone as newline-delimited SyncMessage lines. The stream starts with a
 // snapshot (from 0) or with the changes after the cursor, then sends every change on the bus. Each wake-up
 // authenticates the client again, so a suspended or removed client loses the stream at once.
@@ -171,7 +196,7 @@ func (m *Master) sendUpdate(ctx context.Context, w http.ResponseWriter, rc *http
 			return err
 		}
 	} else {
-		delta, err := m.st.ChangesSince(ctx, c.zone, st.cursor)
+		line, to, err := m.deltaLine(ctx, c.zone, st.cursor)
 		switch {
 		case errors.Is(err, store.ErrNeedSnapshot):
 			if err := m.sendSnapshot(ctx, w, rc, c.zone, st); err != nil {
@@ -179,27 +204,12 @@ func (m *Master) sendUpdate(ctx context.Context, w http.ResponseWriter, rc *http
 			}
 		case err != nil:
 			return err
-		case delta.Version != st.cursor:
-			list, err := m.listOf(ctx, c.zone, st.cursor, delta.Version, now)
-			if err != nil {
-				return err
-			}
-			for _, ch := range delta.Changes {
-				if ch.Decision != nil {
-					list.Upserts = append(list.Upserts, *ch.Decision)
-				} else {
-					list.Removes = append(list.Removes, ch.ID)
-				}
-			}
-			signed, err := m.keys.Sign(sign.ContextList, list)
-			if err != nil {
-				return err
-			}
-			if err := writeLine(w, rc, wire.SyncMessage{Delta: &signed}); err != nil {
+		case line != nil:
+			if err := writeRaw(w, rc, line); err != nil {
 				return err
 			}
 			m.met.deltasSent.Inc(c.zone)
-			st.cursor = delta.Version
+			st.cursor = to
 		}
 	}
 	if err := m.sendControl(ctx, w, rc, c, st.cursor, now); err != nil {
@@ -256,6 +266,116 @@ func (m *Master) snapshotLine(ctx context.Context, zone string) ([]byte, uint64,
 	}
 	m.snaps.entries[zone] = snapEntry{version: snap.Version, validUntil: list.ValidUntilMs, line: line}
 	return line, snap.Version, nil
+}
+
+// deltaLine returns the signed delta line of a zone from version from to its current version, and that version. The
+// line is nil if the zone has not changed since from. Streams at one cursor share one build.
+func (m *Master) deltaLine(ctx context.Context, zone string, from uint64) ([]byte, uint64, error) {
+	row, err := m.st.Zone(ctx, zone)
+	if err != nil {
+		return nil, 0, mapStoreErr(err)
+	}
+	if row.Version == from {
+		return nil, from, nil
+	}
+	zd := m.deltas.zone(zone)
+	if line, ok := m.deltas.get(zd, from, row.Version, m.Now()); ok {
+		return line, row.Version, nil
+	}
+	zd.build.Lock()
+	defer zd.build.Unlock()
+	now := m.Now()
+	if line, ok := m.deltas.get(zd, from, row.Version, now); ok {
+		return line, row.Version, nil
+	}
+	// The version comes from the same read as the changes, so the line is labelled with what it contains, even if
+	// the zone changed after row was read.
+	delta, err := m.st.ChangesSince(ctx, zone, from)
+	if err != nil {
+		return nil, 0, err
+	}
+	if delta.Version == from {
+		return nil, from, nil
+	}
+	list, err := m.listOf(ctx, zone, from, delta.Version, now)
+	if err != nil {
+		return nil, 0, err
+	}
+	for _, ch := range delta.Changes {
+		if ch.Decision != nil {
+			list.Upserts = append(list.Upserts, *ch.Decision)
+		} else {
+			list.Removes = append(list.Removes, ch.ID)
+		}
+	}
+	signed, err := m.keys.Sign(sign.ContextList, list)
+	if err != nil {
+		return nil, 0, err
+	}
+	line, err := json.Marshal(wire.SyncMessage{Delta: &signed})
+	if err != nil {
+		return nil, 0, err
+	}
+	line = append(line, '\n')
+	m.deltas.put(zd, from, deltaEntry{validUntil: list.ValidUntilMs, line: line}, delta.Version, now)
+	return line, delta.Version, nil
+}
+
+// zone returns the delta lines of a zone, created on first use.
+func (c *deltaCache) zone(id string) *zoneDeltas {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.zones == nil {
+		c.zones = map[string]*zoneDeltas{}
+	}
+	zd, ok := c.zones[id]
+	if !ok {
+		zd = &zoneDeltas{}
+		c.zones[id] = zd
+	}
+	return zd
+}
+
+// get returns the line from one version to version if it is cached and still valid at now.
+func (c *deltaCache) get(zd *zoneDeltas, from, version uint64, now int64) ([]byte, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if zd.version != version {
+		return nil, false
+	}
+	e, ok := zd.lines[from]
+	if !ok || e.validUntil <= now {
+		return nil, false
+	}
+	return e.line, true
+}
+
+// put caches a line that leads to version. A line for an older version than the cached one is dropped: a newer
+// version has already replaced it. Lines past their validity are dropped in every zone, so a zone that is no longer
+// streamed does not keep its lines.
+func (c *deltaCache) put(zd *zoneDeltas, from uint64, e deltaEntry, version uint64, now int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, other := range c.zones {
+		for k, o := range other.lines {
+			if o.validUntil <= now {
+				delete(other.lines, k)
+			}
+		}
+	}
+	if version < zd.version {
+		return
+	}
+	if version > zd.version || zd.lines == nil {
+		zd.version, zd.lines = version, map[uint64]deltaEntry{}
+	}
+	if _, ok := zd.lines[from]; !ok && len(zd.lines) >= maxDeltaFroms {
+		for k := range zd.lines {
+			delete(zd.lines, k)
+			break
+		}
+	}
+	zd.lines[from] = e
 }
 
 // maxSnapshotDecisions bounds the decisions of one snapshot (the reference's limit).

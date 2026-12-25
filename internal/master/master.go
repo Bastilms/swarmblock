@@ -84,6 +84,7 @@ type Master struct {
 	scenVersion    uint64       // version of the scenario package in force
 	scenPkg        *wire.Signed // signed scenario package for clients, nil if none
 	snaps          snapshotCache
+	deltas         deltaCache
 	serverNotAfter time.Time // expiry of the server certificate in use
 	lim            limiters
 	lastSeen       map[string]int64 // client key -> last touch, see heartbeat.go
