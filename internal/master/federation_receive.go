@@ -228,6 +228,8 @@ func (m *Master) receiveDecision(ctx context.Context, p store.Peer, rd wire.Rela
 	voter := voterKey(origin)
 	originKey, senderKey := identityKey(origin), identityKey(cur)
 	var rejected error
+	// A source limit refusal is kept even when another zone handled the decision: it is reported to the sender.
+	var sourceRefused error
 	handled := false
 	for _, zone := range ap.TargetZones {
 		zr, err := m.zone(ctx, zone)
@@ -300,6 +302,9 @@ func (m *Master) receiveDecision(ctx context.Context, p store.Peer, rd wire.Rela
 					return err
 				}
 				rejected = err
+				if isSourceLimit(err) {
+					sourceRefused = err
+				}
 			}
 			continue
 		}
@@ -310,6 +315,9 @@ func (m *Master) receiveDecision(ctx context.Context, p store.Peer, rd wire.Rela
 					return err
 				}
 				rejected = err
+				if isSourceLimit(err) {
+					sourceRefused = err
+				}
 			}
 			continue
 		}
@@ -318,6 +326,9 @@ func (m *Master) receiveDecision(ctx context.Context, p store.Peer, rd wire.Rela
 				return err
 			}
 			rejected = err
+			if isSourceLimit(err) {
+				sourceRefused = err
+			}
 			continue
 		}
 		weight := base
@@ -351,7 +362,13 @@ func (m *Master) receiveDecision(ctx context.Context, p store.Peer, rd wire.Rela
 				return err
 			}
 			rejected = err
+			if isSourceLimit(err) {
+				sourceRefused = err
+			}
 		}
+	}
+	if sourceRefused != nil {
+		return sourceRefused
 	}
 	if !handled && rejected != nil {
 		return rejected
@@ -555,6 +572,12 @@ func reportLimits(pol scoring.PeerPolicy) store.ReportLimits {
 func isRejected(err error) bool {
 	var rej *peer.Rejected
 	return errors.As(err, &rej)
+}
+
+// isSourceLimit reports whether err refuses a decision over the source limits of its sender.
+func isSourceLimit(err error) bool {
+	var rej *peer.Rejected
+	return errors.As(err, &rej) && rej.Reason == peer.ReasonSourceLimit
 }
 
 // withdrawLocked removes an active decision of a zone, under the decide lock. With forward, the removal goes to the

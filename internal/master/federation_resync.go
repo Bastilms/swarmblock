@@ -220,3 +220,30 @@ func (m *Master) applyResync(ctx context.Context, from string, b wire.PeerBatch)
 		return nil
 	})
 }
+
+// resyncSeq returns the number of resync requests of a peer so far. A step takes it before it reads the peer row and
+// passes it to stepResync, so that a request made during the step is not undone by the step.
+func (f *federation) resyncSeq(id string) uint64 {
+	f.resyncMu.Lock()
+	defer f.resyncMu.Unlock()
+	return f.resyncReqs[id]
+}
+
+// requestResync counts a request for a full resync of a peer and stores its flags in the same step.
+func (f *federation) requestResync(id string, write func() error) error {
+	f.resyncMu.Lock()
+	defer f.resyncMu.Unlock()
+	f.resyncReqs[id]++
+	return write()
+}
+
+// stepResync stores the run state of a step only if no request came since seq was taken. Otherwise the row keeps
+// what the request stored: the state the step read is older than the request.
+func (f *federation) stepResync(id string, seq uint64, write func() error) error {
+	f.resyncMu.Lock()
+	defer f.resyncMu.Unlock()
+	if f.resyncReqs[id] != seq {
+		return nil
+	}
+	return write()
+}

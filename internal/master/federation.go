@@ -69,6 +69,9 @@ type federation struct {
 	lastOK       map[string]int64            // last successful exchange per peer
 	rejects      map[string]map[string]int64 // refused messages per peer and reason, since start
 	disputed     map[string]bool             // community decisions with an automatic dispute queued (federation_community.go)
+	outRunDone   map[string]int64            // when our last full run to a peer ended, ms (federation_net.go)
+	resyncMu     sync.Mutex                  // guards resyncReqs and the run state writes that check it
+	resyncReqs   map[string]uint64           // requests for a full resync per peer (federation_resync.go)
 
 	retryMax time.Duration // longest wait after a failed exchange; tests shorten it
 
@@ -86,28 +89,30 @@ type aggEntry struct {
 
 func newFederation(met *Metrics) *federation {
 	return &federation{
-		abuse:     map[string]*peer.Abuse{},
-		msgs:      map[string]*rate.Limiter{},
-		budget:    map[string]*rate.Limiter{},
-		agg:       map[string]map[netip.Prefix]map[string]aggEntry{},
-		aggSent:   map[string]int64{},
-		dialing:   map[string]context.CancelFunc{},
-		audited:   map[string]int64{},
-		sources:   map[string]*sourceCount{},
-		rates:     map[string]RateLimits{},
-		lastOK:    map[string]int64{},
-		rejects:   map[string]map[string]int64{},
-		disputed:  map[string]bool{},
-		seen:      map[string][]netip.Addr{},
-		confirm:   map[string][]netip.Addr{},
-		polling:   map[string]bool{},
-		posting:   map[string]bool{},
-		pollRates: map[string]*rate.Limiter{},
-		runs:      map[string]resyncRun{},
-		retryMax:  time.Minute,
-		adopted:   met.counter("swarmblock_peer_decisions_adopted_total", "Decisions adopted from peers.", "zone"),
-		withdrawn: met.counter("swarmblock_peer_decisions_withdrawn_total", "Adopted decisions withdrawn.", "zone"),
-		messages:  met.counter("swarmblock_peer_messages_total", "Messages from peers by result.", "result"),
+		abuse:      map[string]*peer.Abuse{},
+		msgs:       map[string]*rate.Limiter{},
+		budget:     map[string]*rate.Limiter{},
+		agg:        map[string]map[netip.Prefix]map[string]aggEntry{},
+		aggSent:    map[string]int64{},
+		dialing:    map[string]context.CancelFunc{},
+		audited:    map[string]int64{},
+		sources:    map[string]*sourceCount{},
+		rates:      map[string]RateLimits{},
+		lastOK:     map[string]int64{},
+		rejects:    map[string]map[string]int64{},
+		disputed:   map[string]bool{},
+		outRunDone: map[string]int64{},
+		resyncReqs: map[string]uint64{},
+		seen:       map[string][]netip.Addr{},
+		confirm:    map[string][]netip.Addr{},
+		polling:    map[string]bool{},
+		posting:    map[string]bool{},
+		pollRates:  map[string]*rate.Limiter{},
+		runs:       map[string]resyncRun{},
+		retryMax:   time.Minute,
+		adopted:    met.counter("swarmblock_peer_decisions_adopted_total", "Decisions adopted from peers.", "zone"),
+		withdrawn:  met.counter("swarmblock_peer_decisions_withdrawn_total", "Adopted decisions withdrawn.", "zone"),
+		messages:   met.counter("swarmblock_peer_messages_total", "Messages from peers by result.", "result"),
 	}
 }
 

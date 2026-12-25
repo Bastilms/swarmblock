@@ -1223,6 +1223,10 @@ address this master connects to) and `--tls-server-name` (the name it checks).
 `peer disable` and `peer remove` withdraw every decision that the peer delivered, and also those that it created or
 relayed and that came through another peer. When the peer is enabled again, such relayed blocks come back only with
 their next delivery. Community decisions are the exception: they are withdrawn only if the peer itself delivered them.
+The blocks that the peer itself delivers come back by themselves within 80 seconds at most after it is enabled again.
+The same holds after a change to `--receive-mode apply`: the blocks of the peer that were only observed are withdrawn and
+come back as enforced blocks. A master takes at most 100 new blocks per hour from one peer. What goes beyond that is
+refused and shows up as `source_limit` in `peer show`.
 
 Notes:
 
@@ -1691,6 +1695,7 @@ A master can join only if it is not an access master and does not run a communit
    - `--send` sends the block decisions of this master to the access master and through it to the community. Without this
      option, the small master only receives.
    - `--receive-mode` is `apply`, `observe` or `none` for the community proposals. Start with `observe`.
+     If you switch to `apply` later, blocks observed before stay observed until they expire; new ones are enforced.
    - `--accept-policy` (JSON file, same format as `accept.json` in 10.1) limits which forwarded proposals are adopted. Without
      it, none is adopted.
 

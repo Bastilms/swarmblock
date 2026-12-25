@@ -414,7 +414,7 @@ func TestEmptyPollWaitsInsteadOfSpinning(t *testing.T) {
 	ctx, cancel := context.WithTimeout(s.ctx, time.Second)
 	defer cancel()
 	start := time.Now()
-	if err := s.m.pollStep(ctx, p); err != nil {
+	if err := s.m.pollStep(ctx, p, s.m.fed.resyncSeq(p.MasterID)); err != nil {
 		t.Fatalf("poll: %v", err)
 	}
 	if waited := time.Since(start); waited < 900*time.Millisecond {

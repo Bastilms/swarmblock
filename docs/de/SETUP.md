@@ -1203,6 +1203,10 @@ swarmblockctl peer remove master-b --keep-key   # entfernt den Peer, sein Schlü
 erzeugt oder weitergeleitet hat und die über einen anderen Peer kamen. Ist der Peer wieder aktiv, kommen solche
 weitergeleiteten Sperren erst mit der nächsten Lieferung zurück. Community-Entscheidungen sind die Ausnahme: Sie werden
 nur zurückgenommen, wenn der Peer selbst sie geliefert hat.
+Die Sperren, die der Peer selbst liefert, kommen nach dem erneuten Aktivieren von selbst innerhalb von höchstens 80
+Sekunden zurück. Dasselbe gilt nach einer Änderung auf `--receive-mode apply`: Die bisher nur beobachteten Sperren des
+Peers werden zurückgenommen und kommen als wirksame Sperren wieder. Ein Master übernimmt von einem Peer höchstens 100
+neue Sperren pro Stunde. Was darüber hinausgeht, wird abgelehnt und erscheint als `source_limit` in `peer show`.
 
 Hinweise:
 
@@ -1683,6 +1687,8 @@ Master kann nur beitreten, wenn er kein Access-Master ist und keine Community-Ro
    - `--send` sendet die Block-Entscheidungen dieses Masters an den Access-Master und über ihn an die Community. Ohne diese Option
      empfängt der Kleinstmaster nur.
    - `--receive-mode` ist `apply`, `observe` oder `none` für die Community-Vorschläge. Beginne mit `observe`.
+     Wechselst du später auf `apply`, bleiben die vorher beobachteten Sperren bis zu ihrem Ablauf beobachtet; neue werden
+     durchgesetzt.
    - `--accept-policy` (JSON-Datei, gleiches Format wie `accept.json` in 10.1) begrenzt, welche weitergeleiteten Vorschläge übernommen
      werden. Ohne Angabe wird keiner übernommen.
 

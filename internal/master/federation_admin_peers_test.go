@@ -81,8 +81,8 @@ func TestRemovedKeyStaysRevokedUntilKeepKeyReimport(t *testing.T) {
 }
 
 // A disabled peer is cut off: its decisions are withdrawn and nothing it sends gets through. When it is enabled
-// again, what it sends from then on is adopted. A withdrawn decision is not stored again (AdoptPeerDecision), so
-// the withdrawn one stays withdrawn.
+// again, what it sends from then on is adopted, and the decisions withdrawn at the cut-off come back in a full
+// resync that the peer runs on its own (see TestDisabledPeerGetsDecisionsBackFromBothSides).
 func TestDisabledPeerIsCutOffAndBackAgain(t *testing.T) {
 	ctx := context.Background()
 	a, b := pair(t)
@@ -107,9 +107,7 @@ func TestDisabledPeerIsCutOffAndBackAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	fedWait(t, "beta adopts the decision sent after the cut-off", func() bool { return b.active(during) })
-	if b.active(before) {
-		t.Fatal("a withdrawn decision came back")
-	}
+	fedWaitBack(t, "beta gets the withdrawn decision back", func() bool { return b.active(before) })
 }
 
 // Disabling, leaving the apply mode and removal withdraw the decisions adopted from the peer.

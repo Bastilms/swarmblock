@@ -83,7 +83,7 @@ func TestLinkResyncIsIgnored(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.m.pollStep(ctx, p); err != nil {
+	if err := s.m.pollStep(ctx, p, s.m.fed.resyncSeq(p.MasterID)); err != nil {
 		t.Fatalf("poll: %v", err)
 	}
 	if ds, err := s.m.st.ActiveByID(s.ctx, id); err != nil || len(ds) == 0 {
@@ -103,7 +103,7 @@ func TestLinkResyncIsIgnored(t *testing.T) {
 	p.Endpoint = addr
 	ctx2, cancel2 := context.WithTimeout(s.ctx, 2*time.Second)
 	defer cancel2()
-	if err := s.m.pollStep(ctx2, p); err != nil {
+	if err := s.m.pollStep(ctx2, p, s.m.fed.resyncSeq(p.MasterID)); err != nil {
 		t.Fatalf("resync poll: %v", err)
 	}
 	if polls := fa.polls(); len(polls) != 1 || polls[0] != "" {
@@ -132,7 +132,7 @@ func TestLinkPollsPauseAfterShortAnswers(t *testing.T) {
 			t.Fatal(err)
 		}
 		p.Endpoint = addr
-		if err := s.m.pollStep(ctx, p); err != nil && ctx.Err() == nil {
+		if err := s.m.pollStep(ctx, p, s.m.fed.resyncSeq(p.MasterID)); err != nil && ctx.Err() == nil {
 			t.Fatalf("poll: %v", err)
 		}
 	}

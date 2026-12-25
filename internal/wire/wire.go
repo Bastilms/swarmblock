@@ -253,6 +253,8 @@ type PeerBatch struct {
 	Messages []PeerMessage `json:"messages"`
 	Next     int64         `json:"next"`
 	Resync   *Resync       `json:"resync,omitempty"`
+	// WantResync asks the poller for a full resync: the answering master needs one and does not dial the poller.
+	WantResync bool `json:"want_resync,omitempty"`
 }
 
 // Resync is one page of a full resync. Run names the run; the sender keeps its position. At End the receiver

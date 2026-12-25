@@ -60,11 +60,27 @@ func (m *Master) ServePeers(ctx context.Context, ln net.Listener) error {
 				return wire.PeerBatch{}, err
 			}
 			m.fed.touch(id, m.Now())
-			return m.peerBatch(ctx, p, after, req)
+			b, err := m.peerBatch(ctx, p, after, req)
+			// We do not dial the caller, so this answer is how it learns that a full resync is needed.
+			b.WantResync = p.InDue && !m.dials(p)
+			return b, err
 		},
 		Receive: func(ctx context.Context, id string, b wire.PeerBatch) error {
+			seq := m.fed.resyncSeq(id)
+			p, err := m.st.Peer(ctx, id)
+			if err != nil {
+				return err
+			}
 			if err := m.receiveBatch(ctx, id, b); err != nil {
 				return err
+			}
+			// A new run of the caller answers our request for a full resync; stop asking.
+			if b.Resync != nil && p.RxRun != b.Resync.Run && !m.dials(p) {
+				if err := m.fed.stepResync(id, seq, func() error {
+					return m.st.SetPeerInResync(ctx, id, nil, false)
+				}); err != nil {
+					return err
+				}
 			}
 			m.fed.touch(id, m.Now())
 			return nil
@@ -334,6 +350,7 @@ func (m *Master) retryDelay(n int) time.Duration {
 // sendOnce sends the outbox entries the peer has not had yet, or the next page of a resync run. The cursor and the
 // run state move only after a successful send. A run that fails is dropped, so the next attempt starts it again.
 func (m *Master) sendOnce(ctx context.Context, id string) error {
+	seq := m.fed.resyncSeq(id)
 	p, err := m.st.Peer(ctx, id)
 	if err != nil {
 		return err
@@ -341,19 +358,21 @@ func (m *Master) sendOnce(ctx context.Context, id string) error {
 	if !m.dials(p) || !p.SendEnabled {
 		return nil
 	}
-	err = m.sendStep(ctx, p)
+	err = m.sendStep(ctx, p, seq)
 	refused := errors.Is(err, peer.ErrRefused)
 	// The position of the run moved before the page was sent, so a run that failed must start again.
 	if err != nil && (p.OutResync != nil || refused) {
 		// A refused peer has dropped what it held from us: a full resync must follow.
-		if serr := m.st.SetPeerOutResync(ctx, id, nil, p.OutDue || refused); serr != nil {
+		if serr := m.fed.stepResync(id, seq, func() error {
+			return m.st.SetPeerOutResync(ctx, id, nil, p.OutDue || refused)
+		}); serr != nil {
 			return errors.Join(err, serr)
 		}
 	}
 	return err
 }
 
-func (m *Master) sendStep(ctx context.Context, p store.Peer) error {
+func (m *Master) sendStep(ctx context.Context, p store.Peer, seq uint64) error {
 	client, err := m.peerClient(p)
 	if err != nil {
 		return err
@@ -388,13 +407,23 @@ func (m *Master) sendStep(ctx context.Context, p store.Peer) error {
 		if err := m.st.SetPeerOutCursor(ctx, p.MasterID, b.Next); err != nil {
 			return err
 		}
-		return m.st.SetPeerOutResync(ctx, p.MasterID, nil, false)
+		if err := m.fed.stepResync(p.MasterID, seq, func() error {
+			return m.st.SetPeerOutResync(ctx, p.MasterID, nil, false)
+		}); err != nil {
+			return err
+		}
+		m.fed.mu.Lock()
+		m.fed.outRunDone[p.MasterID] = m.Now()
+		m.fed.mu.Unlock()
+		return nil
 	case b.Resync != nil:
 		raw, err := json.Marshal(b.Resync)
 		if err != nil {
 			return err
 		}
-		return m.st.SetPeerOutResync(ctx, p.MasterID, raw, p.OutDue)
+		return m.fed.stepResync(p.MasterID, seq, func() error {
+			return m.st.SetPeerOutResync(ctx, p.MasterID, raw, p.OutDue)
+		})
 	case b.Next == p.OutCursor:
 		return nil
 	}
@@ -404,6 +433,7 @@ func (m *Master) sendStep(ctx context.Context, p store.Peer) error {
 // receiveOnce long-polls the peer for its outbox or the next page of a resync run. The cursor and the run state
 // move only after the batch was processed; a run that fails is dropped, so the next attempt starts it again.
 func (m *Master) receiveOnce(ctx context.Context, id string) error {
+	seq := m.fed.resyncSeq(id)
 	p, err := m.st.Peer(ctx, id)
 	if err != nil {
 		return err
@@ -411,17 +441,19 @@ func (m *Master) receiveOnce(ctx context.Context, id string) error {
 	if !m.dials(p) {
 		return nil
 	}
-	err = m.pollStep(ctx, p)
+	err = m.pollStep(ctx, p, seq)
 	refused := errors.Is(err, peer.ErrRefused)
 	if err != nil && (p.InResync != nil || refused) {
-		if serr := m.st.SetPeerInResync(ctx, id, nil, p.InDue || refused); serr != nil {
+		if serr := m.fed.stepResync(id, seq, func() error {
+			return m.st.SetPeerInResync(ctx, id, nil, p.InDue || refused)
+		}); serr != nil {
 			return errors.Join(err, serr)
 		}
 	}
 	return err
 }
 
-func (m *Master) pollStep(ctx context.Context, p store.Peer) error {
+func (m *Master) pollStep(ctx context.Context, p store.Peer, seq uint64) error {
 	client, err := m.peerClient(p)
 	if err != nil {
 		return err
@@ -437,6 +469,7 @@ func (m *Master) pollStep(ctx context.Context, p store.Peer) error {
 	case p.InDue:
 		req = "start"
 	}
+	asked := m.Now()
 	b, err := peer.Poll(ctx, client, p.Endpoint, p.InCursor, req)
 	if err != nil {
 		return err
@@ -449,18 +482,41 @@ func (m *Master) pollStep(ctx context.Context, p store.Peer) error {
 		return err
 	}
 	m.fed.touch(p.MasterID, m.Now())
+	// The peer asks for a full resync. An answer that was computed before our last run ended may ask for that run
+	// (a new peer is asked before its first run arrives), so it is ignored; the next poll asks again. A run that is
+	// due or in progress already covers the request.
+	m.fed.mu.Lock()
+	doneAt := m.fed.outRunDone[p.MasterID]
+	m.fed.mu.Unlock()
+	if b.WantResync && !link && p.SendEnabled && doneAt < asked {
+		cur, err := m.st.Peer(ctx, p.MasterID)
+		if err != nil {
+			return err
+		}
+		if cur.OutResync == nil && !cur.OutDue {
+			if err := m.fed.requestResync(p.MasterID, func() error {
+				return m.st.SetPeerOutResync(ctx, p.MasterID, nil, true)
+			}); err != nil {
+				return err
+			}
+		}
+	}
 	switch {
 	case b.Resync != nil && b.Resync.End:
 		if err := m.st.SetPeerInCursor(ctx, p.MasterID, b.Next); err != nil {
 			return err
 		}
-		return m.st.SetPeerInResync(ctx, p.MasterID, nil, false)
+		return m.fed.stepResync(p.MasterID, seq, func() error {
+			return m.st.SetPeerInResync(ctx, p.MasterID, nil, false)
+		})
 	case b.Resync != nil:
 		raw, err := json.Marshal(b.Resync)
 		if err != nil {
 			return err
 		}
-		return m.st.SetPeerInResync(ctx, p.MasterID, raw, p.InDue)
+		return m.fed.stepResync(p.MasterID, seq, func() error {
+			return m.st.SetPeerInResync(ctx, p.MasterID, raw, p.InDue)
+		})
 	case link:
 		// The cursor of the access master only moves forward; every answer that is not full pauses the next poll.
 		if b.Next > p.InCursor {

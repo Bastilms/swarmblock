@@ -401,6 +401,10 @@ func (m *Master) updatePeer(ctx context.Context, actor Actor, masterID string, c
 		"trust_level": p.TrustLevel, "role": p.Role, "canary": p.Canary, "endpoint": p.Endpoint,
 		"operator": p.OperatorID,
 	})
+	if receiveGrows(before.Receive, p.Receive) && !m.isLink(masterID) {
+		// The withdrawal and the resync request belong together: a cut-off request must not leave the decisions gone.
+		ctx = context.WithoutCancel(ctx)
+	}
 	if ch.Enabled != nil && !p.Enabled {
 		// The withdrawal is one transaction per decision and may outlive the request: a cut-off request must not leave
 		// the peer enabled with part of its blocks gone.
@@ -410,6 +414,11 @@ func (m *Master) updatePeer(ctx context.Context, actor Actor, masterID string, c
 		}
 	} else if before.Receive == "apply" && p.Receive != "apply" {
 		if _, err := m.withdrawAllFrom(ctx, p.MasterID, "peer disabled or no longer applied", true); err != nil {
+			return store.Peer{}, err
+		}
+	} else if before.Receive == "observe" && p.Receive == "apply" && !m.isLink(masterID) {
+		// Observed decisions are not blocks: they go, and the resync that follows brings them back as blocks.
+		if _, err := m.withdrawAllFrom(ctx, p.MasterID, "receive mode no longer observes; the resync adopts them", true); err != nil {
 			return store.Peer{}, err
 		}
 	}
@@ -438,6 +447,13 @@ func (m *Master) updatePeer(ctx context.Context, actor Actor, masterID string, c
 		if err := m.abortResync(ctx, p); err != nil {
 			return store.Peer{}, err
 		}
+	} else if receiveGrows(before.Receive, p.Receive) && !m.isLink(masterID) {
+		// Messages received before were discarded or only observed: ask for a full run to get them.
+		if err := m.fed.requestResync(masterID, func() error {
+			return m.st.SetPeerInResync(ctx, masterID, nil, true)
+		}); err != nil {
+			return store.Peer{}, err
+		}
 	}
 	if ch.RateLimits != nil {
 		m.fed.setRates(masterID, rl)
@@ -445,13 +461,21 @@ func (m *Master) updatePeer(ctx context.Context, actor Actor, masterID string, c
 	return p, nil
 }
 
+// receiveGrows reports whether a change of the receive mode takes in messages that were discarded or only observed
+// before: none to observe, or any mode to apply.
+func receiveGrows(before, after string) bool {
+	return before != after && (after == "apply" || before == "none")
+}
+
 // abortResync drops the runs in progress of a peer and asks for a full resync in both directions: a disabled peer
 // was withdrawn from, so when it is enabled again it must get everything back.
 func (m *Master) abortResync(ctx context.Context, p store.Peer) error {
-	if err := m.st.SetPeerOutResync(ctx, p.MasterID, nil, true); err != nil {
-		return err
-	}
-	return m.st.SetPeerInResync(ctx, p.MasterID, nil, true)
+	return m.fed.requestResync(p.MasterID, func() error {
+		if err := m.st.SetPeerOutResync(ctx, p.MasterID, nil, true); err != nil {
+			return err
+		}
+		return m.st.SetPeerInResync(ctx, p.MasterID, nil, true)
+	})
 }
 
 func (m *Master) checkPeerMode(p store.Peer) error {
