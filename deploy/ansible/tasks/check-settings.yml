@@ -18,7 +18,7 @@
       Settings incomplete. Required: swarmblock_master_host (name of the master), swarmblock_allowlist
       (your own networks, CIDR, at least one entry) in inventory/group_vars/all.yml, and exactly one IP
       address in the group [master] of inventory/hosts.ini. Clients are IP addresses in [clients].
-      swarmblock_version must look like 0.4.1.
+      swarmblock_version must look like 0.4.2.
     success_msg: "Settings complete"
   delegate_to: localhost
   become: false

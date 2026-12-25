@@ -8,7 +8,7 @@ Update. Den Master in Docker beschreibt [MASTER-DOCKER.md](MASTER-DOCKER.md). Ei
 in [QUICKSTART.md](QUICKSTART.md).
 
 Ersetze `master.example.org` durch den Namen, unter dem Clients den Master erreichen. Ersetze `<repository-path>` durch den
-Pfad des Quellcodes. Du holst ihn mit `git clone --branch v0.4.1 --depth 1 https://git.ar21.de/sebleh/swarmblock.git`. Alle Befehle laufen auf dem Master-Host.
+Pfad des Quellcodes. Du holst ihn mit `git clone --branch v0.4.2 --depth 1 https://git.ar21.de/sebleh/swarmblock.git`. Alle Befehle laufen auf dem Master-Host.
 
 ## Befehle auf dem Master ausführen
 

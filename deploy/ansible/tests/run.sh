@@ -6,7 +6,7 @@
 # Work files go to dist/ansible-test (git-ignored). Nothing is installed on the host.
 # Cleanup runs on exit and removes exactly these objects. Images pulled for this test are not removed here.
 #
-# Phases: (1) fresh deployment at 0.3.0 with a second run (changed=0), backup failure, block and update to 0.4.1,
+# Phases: (1) fresh deployment at 0.3.0 with a second run (changed=0), backup failure, block and update to 0.4.2,
 # (2) dry run off and manual block, (3) checks for secrets, (3b) admin token renewal, rejection and leftovers,
 # (3c) hostile enrollment markers and host facts, expired bootstrap token,
 # (4) forced enrollment failure, a client added later, forced failure after enroll, hosts entry,
@@ -140,7 +140,7 @@ set_marker() { docker exec -i "$1" sh -c 'umask 077; cat > /etc/swarmblock/.ansi
 # Approval status of a client ID on the master ("active", "pending", ...; empty if unknown).
 status_of() { docker exec "$MASTER" swarmblockctl client list --zone default | awk -v id="$1" '$1 == id {print $3}'; }
 
-say "phase 1: update 0.3.0 -> 0.4.1 (backup, clients kept, zone, blocks kept)"
+say "phase 1: update 0.3.0 -> 0.4.2 (backup, clients kept, zone, blocks kept)"
 chk "master 0.3.0 running" sh -c "docker exec $MASTER sh -c 'cd /opt/swarmblock-master && docker compose ps --status running -q master' | grep -q ."
 docker exec "$MASTER" swarmblockctl decision block 203.0.114.9 --zone default --ttl 1h --reason "update test" 2>&1 | tee "$WORK/decision-before.txt"
 echo "--- client list before the update:"; active_clients | tee "$WORK/clients-before.txt"
@@ -162,7 +162,7 @@ chk "zone default still there" sh -c "docker exec $MASTER swarmblockctl zone lis
 chk "block 203.0.114.9 still listed after the update" sh -c "docker exec $MASTER swarmblockctl decision list --zone default | grep -q 203.0.114.9"
 echo "--- client list after the update:"; active_clients | tee "$WORK/clients-after.txt"
 chk "same clients after the update (no re-enrollment)" diff -q "$WORK/clients-before.txt" "$WORK/clients-after.txt"
-chk "clients run 0.4.1 packages" sh -c "docker exec swb-ans-c1 dpkg -s swarmblock-client | grep -q '^Version: 0.4.1-1' && docker exec swb-ans-c2 dpkg -s swarmblock-client | grep -q '^Version: 0.4.1-1' && docker exec swb-ans-c3 rpm -q swarmblock-client | grep -q 'swarmblock-client-0.4.1-1'"
+chk "clients run 0.4.2 packages" sh -c "docker exec swb-ans-c1 dpkg -s swarmblock-client | grep -q '^Version: 0.4.2-1' && docker exec swb-ans-c2 dpkg -s swarmblock-client | grep -q '^Version: 0.4.2-1' && docker exec swb-ans-c3 rpm -q swarmblock-client | grep -q 'swarmblock-client-0.4.2-1'"
 ap site.yml "${SET[@]}" > "$WORK/run4.log" 2>&1; echo "rc=$?"
 chk "run after the update: green" recap_clean "$WORK/run4.log"
 chk "run after the update: changed=0" recap_unchanged "$WORK/run4.log"
@@ -432,7 +432,7 @@ wait_systemd swb-ans-m12
 inventory "$WORK/hosts-m12.ini" 10.98.0.16
 docker cp "$WORK/hosts-m12.ini" "$CTL:/w/inv-m12.ini"
 docker exec "$CTL" sh -c "rm -rf /w/group_vars && cp -r $ANS/inventory/group_vars /w/group_vars"
-docker exec -e ANSIBLE_REMOTE_USER=ansible -w "$ANS" "$CTL" ansible-playbook -i /w/inv-m12.ini site.yml "${SET[@]}" -e swarmblock_version=0.4.1 -e swarmblock_dry_run=true > "$WORK/neg-m12.log" 2>&1; rc=$?
+docker exec -e ANSIBLE_REMOTE_USER=ansible -w "$ANS" "$CTL" ansible-playbook -i /w/inv-m12.ini site.yml "${SET[@]}" -e swarmblock_version=0.4.2 -e swarmblock_dry_run=true > "$WORK/neg-m12.log" 2>&1; rc=$?
 chk "Debian 12 master: fails (rc != 0)" test "$rc" -ne 0
 chk "Debian 12 master: clear message about Compose v2" grep -q 'No Docker Compose v2 package' "$WORK/neg-m12.log"
 

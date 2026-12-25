@@ -7,7 +7,7 @@ Benutzer, Prüfungen, eigenes Zertifikat, Sicherung und Image-Update. Den Master
 [MASTER-SERVICE.md](MASTER-SERVICE.md). Ein Schnellstart mit allen Schritten bis zum Client steht in [QUICKSTART.md](QUICKSTART.md).
 
 Ersetze `master.example.org` durch den Namen, unter dem Clients den Master erreichen. Ersetze `<repository-path>` durch den
-Pfad des Quellcodes. Du holst ihn mit `git clone --branch v0.4.1 --depth 1 https://git.ar21.de/sebleh/swarmblock.git`. Die Befehle laufen auf dem Docker-Host. Debian 12 hat im Paketarchiv kein Paket für Docker Compose v2, nur v1: Nimm als Docker-Host Debian 13 oder Ubuntu 24.04.
+Pfad des Quellcodes. Du holst ihn mit `git clone --branch v0.4.2 --depth 1 https://git.ar21.de/sebleh/swarmblock.git`. Die Befehle laufen auf dem Docker-Host. Debian 12 hat im Paketarchiv kein Paket für Docker Compose v2, nur v1: Nimm als Docker-Host Debian 13 oder Ubuntu 24.04.
 
 ## Befehle auf dem Master ausführen
 
@@ -42,7 +42,7 @@ cp <repository-path>/packaging/docker-compose.yml .
 Prüfung: `ls` zeigt `docker-compose.yml`.
 
 Images: `git.ar21.de/sebleh/swarmblock-master:panel` enthält den Master mit dem Panel und ist der Standard in der Compose-Datei.
-Wähle eine feste Version mit `MASTER_IMAGE` (zum Beispiel `git.ar21.de/sebleh/swarmblock-master:0.4.1-panel`). Das Image ohne Panel
+Wähle eine feste Version mit `MASTER_IMAGE` (zum Beispiel `git.ar21.de/sebleh/swarmblock-master:0.4.2-panel`). Das Image ohne Panel
 trägt den Tag ohne `-panel`. Lokal baut `make images` im Repository die Images `swarmblock-master:panel` und `swarmblock-master:latest`
 (siehe `packaging/README.md`); setze dann `MASTER_IMAGE=swarmblock-master:panel`.
 
@@ -345,7 +345,7 @@ docker compose logs --tail 5 master
 
 Die Store-Migrationen laufen beim Start. Sichere vorher (Abschnitt 13). Prüfung: die Logzeile `master running` erscheint. Um eine
 bestimmte Version zu nutzen, setze `MASTER_IMAGE` vor dem `pull`, zum Beispiel
-`export MASTER_IMAGE=git.ar21.de/sebleh/swarmblock-master:0.4.1-panel`.
+`export MASTER_IMAGE=git.ar21.de/sebleh/swarmblock-master:0.4.2-panel`.
 
 ## 15. Fehlerbehebung
 

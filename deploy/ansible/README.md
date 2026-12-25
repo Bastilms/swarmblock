@@ -49,7 +49,7 @@ Edit `inventory/group_vars/all.yml`:
 - `swarmblock_master_host`: the name under which the clients reach the master, for example `master.example.org`. Required.
 - `swarmblock_allowlist`: your own networks, for example `["192.0.2.0/24"]`. Required: clients never block these.
   The address of the machine you run ansible from and the master address are added automatically.
-- `swarmblock_version`: the release (`0.4.1`). Leave it unless you want another version.
+- `swarmblock_version`: the release (`0.4.2`). Leave it unless you want another version.
 
 Keep `swarmblock_dry_run: true` for now (see step 6).
 
@@ -136,7 +136,7 @@ Restore steps: [MASTER-DOCKER](../../docs/en/MASTER-DOCKER.md), section 13.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `swarmblock_version` | `0.4.1` | release of master image and packages |
+| `swarmblock_version` | `0.4.2` | release of master image and packages |
 | `swarmblock_master_host` | empty (required) | DNS name of the master |
 | `swarmblock_zone` | `default` | zone of the clients |
 | `swarmblock_allowlist` | empty (required) | networks never blocked |

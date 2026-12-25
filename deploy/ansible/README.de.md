@@ -49,7 +49,7 @@ Bearbeite `inventory/group_vars/all.yml`:
 - `swarmblock_master_host`: der Name, unter dem die Clients den Master erreichen, zum Beispiel `master.example.org`. Pflicht.
 - `swarmblock_allowlist`: deine eigenen Netze, zum Beispiel `["192.0.2.0/24"]`. Pflicht: Clients blockieren diese nie.
   Die Adresse des Rechners, von dem du Ansible startest, und die Master-Adresse werden automatisch ergänzt.
-- `swarmblock_version`: die Version (`0.4.1`). Lass sie stehen, außer du möchtest eine andere Version.
+- `swarmblock_version`: die Version (`0.4.2`). Lass sie stehen, außer du möchtest eine andere Version.
 
 Lass `swarmblock_dry_run: true` vorerst stehen (siehe Schritt 6).
 
@@ -141,7 +141,7 @@ Die Schritte zur Wiederherstellung stehen in [MASTER-DOCKER](../../docs/de/MASTE
 
 | Einstellung | Standard | Bedeutung |
 |---|---|---|
-| `swarmblock_version` | `0.4.1` | Version von Master-Image und Paketen |
+| `swarmblock_version` | `0.4.2` | Version von Master-Image und Paketen |
 | `swarmblock_master_host` | leer (Pflicht) | DNS-Name des Masters |
 | `swarmblock_zone` | `default` | Zone der Clients |
 | `swarmblock_allowlist` | leer (Pflicht) | Netze, die nie gesperrt werden |

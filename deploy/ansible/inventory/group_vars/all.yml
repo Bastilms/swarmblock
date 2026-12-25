@@ -2,7 +2,7 @@
 
 # Released version (packaging/VERSION). Selects the master image and the package versions.
 # Change it and run the playbook again to update. The master is updated before the clients.
-swarmblock_version: "0.4.1"
+swarmblock_version: "0.4.2"
 
 # Name under which the clients reach the master. It must be one of the names in the master
 # certificate. REQUIRED. Example: master.example.org

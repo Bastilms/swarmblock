@@ -10,7 +10,7 @@ Debian 12 hat im Paketarchiv kein Paket für Docker Compose v2, nur v1: Nimm als
 
 ```sh
 export MASTER_HOST=master.example.org   # Name, unter dem Clients den Master erreichen
-git clone --branch v0.4.1 --depth 1 https://git.ar21.de/sebleh/swarmblock.git "$HOME/swarmblock"
+git clone --branch v0.4.2 --depth 1 https://git.ar21.de/sebleh/swarmblock.git "$HOME/swarmblock"
 mkdir -p ~/swarmblock-master && cd ~/swarmblock-master
 cp "$HOME/swarmblock/packaging/docker-compose.yml" .
 sh "$HOME/swarmblock/packaging/docker/setup.sh" "$MASTER_HOST"
