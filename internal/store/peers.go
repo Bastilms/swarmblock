@@ -441,6 +441,30 @@ func (s *sqliteStore) ActiveFrom(ctx context.Context, from string) ([]DecisionRe
 	if err != nil {
 		return nil, err
 	}
+	return scanDecisionRefs(rows)
+}
+
+// ActiveThrough returns the active decisions that the master originated or relayed: it is the origin, or its key is a
+// hop of the chain. Decisions the master delivered are included (ActiveFrom). A community decision counts only when the
+// master delivered it, because the upstream community master is the only peer that withdraws community decisions.
+// Origin and hops are matched as dropPeerVotes matches votes. The query starts at peer_chains, so only adopted
+// decisions are read; the hop test scans those rows, as relay has no index. A relay that is not valid JSON, or an
+// empty one, has no hops.
+func (s *sqliteStore) ActiveThrough(ctx context.Context, masterID string) ([]DecisionRef, error) {
+	rows, err := s.r.QueryContext(ctx, `SELECT c.zone, lower(hex(c.decision_id)), d.target FROM peer_chains c
+		JOIN decisions d ON d.zone = c.zone AND d.id = c.decision_id
+		WHERE d.removed_at_ms = 0 AND (c.from_peer = ?1 OR (d.source = 'peer' AND (
+			json_extract(d.body, '$.origin') = ?1
+			OR EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(c.relay) THEN c.relay ELSE '{}' END, '$.hops') h
+				WHERE json_extract(h.value, '$.key_id') = (SELECT key_id FROM peers WHERE master_id = ?1)))))`, masterID)
+	if err != nil {
+		return nil, err
+	}
+	return scanDecisionRefs(rows)
+}
+
+// scanDecisionRefs reads rows of zone, ID and target, and closes them.
+func scanDecisionRefs(rows *sql.Rows) ([]DecisionRef, error) {
 	defer rows.Close()
 	var out []DecisionRef
 	for rows.Next() {
@@ -449,6 +473,7 @@ func (s *sqliteStore) ActiveFrom(ctx context.Context, from string) ([]DecisionRe
 		if err := rows.Scan(&r.Zone, &r.ID, &target); err != nil {
 			return nil, err
 		}
+		var err error
 		if r.Target, err = netip.ParsePrefix(target); err != nil {
 			return nil, err
 		}

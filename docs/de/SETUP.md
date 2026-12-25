@@ -1199,6 +1199,11 @@ swarmblockctl peer remove master-b --keep-key   # entfernt den Peer, sein Schlü
 `peer remove` und `peer withdraw` fragen nach einer Bestätigung, außer man gibt `--yes` an. `peer update` ändert außerdem
 `--endpoint` (die Adresse, zu der dieser Master verbindet) und `--tls-server-name` (den Namen, den er prüft).
 
+`peer disable` und `peer remove` nehmen alle Entscheidungen zurück, die der Peer geliefert hat, und auch die, die er
+erzeugt oder weitergeleitet hat und die über einen anderen Peer kamen. Ist der Peer wieder aktiv, kommen solche
+weitergeleiteten Sperren erst mit der nächsten Lieferung zurück. Community-Entscheidungen sind die Ausnahme: Sie werden
+nur zurückgenommen, wenn der Peer selbst sie geliefert hat.
+
 Hinweise:
 
 - **Wer verbindet sich.** Haben beide Master ein `peer_endpoint`, verbindet sich der Master mit der lexikografisch kleineren

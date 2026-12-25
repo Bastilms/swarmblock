@@ -1220,6 +1220,10 @@ swarmblockctl peer remove master-b --keep-key   # removes the peer, its key stay
 `peer remove` and `peer withdraw` ask for confirmation, unless you pass `--yes`. `peer update` also changes `--endpoint` (the
 address this master connects to) and `--tls-server-name` (the name it checks).
 
+`peer disable` and `peer remove` withdraw every decision that the peer delivered, and also those that it created or
+relayed and that came through another peer. When the peer is enabled again, such relayed blocks come back only with
+their next delivery. Community decisions are the exception: they are withdrawn only if the peer itself delivered them.
+
 Notes:
 
 - **Who connects.** If both masters have a `peer_endpoint`, the master with the lexicographically smaller `master_id` connects

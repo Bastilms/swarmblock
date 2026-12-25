@@ -376,6 +376,8 @@ type Store interface {
 	DropPeerVotes(ctx context.Context, masterID string, full bool) error
 	PeerChain(ctx context.Context, zone, id string) (Chain, bool, error)
 	ActiveFrom(ctx context.Context, from string) ([]DecisionRef, error)
+	// ActiveThrough returns the active decisions the master originated or relayed (see peers.go).
+	ActiveThrough(ctx context.Context, masterID string) ([]DecisionRef, error)
 	ActiveByID(ctx context.Context, id string) ([]wire.Decision, error)
 	DecisionAny(ctx context.Context, zone, id string) (wire.Decision, bool, error)
 	AddReport(ctx context.Context, r Report, windowStartMs int64, lim ReportLimits) error

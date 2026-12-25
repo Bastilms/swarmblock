@@ -401,7 +401,14 @@ func (m *Master) updatePeer(ctx context.Context, actor Actor, masterID string, c
 		"trust_level": p.TrustLevel, "role": p.Role, "canary": p.Canary, "endpoint": p.Endpoint,
 		"operator": p.OperatorID,
 	})
-	if (before.Enabled && !p.Enabled) || (before.Receive == "apply" && p.Receive != "apply") {
+	if ch.Enabled != nil && !p.Enabled {
+		// The withdrawal is one transaction per decision and may outlive the request: a cut-off request must not leave
+		// the peer enabled with part of its blocks gone.
+		ctx = context.WithoutCancel(ctx)
+		if _, err := m.withdrawThrough(ctx, p.MasterID, "peer disabled"); err != nil {
+			return store.Peer{}, err
+		}
+	} else if before.Receive == "apply" && p.Receive != "apply" {
 		if _, err := m.withdrawAllFrom(ctx, p.MasterID, "peer disabled or no longer applied", true); err != nil {
 			return store.Peer{}, err
 		}
@@ -486,9 +493,12 @@ func (m *Master) removePeer(ctx context.Context, actor Actor, action, masterID s
 	details := map[string]any{"key_id": p.KeyID, "keep_key": keepKey}
 	maps.Copy(details, extra)
 	audit := m.auditBy(actor, action, masterID, details)
+	// The withdrawal is one transaction per decision and may outlive the request: a cut-off request must not leave
+	// the peer behind with part of its blocks gone.
+	ctx = context.WithoutCancel(ctx)
 	m.stopDialer(masterID)
 	err = m.locked(func() error {
-		if _, err := m.withdrawAllFrom(ctx, masterID, "peer removed", true); err != nil {
+		if _, err := m.withdrawThrough(ctx, masterID, "peer removed"); err != nil {
 			return err
 		}
 		if !keepKey {
@@ -548,6 +558,22 @@ func (m *Master) withdrawAllFrom(ctx context.Context, from, reason string, relay
 	if err != nil {
 		return 0, err
 	}
+	return m.withdrawRefs(ctx, refs, from, reason, relayed)
+}
+
+// withdrawThrough removes the active decisions that the peer originated or relayed, whoever delivered them, and
+// returns their number; the caller holds the decide lock. Like withdrawAllFrom it is not forwarded. Each removal is
+// its own transaction, and the query reads the rows that are still active, so a repeated call completes the work.
+// The peer row must still exist: its key identifies the hops.
+func (m *Master) withdrawThrough(ctx context.Context, masterID, reason string) (int, error) {
+	refs, err := m.st.ActiveThrough(ctx, masterID)
+	if err != nil {
+		return 0, err
+	}
+	return m.withdrawRefs(ctx, refs, masterID, reason, true)
+}
+
+func (m *Master) withdrawRefs(ctx context.Context, refs []store.DecisionRef, from, reason string, relayed bool) (int, error) {
 	for _, r := range refs {
 		if err := m.withdrawLocked(ctx, r.Zone, r.ID, false, relayed, from, reason); err != nil {
 			return 0, err

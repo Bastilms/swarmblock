@@ -198,6 +198,20 @@ func (m *Master) receiveDecision(ctx context.Context, p store.Peer, rd wire.Rela
 	if !cur.Enabled || cur.Receive != p.Receive || !origin.Enabled {
 		return peer.Reject(peer.ReasonDisabled, "peer %s or its origin changed", p.MasterID)
 	}
+	// A hop disabled or removed while the message waited for the lock: it would stay in the chain of the adopted block.
+	ps, err := m.st.Peers(ctx)
+	if err != nil {
+		return err
+	}
+	keys := map[string]bool{}
+	for _, q := range ps {
+		if q.Enabled {
+			keys[q.KeyID] = true
+		}
+	}
+	if !hopsEnabled(relay, keys) {
+		return peer.Reject(peer.ReasonDisabled, "a hop of decision %s is disabled or removed", d.ID)
+	}
 	// A revocation that came in while the message was checked: the lock makes it visible here.
 	revoked, err = m.revoked(ctx, d.ID, d.Origin, now)
 	if err != nil {
