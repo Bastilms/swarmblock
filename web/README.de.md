@@ -16,7 +16,7 @@ Auf dem Host wird nichts installiert; alle Befehle laufen im Node-Container:
 
 ```sh
 cd web
-RUN='docker run --rm -v "$PWD":/web -v swarmblock-npm:/root/.npm -w /web node:22-bookworm'
+RUN='docker run --rm -v "$PWD/..":/work -v swarmblock-npm:/root/.npm -w /work/web node:22-bookworm'
 eval $RUN npm ci
 eval $RUN npm run typecheck
 eval $RUN npm run lint
@@ -26,7 +26,7 @@ eval $RUN npm audit --omit=dev
 
 # Entwicklungsserver auf Port 5173; /api/v1 wird an den Master weitergeleitet
 docker run --rm -p 5173:5173 -e SWARMBLOCK_API=http://host.docker.internal:8443 \
-  -v "$PWD":/web -v swarmblock-npm:/root/.npm -w /web node:22-bookworm npm run dev
+  -v "$PWD/..":/work -v swarmblock-npm:/root/.npm -w /work/web node:22-bookworm npm run dev
 ```
 
 `make web` im Repository-Wurzelverzeichnis führt dieselben Prüfungen aus (Typprüfung, Lint, Tests, Build und Audit).

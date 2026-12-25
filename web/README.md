@@ -15,7 +15,7 @@ Install nothing on the host; all commands run in the Node container:
 
 ```sh
 cd web
-RUN='docker run --rm -v "$PWD":/web -v swarmblock-npm:/root/.npm -w /web node:22-bookworm'
+RUN='docker run --rm -v "$PWD/..":/work -v swarmblock-npm:/root/.npm -w /work/web node:22-bookworm'
 eval $RUN npm ci
 eval $RUN npm run typecheck
 eval $RUN npm run lint
@@ -25,7 +25,7 @@ eval $RUN npm audit --omit=dev
 
 # Dev server on port 5173; /api/v1 is forwarded to the master
 docker run --rm -p 5173:5173 -e SWARMBLOCK_API=http://host.docker.internal:8443 \
-  -v "$PWD":/web -v swarmblock-npm:/root/.npm -w /web node:22-bookworm npm run dev
+  -v "$PWD/..":/work -v swarmblock-npm:/root/.npm -w /work/web node:22-bookworm npm run dev
 ```
 
 `make web` in the repository root runs the same checks (typecheck, lint, test, build and audit).

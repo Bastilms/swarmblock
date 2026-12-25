@@ -169,7 +169,8 @@ chk "login without Origin answers 403" sh -c "docker exec swb-set-att sh -c 'cur
 
 say "panel build and delivery (MASTER-SERVICE.md)"
 docker run -d --name swb-set-web node:22-bookworm sleep 3600 >/dev/null
-docker exec swb-set-web mkdir -p /web
+docker exec swb-set-web mkdir -p /web /scenarios
+docker cp "$ROOT/scenarios/default.toml" swb-set-web:/scenarios/   # the panel includes the default package
 for f in package.json package-lock.json index.html tsconfig.json vite.config.ts eslint.config.js src; do
     docker cp "$ROOT/web/$f" "swb-set-web:/web/"
 done

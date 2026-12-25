@@ -11,6 +11,8 @@ export default defineConfig({
   build: { sourcemap: false, target: 'es2022' },
   server: {
     host: true,
+    // The scenarios page includes ../scenarios/default.toml; nothing else outside web/ is served.
+    fs: { allow: ['.', '../scenarios'] },
     proxy: { '/api/v1': { target, changeOrigin: false } },
   },
   test: {

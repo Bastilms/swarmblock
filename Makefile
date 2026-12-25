@@ -71,8 +71,9 @@ build:
 bouncer-cross:
 	$(GO_RUN) sh -c 'for os in freebsd windows; do GOOS=$$os GOARCH=amd64 go build -trimpath -ldflags="-s -w -X main.version=$(APP_VERSION)" -o dist/bouncer/$$os-amd64/ ./cmd/swarmblock-bouncer ./cmd/swarmblockctl || exit 1; done'
 
+# The panel includes scenarios/default.toml, so the container needs the whole project.
 web:
-	$(DOCKER) run --rm -v "$(CURDIR)/web":/web -w /web $(NODE_IMAGE) \
+	$(DOCKER) run --rm $(PROJECT)/web $(NODE_IMAGE) \
 	  sh -c 'npm ci && npm run typecheck && npm run lint && npm test && npm run build && npm audit --omit=dev'
 
 migrations:
