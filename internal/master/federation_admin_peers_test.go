@@ -34,9 +34,14 @@ func pollFrom(t *testing.T, n *fedNode, to *fedNode) error {
 // listener. The imposter fails the same way as the unknown master, while the real peer gets through.
 func TestUnknownMasterAndImposterAreRefused(t *testing.T) {
 	a, b := pair(t)
-	if err := pollFrom(t, a, b); err != nil {
-		t.Fatalf("the real peer is refused: %v", err)
-	}
+	// alpha's own sender may have a batch running; beta then answers 429 (one batch per peer at a time).
+	fedWait(t, "beta to accept a batch of the real peer", func() bool {
+		err := pollFrom(t, a, b)
+		if err != nil && !strings.Contains(err.Error(), "429") {
+			t.Fatalf("the real peer is refused: %v", err)
+		}
+		return err == nil
+	})
 
 	stranger := newFedNode(t, "gamma", false)
 	stranger.peer(b, "none", "{}")
