@@ -1,0 +1,13 @@
+# Template for the Docker master. setup.sh replaces @HOST@ with the host name and writes config/master.toml.
+# Paths inside the container are fixed by packaging/docker-compose.yml.
+master_id = "master-1"
+data_dir = "/var/lib/swarmblock"
+passphrase_file = "/run/secrets/keystore_passphrase"
+server_names = ["@HOST@", "localhost"]
+enroll_public_endpoint = "@HOST@:7444"
+admin_listen = "172.28.50.10:8443"
+admin_allowed_networks = ["172.28.50.0/24"]
+admin_allowed_origins = ["https://localhost:8443", "https://@HOST@:8443"]
+admin_cert_file = "/etc/swarmblock/admin.crt"
+admin_key_file = "/etc/swarmblock/admin.key"
+admin_panel_dir = "/usr/share/swarmblock/panel"

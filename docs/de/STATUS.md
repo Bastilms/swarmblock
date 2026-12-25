@@ -82,9 +82,7 @@ Die Schnittstellen `Store`, `Bus` und `KeyStore` bleiben im Code für den große
 - Signal-IDs sind 128-Bit-Zufallswerte in Hex (`internal/client/detect/detect.go`), nicht UUIDv7 wie in TECH_STACK 6.1 steht.
 - Die Admin-API startet `run` nur, wenn `admin_listen` gesetzt ist. Ohne sie hat `swarmblockctl` keinen Master, mit dem
   er sprechen kann.
-- Tests: Bei dieser Prüfung (22.12.2026) hatte `internal/master` 4 fehlschlagende Tests und `internal/master/api` 1
-  (`TestHandshakeLimitWaitsForFreeSlot`, `TestAdjustAuditNamesItsCause`,
-  `TestAdminWideBlockThatCannotBeCutIsKeptAndAlarmedOnce`, `TestRemovedClientLosesInMemoryState`,
-  `TestFailedAuthenticationsAreRateLimitedPerSource`). Die anderen geprüften Pakete (peer, access, portal, bouncer,
-  client, enforce, ctl, scenario, liststore, store, session, pki) laufen durch. Die Master-Pakete wurden während des
-  Schreibens dieses Dokuments geändert.
+- Peering, bekannte Grenzen: Lässt ein weiterleitender Peer dieselbe Sperre immer wieder weg und liefert sie neu, entsteht
+  jedes Mal ein neuer Eintrag, höchstens 100 pro Stunde und Peer. Zieht der Operator die Sperren eines Peers zurück, nachdem
+  der Peer sie selbst weggelassen hat, können sie über einen anderen Peer zurückkommen. Nutzen zwei Master dieselbe
+  Entscheidungs-ID, teilen sie sich eine Bestätigung.

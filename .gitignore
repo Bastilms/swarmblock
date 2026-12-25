@@ -2,3 +2,9 @@
 /web/node_modules
 /web/dist
 /dist/
+
+# Master keys and secrets from packaging/docker/setup.sh (never commit)
+/packaging/config/
+/packaging/secrets/
+/packaging/docker/config/
+/packaging/docker/secrets/

@@ -60,7 +60,7 @@ fi
 if [ "$upgrade" -eq 0 ]; then
     cat <<EOF
 swarmblock-client is installed. The services are NOT enabled yet.
-Next steps (see the client setup in docs/en/SETUP.md, chapter 6, of the swarmblock repository):
+Next steps (see the client setup in docs/en/CLIENT.md of the swarmblock repository):
   1. Create /etc/swarmblock/client.toml and /etc/swarmblock/enforcer.toml
      (examples: $DOC_DIR/examples/).
   2. Enroll the client as root: swarmblock-client enroll (see the setup guide).

@@ -81,8 +81,6 @@ The interfaces `Store`, `Bus` and `KeyStore` stay in the code for the large mode
 - Signal IDs are 128-bit random values in hex (`internal/client/detect/detect.go`), not UUIDv7 as TECH_STACK 6.1 says.
 - The admin API is started by `run` only when `admin_listen` is set. Without it, the commands of `swarmblockctl` have
   no master to talk to.
-- Tests: during this check (2026-12-22) `internal/master` had 4 failing tests and `internal/master/api` 1 failing test
-  (`TestHandshakeLimitWaitsForFreeSlot`, `TestAdjustAuditNamesItsCause`, `TestAdminWideBlockThatCannotBeCutIsKeptAndAlarmedOnce`,
-  `TestRemovedClientLosesInMemoryState`, `TestFailedAuthenticationsAreRateLimitedPerSource`). The other packages
-  checked here (peer, access, portal, bouncer, client, enforce, ctl, scenario, liststore, store, session, pki) pass.
-  The master packages were being changed while this document was written.
+- Peering, known limits: a relaying peer that keeps dropping and delivering the same block again creates a new entry each
+  time, at most 100 per hour and peer. If the operator withdraws the blocks of a peer after that peer dropped them itself,
+  they can come back through another peer. If two masters use the same decision ID, they share one confirmation.

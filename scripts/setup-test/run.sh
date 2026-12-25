@@ -1,5 +1,6 @@
 #!/bin/bash
-# Setup test of swarmblock in containers: follows docs/de/SETUP.md chapters 2 to 9 and the Compose path of 3.1.
+# Setup test of swarmblock in containers: follows docs/de/CLIENT.md, docs/de/MASTER-SERVICE.md and docs/de/SETUP.md
+# (chapters 1 to 8) and the Docker master of docs/de/MASTER-DOCKER.md (last part).
 #
 # Needs: docker (Colima VM), the image golang:1 and node:22-bookworm (pulled on first use), about 15 minutes
 # (two waits: a block of 6 minutes and a master outage of 4 minutes).
@@ -42,7 +43,7 @@ mkdir -p "$WORK"
 ARCH_PKG=""
 VERSION=$(tr -d ' \n' < "$ROOT/packaging/VERSION")
 
-# ---------------------------------------------------------------- chapter 2: base image, containers, software
+# ---------------------------------------------------------------- base image, containers, software (CLIENT.md, MASTER-SERVICE.md)
 start_ct() { # <name> <hostname> <ip> <volume>
     docker run -d --privileged --cgroupns=host --name "$1" --hostname "$2" --network "$NET" --ip "$3" \
         --tmpfs /run --tmpfs /run/lock -v /sys/fs/cgroup:/sys/fs/cgroup:rw -v "$4" swb-set-base >/dev/null
@@ -58,7 +59,7 @@ wait_systemd() { # wait until systemd is past its start-up
 }
 hosts() { docker exec "$1" sh -c "grep -q master.example.org /etc/hosts || echo '$MASTER_IP master.example.org' >> /etc/hosts"; }
 
-say "2: base image and containers"
+say "base image and containers"
 docker build -q -t swb-set-base -f "$ROOT/scripts/setup-test/base.Dockerfile" "$ROOT/scripts/setup-test" >/dev/null || exit 1
 docker network create --subnet 10.99.0.0/24 "$NET" >/dev/null || exit 1
 start_ct swb-set-master master "$MASTER_IP" swb-set-master-var:/var/lib/swarmblock-master
@@ -69,7 +70,7 @@ for c in swb-set-master swb-set-c1 swb-set-c2 swb-set-att; do wait_systemd "$c";
 ARCH=$(docker run --rm golang:1 uname -m)
 case "$ARCH" in aarch64) ARCH_PKG=arm64 ;; x86_64) ARCH_PKG=amd64 ;; *) echo "unsupported $ARCH"; exit 1 ;; esac
 
-say "2.3 / 2.4: binaries and client packages"
+say "binaries and client packages (SETUP.md, appendix A and B)"
 # SWB_SKIP_BUILD=1 reuses dist/bin and dist/client-packages from the last successful build (for a tree that does not compile).
 if [ "${SWB_SKIP_BUILD:-0}" != 1 ]; then
     docker run --rm --name swb-set-build --cpus 2 -e GOFLAGS=-p=2 -e CGO_ENABLED=0 \
@@ -89,8 +90,8 @@ docker cp "$ROOT/dist/bin/swarmblockctl" swb-set-att:/usr/local/bin/swarmblockct
 docker cp "$ROOT/dist/client-packages/swarmblock-client_${VERSION}-1_${ARCH_PKG}.deb" swb-set-c1:/root/swarmblock-client.deb
 docker cp "$ROOT/dist/client-packages/swarmblock-client_${VERSION}-1_${ARCH_PKG}.deb" swb-set-c2:/root/swarmblock-client.deb
 
-# ---------------------------------------------------------------- chapter 3.2: master as systemd service
-say "3.2: master"
+# ---------------------------------------------------------------- master as systemd service (MASTER-SERVICE.md)
+say "master (MASTER-SERVICE.md)"
 docker exec -i swb-set-master bash -s <<'EOF'
 set -e; cd /root/swarmblock
 sudo install -m 0644 packaging/sysusers.d/swarmblock.conf /usr/lib/sysusers.d/swarmblock.conf
@@ -125,8 +126,8 @@ chk "master active after restart" docker exec swb-set-master systemctl is-active
 docker restart swb-set-master >/dev/null; sleep 10; hosts swb-set-master
 chk "master active after container reboot" docker exec swb-set-master systemctl is-active --quiet swarmblock-master.service
 
-# ---------------------------------------------------------------- chapter 4: admin API, token, user, panel
-say "4: admin API, token, users, panel"
+# ---------------------------------------------------------------- admin API, token, user, panel (MASTER-SERVICE.md, SETUP.md chapter 2 and 3)
+say "admin API, token, users, panel"
 docker exec -i swb-set-master bash -s <<'EOF'
 set -e
 sudo openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 365 \
@@ -166,7 +167,7 @@ docker exec swb-set-att sh -c 'PW=$(cat /root/alice-pw.txt); CODE=$(oathtool -b 
 chk "login with password and TOTP answers 200" sh -c "docker exec swb-set-att cat /root/login.code | grep -q 200"
 chk "login without Origin answers 403" sh -c "docker exec swb-set-att sh -c 'curl -s -o /dev/null -w %{http_code} -X POST https://master.example.org:8443/api/v1/session/login --cacert /root/.config/swarmblock/admin.crt -H \"Content-Type: application/json\" -d \"{}\"' | grep -q 403"
 
-say "4.5: panel build and delivery"
+say "panel build and delivery (MASTER-SERVICE.md)"
 docker run -d --name swb-set-web node:22-bookworm sleep 3600 >/dev/null
 docker exec swb-set-web mkdir -p /web
 for f in package.json package-lock.json index.html tsconfig.json vite.config.ts eslint.config.js src; do
@@ -181,8 +182,8 @@ sleep 3
 chk "login page served over TLS" sh -c "docker exec swb-set-att curl -s --cacert /root/.config/swarmblock/admin.crt https://master.example.org:8443/ | grep -q 'swarmblock Webpanel'"
 docker rm -f swb-set-web >/dev/null
 
-# ---------------------------------------------------------------- chapter 6: clients (package, enrollment, daemon)
-say "6: clients"
+# ---------------------------------------------------------------- clients (package, enrollment, daemon; CLIENT.md)
+say "clients (CLIENT.md)"
 enroll_client() { # <container>: client.toml, enroll token, enforcer.toml; prints the client id
     local c=$1 tok id
     docker exec -i "$c" bash -s <<'EOF'
@@ -244,8 +245,8 @@ chk "c1 daemon reaches the enforcer socket" docker exec swb-set-c1 sh -c "sudo -
 chk "c2 daemon reaches the enforcer socket" docker exec swb-set-c2 sh -c "sudo -u swarmblock /usr/bin/swarmblock-client status -config /etc/swarmblock/client.toml | grep -q 'backend: nftables'"
 chk "c1 master reachable" docker exec swb-set-c1 sh -c "journalctl -u swarmblock-client.service --no-pager | grep -q 'master reachable'"
 
-# ---------------------------------------------------------------- chapter 7: scenarios (master signing, distribution)
-say "7: scenarios"
+# ---------------------------------------------------------------- scenarios (SETUP.md chapter 6)
+say "scenarios"
 docker exec swb-set-master sudo -u swarmblock-master /usr/bin/swarmblock-master scenario sign -config /etc/swarmblock/master.toml -in /etc/swarmblock/scenarios.toml -out /var/lib/swarmblock-master/scenarios.pkg
 chk "signed package verifies (8 scenarios)" sh -c "docker exec swb-set-master sudo -u swarmblock-master /usr/bin/swarmblock-master scenario verify -config /etc/swarmblock/master.toml -in /var/lib/swarmblock-master/scenarios.pkg | grep -q '8 scenarios'"
 docker cp "$ROOT/scenarios/default.toml" swb-set-att:/root/default.toml
@@ -255,8 +256,8 @@ wait_for 60 docker exec swb-set-c2 sh -c "journalctl -u swarmblock-client.servic
 chk "c1 received the distributed package" docker exec swb-set-c1 sh -c "journalctl -u swarmblock-client.service --no-pager | grep -q 'received scenarios\" count=8'"
 chk "c2 received the distributed package" docker exec swb-set-c2 sh -c "journalctl -u swarmblock-client.service --no-pager | grep -q 'received scenarios\" count=8'"
 
-# ---------------------------------------------------------------- chapter 8: attack lines (public source address)
-say "8: attack lines from $PUB"
+# ---------------------------------------------------------------- test attack (public source address)
+say "test attack from $PUB (SETUP.md chapter 7)"
 docker exec swb-set-att sh -c "ip addr add $PUB/32 dev eth0"
 for c in swb-set-c1 swb-set-c2; do docker exec "$c" sh -c "ip route add $PUB/32 via $ATT_IP"; done
 docker exec swb-set-att sh -c 'apt-get install -y -qq sshpass >/dev/null 2>&1'
@@ -356,8 +357,8 @@ chk "real sshd line in c1 journal" sh -c "docker exec swb-set-c1 journalctl -u s
 chk "real nginx line in c1 access log" sh -c "docker exec swb-set-c1 grep -q 'POST /wp-login.php HTTP/1.1\" 401' /var/log/nginx/access.log"
 chk "master accepted standard signals" sh -c "docker exec swb-set-master sh -c 'curl -s http://127.0.0.1:9464/metrics | grep -q \"signals_accepted_total{zone=\\\"default\\\"}\"'"
 
-# ---------------------------------------------------------------- chapter 9: operation
-say "9: operation"
+# ---------------------------------------------------------------- operation (SETUP.md chapter 8)
+say "operation"
 docker exec swb-set-att sh -c "swarmblockctl decision block $PUB --zone default --ttl 3h --reason 'master down test' >/dev/null"
 sleep 8
 docker exec swb-set-master systemctl stop swarmblock-master.service
@@ -376,16 +377,17 @@ docker exec swb-set-c2 sh -c 'systemctl disable --now swarmblock-client.service 
 chk "uninstall keeps /etc/swarmblock, state and users" docker exec swb-set-c2 sh -c 'test -d /etc/swarmblock -a -d /var/lib/swarmblock -a -n "$(id -u swarmblock 2>/dev/null)"'
 docker exec swb-set-att sh -c "swarmblockctl decision remove $(docker exec swb-set-att sh -c "swarmblockctl decision list --zone default | awk 'NR==2{print \$1}'") --zone default --yes >/dev/null 2>&1" || true
 
-# ---------------------------------------------------------------- chapter 3.1: Compose path
-say "3.1: Compose"
+# ---------------------------------------------------------------- Docker master (MASTER-DOCKER.md)
+say "Docker master (MASTER-DOCKER.md)"
 if docker compose version >/dev/null 2>&1; then
-    mkdir -p "$WORK/compose/config" "$WORK/compose/secrets" "$WORK/compose/ctx"
+    mkdir -p "$WORK/compose/ctx"
     cp "$ROOT/packaging/docker-compose.yml" "$WORK/compose/"
-    chmod 0700 "$WORK/compose/secrets"
-    openssl rand -base64 32 > "$WORK/compose/secrets/keystore_passphrase"; chmod 0600 "$WORK/compose/secrets/keystore_passphrase"
-    printf 'master_id = "master-1"\ndata_dir = "/var/lib/swarmblock"\npassphrase_file = "/run/secrets/keystore_passphrase"\nserver_names = ["master.example.org"]\nenroll_public_endpoint = "master.example.org:7444"\n' > "$WORK/compose/config/master.toml"
+    # setup.sh creates config/ and secrets/ in the current directory. It changes owners only as root, so the owner
+    # warning printed on a normal user's run is expected; the containers below read the files as their owner anyway.
+    (cd "$WORK/compose" && sh "$ROOT/packaging/docker/setup.sh" master.example.org) >/dev/null 2>&1
+    chk "setup.sh created config and secrets" sh -c "test -s '$WORK/compose/config/master.toml' -a -s '$WORK/compose/secrets/keystore_passphrase' -a -s '$WORK/compose/config/admin.crt'"
     cp "$ROOT/dist/bin/swarmblock-master" "$WORK/compose/ctx/"
-    printf 'FROM swb-set-base\nRUN useradd --uid 65532 --no-create-home swbmaster && mkdir -p /var/lib/swarmblock /etc/swarmblock && chown 65532:65532 /var/lib/swarmblock && chmod 0700 /var/lib/swarmblock\nCOPY swarmblock-master /usr/local/bin/swarmblock-master\nUSER 65532:65532\nWORKDIR /var/lib/swarmblock\nVOLUME ["/var/lib/swarmblock"]\nENTRYPOINT ["/usr/local/bin/swarmblock-master"]\nCMD ["run", "--config", "/etc/swarmblock/master.toml"]\n' > "$WORK/compose/ctx/Dockerfile"
+    printf 'FROM swb-set-base\nRUN useradd --uid 65532 --no-create-home swbmaster && mkdir -p /var/lib/swarmblock /etc/swarmblock /usr/share/swarmblock/panel && chown 65532:65532 /var/lib/swarmblock && chmod 0700 /var/lib/swarmblock\nCOPY swarmblock-master /usr/local/bin/swarmblock-master\nUSER 65532:65532\nWORKDIR /var/lib/swarmblock\nVOLUME ["/var/lib/swarmblock"]\nENTRYPOINT ["/usr/local/bin/swarmblock-master"]\nCMD ["run", "--config", "/etc/swarmblock/master.toml"]\n' > "$WORK/compose/ctx/Dockerfile"
     docker build -q -t swb-set-master:latest "$WORK/compose/ctx" >/dev/null
     cd "$WORK/compose" || exit 1
     export MASTER_IMAGE=swb-set-master:latest

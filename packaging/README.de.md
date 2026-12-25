@@ -70,7 +70,7 @@ und behält `/etc/swarmblock`, die Zustandsverzeichnisse `/var/lib/swarmblock*` 
 
 Abhängigkeiten, deklariert in `packaging/client/nfpm.yaml`: `systemd` (für `systemd-sysusers`, `systemd-tmpfiles`,
 `systemctl`) in beiden Formaten; `nftables` wird in beiden Formaten empfohlen (der Standard-Backend des Enforcers). Die
-Backends iptables/ipset und ufw brauchen weitere Werkzeuge und sind nicht deklariert; siehe `docs/de/SETUP.md`, Kapitel 6.4.
+Backends iptables/ipset und ufw brauchen weitere Werkzeuge und sind nicht deklariert; siehe [docs/de/CLIENT.md](../docs/de/CLIENT.md), Abschnitt „enforcer.toml“.
 
 ### Dateien in `client/`
 
@@ -179,15 +179,15 @@ das Token darf keine Steuerzeichen enthalten. Beides wird vor jeder Anfrage gepr
 3. Es veröffentlicht die Version des Baums mit `publish.sh` im Alpine-Image der Pipeline.
 4. Es startet Gäste mit Debian 12, Ubuntu 24.04 und Rocky Linux 9 (systemd als PID 1). Jeder Gast vertraut der Test-CA und
    bildet `git.ar21.de` auf das TLS-Front ab. Die Befehle stammen zur Laufzeit aus der englischen Anleitung
-   (`docs/en/SETUP.md`, Kapitel 2.1), der Test führt also aus, was die Anleitung ausgibt. Die deutsche Anleitung muss dieselben
+   (`docs/en/CLIENT.md`, Abschnitt „Paket-Repository einrichten“), der Test führt also aus, was die Anleitung ausgibt. Die deutsche Anleitung muss dieselben
    Befehle ausgeben; der Test prüft das.
 5. Pro Gast: ein geänderter signierter Index (`InRelease`), ein geänderter `Packages`-Index und ein geändertes `.deb` (apt)
    bzw. eine geänderte `repomd.xml` und ein geändertes `.rpm` (dnf) werden abgelehnt; die Installation liefert die erwarteten
    Benutzer, Gruppen, Verzeichnisse und Units und keinen aktivierten Dienst; danach die Konfiguration aus den Beispielen und
-   ein laufender Dienst (siehe Hinweis unten); die Aktualisierung auf 0.3.0 mit den Befehlen der Anleitung startet nur den
+   ein laufender Dienst (siehe Hinweis unten); die Aktualisierung auf 0.3.0 mit den Befehlen des Tests startet nur den
    laufenden Dienst neu; Entfernung und auf Debian und Ubuntu auch Purge behalten Konfiguration, Zustand und Benutzer.
 
-Nicht abgedeckt: die Private Registry mit Token und die eigene CA aus Kapitel 2.1 (die CA-Schritte sind die, die der Test für
+Nicht abgedeckt: die Private Registry mit Token und die eigene CA aus Anhang C von `docs/de/SETUP.md` (die CA-Schritte sind die, die der Test für
 seine eigene CA nutzt; die Token-Schritte werden nicht ausgeführt), x86_64-Pakete zur Laufzeit und ein echter Master. Der
 Enforcer startet nicht ohne eingetragenen Client; der Test ersetzt nur seinen `ExecStart` durch ein Drop-in (`sleep infinity`),
 damit das `try-restart` des Pakets beobachtet werden kann. Der echte Start des Enforcers wird hier nicht getestet.
@@ -302,7 +302,7 @@ Woodpecker ist die einzige CI und baut die Pakete und Images. Die Prüfungen des
   scheitert der Unit-Start in systemd (Status 216/GROUP). Das Skript nach der Installation legt keine Mitgliedschaft an und warnt
   auch nicht bei fehlender Gruppe. Benutzer und Verzeichnisse werden in jedem Fall angelegt.
 - Die `.rpm`-Dateien sind nicht signiert (kein `rpmsign`-Schritt). Die von Forgejo erzeugte Repo-Datei (`/api/packages/<Eigentümer>/rpm.repo`)
-  setzt `gpgcheck=1`, wodurch dnf diese Pakete ablehnt. Die dnf-Schritte in `docs/de/SETUP.md`, Kapitel 2.1, setzen daher
+  setzt `gpgcheck=1`, wodurch dnf diese Pakete ablehnt. Die dnf-Schritte in [docs/de/CLIENT.md](../docs/de/CLIENT.md) setzen daher
   `gpgcheck=0` und `repo_gpgcheck=1` und verwenden dieselbe `baseurl` und `gpgkey` wie die erzeugte Datei. Noch nicht getestet: die
   Prüfung der Metadaten-Signatur mit einem veröffentlichten Paket. Nie beide Prüfungen zugleich abschalten.
 - nfpm schreibt nur die in `nfpm.yaml` deklarierten Abhängigkeiten; auf dem Build-Host läuft keine automatische Erkennung.

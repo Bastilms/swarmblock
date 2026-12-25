@@ -69,7 +69,7 @@ keeps `/etc/swarmblock`, the state directories `/var/lib/swarmblock*` and the us
 
 Dependencies, declared in `packaging/client/nfpm.yaml`: `systemd` (for `systemd-sysusers`, `systemd-tmpfiles`,
 `systemctl`) in both formats; `nftables` is recommended in both formats (the default enforcer backend). The
-iptables/ipset and ufw backends need further tools and are not declared; see `docs/en/SETUP.md`, chapter 6.4.
+iptables/ipset and ufw backends need further tools and are not declared; see `docs/en/CLIENT.md`, section `enforcer.toml`.
 
 ### Files in `client/`
 
@@ -176,15 +176,15 @@ token must not contain control characters. Both are checked before any request.
    Forgejo. Nothing is sent to git.ar21.de or any other outside service.
 3. It publishes the version of the tree with `publish.sh`, in the alpine image of the pipeline.
 4. It starts Debian 12, Ubuntu 24.04 and Rocky Linux 9 guests (systemd as PID 1). Each guest trusts the test CA and
-   maps `git.ar21.de` to the TLS front. The commands are taken from the English guide (`docs/en/SETUP.md`, chapter 2.1) at
+   maps `git.ar21.de` to the TLS front. The commands are taken from the English guide (`docs/en/CLIENT.md`, section "Set up the package repository") at
    run time, so the test runs what the guide prints. The German guide must print the same commands; the test checks that.
 5. Per guest: a changed signed index (`InRelease`), a changed `Packages` index and a changed `.deb` (apt), or a changed
    `repomd.xml` and a changed `.rpm` (dnf) are refused; the install gives the expected users, groups, directories,
    units and no enabled service; the configuration from the examples and one running service (see the note below); the
-   upgrade to 0.3.0 with the guide's commands restarts the running service and nothing else; removal and, on Debian and
+   upgrade to 0.3.0 with the commands of the test restarts the running service and nothing else; removal and, on Debian and
    Ubuntu, purge keep the configuration, the state and the users.
 
-Not covered: the private registry with a token and the own CA of chapter 2.1 (the CA steps are the ones the test uses for
+Not covered: the private registry with a token and the own CA of appendix C of `docs/en/SETUP.md` (the CA steps are the ones the test uses for
 its own CA; the token steps are not run), x86_64 packages at run time, and a real master. The enforcer does not start
 without an enrolled client; the test replaces only its `ExecStart` with a drop-in (`sleep infinity`), so that the
 package's `try-restart` can be observed. The real enforcer start is not tested here.
@@ -297,7 +297,7 @@ Woodpecker is the only CI and builds the packages and images. The checks of the 
   not exist, systemd fails the unit start (status 216/GROUP). The post-installation script neither adds a membership
   nor warns about a missing group. The users and directories are created in every case.
 - The `.rpm` files are not signed (no `rpmsign` step). Forgejo's generated repo file (`/api/packages/<owner>/rpm.repo`)
-  sets `gpgcheck=1`, which makes dnf refuse these packages. The dnf steps in `docs/en/SETUP.md` 8.0 therefore set
+  sets `gpgcheck=1`, which makes dnf refuse these packages. The dnf steps in `docs/en/CLIENT.md`, section "Rocky, Alma, RHEL 9 (dnf)", therefore set
   `gpgcheck=0` and `repo_gpgcheck=1` and use the same `baseurl` and `gpgkey` as the generated file. Not yet tested: the
   metadata signature check with a published package. Never switch off both checks at once.
 - nfpm writes only the dependencies declared in `nfpm.yaml`; no automatic detection runs on the build host.

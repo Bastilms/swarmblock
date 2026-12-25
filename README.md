@@ -1,4 +1,4 @@
-**Documentation:** [English](docs/en/SETUP.md) · [Deutsch](docs/de/SETUP.md) – [all documents in both languages](#documentation)
+**Documentation:** quick start in [English](docs/en/QUICKSTART.md) · [Deutsch](docs/de/QUICKSTART.md) – [all documents in both languages](#documentation)
 
 # swarmblock
 
@@ -54,9 +54,11 @@ The Rust version, release **v0.1.2**, is kept in branch `rust`.
 Install the client from the packages (`.deb` or `.rpm`), set up the master with its configuration, and enroll the
 client with a one-time token. Step by step, with the commands of the Go version:
 
-- [docs/en/SETUP.md](docs/en/SETUP.md) – installation, master, admin access, zones and enrollment, client, enforcer,
-  scenarios, bouncers, peers, community master and access master
-- [packaging/README.md](packaging/README.md) – Docker Compose and systemd for the master
+- [Quick start](docs/en/QUICKSTART.md): a master in Docker with the web panel, and one client
+- Master: [with Docker Compose](docs/en/MASTER-DOCKER.md) or [as a systemd service](docs/en/MASTER-SERVICE.md)
+- [Client](docs/en/CLIENT.md): installation and configuration
+- [Setup reference](docs/en/SETUP.md): zones, scenarios, operation, bouncers, peers, community master and access master
+- [packaging/README.md](packaging/README.md) – packaging, Docker Compose file and systemd units
 
 The client needs no admin access; the master needs an administrator for zones and for approving clients.
 
@@ -100,7 +102,11 @@ Language: English or Deutsch. Both languages are kept in step: a change is made 
 | Document | English | Deutsch |
 |---|---|---|
 | How the code works (processes, listeners, flows, storage, rules) | [docs/en/ARCHITECTURE.md](docs/en/ARCHITECTURE.md) | [docs/de/ARCHITECTURE.md](docs/de/ARCHITECTURE.md) |
-| Setup, step by step | [docs/en/SETUP.md](docs/en/SETUP.md) | [docs/de/SETUP.md](docs/de/SETUP.md) |
+| Quick start (Docker master, one client) | [docs/en/QUICKSTART.md](docs/en/QUICKSTART.md) | [docs/de/QUICKSTART.md](docs/de/QUICKSTART.md) |
+| Master with Docker Compose | [docs/en/MASTER-DOCKER.md](docs/en/MASTER-DOCKER.md) | [docs/de/MASTER-DOCKER.md](docs/de/MASTER-DOCKER.md) |
+| Master as a systemd service | [docs/en/MASTER-SERVICE.md](docs/en/MASTER-SERVICE.md) | [docs/de/MASTER-SERVICE.md](docs/de/MASTER-SERVICE.md) |
+| Client | [docs/en/CLIENT.md](docs/en/CLIENT.md) | [docs/de/CLIENT.md](docs/de/CLIENT.md) |
+| Setup reference (zones, scenarios, operation, bouncers, peers) | [docs/en/SETUP.md](docs/en/SETUP.md) | [docs/de/SETUP.md](docs/de/SETUP.md) |
 | Implementation status compared with the concept | [docs/en/STATUS.md](docs/en/STATUS.md) | [docs/de/STATUS.md](docs/de/STATUS.md) |
 | Concept, tech stack and decisions | [docs/en/TECH_STACK.md](docs/en/TECH_STACK.md) | [docs/de/TECH_STACK.md](docs/de/TECH_STACK.md) |
 | Docker Compose and systemd for the master | [packaging/README.md](packaging/README.md) | [packaging/README.de.md](packaging/README.de.md) |

@@ -8,7 +8,7 @@
 #      answers for git.ar21.de with a test CA; creates a test owner "sebleh" and repository "swarmblock",
 #   3. publishes the version of the tree with packaging/client/publish.sh (the real script, in the alpine image of the pipeline),
 #   4. starts systemd guests (Debian 12, Ubuntu 24.04, Rocky Linux 9) that map git.ar21.de to the TLS front,
-#      and runs the repository and install commands of docs/en/SETUP.md, chapter 2.1, as the guide prints them,
+#      and runs the repository and install commands of docs/en/CLIENT.md, section "Set up the package repository", as the guide prints them,
 #   5. checks the install, the refusal of changed metadata and packages, publishes the next version,
 #      upgrades the guests, removes the packages (and purges the client on Debian/Ubuntu).
 #
@@ -232,17 +232,8 @@ guest_check() {
     sed 's/^/    /' "$WORK/$1-$3.log"
 }
 
-# guide_run NAME GUIDE-HEADING SED-FILTER: runs the sh blocks of one chapter 2.1 section of the English guide
-# exactly as printed; answers the prompts of apt and dnf with yes.
-guide_run() {
-    awk -v h="$2" '
-        $0 ~ h { s = 1; next }
-        s && /^#### / { exit }
-        s && /^```sh$/ { b = 1; next }
-        b && /^```$/ { b = 0; next }
-        b { print }' "$ROOT/docs/en/SETUP.md" > "$WORK/$1-guide.sh"
-    [ -s "$WORK/$1-guide.sh" ] || fail "no shell block found in the guide for $1"
-    if [ -n "$3" ]; then sed "$3" "$WORK/$1-guide.sh" > "$WORK/$1-guide.tmp" && mv "$WORK/$1-guide.tmp" "$WORK/$1-guide.sh"; fi
+# run_guide NAME: runs $WORK/NAME-guide.sh in the guest exactly as written; answers the prompts of apt and dnf with yes.
+run_guide() {
     $DOCKER cp "$WORK/$1-guide.sh" "$1:/tmp/guide.sh"
     if ! yes | $DOCKER exec -i "$1" sh /tmp/guide.sh >"$WORK/$1-guide.log" 2>&1; then
         sed 's/^/    /' "$WORK/$1-guide.log" >&2
@@ -255,22 +246,39 @@ guide_run() {
     sed 's/^/    /' "$WORK/$1-guide.log"
 }
 
-# same_commands ENGLISH-HEADING GERMAN-HEADING: the shell blocks of both guides must be identical.
+# inline_run NAME COMMAND...: the test's own commands for upgrade and removal (the guide does not describe them).
+inline_run() {
+    name=$1
+    shift
+    printf '%s\n' "$@" > "$WORK/$name-guide.sh"
+    run_guide "$name"
+}
+
+# guide_run NAME GUIDE-HEADING SED-FILTER: runs the sh block of one install section of the English client guide
+# (docs/en/CLIENT.md) exactly as printed. A section ends at the next heading of level 2 or 3.
+guide_run() {
+    awk -v h="$2" '
+        $0 ~ h { s = 1; next }
+        s && /^##/ { exit }
+        s && /^```sh$/ { b = 1; next }
+        b && /^```$/ { b = 0; next }
+        b { print }' "$ROOT/docs/en/CLIENT.md" > "$WORK/$1-guide.sh"
+    [ -s "$WORK/$1-guide.sh" ] || fail "no shell block found in the guide for $1"
+    if [ -n "$3" ]; then sed "$3" "$WORK/$1-guide.sh" > "$WORK/$1-guide.tmp" && mv "$WORK/$1-guide.tmp" "$WORK/$1-guide.sh"; fi
+    run_guide "$1"
+}
+
+# same_commands ENGLISH-HEADING GERMAN-HEADING: the shell blocks of both client guides must be identical.
 same_commands() {
-    awk -v h="$1" '$0 ~ h { s = 1; next } s && /^#### / { exit } s && /^```sh$/ { b = 1; next } b && /^```$/ { b = 0; next } b { print }' \
-        "$ROOT/docs/en/SETUP.md" > "$WORK/en.sh"
-    awk -v h="$2" '$0 ~ h { s = 1; next } s && /^#### / { exit } s && /^```sh$/ { b = 1; next } b && /^```$/ { b = 0; next } b { print }' \
-        "$ROOT/docs/de/SETUP.md" > "$WORK/de.sh"
+    awk -v h="$1" '$0 ~ h { s = 1; next } s && /^##/ { exit } s && /^```sh$/ { b = 1; next } b && /^```$/ { b = 0; next } b { print }' \
+        "$ROOT/docs/en/CLIENT.md" > "$WORK/en.sh"
+    awk -v h="$2" '$0 ~ h { s = 1; next } s && /^##/ { exit } s && /^```sh$/ { b = 1; next } b && /^```$/ { b = 0; next } b { print }' \
+        "$ROOT/docs/de/CLIENT.md" > "$WORK/de.sh"
     [ -s "$WORK/en.sh" ] || fail "no shell block in the English guide for $1"
     cmp -s "$WORK/en.sh" "$WORK/de.sh" || fail "English and German guide print different commands ($1 / $2)"
 }
-same_commands '^#### Debian' '^#### Debian'
-same_commands '^#### Rocky' '^#### Rocky'
-same_commands '^#### Upgrade with apt' '^#### Aktualisieren mit apt'
-same_commands '^#### Upgrade with dnf' '^#### Aktualisieren mit dnf'
-same_commands '^#### Remove with apt' '^#### Entfernen mit apt'
-same_commands '^#### Purge with apt' '^#### Vollst.* mit apt'
-same_commands '^#### Remove with dnf' '^#### Entfernen mit dnf'
+same_commands '^### Debian and Ubuntu [(]apt[)]' '^### Debian und Ubuntu [(]apt[)]'
+same_commands '^### Rocky, Alma, RHEL 9 [(]dnf[)]' '^### Rocky, Alma, RHEL 9 [(]dnf[)]'
 say "English and German guides print the same commands"
 
 # Base images: a systemd PID 1 on each distribution; the Debian and Ubuntu images keep their package docs
@@ -309,9 +317,9 @@ f_tamper() {
 f_install() {
     say "$1: install $OLD with the commands of the guide"
     if [ "$2" = deb ]; then
-        guide_run "$1" '^#### Debian' ''
+        guide_run "$1" '^### Debian and Ubuntu [(]apt[)]' ''
     else
-        guide_run "$1" '^#### Rocky' 's/sudo //g'
+        guide_run "$1" '^### Rocky, Alma, RHEL 9 [(]dnf[)]' 's/sudo //g'
     fi
     say "$1: check the install"
     guest_check "$1" "$2" check-install "$OLD"
@@ -326,9 +334,9 @@ f_configure() {
 f_upgrade() {
     say "$1: upgrade $OLD to $NEW with the commands of the guide"
     if [ "$2" = deb ]; then
-        guide_run "$1" '^#### Upgrade with apt' ''
+        inline_run "$1" 'apt-get update' 'apt-get install swarmblock-client'
     else
-        guide_run "$1" '^#### Upgrade with dnf' 's/sudo //g'
+        inline_run "$1" 'dnf upgrade --refresh swarmblock-client'
     fi
     guest_check "$1" "$2" upgrade "$NEW"
     guest_check "$1" "$2" ctl-upgrade "$NEW"
@@ -337,16 +345,16 @@ f_upgrade() {
 f_remove() {
     say "$1: remove with the commands of the guide"
     if [ "$2" = deb ]; then
-        guide_run "$1" '^#### Remove with apt' ''
+        inline_run "$1" 'apt-get remove swarmblock-client'
     else
-        guide_run "$1" '^#### Remove with dnf' 's/sudo //g'
+        inline_run "$1" 'dnf remove swarmblock-client'
     fi
     grep -q 'were KEPT' "$WORK/$1-guide.log" || fail "$1: the removal does not say which files were kept"
     guest_check "$1" "$2" remove
     guest_check "$1" "$2" ctl-remove "$NEW"
     if [ "$2" = deb ]; then
         say "$1: purge with the commands of the guide"
-        guide_run "$1" '^#### Purge with apt' ''
+        inline_run "$1" 'apt-get purge swarmblock-client'
         grep -q 'were KEPT' "$WORK/$1-guide.log" || fail "$1: the purge does not say which files were kept"
         guest_check "$1" "$2" purge
     fi
