@@ -7,7 +7,7 @@ checks, own certificate, backup and image update. The master as a system service
 [MASTER-SERVICE.md](MASTER-SERVICE.md). A quick start with all steps up to the client is in [QUICKSTART.md](QUICKSTART.md).
 
 Replace `master.example.org` with the name under which clients reach the master. Replace `<repository-path>` with the path of
-the source code. Get it with `git clone --branch v0.4.1 --depth 1 https://git.ar21.de/sebleh/swarmblock.git`. The commands run on the Docker host.
+the source code. Get it with `git clone --branch v0.4.1 --depth 1 https://git.ar21.de/sebleh/swarmblock.git`. The commands run on the Docker host. Debian 12 has no Docker Compose v2 package in its distribution (only v1): use Debian 13 or Ubuntu 24.04 as Docker host.
 
 ## Run commands on the master
 
@@ -295,7 +295,7 @@ Expected output: the client shows `STATUS pending`; after the approval `client '
 | is the master running | `docker compose ps` | `master` with `running` |
 | logs | `docker compose logs --tail 20 master` | no error line; `master running` at the start |
 | zones | `swarmblockctl zone list` | zone `default` |
-| clients | `swarmblockctl client list --zone default` | `STATUS approved` after the approval |
+| clients | `swarmblockctl client list --zone default` | `STATUS active` after the approval |
 | active blocks | `swarmblockctl decision list --zone default` | list (empty is normal) |
 
 Metrics (`metrics_listen`) listen on `127.0.0.1:9464` in the container and are not published. The Docker master does not

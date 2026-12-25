@@ -275,7 +275,7 @@ Expected output: the client shows `STATUS pending`; after the approval `client '
 | listeners | `sudo ss -ltn \| grep -E ':(7443\|7444\|8443\|9464)'` | four lines |
 | logs | `sudo journalctl -u swarmblock-master.service -n 20 --no-pager` | `master running` at the start |
 | metrics | `curl -s http://127.0.0.1:9464/metrics \| grep -m 1 '^# HELP swarmblock_'` | one line with `# HELP swarmblock_` |
-| clients | `swarmblockctl client list --zone default` | `STATUS approved` after the approval |
+| clients | `swarmblockctl client list --zone default` | `STATUS active` after the approval |
 
 Metrics need a measured value only after the first event. Outside loopback, set `metrics_token_file`
 ([SETUP.md](SETUP.md), keys of `master.toml`).

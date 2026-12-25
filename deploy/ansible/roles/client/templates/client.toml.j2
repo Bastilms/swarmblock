@@ -1,0 +1,11 @@
+# Managed by ansible (deploy/ansible). Keys: docs/en/CLIENT.md, section "client.toml".
+state_dir = "/var/lib/swarmblock"
+service_user = "swarmblock"
+allowlist = {{ client_allowlist | to_json }}
+
+[master]
+url = "https://{{ swarmblock_master_host }}:7443"
+addr = "{{ swarmblock_master_host }}:7443"
+
+[sources]
+journald_units = {{ client_units | to_json }}

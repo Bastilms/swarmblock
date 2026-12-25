@@ -7,7 +7,7 @@ Benutzer, Prüfungen, eigenes Zertifikat, Sicherung und Image-Update. Den Master
 [MASTER-SERVICE.md](MASTER-SERVICE.md). Ein Schnellstart mit allen Schritten bis zum Client steht in [QUICKSTART.md](QUICKSTART.md).
 
 Ersetze `master.example.org` durch den Namen, unter dem Clients den Master erreichen. Ersetze `<repository-path>` durch den
-Pfad des Quellcodes. Du holst ihn mit `git clone --branch v0.4.1 --depth 1 https://git.ar21.de/sebleh/swarmblock.git`. Die Befehle laufen auf dem Docker-Host.
+Pfad des Quellcodes. Du holst ihn mit `git clone --branch v0.4.1 --depth 1 https://git.ar21.de/sebleh/swarmblock.git`. Die Befehle laufen auf dem Docker-Host. Debian 12 hat im Paketarchiv kein Paket für Docker Compose v2, nur v1: Nimm als Docker-Host Debian 13 oder Ubuntu 24.04.
 
 ## Befehle auf dem Master ausführen
 

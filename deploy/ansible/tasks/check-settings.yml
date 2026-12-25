@@ -1,0 +1,25 @@
+# Settings check, included at the start of each host play (site.yml). It runs on the control machine (delegated, once),
+# so a wrong setting stops the run before any host is contacted, also with -l <host>.
+- name: Settings and host groups are complete
+  ansible.builtin.assert:
+    that:
+      - (swarmblock_version | default('')) is match('^[0-9]+\.[0-9]+\.[0-9]+\Z')
+      - (swarmblock_master_host | default('')) is match('^[A-Za-z0-9][A-Za-z0-9.-]*\Z')
+      - (swarmblock_allowlist | default([])) | length > 0
+      - >-
+        (swarmblock_allowlist | default([])) | select('match', '^[0-9A-Fa-f.:]+/[0-9]{1,3}\Z') | list | length
+        == (swarmblock_allowlist | default([])) | length
+      - (swarmblock_dry_run | default('')) | string | lower in ['true', 'false']
+      - (swarmblock_zone | default('')) is match('^[A-Za-z0-9][A-Za-z0-9._-]*\Z')
+      - groups['master'] | default([]) | length == 1
+      - groups['master'][0] is match('^[0-9A-Fa-f.:]+\Z')
+      - groups['clients'] | default([]) | select('match', '^[0-9A-Fa-f.:]+\Z') | list | length == groups['clients'] | default([]) | length
+    fail_msg: >-
+      Settings incomplete. Required: swarmblock_master_host (name of the master), swarmblock_allowlist
+      (your own networks, CIDR, at least one entry) in inventory/group_vars/all.yml, and exactly one IP
+      address in the group [master] of inventory/hosts.ini. Clients are IP addresses in [clients].
+      swarmblock_version must look like 0.4.1.
+    success_msg: "Settings complete"
+  delegate_to: localhost
+  become: false
+  run_once: true

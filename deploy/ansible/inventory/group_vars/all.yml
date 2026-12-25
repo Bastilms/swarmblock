@@ -1,0 +1,25 @@
+# swarmblock settings. Edit this file; the hosts are in inventory/hosts.ini.
+
+# Released version (packaging/VERSION). Selects the master image and the package versions.
+# Change it and run the playbook again to update. The master is updated before the clients.
+swarmblock_version: "0.4.1"
+
+# Name under which the clients reach the master. It must be one of the names in the master
+# certificate. REQUIRED. Example: master.example.org
+swarmblock_master_host: ""
+
+# Zone of the clients. Created on the master if it does not exist.
+swarmblock_zone: default
+
+# Networks that clients must never block, in CIDR notation, e.g. ["192.0.2.0/24"]. REQUIRED:
+# list your own networks. The address of the machine that runs ansible-playbook and the master
+# address are added automatically, so nobody locks themselves out.
+swarmblock_allowlist: []
+
+# true: the clients calculate the blocks and log them, but set no firewall rule (dry run).
+# Set to false to let the clients set real blocks. See README.md, "Switch off the dry run".
+swarmblock_dry_run: true
+
+# systemd units with the SSH log lines that the clients read (journald).
+# Empty: the distribution default (ssh.service on Debian and Ubuntu, sshd.service on Rocky, Alma, RHEL).
+swarmblock_journald_units: []

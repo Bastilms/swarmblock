@@ -1,0 +1,309 @@
+# Client daemon, enforcer and enrollment, as in docs/en/CLIENT.md.
+# Enrollment tokens are created on the master, handed over in memory and written to a root-only file on the client,
+# which is removed again in every case. A client that already has an identity is not enrolled again.
+# The client ID printed by enroll is kept in a root-only marker (/etc/swarmblock/.ansible-enrolled) until the approval
+# has succeeded, so an interrupted run resumes with that client and approves nothing else.
+# The marker is written by the client, so its content is checked before the master uses it.
+- name: Client - zone is a safe name (checked before the first task on the master)
+  ansible.builtin.assert:
+    that: (swarmblock_zone | default('')) is match('^[A-Za-z0-9][A-Za-z0-9._-]*\Z')
+    fail_msg: "swarmblock_zone has characters that are not allowed. Use letters, digits, dot, underscore or dash."
+
+- name: Client - facts of this host and of the master
+  ansible.builtin.set_fact:
+    client_master_ip: "{{ groups['master'][0] }}"
+    client_units: >-
+      {{ swarmblock_journald_units if (swarmblock_journald_units | length > 0)
+         else (['sshd.service'] if ansible_facts['os_family'] == 'RedHat' else ['ssh.service']) }}
+    # Command-line values (-e swarmblock_dry_run=false) are strings, so compare the text.
+    client_dry_run: "{{ swarmblock_dry_run | string | lower == 'true' }}"
+
+# The address the control machine connects from. Read without become: sudo would drop SSH_CONNECTION.
+- name: Client - address of the control machine
+  ansible.builtin.command: printenv SSH_CONNECTION
+  register: client_ssh_env
+  changed_when: false
+  become: false
+  check_mode: false
+
+- name: Client - allowlist with the control machine and the master
+  ansible.builtin.set_fact:
+    client_control_cidr: "{{ (client_ssh_env.stdout.split()[0]) ~ ('/128' if ':' in client_ssh_env.stdout.split()[0] else '/32') }}"
+    client_master_cidr: "{{ client_master_ip ~ ('/128' if ':' in client_master_ip else '/32') }}"
+
+- name: Client - allowlist used on this host
+  ansible.builtin.set_fact:
+    client_allowlist: "{{ (swarmblock_allowlist + [client_control_cidr, client_master_cidr]) | unique }}"
+
+# A line marked "# swarmblock ansible" is ours: it is created or corrected. Other lines are never touched.
+# /etc/hosts is a bind mount in containers, so it is written in place, not replaced by rename.
+- name: Client - /etc/hosts entry for the master name (marked line only)
+  ansible.builtin.shell: |
+    set -eu
+    line='{{ client_master_ip }} {{ swarmblock_master_host }} # swarmblock ansible'
+    if grep -qF '# swarmblock ansible' /etc/hosts; then
+      if grep -qxF "$line" /etc/hosts; then exit 0; fi
+      tmp=$(mktemp)
+      awk -v new="$line" '/# swarmblock ansible$/ { print new; next } { print }' /etc/hosts > "$tmp"
+      cat "$tmp" > /etc/hosts
+      rm -f "$tmp"
+      echo updated
+    elif ! getent hosts '{{ swarmblock_master_host }}' >/dev/null; then
+      echo "$line" >> /etc/hosts
+      echo added
+    fi
+  args:
+    executable: /bin/bash
+  register: client_hosts
+  changed_when: "'added' in client_hosts.stdout or 'updated' in client_hosts.stdout"
+
+- name: Client - package swarmblock-client (Debian and Ubuntu, pinned to swarmblock_version)
+  ansible.builtin.apt:
+    name: "swarmblock-client={{ swarmblock_version }}-1"
+    state: present
+    cache_valid_time: 3600
+  notify: Restart enforcer and client
+  when: ansible_facts['os_family'] == 'Debian'
+
+- name: Client - package swarmblock-client (Rocky, Alma, RHEL, pinned to swarmblock_version)
+  ansible.builtin.dnf:
+    name: "swarmblock-client-{{ swarmblock_version }}-1"
+    state: present
+  notify: Restart enforcer and client
+  when: ansible_facts['os_family'] == 'RedHat'
+
+- name: Client - /etc/swarmblock
+  ansible.builtin.file:
+    path: /etc/swarmblock
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Client - client.toml
+  ansible.builtin.template:
+    src: client.toml.j2
+    dest: /etc/swarmblock/client.toml
+    owner: root
+    group: root
+    mode: "0644"
+  register: client_client_toml
+  notify: Restart client
+
+- name: Client - identity present (master key from an earlier enrollment)
+  ansible.builtin.stat:
+    path: /etc/swarmblock/master.pub
+  register: client_identity
+  check_mode: false
+
+# Enrolled by an earlier run, not approved yet: the marker holds the client ID.
+- name: Client - enrollment marker of an earlier run
+  ansible.builtin.stat:
+    path: /etc/swarmblock/.ansible-enrolled
+  register: client_marker
+  check_mode: false
+
+- name: Client - pending client ID from the enrollment marker
+  when: client_marker.stat.exists
+  block:
+    - name: Client - read the enrollment marker
+      ansible.builtin.slurp:
+        src: /etc/swarmblock/.ansible-enrolled
+      register: client_marker_content
+      check_mode: false
+
+    - name: Client - pending client ID
+      ansible.builtin.set_fact:
+        client_pending_id: "{{ client_marker_content.content | b64decode | trim }}"
+
+- name: Client - enroll (new client only)
+  when: not client_identity.stat.exists and not ansible_check_mode
+  block:
+    - name: Client - enrollment token from the master (kept in memory, not printed)
+      ansible.builtin.command: swarmblockctl token create --zone {{ swarmblock_zone }} --kind client --ttl 1h
+      delegate_to: "{{ client_master_ip }}"
+      register: client_enroll_token
+      changed_when: true
+      no_log: true
+
+    - name: Client - token value
+      ansible.builtin.set_fact:
+        client_enroll_value: "{{ client_enroll_token.stdout | regex_search('swbe1\\.[A-Za-z0-9_.-]+') }}"
+      no_log: true
+
+    - name: Client - token into a root-only file (not printed)
+      ansible.builtin.shell: umask 077; cat > /etc/swarmblock/enroll.token
+      changed_when: true
+      args:
+        executable: /bin/sh
+        stdin: "{{ client_enroll_value }}"
+      no_log: true
+
+    - name: Client - enroll
+      ansible.builtin.command: swarmblock-client enroll -config /etc/swarmblock/client.toml -token-file /etc/swarmblock/enroll.token
+      register: client_enroll
+      changed_when: true
+
+    - name: Client - client ID printed by this enroll
+      ansible.builtin.set_fact:
+        client_new_client_id: "{{ client_enroll.stdout | regex_search('enrolled as client (\\S+)', '\\1') | first }}"
+
+    # Written right after enroll: a later failure leaves the ID here for the next run. Root only, removed after the approval.
+    - name: Client - enrollment marker (root only, removed after the approval)
+      ansible.builtin.copy:
+        content: "{{ client_new_client_id }}\n"
+        dest: /etc/swarmblock/.ansible-enrolled
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: Client - pending client ID (this run)
+      ansible.builtin.set_fact:
+        client_pending_id: "{{ client_new_client_id }}"
+  always:
+    - name: Client - remove the enrollment token file (also after a failure)
+      ansible.builtin.file:
+        path: /etc/swarmblock/enroll.token
+        state: absent
+
+# An identity without a pending approval: its client ID is in enforcer.toml.
+- name: Client - client ID of an existing identity (from enforcer.toml)
+  when: client_identity.stat.exists and client_pending_id is not defined
+  block:
+    - name: Client - enforcer.toml present
+      ansible.builtin.stat:
+        path: /etc/swarmblock/enforcer.toml
+      register: client_enforcer_file
+      check_mode: false
+
+    - name: Client - the identity has no enforcer.toml
+      ansible.builtin.assert:
+        that: client_enforcer_file.stat.exists
+        fail_msg: >-
+          This client has an identity (/etc/swarmblock/master.pub) but no /etc/swarmblock/enforcer.toml
+          and no enrollment marker (/etc/swarmblock/.ansible-enrolled). Restore the file with its client_id,
+          or remove the identity and enroll again.
+
+    - name: Client - read client_id
+      ansible.builtin.slurp:
+        src: /etc/swarmblock/enforcer.toml
+      register: client_enforcer_old
+      check_mode: false
+
+    - name: Client - client_id value
+      ansible.builtin.set_fact:
+        client_existing_client_id: "{{ (client_enforcer_old.content | b64decode) | regex_search('client_id = \"([^\"]+)\"', '\\1') | first }}"
+
+# Checked before the ID reaches enforcer.toml and before any task on the master uses it: the master derives
+# IDs from the client key (16 bytes in hex). The message does not print the value.
+- name: Client - pending client ID is a valid ID (before it is used anywhere)
+  ansible.builtin.assert:
+    that: (client_pending_id | default('')) is match('^[0-9a-f]{32}\Z')
+    fail_msg: >-
+      {{ inventory_hostname }}: the enrollment marker /etc/swarmblock/.ansible-enrolled does not hold a valid client ID
+      (32 lowercase hex characters). Nothing was approved and nothing was changed on the master. Check this client,
+      then remove the marker only if the client's enrollment is known to be good, and run the playbook again.
+  when: client_pending_id is defined
+
+- name: Client - client ID for enforcer.toml
+  ansible.builtin.set_fact:
+    client_id: "{{ client_pending_id | default(client_existing_client_id | default('', true), true) }}"
+  when: not ansible_check_mode
+
+- name: Client - peer UID of the service user
+  ansible.builtin.command: id -u swarmblock
+  register: client_uid
+  changed_when: false
+  check_mode: false
+
+- name: Client - enforcer.toml
+  ansible.builtin.template:
+    src: enforcer.toml.j2
+    dest: /etc/swarmblock/enforcer.toml
+    owner: root
+    group: root
+    mode: "0644"
+  register: client_enforcer_toml
+  notify: Restart enforcer and client
+  when: not ansible_check_mode
+
+- name: Client - services enabled and running (enforcer first)
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+    daemon_reload: true
+  loop:
+    - swarmblock-enforcer.service
+    - swarmblock-client.service
+  when: not ansible_check_mode
+
+# Restarts from changed files happen before the approval and the checks below.
+- name: Client - flush the handlers before the approval and the checks
+  ansible.builtin.meta: flush_handlers
+
+# Only the ID from the marker is approved. An approved client (active) is not approved again.
+# The list is read with a plain command; the ID is compared in Jinja, never passed to a shell.
+- name: Client - list of the clients on the master
+  ansible.builtin.command: swarmblockctl client list --zone {{ swarmblock_zone }}
+  delegate_to: "{{ client_master_ip }}"
+  register: client_list
+  changed_when: false
+  when: client_pending_id is defined and not ansible_check_mode
+
+- name: Client - status of the enrolled client (from the list)
+  ansible.builtin.set_fact:
+    client_pending_status: >-
+      {{ client_list.stdout_lines | select('match', '^' ~ client_pending_id ~ '\s')
+         | map('regex_replace', '^\S+\s+\S+\s+(\S+).*\Z', '\1') | first | default('', true) }}
+  when: client_pending_id is defined and not ansible_check_mode
+
+# The address the master must see for this ID is the inventory address of this client (see README). The master host
+# itself is the exception: the master sees the Docker bridge address there, so no address is checked.
+- name: Client - approval of the enrolled client (on the master, by the ID in the marker)
+  when: client_pending_id is defined and not ansible_check_mode and client_pending_status != 'active'
+  block:
+    - name: Client - approve (bound to this client's address)
+      ansible.builtin.command: >-
+        swarmblockctl client approve {{ client_pending_id }} --zone {{ swarmblock_zone }} --trust 0.9
+        {{ '' if inventory_hostname == client_master_ip else '--expect-address ' ~ inventory_hostname }}
+      delegate_to: "{{ client_master_ip }}"
+      register: client_approve
+      changed_when: true
+  rescue:
+    - name: Client - approval refused or failed
+      ansible.builtin.fail:
+        msg: >-
+          {{ inventory_hostname }}: the client {{ client_pending_id }} was not approved. The master refuses an approval
+          when the client does not come from this address ({{ inventory_hostname }}), for example behind NAT. Check this
+          client. If it is correct, approve it by hand on the master with swarmblockctl client approve
+          {{ client_pending_id }} --zone {{ swarmblock_zone }} --trust 0.9, then run the playbook again.
+
+- name: Client - enrollment marker removed (the approval is done)
+  ansible.builtin.file:
+    path: /etc/swarmblock/.ansible-enrolled
+    state: absent
+  when: client_pending_id is defined and not ansible_check_mode
+
+- name: Client - dry run state of the enforcer
+  ansible.builtin.command: runuser -u swarmblock -- swarmblock-client status -config /etc/swarmblock/client.toml
+  register: client_status
+  changed_when: false
+  failed_when: false
+  until: "('dry run: ' ~ ('active' if client_dry_run else 'inactive')) in client_status.stdout"
+  retries: 15
+  delay: 4
+  when: not ansible_check_mode
+
+- name: Client - the enforcer reports the wanted dry run state
+  ansible.builtin.assert:
+    that: "('dry run: ' ~ ('active' if client_dry_run else 'inactive')) in client_status.stdout"
+    fail_msg: >-
+      {{ inventory_hostname }}: the enforcer does not report dry run {{ 'active' if client_dry_run else 'inactive' }}
+      (swarmblock_dry_run). Output of the status command: {{ client_status.stdout }} {{ client_status.stderr }}
+  when: not ansible_check_mode
+
+- name: Client - summary
+  ansible.builtin.debug:
+    msg: "{{ inventory_hostname }}: client ready, dry run {{ 'on' if client_dry_run else 'off' }}, allowlist {{ client_allowlist | join(', ') }}"
+  when: not ansible_check_mode

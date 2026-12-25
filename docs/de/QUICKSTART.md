@@ -6,6 +6,8 @@ Dieser Schnellstart richtet den **Master in Docker** mit Webpanel ein und verbin
 
 ## 1. Dateien holen und einrichten (Docker-Host)
 
+Debian 12 hat im Paketarchiv kein Paket für Docker Compose v2, nur v1: Nimm als Docker-Host Debian 13 oder Ubuntu 24.04.
+
 ```sh
 export MASTER_HOST=master.example.org   # Name, unter dem Clients den Master erreichen
 git clone --branch v0.4.1 --depth 1 https://git.ar21.de/sebleh/swarmblock.git "$HOME/swarmblock"

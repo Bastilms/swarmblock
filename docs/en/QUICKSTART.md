@@ -6,6 +6,8 @@ This quick start sets up the **master in Docker** with the web panel and connect
 
 ## 1. Get the files and set them up (Docker host)
 
+Debian 12 has no Docker Compose v2 package in its distribution (only v1): use Debian 13 or Ubuntu 24.04 as Docker host.
+
 ```sh
 export MASTER_HOST=master.example.org   # name under which clients reach the master
 git clone --branch v0.4.1 --depth 1 https://git.ar21.de/sebleh/swarmblock.git "$HOME/swarmblock"

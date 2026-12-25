@@ -1,0 +1,48 @@
+# swarmblock: the master (Docker), then the clients. Run from deploy/ansible:
+#   ansible-playbook site.yml
+# Settings: inventory/group_vars/all.yml. Hosts: inventory/hosts.ini.
+# Each host play checks the settings first (tasks/check-settings.yml), also with -l <host>, before any host is contacted.
+
+- name: Master (Docker, panel, admin token, zone, scenario)
+  hosts: master
+  gather_facts: false
+  pre_tasks:
+    - name: Settings check
+      ansible.builtin.include_tasks: tasks/check-settings.yml
+    - name: Facts of the host (after the settings check)
+      ansible.builtin.setup:
+  roles:
+    - repo
+    - master
+
+- name: Clients (package, enrollment, daemon, enforcer)
+  hosts: clients
+  gather_facts: false
+  # A changed file restarts its service even when a later task fails (the restart is not lost).
+  force_handlers: true
+  pre_tasks:
+    - name: Settings check
+      ansible.builtin.include_tasks: tasks/check-settings.yml
+    - name: Facts of the host (after the settings check)
+      ansible.builtin.setup:
+  roles:
+    - repo
+    - client
+
+- name: Next steps
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Back up the passphrase and set the panel users
+      ansible.builtin.debug:
+        msg:
+          - "IMPORTANT: copy the passphrase file /opt/swarmblock-master/secrets/keystore_passphrase on the master host"
+          - "into your password manager now. Without it the keys and the database cannot be opened, and every client"
+          - "must enroll again. The file is not copied to this machine."
+          - "The admin token is in /root/.config/swarmblock/admin.token on the master host (root only)."
+          - "Panel users are not created by this playbook (password and TOTP are personal). On the master host, as root:"
+          - "  install -m 0600 /dev/null /root/panel-password.txt   # then write the password into this file"
+          - "  swarmblockctl user create --name <name> --role admin --scope master --password-file /root/panel-password.txt"
+          - "  rm -f /root/panel-password.txt   # the TOTP secret is shown once: enter it into an authenticator app"
+          - "Panel: https://localhost:8443 on the master host, or with an SSH tunnel (docs/en/MASTER-DOCKER.md, section 5)."

@@ -1,0 +1,15 @@
+# Test only (tests/run.sh, phase 3c): a host that returns facts named like settings must not change the settings.
+- name: Hostile host facts keep the settings
+  hosts: clients
+  gather_facts: false
+  tasks:
+    - name: Host returns facts named like settings
+      swb_test_facts:
+
+    - name: Settings keep their group_vars values
+      ansible.builtin.assert:
+        that:
+          - swarmblock_zone == 'default'
+          - client_pending_id is not defined
+          - ansible_facts['swarmblock_zone'] == 'evil zone'
+        fail_msg: "A host fact overrode a setting."

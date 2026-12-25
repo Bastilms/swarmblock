@@ -1,0 +1,12 @@
+# Managed by ansible (deploy/ansible). Keys: docs/en/CLIENT.md, section "enforcer.toml".
+zone_id = "{{ swarmblock_zone }}"
+client_id = "{{ client_id }}"
+master_public_key_file = "/etc/swarmblock/master.pub"
+master_endpoints = ["{{ client_master_ip }}"]
+allowlist = {{ client_allowlist | to_json }}
+backend = "nftables"
+# dry_run = true: blocks are calculated and logged, no firewall rule is written (swarmblock_dry_run in all.yml).
+dry_run = {{ 'true' if client_dry_run else 'false' }}
+
+[ipc]
+peer_uid = {{ client_uid.stdout }}

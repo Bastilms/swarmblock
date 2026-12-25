@@ -1,0 +1,56 @@
+# Package repository of swarmblock (public, no login), set up as in docs/en/CLIENT.md.
+- name: Repo - the distribution is supported
+  ansible.builtin.assert:
+    that: ansible_facts['os_family'] in ['Debian', 'RedHat']
+    fail_msg: "Unsupported distribution {{ ansible_facts['distribution'] }}. Supported: Debian, Ubuntu, Rocky, Alma, RHEL 9."
+
+- name: Repo - keyring directory (Debian and Ubuntu)
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: ansible_facts['os_family'] == 'Debian'
+
+- name: Repo - repository key present (Debian and Ubuntu)
+  ansible.builtin.stat:
+    path: /etc/apt/keyrings/swarmblock-forgejo.asc
+  register: repo_key_file
+  check_mode: false
+  when: ansible_facts['os_family'] == 'Debian'
+
+# Downloaded once; a later run does not fetch it again (check mode would report a change otherwise).
+- name: Repo - repository key (Debian and Ubuntu)
+  ansible.builtin.get_url:
+    url: https://git.ar21.de/api/packages/sebleh/debian/repository.key
+    dest: /etc/apt/keyrings/swarmblock-forgejo.asc
+    owner: root
+    group: root
+    mode: "0644"
+  register: repo_key
+  when: ansible_facts['os_family'] == 'Debian' and not repo_key_file.stat.exists
+
+- name: Repo - apt source (Debian and Ubuntu)
+  ansible.builtin.template:
+    src: swarmblock.list.j2
+    dest: /etc/apt/sources.list.d/swarmblock.list
+    owner: root
+    group: root
+    mode: "0644"
+  register: repo_apt
+  when: ansible_facts['os_family'] == 'Debian'
+
+- name: Repo - refresh the package index after a change
+  ansible.builtin.apt:
+    update_cache: true
+  when: ansible_facts['os_family'] == 'Debian' and (repo_key is changed or repo_apt is changed)
+
+- name: Repo - dnf repository file (Rocky, Alma, RHEL)
+  ansible.builtin.template:
+    src: swarmblock.repo.j2
+    dest: /etc/yum.repos.d/swarmblock.repo
+    owner: root
+    group: root
+    mode: "0644"
+  when: ansible_facts['os_family'] == 'RedHat'

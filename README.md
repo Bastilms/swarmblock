@@ -58,6 +58,7 @@ client with a one-time token. Step by step, with the commands of the Go version:
 - Master: [with Docker Compose](docs/en/MASTER-DOCKER.md) or [as a systemd service](docs/en/MASTER-SERVICE.md)
 - [Client](docs/en/CLIENT.md): installation and configuration
 - [Setup reference](docs/en/SETUP.md): zones, scenarios, operation, bouncers, peers, community master and access master
+- [Deployment with Ansible](deploy/ansible/README.md) (English, [Deutsch](deploy/ansible/README.de.md)): master and clients from the package repository
 - [packaging/README.md](packaging/README.md) – packaging, Docker Compose file and systemd units
 
 The client needs no admin access; the master needs an administrator for zones and for approving clients.

@@ -1,0 +1,482 @@
+# Master in Docker with the web panel, as in docs/en/MASTER-DOCKER.md and docs/en/QUICKSTART.md.
+# Secrets (passphrase, keys, admin token) are created on this host and never leave it.
+- name: Master - Debian or Ubuntu
+  ansible.builtin.assert:
+    that: ansible_facts['distribution'] in ['Debian', 'Ubuntu']
+    fail_msg: "The master runs on Debian or Ubuntu (Docker from the distribution). {{ ansible_facts['distribution'] }} is not supported for the master."
+
+- name: Master - is Docker Compose v2 installed
+  ansible.builtin.command: docker compose version
+  register: master_compose
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Master - install Docker and Compose v2 from the distribution
+  when: master_compose.rc != 0 and not ansible_check_mode
+  block:
+    - name: Master - Docker Engine
+      ansible.builtin.apt:
+        name: docker.io
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    # Compose v2 only from the distribution: docker-compose-v2 (Ubuntu) or docker-compose when its candidate is v2 (Debian 13).
+    # Debian 12 offers only v1, so this fails with a message. No third-party repository is added.
+    - name: Master - find the Compose v2 package
+      ansible.builtin.shell: |
+        set -o pipefail
+        if apt-cache show docker-compose-v2 >/dev/null 2>&1; then
+          echo docker-compose-v2
+        elif apt-cache policy docker-compose | awk '/Candidate:/ {print $2}' | grep -q '^2\.'; then
+          echo docker-compose
+        else
+          exit 1
+        fi
+      args:
+        executable: /bin/bash
+      register: master_compose_pkg
+      changed_when: false
+      failed_when: false
+
+    - name: Master - Compose v2 package exists
+      ansible.builtin.assert:
+        that: master_compose_pkg.rc == 0
+        fail_msg: >-
+          No Docker Compose v2 package on {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}
+          (this release offers only Compose v1). Install Docker Compose v2 yourself
+          (Docker's documentation), then run the playbook again. No third-party repository is added here.
+
+    - name: Master - install Compose v2
+      ansible.builtin.apt:
+        name: "{{ master_compose_pkg.stdout | trim }}"
+        state: present
+
+    - name: Master - Docker service
+      ansible.builtin.systemd:
+        name: docker
+        enabled: true
+        state: started
+
+- name: Master - Docker Compose v2 works
+  ansible.builtin.command: docker compose version
+  register: master_compose2
+  changed_when: false
+  when: not ansible_check_mode
+  check_mode: false
+
+- name: Master - swarmblockctl from the package repository (admin CLI)
+  ansible.builtin.apt:
+    name: "swarmblockctl={{ swarmblock_version }}-1"
+    state: present
+    cache_valid_time: 3600
+
+- name: Master - project directory and backup directory
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: /opt/swarmblock-master, mode: "0755" }
+    - { path: /opt/swarmblock-master/setup, mode: "0755" }
+    - { path: /opt/swarmblock-master/scenarios, mode: "0755" }
+    - { path: /opt/swarmblock-master/backup, mode: "0700" }
+
+- name: Master - compose file and setup files from the repository (copied from the control machine)
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - { src: "{{ playbook_dir }}/../../packaging/docker-compose.yml", dest: /opt/swarmblock-master/docker-compose.yml, mode: "0644" }
+    - { src: "{{ playbook_dir }}/../../packaging/docker/setup.sh", dest: /opt/swarmblock-master/setup/setup.sh, mode: "0644" }
+    - { src: "{{ playbook_dir }}/../../packaging/docker/master.toml", dest: /opt/swarmblock-master/setup/master.toml, mode: "0644" }
+
+- name: Master - scenario package from the repository
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../../scenarios/default.toml"
+    dest: /opt/swarmblock-master/scenarios/default.toml
+    owner: root
+    group: root
+    mode: "0644"
+  register: master_scenario_file
+
+# setup.sh creates config/ and secrets/ (passphrase, admin certificate and key, master.toml). Existing files are kept.
+- name: Master - setup.sh (passphrase, certificate, master.toml; created on this host only)
+  ansible.builtin.command: sh setup/setup.sh {{ swarmblock_master_host }}
+  args:
+    chdir: /opt/swarmblock-master
+  register: master_setup
+  changed_when: "'created:' in master_setup.stdout"
+  when: not ansible_check_mode
+
+- name: Master - the passphrase file is readable by the container user only
+  ansible.builtin.stat:
+    path: /opt/swarmblock-master/secrets/keystore_passphrase
+  register: master_pass
+  check_mode: false
+
+- name: Master - the initialisation marker
+  ansible.builtin.stat:
+    path: /opt/swarmblock-master/.initialised
+  register: master_init_marker
+  check_mode: false
+
+- name: Master - current .env (empty on the first run)
+  ansible.builtin.shell: cat /opt/swarmblock-master/.env 2>/dev/null || true
+  args:
+    executable: /bin/sh
+  register: master_env_old
+  changed_when: false
+  check_mode: false
+
+- name: Master - image of this run and of the previous setup
+  ansible.builtin.set_fact:
+    master_image: "git.ar21.de/sebleh/swarmblock-master:{{ swarmblock_version }}-panel"
+    master_old_image: "{{ master_env_old.stdout | regex_search('MASTER_IMAGE=([^\\s]+)', '\\1') | default('', true) | first | default('', true) }}"
+
+# An update is pending when an initialised master runs another image. .env names the old image until the backup succeeded.
+- name: Master - an update is pending
+  ansible.builtin.set_fact:
+    master_update_pending: "{{ master_init_marker.stat.exists and master_old_image != '' and master_old_image != master_image }}"
+
+- name: Master - .env for docker compose (first start; an update writes it after the backup)
+  ansible.builtin.template:
+    src: env.j2
+    dest: /opt/swarmblock-master/.env
+    owner: root
+    group: root
+    mode: "0644"
+  when: not master_update_pending and not ansible_check_mode
+
+# Update: a backup of the volume first (stop, archive, start), as in docs/en/MASTER-DOCKER.md, section 13.
+# The archive is written under a temporary name (umask 077 inside the container) and renamed when complete.
+# .env is changed only after the backup succeeded. On a failure the old master is started again and the run stops.
+- name: Master - backup before an image update
+  when: master_update_pending and not ansible_check_mode
+  block:
+    - name: Master - time of the backup
+      ansible.builtin.command: date -u +%Y%m%dT%H%M%SZ
+      register: master_backup_time
+      changed_when: false
+
+    - name: Master - stop the master for the backup
+      ansible.builtin.command: docker compose stop master
+      changed_when: true
+      args:
+        chdir: /opt/swarmblock-master
+
+    - name: "Master - archive the volume (contains the keys: root only)"
+      ansible.builtin.shell: |
+        set -o pipefail
+        dir=/opt/swarmblock-master/backup
+        name=master-data-{{ master_old_image.split(':')[-1] }}-{{ master_backup_time.stdout }}.tar.gz
+        rm -f "$dir/$name.partial"
+        docker run --rm --network none -v swarmblock-master_master-data:/data:ro -v "$dir:/backup" alpine:3.22 \
+          sh -c 'umask 077 && tar czf "/backup/$1.partial" -C /data .' sh "$name" \
+          && mv "$dir/$name.partial" "$dir/$name"
+      args:
+        executable: /bin/bash
+      changed_when: true
+
+    - name: Master - start the master again (the old image, .env is not changed yet)
+      ansible.builtin.command: docker compose start master
+      changed_when: true
+      args:
+        chdir: /opt/swarmblock-master
+  rescue:
+    - name: Master - remove an incomplete archive
+      ansible.builtin.shell: >-
+        rm -f /opt/swarmblock-master/backup/master-data-{{ master_old_image.split(':')[-1] }}-{{ master_backup_time.stdout }}.tar.gz.partial
+      args:
+        executable: /bin/sh
+      changed_when: false
+
+    - name: Master - start the old master again
+      ansible.builtin.command: docker compose start master
+      changed_when: true
+      args:
+        chdir: /opt/swarmblock-master
+
+    - name: Master - backup failed, the update is not done
+      ansible.builtin.fail:
+        msg: >-
+          Backup of the master volume failed. The master runs the old version {{ master_old_image }} again;
+          .env and the image are unchanged. Fix the backup directory /opt/swarmblock-master/backup on the master host
+          and run the playbook again.
+
+- name: Master - .env for the new image (after the backup)
+  ansible.builtin.template:
+    src: env.j2
+    dest: /opt/swarmblock-master/.env
+    owner: root
+    group: root
+    mode: "0644"
+  when: master_update_pending and not ansible_check_mode
+
+- name: Master - validate the compose file
+  ansible.builtin.command: docker compose config --quiet
+  args:
+    chdir: /opt/swarmblock-master
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Master - pull the image of this version (a no-op when it is present)
+  ansible.builtin.command: docker compose pull master
+  args:
+    chdir: /opt/swarmblock-master
+  changed_when: false
+  when: not ansible_check_mode
+
+# init runs once. It fails if the store exists already, so the marker is written only after success.
+- name: Master - init (once) and its marker
+  when: not master_init_marker.stat.exists and not ansible_check_mode
+  block:
+    - name: Master - init
+      ansible.builtin.command: docker compose run --rm master init --config /etc/swarmblock/master.toml
+      args:
+        chdir: /opt/swarmblock-master
+      changed_when: true
+
+    - name: Master - init marker
+      ansible.builtin.file:
+        path: /opt/swarmblock-master/.initialised
+        state: touch
+        owner: root
+        group: root
+        mode: "0600"
+
+# Compose recreates only a changed service; an unchanged master is left running.
+- name: Master - start, or apply the changed image or compose file
+  ansible.builtin.command: docker compose up -d master
+  args:
+    chdir: /opt/swarmblock-master
+  register: master_up
+  changed_when: "(master_up.stdout ~ master_up.stderr) is search('Started|Recreated|Created')"
+  when: not ansible_check_mode
+
+- name: Master - start time of the current container
+  ansible.builtin.shell: >-
+    {% raw %}docker inspect -f '{{.State.StartedAt}}' $(docker compose ps -q master){% endraw %}
+  args:
+    chdir: /opt/swarmblock-master
+    executable: /bin/sh
+  register: master_started_at
+  changed_when: false
+  when: not ansible_check_mode
+
+# Log lines since this container started: a running master from an earlier start does not pass.
+- name: Master - wait until the master runs
+  ansible.builtin.command: docker compose logs --no-color --since {{ master_started_at.stdout }} master
+  args:
+    chdir: /opt/swarmblock-master
+  register: master_logs
+  until: "'master running' in master_logs.stdout"
+  retries: 30
+  delay: 2
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Master - the master is running
+  ansible.builtin.command: docker compose ps --status running -q master
+  args:
+    chdir: /opt/swarmblock-master
+  register: master_running
+  changed_when: false
+  check_mode: false
+  failed_when: master_running.stdout == ''
+  when: not ansible_check_mode
+
+# Admin token and swarmblockctl (docs/en/QUICKSTART.md, step 4). On each run the admin token is renewed when it is
+# rejected or expires in less than 7 days. A rejected token cannot renew itself: the bootstrap way replaces it.
+# Token names are unique among the active tokens, so every token name gets a UTC timestamp. Tokens are written to a
+# temporary root-only file, checked to be non-empty, and then renamed. No token is printed (no_log).
+- name: Master - directory for the admin token (root only)
+  ansible.builtin.file:
+    path: /root/.config/swarmblock
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Master - swarmblockctl config with the admin token
+  ansible.builtin.template:
+    src: ctl.toml.j2
+    dest: /root/.config/swarmblock/ctl.toml
+    owner: root
+    group: root
+    mode: "0600"
+  vars:
+    master_token_name: admin.token
+
+# ok: rejected/unknown token -> bootstrap; expires in less than 7 days -> renew; otherwise ok.
+- name: Master - state of the admin token (ok, renew or bootstrap; not printed)
+  ansible.builtin.shell: |
+    set -o pipefail
+    d=/root/.config/swarmblock
+    if [ ! -s "$d/admin.token" ]; then echo bootstrap; exit 0; fi
+    if ! list=$(swarmblockctl --json api-token list 2>/dev/null); then echo bootstrap; exit 0; fi
+    id=$(cut -d. -f2 "$d/admin.token")
+    row=$(printf '%s' "$list" | tr -d ' \n' | sed 's/},{/}\n{/g' | grep "\"token_id\":\"$id\"" || true)
+    case "$row" in
+      *'"revoked_at_ms":null'*) ;;
+      *) echo bootstrap; exit 0 ;;
+    esac
+    exp=$(printf '%s' "$row" | sed -n 's/.*"expires_at_ms":\([0-9]*\).*/\1/p')
+    now=$(( $(date +%s) * 1000 ))
+    if [ -n "$exp" ] && [ $((exp - now)) -ge 604800000 ]; then echo ok; else echo renew; fi
+  args:
+    executable: /bin/bash
+  register: master_token_state
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Master - admin token renewed (expires in less than 7 days; the old token is revoked)
+  when: not ansible_check_mode and master_token_state.stdout == 'renew'
+  ansible.builtin.shell: |
+    # Stop at the first failed command, so a failed create never replaces the valid token.
+    set -eu -o pipefail
+    umask 077
+    d=/root/.config/swarmblock
+    trap 'rm -f "$d/admin.token.new"' EXIT
+    old=$(cut -d. -f2 "$d/admin.token")
+    swarmblockctl api-token create --name "ctl-$(date -u +%Y%m%d%H%M%S)" --role admin --scope master --ttl 720h > "$d/admin.token.new"
+    test -s "$d/admin.token.new"
+    mv "$d/admin.token.new" "$d/admin.token"
+    swarmblockctl --yes api-token revoke "$old"
+  args:
+    executable: /bin/bash
+  changed_when: true
+  no_log: true
+
+- name: Master - bootstrap token replaces the admin token (first run, or the admin token is rejected)
+  when: not ansible_check_mode and master_token_state.stdout == 'bootstrap'
+  block:
+    - name: Master - bootstrap token (offline, unique name, written to a temporary file first)
+      ansible.builtin.shell: |
+        # Stop at the first failed command, so a failed create never replaces the token file.
+        set -eu -o pipefail
+        umask 077
+        d=/root/.config/swarmblock
+        trap 'rm -f "$d/bootstrap.token.new"' EXIT
+        docker compose exec -T master /usr/local/bin/swarmblock-master api-token create \
+          --config /etc/swarmblock/master.toml --name "bootstrap-$(date -u +%Y%m%d%H%M%S)" --ttl 1h > "$d/bootstrap.token.new"
+        test -s "$d/bootstrap.token.new"
+        mv "$d/bootstrap.token.new" "$d/bootstrap.token"
+      args:
+        executable: /bin/bash
+        chdir: /opt/swarmblock-master
+      changed_when: true
+      no_log: true
+
+    - name: Master - swarmblockctl config with the bootstrap token
+      ansible.builtin.template:
+        src: ctl.toml.j2
+        dest: /root/.config/swarmblock/ctl.toml
+        owner: root
+        group: root
+        mode: "0600"
+      vars:
+        master_token_name: bootstrap.token
+
+    # The bootstrap token creates the admin token and revokes the rejected one (if it is still active).
+    - name: Master - admin token replaced (the rejected token is revoked)
+      ansible.builtin.shell: |
+        # Stop at the first failed command, so a failed create never replaces the valid token.
+        set -eu -o pipefail
+        umask 077
+        d=/root/.config/swarmblock
+        trap 'rm -f "$d/admin.token.new"' EXIT
+        old=""
+        if [ -s "$d/admin.token" ]; then old=$(cut -d. -f2 "$d/admin.token"); fi
+        swarmblockctl api-token create --name "ctl-$(date -u +%Y%m%d%H%M%S)" --role admin --scope master --ttl 720h > "$d/admin.token.new"
+        test -s "$d/admin.token.new"
+        mv "$d/admin.token.new" "$d/admin.token"
+        list=$(swarmblockctl --json api-token list | tr -d ' \n' | sed 's/},{/}\n{/g')
+        if [ -n "$old" ] && printf '%s\n' "$list" | grep "\"token_id\":\"$old\"" | grep -q '"revoked_at_ms":null'; then
+          swarmblockctl --yes api-token revoke "$old"
+        fi
+      args:
+        executable: /bin/bash
+      changed_when: true
+      no_log: true
+
+    - name: Master - swarmblockctl config with the admin token
+      ansible.builtin.template:
+        src: ctl.toml.j2
+        dest: /root/.config/swarmblock/ctl.toml
+        owner: root
+        group: root
+        mode: "0600"
+      vars:
+        master_token_name: admin.token
+
+# Leftovers of an interrupted setup: every active bootstrap token is revoked (by ID, through the admin token) and
+# bootstrap.token is removed. A normal run finds nothing and stays changed=0.
+- name: Master - leftover bootstrap tokens revoked and their file removed
+  ansible.builtin.shell: |
+    set -eu -o pipefail
+    d=/root/.config/swarmblock
+    list=$(swarmblockctl --json api-token list)
+    objs=$(printf '%s' "$list" | tr -d ' \n' | sed 's/},{/}\n{/g')
+    ids=$(printf '%s\n' "$objs" | grep '"name":"bootstrap' | grep '"revoked_at_ms":null' | sed -n 's/.*"token_id":"\([^"]*\)".*/\1/p' || true)
+    for id in $ids; do
+      swarmblockctl --yes api-token revoke "$id"
+      echo revoked
+    done
+    if [ -e "$d/bootstrap.token" ]; then
+      rm -f "$d/bootstrap.token"
+      echo removed
+    fi
+  args:
+    executable: /bin/bash
+  register: master_leftovers
+  changed_when: "'revoked' in master_leftovers.stdout or 'removed' in master_leftovers.stdout"
+  when: not ansible_check_mode
+  no_log: true
+
+- name: Master - zone exists
+  ansible.builtin.command: swarmblockctl zone list
+  register: master_zones
+  changed_when: false
+  check_mode: false
+  when: not ansible_check_mode
+
+- name: Master - zone created
+  ansible.builtin.command: swarmblockctl zone create {{ swarmblock_zone }}
+  changed_when: true
+  when: not ansible_check_mode and (master_zones.stdout | regex_search('(?m)^' ~ swarmblock_zone ~ '\\s')) is none
+
+- name: Master - scenario package (on a new or changed file)
+  when: not ansible_check_mode
+  block:
+    - name: Master - scenario marker
+      ansible.builtin.stat:
+        path: /opt/swarmblock-master/scenarios/.applied
+      register: master_scen_marker
+      check_mode: false
+
+    - name: Master - scenario package set
+      ansible.builtin.command: swarmblockctl scenario set /opt/swarmblock-master/scenarios/default.toml --yes
+      changed_when: true
+      when: master_scenario_file.changed or not master_scen_marker.stat.exists
+
+    - name: Master - scenario marker
+      ansible.builtin.file:
+        path: /opt/swarmblock-master/scenarios/.applied
+        state: touch
+        mode: "0644"
+      when: master_scenario_file.changed or not master_scen_marker.stat.exists
+
+- name: Master - summary
+  ansible.builtin.debug:
+    msg:
+      - "Master {{ master_image }} is set up. Zone: {{ swarmblock_zone }}."
+      - "Clients are enrolled by the client play; the master must be reachable on 7443 and 7444."
+  when: not ansible_check_mode

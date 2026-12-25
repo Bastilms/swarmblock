@@ -8,3 +8,6 @@
 /packaging/secrets/
 /packaging/docker/config/
 /packaging/docker/secrets/
+
+# Real inventory of the Ansible deployment (IP addresses; copy of inventory/hosts.example.ini)
+/deploy/ansible/inventory/hosts.ini

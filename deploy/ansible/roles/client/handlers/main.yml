@@ -1,0 +1,18 @@
+# enforcer.toml and package changes: the enforcer and the daemon restart together (docs/en/CLIENT.md).
+# A host without an identity or a client ID (enrollment not done) is not restarted: its services are not started yet.
+- name: Restart enforcer and client
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    state: restarted
+    daemon_reload: true
+  loop:
+    - swarmblock-enforcer.service
+    - swarmblock-client.service
+  when: (client_identity.stat.exists | default(false)) or (client_id | default('') != '')
+
+# client.toml only: the daemon restarts, the enforcer does not.
+- name: Restart client
+  ansible.builtin.systemd:
+    name: swarmblock-client.service
+    state: restarted
+  when: (client_identity.stat.exists | default(false)) or (client_id | default('') != '')
