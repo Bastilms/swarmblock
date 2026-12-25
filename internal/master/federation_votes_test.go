@@ -71,9 +71,8 @@ func TestQuorumOfTwoMastersOverTheConnection(t *testing.T) {
 	if adopted != 1 {
 		t.Fatalf("%d blocks adopted for one target, want one", adopted)
 	}
-	if got := votes(t, b, netip.MustParsePrefix(target)); got != 0 {
-		t.Fatalf("%d votes left after the adoption", got)
-	}
+	// The votes are cleared right after the adoption, in a transaction of its own.
+	fedWait(t, "the votes are cleared", func() bool { return votes(t, b, netip.MustParsePrefix(target)) == 0 })
 }
 
 // Votes count only within the zone window: a vote seen before it does not join a new one.
