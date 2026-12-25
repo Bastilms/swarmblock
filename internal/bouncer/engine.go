@@ -388,3 +388,19 @@ func (e *Engine) Version() uint64 {
 	defer e.mu.Unlock()
 	return e.recv.Version()
 }
+
+// ListValid reports whether a list accepted in this run is valid at now. After a restart only the restored blocks
+// are held, so the stream and the agents ask the master for a snapshot.
+func (e *Engine) ListValid(now time.Time) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.recv.Status(now.UnixMilli()) == list.Valid
+}
+
+// ListAccepted reports whether a list was accepted in this run, valid or expired. An expired list still holds its
+// entries and takes deltas, so an agent that has one must not ask for a snapshot from version 0.
+func (e *Engine) ListAccepted(now time.Time) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.recv.Status(now.UnixMilli()) != list.Empty
+}

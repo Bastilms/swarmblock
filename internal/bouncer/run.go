@@ -128,8 +128,12 @@ func (b *Bouncer) stream(ctx context.Context, cl *http.Client) error {
 	return session.StreamLoop(ctx, cl, b.cfg.Master.URL, b.cursor, b.handle)
 }
 
-// cursor is the version of the last accepted list, from which the stream resumes.
+// cursor is the version of the last accepted list, from which the stream resumes. Without a valid list in this run
+// (after a restart only the restored blocks are held) it is 0, so that the master sends a snapshot.
 func (b *Bouncer) cursor(ctx context.Context) (uint64, error) {
+	if !b.eng.ListValid(time.Now()) {
+		return 0, nil
+	}
 	v, found, err := b.pins.Pinned(ctx, pinCursor)
 	if err != nil || !found {
 		return 0, err

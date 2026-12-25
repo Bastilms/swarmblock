@@ -108,9 +108,36 @@ func (d *daemon) pushOnce(ctx context.Context, cl *http.Client) (int, error) {
 
 // streamSync is the stream hook: it forwards each list, control frame or scenario package.
 func (d *daemon) streamSync(ctx context.Context, cl *http.Client) error {
-	return session.StreamLoop(ctx, cl, d.cfg.Master.URL, func(ctx context.Context) (uint64, error) {
-		return d.st.pinnedU64(ctx, pinCursor)
-	}, d.handleSync)
+	return session.StreamLoop(ctx, cl, d.cfg.Master.URL, d.resumeCursor, d.handleSync)
+}
+
+// resumeCursor is the version the stream resumes from. An enforcer without a valid list has only the entries of its
+// last write (once a minute), so it gets a snapshot (version 0) instead of a resume that would send nothing. An
+// enforcer that does not answer may just be starting: the stream waits for its answer rather than asking the master
+// for a snapshot that the enforcer cannot take yet. The wait ends with ctx.
+func (d *daemon) resumeCursor(ctx context.Context) (uint64, error) {
+	warned := false
+	var st *ipc.Status
+	for {
+		cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		resp, err := ipc.Call(cctx, d.cfg.EnforcerSocket, ipc.Request{Kind: ipc.KindStatus}, maxFrame)
+		cancel()
+		if err == nil && resp.Status != nil {
+			st = resp.Status
+			break
+		}
+		if !warned {
+			slog.Warn("enforcer does not answer; the stream waits for it", "err", err)
+			warned = true
+		}
+		if err := sleep(ctx, retryWait); err != nil {
+			return 0, err
+		}
+	}
+	if st.ListState != "valid" { // "valid": enforce listStateName
+		return 0, nil
+	}
+	return d.st.pinnedU64(ctx, pinCursor)
 }
 
 // handleSync takes one message of the stream. Lists and controls go to the enforcer unchanged.

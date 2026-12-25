@@ -252,6 +252,9 @@ func (a *applier) handle(req request) reply {
 		rep.Error = "unknown operation"
 	}
 	rep.Version = a.eng.Version()
+	if req.Op == opVersion && !a.eng.ListAccepted(time.Now()) {
+		rep.Version = 0 // only restored blocks: the fetch process asks for a snapshot
+	}
 	return rep
 }
 
