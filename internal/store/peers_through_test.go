@@ -125,6 +125,7 @@ func TestActiveThroughKeepsCommunityDecisions(t *testing.T) {
 // A relay that is empty, a list or not valid JSON has no hops; it must not fail the query for the other decisions.
 // The schema refuses such rows, so the test writes them with the constraint checks off.
 func TestActiveThroughIgnoresBrokenRelays(t *testing.T) {
+	skipOnPostgres(t, "PostgreSQL cannot switch the check constraints off")
 	ctx := context.Background()
 	st := openPeerStore(t)
 	if err := st.PutPeer(ctx, testPeer("gamma"), AuditEvent{AtMs: 1, Actor: "t", Action: "peer.add", Details: []byte("{}")}); err != nil {
@@ -136,7 +137,7 @@ func TestActiveThroughIgnoresBrokenRelays(t *testing.T) {
 
 	// The connection is released before the queries: an in-memory store has one connection for reads and writes.
 	func() {
-		conn, err := st.(*sqliteStore).w.Conn(ctx)
+		conn, err := st.(*sqlStore).w.Conn(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}

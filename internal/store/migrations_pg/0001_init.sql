@@ -22,6 +22,9 @@ CREATE FUNCTION json_type(doc text, path text) RETURNS text LANGUAGE sql IMMUTAB
     FROM (SELECT doc::jsonb -> substr(path, 3) AS v) AS s
 $$;
 
+-- json_valid(doc): whether the text is JSON; SQLite returns 1 or 0, the store uses it only as a condition.
+CREATE FUNCTION json_valid(doc text) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$ SELECT doc IS JSON $$;
+
 -- json_each(doc [, path]): key and value of the elements of an array or the members of an object, as text.
 CREATE FUNCTION json_each(doc text, path text DEFAULT '$') RETURNS TABLE (key text, value text) LANGUAGE sql IMMUTABLE AS $$
     WITH n AS (SELECT CASE WHEN path = '$' THEN doc::jsonb ELSE doc::jsonb -> substr(path, 3) END AS v)

@@ -453,7 +453,7 @@ func (s *sqlStore) ActiveFrom(ctx context.Context, from string) ([]DecisionRef, 
 // Origin and hops are matched as dropPeerVotes matches votes. The query starts at peer_chains, so only adopted
 // decisions are read; the hop test scans those rows, as relay has no index. A relay that is not valid JSON, or an
 // empty one, has no hops.
-func (s *sqliteStore) ActiveThrough(ctx context.Context, masterID string) ([]DecisionRef, error) {
+func (s *sqlStore) ActiveThrough(ctx context.Context, masterID string) ([]DecisionRef, error) {
 	rows, err := s.r.QueryContext(ctx, `SELECT c.zone, lower(hex(c.decision_id)), d.target FROM peer_chains c
 		JOIN decisions d ON d.zone = c.zone AND d.id = c.decision_id
 		WHERE d.removed_at_ms = 0 AND (c.from_peer = ?1 OR (d.source = 'peer' AND (
