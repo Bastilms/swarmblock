@@ -69,6 +69,8 @@ CREATE TABLE clients (
     last_addr          TEXT COLLATE "C" NOT NULL DEFAULT '',
     -- Address the administrator confirmed (protect-address); empty if none.
     confirmed_addr     TEXT COLLATE "C" NOT NULL DEFAULT '',
+    -- Program version the client last reported in its heartbeat; empty if none.
+    version            TEXT COLLATE "C" NOT NULL DEFAULT '',
     PRIMARY KEY (zone, id)
 );
 
@@ -580,3 +582,19 @@ CREATE FUNCTION bytea_min_state(state bytea, value bytea) RETURNS bytea LANGUAGE
     SELECT CASE WHEN state IS NULL OR value < state THEN value ELSE state END
 $$;
 CREATE AGGREGATE min(bytea) (SFUNC = bytea_min_state, STYPE = bytea);
+
+-- Statistics history: counters and gauges per UTC hour, kept for 30 days (internal/master/stats_collect.go).
+-- scope is 'zone' (client and zone rows) or 'peer' (zone is empty, label is the peer ID). See migration 0008.
+CREATE TABLE stats (
+    scope   TEXT COLLATE "C" NOT NULL CHECK (scope IN ('zone', 'peer')),
+    zone    TEXT COLLATE "C" NOT NULL,
+    hour    BIGINT NOT NULL,
+    client  TEXT COLLATE "C" NOT NULL,
+    metric  TEXT COLLATE "C" NOT NULL,
+    label   TEXT COLLATE "C" NOT NULL,
+    value   DOUBLE PRECISION NOT NULL,
+    PRIMARY KEY (scope, zone, metric, hour, client, label)
+);
+
+-- Pruning by hour. The key starts with the metric, so a query reads only the metrics it names.
+CREATE INDEX stats_hour ON stats (hour);

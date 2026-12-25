@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"path/filepath"
 	"testing"
@@ -11,21 +12,18 @@ const testHour = int64(1_800_000_000_000) // a full hour in Unix milliseconds
 const hourMs = int64(3_600_000)
 
 // newStatsStore opens an empty store with the zone z1 and the clients a and b.
-func newStatsStore(t *testing.T) *sqliteStore {
+func newStatsStore(t *testing.T) *sqlStore {
 	t.Helper()
 	ctx := context.Background()
-	st, err := Open(ctx, ":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	s := st.(*sqliteStore)
+	st := openStore(t)
+	s := st.(*sqlStore)
 	if err := st.CreateZone(ctx, "z1", []byte(`{}`), 1); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"a", "b"} {
-		if _, err := s.w.ExecContext(ctx, `INSERT INTO clients (zone, id, kind, public_key, key_id, status, enrolled_at_ms)
-			VALUES ('z1', ?, 'client', x'01', randomblob(32), 'active', 1)`, id); err != nil {
+		keyID := sha256.Sum256([]byte(id))
+		if _, err := s.exec(ctx, `INSERT INTO clients (zone, id, kind, public_key, key_id, status, enrolled_at_ms)
+			VALUES ('z1', ?, 'client', ?, ?, 'active', 1)`, id, []byte{1}, keyID[:]); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -186,6 +184,7 @@ func TestSetClientVersionStores(t *testing.T) {
 
 // A database of version 0.3.0 (migrations 0001 to 0007) gets the statistics table and empty versions.
 func TestMigration0008OnV030Database(t *testing.T) {
+	skipOnPostgres(t, "SQLite migrations")
 	ctx := context.Background()
 	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "m.db"))
 	if err != nil {

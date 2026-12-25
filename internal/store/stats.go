@@ -37,13 +37,14 @@ type StatHour struct {
 }
 
 // AddStats applies the samples in one transaction: all of them or none.
-func (s *sqliteStore) AddStats(ctx context.Context, samples []StatSample) error {
+func (s *sqlStore) AddStats(ctx context.Context, samples []StatSample) error {
 	if len(samples) == 0 {
 		return nil
 	}
 	return s.write(ctx, func(tx *sql.Tx) error {
+		// One statement per sample, in the same transaction: a second sample of a key sees the first one.
 		for _, x := range samples {
-			conflict := "value = value + excluded.value"
+			conflict := "value = stats.value + excluded.value"
 			if x.Gauge {
 				conflict = "value = excluded.value"
 			}
@@ -77,7 +78,7 @@ func statWhere(f StatFilter) (string, []any) {
 }
 
 // StatSums returns the counters of the filter summed per client, metric, label and bucket of bucketMs hours.
-func (s *sqliteStore) StatSums(ctx context.Context, f StatFilter, bucketMs int64) ([]StatSum, error) {
+func (s *sqlStore) StatSums(ctx context.Context, f StatFilter, bucketMs int64) ([]StatSum, error) {
 	where, args := statWhere(f)
 	args = append([]any{f.FromMs, bucketMs}, args...)
 	rows, err := s.r.QueryContext(ctx, `SELECT client, metric, label, (hour - ?) / ? AS bucket, SUM(value)
@@ -98,7 +99,7 @@ func (s *sqliteStore) StatSums(ctx context.Context, f StatFilter, bucketMs int64
 }
 
 // StatHours returns the rows of the filter for every hour, for gauges.
-func (s *sqliteStore) StatHours(ctx context.Context, f StatFilter) ([]StatHour, error) {
+func (s *sqlStore) StatHours(ctx context.Context, f StatFilter) ([]StatHour, error) {
 	where, args := statWhere(f)
 	rows, err := s.r.QueryContext(ctx, `SELECT client, metric, label, hour, value FROM stats
 		WHERE `+where+` ORDER BY hour`, args...)
@@ -118,25 +119,21 @@ func (s *sqliteStore) StatHours(ctx context.Context, f StatFilter) ([]StatHour, 
 }
 
 // PruneStats deletes the history of the hours before beforeMs.
-func (s *sqliteStore) PruneStats(ctx context.Context, beforeMs int64) (int64, error) {
-	res, err := s.w.ExecContext(ctx, `DELETE FROM stats WHERE hour < ?`, beforeMs)
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected()
+func (s *sqlStore) PruneStats(ctx context.Context, beforeMs int64) (int64, error) {
+	return execCount(ctx, s.wq(), `DELETE FROM stats WHERE hour < ?`, beforeMs)
 }
 
 // DropClientSeries deletes the trust and enforcer history of a removed client. Its signal and block counts stay:
 // the zone totals include them.
-func (s *sqliteStore) DropClientSeries(ctx context.Context, zone, client string) error {
-	_, err := s.w.ExecContext(ctx, `DELETE FROM stats WHERE scope = 'zone' AND zone = ? AND client = ?
+func (s *sqlStore) DropClientSeries(ctx context.Context, zone, client string) error {
+	_, err := s.exec(ctx, `DELETE FROM stats WHERE scope = 'zone' AND zone = ? AND client = ?
 		AND metric IN ('trust', 'enforcer')`, zone, client)
 	return err
 }
 
 // SetClientVersion stores the program version a client reported. The write only happens when it differs.
-func (s *sqliteStore) SetClientVersion(ctx context.Context, zone, id, version string) error {
-	_, err := s.w.ExecContext(ctx, `UPDATE clients SET version = ? WHERE zone = ? AND id = ? AND version <> ?`,
+func (s *sqlStore) SetClientVersion(ctx context.Context, zone, id, version string) error {
+	_, err := s.exec(ctx, `UPDATE clients SET version = ? WHERE zone = ? AND id = ? AND version <> ?`,
 		version, zone, id, version)
 	return err
 }
