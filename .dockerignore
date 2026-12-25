@@ -4,7 +4,9 @@
 dist
 graphify-out
 docs
-packaging
+# The bouncer image reads the version.
+packaging/*
+!packaging/VERSION
 Makefile
 *.md
 .DS_Store
