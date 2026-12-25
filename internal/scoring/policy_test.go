@@ -80,3 +80,24 @@ func TestSingleClientModeAcceptedWhenReachable(t *testing.T) {
 		t.Errorf("single-client mode with t_local 1.5: %v", err)
 	}
 }
+
+func TestParsePolicyKTiersAreNotMergedWithDefaults(t *testing.T) {
+	// A tier without k must fail, not take k from the default tier at the same position.
+	_, err := ParsePolicy([]byte(`{"k_tiers":[{"min_clients":0,"k":1},{"min_clients":7},{"min_clients":30}]}`))
+	if !errors.Is(err, ErrPolicy) || !strings.Contains(err.Error(), "k must be at least 1") {
+		t.Errorf("err = %v, want k must be at least 1", err)
+	}
+	// An explicit empty list is refused.
+	_, err = ParsePolicy([]byte(`{"k_tiers":[]}`))
+	if !errors.Is(err, ErrPolicy) || !strings.Contains(err.Error(), "k_tiers must not be empty") {
+		t.Errorf("empty list: err = %v", err)
+	}
+	// A stored policy without k_tiers keeps the default tiers.
+	p, err := ParsePolicy([]byte(`{"t_local":3}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.KTiers) != len(DefaultPolicy().KTiers) || p.KTiers[1] != (KTier{5, 2}) {
+		t.Errorf("k_tiers = %+v, want the defaults", p.KTiers)
+	}
+}

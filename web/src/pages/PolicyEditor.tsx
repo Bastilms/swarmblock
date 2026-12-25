@@ -37,6 +37,7 @@ function Editor({ zone, initial }: { zone: string; initial: Obj }) {
     mutationFn: () => api.putPolicy(zone, policy),
     onSuccess: (p) => {
       setPolicy(p);
+      setJsonText(JSON.stringify(p, null, 2)); // the text shows what the master saved
       return qc.invalidateQueries({ queryKey: ['policy', zone] });
     },
   });
@@ -47,13 +48,20 @@ function Editor({ zone, initial }: { zone: string; initial: Obj }) {
       else n[path[0]!] = { ...(isObj(p[path[0]!]) ? (p[path[0]!] as Obj) : {}), [path[1]!]: v };
       return n;
     });
-  const tiers = Array.isArray(policy.k_tiers) ? (policy.k_tiers as number[][]) : [];
+  const tiers: unknown[] = Array.isArray(policy.k_tiers) ? policy.k_tiers : [];
+  // A step as the master holds it: {min_clients, k}. Shows '' while a value is missing or wrong.
+  const tierVal = (t: unknown, key: 'min_clients' | 'k') => (isObj(t) && typeof t[key] === 'number' ? t[key] : '');
+  const setTier = (i: number, key: 'min_clients' | 'k', v: number) =>
+    set(['k_tiers'], tiers.map((x, j) => (j === i ? { ...(isObj(x) ? x : {}), [key]: v } : x)));
   const scenarios = isObj(policy.scenarios) ? (policy.scenarios as Record<string, Obj>) : {};
   const trust = isObj(policy.trust) ? policy.trust : {};
   const peer = isObj(policy.peer) ? policy.peer : {};
   const setScenario = (name: string, k: string, v: unknown) => set(['scenarios'], { ...scenarios, [name]: { ...scenarios[name], [k]: v } });
 
+  // Text on the JSON tab that is not applied yet. Saving refuses it, and leaving the tab keeps it.
+  const jsonDirty = tab === 'json' && jsonText !== JSON.stringify(policy, null, 2);
   const switchTab = (t: 'form' | 'json') => {
+    if (tab === 'json' && jsonDirty) return;
     if (t === 'json') setJsonText(JSON.stringify(policy, null, 2));
     setTab(t);
   };
@@ -95,12 +103,12 @@ function Editor({ zone, initial }: { zone: string; initial: Obj }) {
           <h4>k-Stufen (ab Clients, k)</h4>
           {tiers.map((t, i) => (
             <div key={i} className="inline-form">
-              <input type="number" aria-label={`Stufe ${i} min`} value={t[0] ?? ''} onChange={(e) => set(['k_tiers'], tiers.map((x, j) => (j === i ? [Number(e.target.value), x[1]] : x)))} />
-              <input type="number" aria-label={`Stufe ${i} k`} value={t[1] ?? ''} onChange={(e) => set(['k_tiers'], tiers.map((x, j) => (j === i ? [x[0], Number(e.target.value)] : x)))} />
+              <input type="number" aria-label={`Stufe ${i} min`} value={tierVal(t, 'min_clients')} onChange={(e) => setTier(i, 'min_clients', e.target.value === '' ? NaN : Number(e.target.value))} />
+              <input type="number" aria-label={`Stufe ${i} k`} value={tierVal(t, 'k')} onChange={(e) => setTier(i, 'k', e.target.value === '' ? NaN : Number(e.target.value))} />
               <button type="button" onClick={() => set(['k_tiers'], tiers.filter((_, j) => j !== i))}>Entfernen</button>
             </div>
           ))}
-          <button type="button" onClick={() => set(['k_tiers'], [...tiers, [(tiers[tiers.length - 1]?.[0] ?? 0) + 1, 1]])}>Stufe hinzufügen</button>
+          <button type="button" onClick={() => set(['k_tiers'], [...tiers, { min_clients: Number(tierVal(tiers[tiers.length - 1], 'min_clients') || 0) + 1, k: 1 }])}>Stufe hinzufügen</button>
           <h4>Szenarien</h4>
           <div className="table-wrap"><table>
             <thead><tr><th>Name</th><th>Gewicht</th><th>Halbwertszeit (s)</th><th>Sperrumfang</th><th /></tr></thead>
@@ -138,7 +146,8 @@ function Editor({ zone, initial }: { zone: string; initial: Obj }) {
       )}
       <ErrorView error={save.error} />
       {save.isSuccess && <Notice kind="ok">Policy gespeichert.</Notice>}
-      <button type="button" className="primary" disabled={errs.length > 0 || save.isPending} onClick={() => save.mutate()}>Policy speichern</button>
+      <button type="button" className="primary" disabled={errs.length > 0 || save.isPending || jsonDirty} onClick={() => save.mutate()}>Policy speichern</button>
+      {jsonDirty && <span className="muted"> Änderungen im JSON erst übernehmen</span>}
     </div>
   );
 }

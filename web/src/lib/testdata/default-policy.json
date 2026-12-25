@@ -1,0 +1,108 @@
+{
+  "t_local": 3,
+  "k_tiers": [
+    {
+      "min_clients": 0,
+      "k": 1
+    },
+    {
+      "min_clients": 5,
+      "k": 2
+    },
+    {
+      "min_clients": 20,
+      "k": 3
+    }
+  ],
+  "k_hysteresis": 2,
+  "window_secs": 3600,
+  "min_span_secs": 300,
+  "per_client_cap": 2,
+  "dedup_bucket_secs": 300,
+  "max_count_per_bucket": 3,
+  "scenarios": {
+    "dovecot-auth-failure": {
+      "weight": 1,
+      "half_life_secs": 3600,
+      "block_scope": "single"
+    },
+    "http-auth-failure": {
+      "weight": 1,
+      "half_life_secs": 3600,
+      "block_scope": "single"
+    },
+    "http-auth-flood": {
+      "weight": 1,
+      "half_life_secs": 3600,
+      "block_scope": "single"
+    },
+    "http-exploit": {
+      "weight": 2,
+      "half_life_secs": 7200,
+      "block_scope": "slash64"
+    },
+    "http-scanner": {
+      "weight": 1,
+      "half_life_secs": 3600,
+      "block_scope": "single"
+    },
+    "postfix-sasl-failure": {
+      "weight": 1,
+      "half_life_secs": 3600,
+      "block_scope": "single"
+    },
+    "ssh-bruteforce": {
+      "weight": 1,
+      "half_life_secs": 3600,
+      "block_scope": "single"
+    },
+    "ssh-failed-password": {
+      "weight": 1,
+      "half_life_secs": 3600,
+      "block_scope": "single"
+    },
+    "ssh-invalid-user": {
+      "weight": 1,
+      "half_life_secs": 3600,
+      "block_scope": "single"
+    },
+    "ssh-preauth-scan": {
+      "weight": 1,
+      "half_life_secs": 3600,
+      "block_scope": "single"
+    }
+  },
+  "ttl_base_secs": 3600,
+  "ttl_max_secs": 604800,
+  "backoff_factor": 4,
+  "new_client_trust_threshold": 0.3,
+  "max_trust": 0.9,
+  "trust": {
+    "initial_trust": 0.1,
+    "gain_per_confirmation": 0.02,
+    "other_operator_factor": 2,
+    "gain_cap_per_period": 0.1,
+    "period_secs": 86400,
+    "max_confirmations_per_source": 3,
+    "lockout_secs": 604800,
+    "penalty": 0.2
+  },
+  "min_distinct_ips_per_prefix": 5,
+  "prefix_threshold_factor": 2,
+  "max_keys": 100000,
+  "full_quorum_k": 2,
+  "max_targets_per_key": 16,
+  "allow_single_client": false,
+  "peer": {
+    "k_peer": 2,
+    "t_peer": 1,
+    "single_source_weight": 0.1,
+    "window_secs": 3600,
+    "max_ttl_secs": 86400,
+    "max_entries": 10000,
+    "include_local_score": false,
+    "aggregate_weight": 0.5,
+    "aggregate_max_score": 1,
+    "community_counts_as_quorum": false
+  }
+}

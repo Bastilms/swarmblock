@@ -149,6 +149,7 @@ func DefaultPolicy() Policy {
 func ParsePolicy(data []byte) (Policy, error) {
 	p := DefaultPolicy()
 	p.Scenarios = nil // a decoded table replaces the placeholders, not merges into them
+	p.KTiers = nil    // so do decoded tiers: encoding/json would otherwise reuse the default elements
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&p); err != nil {
@@ -156,6 +157,9 @@ func ParsePolicy(data []byte) (Policy, error) {
 	}
 	if p.Scenarios == nil {
 		p.Scenarios = DefaultPolicy().Scenarios
+	}
+	if p.KTiers == nil { // absent (or null): the default tiers; an explicit [] stays empty and is refused
+		p.KTiers = DefaultPolicy().KTiers
 	}
 	return p, p.Validate()
 }
