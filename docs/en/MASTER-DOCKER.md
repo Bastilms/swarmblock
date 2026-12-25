@@ -7,7 +7,7 @@ checks, own certificate, backup and image update. The master as a system service
 [MASTER-SERVICE.md](MASTER-SERVICE.md). A quick start with all steps up to the client is in [QUICKSTART.md](QUICKSTART.md).
 
 Replace `master.example.org` with the name under which clients reach the master. Replace `<repository-path>` with the path of
-the source code. Get it with `git clone --branch v0.3.0 --depth 1 https://git.ar21.de/sebleh/swarmblock.git`. The commands run on the Docker host.
+the source code. Get it with `git clone --branch v0.4.0 --depth 1 https://git.ar21.de/sebleh/swarmblock.git`. The commands run on the Docker host.
 
 ## Run commands on the master
 
@@ -42,7 +42,7 @@ cp <repository-path>/packaging/docker-compose.yml .
 Check: `ls` shows `docker-compose.yml`.
 
 Images: `git.ar21.de/sebleh/swarmblock-master:panel` contains the master with the panel and is the default in the Compose file.
-Choose a fixed version with `MASTER_IMAGE` (for example `git.ar21.de/sebleh/swarmblock-master:0.3.0-panel`). The image without
+Choose a fixed version with `MASTER_IMAGE` (for example `git.ar21.de/sebleh/swarmblock-master:0.4.0-panel`). The image without
 the panel has the tag without `-panel`. Locally, `make images` in the repository builds the images `swarmblock-master:panel` and
 `swarmblock-master:latest` (see `packaging/README.md`); then set `MASTER_IMAGE=swarmblock-master:panel`.
 
@@ -347,7 +347,7 @@ docker compose logs --tail 5 master
 
 The store migrations run at the start. Back up first (section 13). Check: the log line `master running` appears. To use a
 particular version, set `MASTER_IMAGE` before the `pull`, for example
-`export MASTER_IMAGE=git.ar21.de/sebleh/swarmblock-master:0.3.0-panel`.
+`export MASTER_IMAGE=git.ar21.de/sebleh/swarmblock-master:0.4.0-panel`.
 
 ## 15. Troubleshooting
 
