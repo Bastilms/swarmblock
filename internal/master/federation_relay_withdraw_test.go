@@ -20,6 +20,12 @@ type relayWorld struct {
 
 func newRelayWorld(t *testing.T, cut bool) relayWorld {
 	t.Helper()
+	return newWorld(t, cut, false)
+}
+
+// newWorld delivers the block from its origin gamma when fromOrigin is set, otherwise from the relay alpha.
+func newWorld(t *testing.T, cut, fromOrigin bool) relayWorld {
+	t.Helper()
 	r, clk := recvNode(t, "recv")
 	p := newFedNode(t, "alpha", false)
 	c := newFedNode(t, "gamma", false)
@@ -27,7 +33,11 @@ func newRelayWorld(t *testing.T, cut bool) relayWorld {
 	addPeer(t, r, c, "apply", recvAccept)
 	now := clk.Now().UnixMilli()
 	d := blockDecision(t, c, now, "91.198.174.0/24")
-	if err := deliver(r, "alpha", decMsg(relayed(t, c, d, p))); err != nil {
+	sender, senders := "alpha", []*fedNode{p}
+	if fromOrigin {
+		sender, senders = "gamma", nil
+	}
+	if err := deliver(r, sender, decMsg(relayed(t, c, d, senders...))); err != nil {
 		t.Fatal(err)
 	}
 	if !r.active(d.ID) {
@@ -289,5 +299,39 @@ func setZonePeerQuorum(t *testing.T, r *fedNode, k uint32, sum float64) {
 	pol.Peer.KPeer, pol.Peer.TPeer = k, sum
 	if err := r.m.SetZonePolicy(context.Background(), admin(), "zone1", pol); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestOriginRemovalStaysFinalAfterResync: the origin's own resync omits its block, so the block stays removed; the
+// relay's delivery of the old signed block does not bring it back.
+func TestOriginRemovalStaysFinalAfterResync(t *testing.T) {
+	world := newWorld(t, false, true)
+	setZonePeerQuorum(t, world.r, 1, 0.5)
+	emptyResync(t, world.r, "gamma")
+	if world.r.active(world.d.ID) {
+		t.Fatal("the origin's resync left the block active")
+	}
+	if err := deliver(world.r, "alpha", decMsg(relayed(t, world.c, world.d, world.p))); err != nil {
+		t.Fatal(err)
+	}
+	if world.r.active(world.d.ID) {
+		t.Fatal("the relay's delivery brought back a block the origin's resync had removed")
+	}
+}
+
+// TestOriginResyncOmissionStaysFinalForCutBlock: the origin's resync omits a cut block, so all its parts stay removed
+// when the relay delivers the block again.
+func TestOriginResyncOmissionStaysFinalForCutBlock(t *testing.T) {
+	world := newWorld(t, true, true)
+	setZonePeerQuorum(t, world.r, 1, 0.5)
+	emptyResync(t, world.r, "gamma")
+	if ds := activeWithID(t, world); len(ds) != 0 {
+		t.Fatalf("the origin's resync left %d parts active", len(ds))
+	}
+	if err := deliver(world.r, "alpha", decMsg(relayed(t, world.c, world.d, world.p))); err != nil {
+		t.Fatal(err)
+	}
+	if ds := activeWithID(t, world); len(ds) != 0 {
+		t.Fatalf("the relay's delivery brought back %d parts the origin's resync had removed", len(ds))
 	}
 }

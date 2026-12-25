@@ -77,10 +77,12 @@ type Chain struct {
 	OriginID string
 }
 
-// DecisionRef names a decision by zone, ID and target.
+// DecisionRef names a decision by zone, ID and target. Origin is the master that signed it; only
+// ActiveFromUnlisted sets it.
 type DecisionRef struct {
 	Zone, ID string
 	Target   netip.Prefix
+	Origin   string
 }
 
 // Tombstone is a revoked decision ID of an origin. Revocation is the JSON of the origin-signed wire.Signed
@@ -787,7 +789,8 @@ func (s *sqliteStore) StageResync(ctx context.Context, masterID string, ids []st
 // ActiveFromUnlisted returns the active decisions adopted from the peer that the IDs staged for its current run do
 // not name: what the peer no longer holds.
 func (s *sqliteStore) ActiveFromUnlisted(ctx context.Context, from string) ([]DecisionRef, error) {
-	rows, err := s.r.QueryContext(ctx, `SELECT c.zone, lower(hex(c.decision_id)), d.target FROM peer_chains c
+	rows, err := s.r.QueryContext(ctx, `SELECT c.zone, lower(hex(c.decision_id)), d.target, json_extract(d.body, '$.origin')
+		FROM peer_chains c
 		JOIN decisions d ON d.zone = c.zone AND d.id = c.decision_id
 		WHERE c.from_peer = ? AND d.removed_at_ms = 0
 		AND NOT EXISTS (SELECT 1 FROM peer_resync r WHERE r.from_peer = c.from_peer AND r.decision_id = c.origin_id)`, from)
@@ -799,7 +802,7 @@ func (s *sqliteStore) ActiveFromUnlisted(ctx context.Context, from string) ([]De
 	for rows.Next() {
 		var r DecisionRef
 		var target string
-		if err := rows.Scan(&r.Zone, &r.ID, &target); err != nil {
+		if err := rows.Scan(&r.Zone, &r.ID, &target, &r.Origin); err != nil {
 			return nil, err
 		}
 		if r.Target, err = netip.ParsePrefix(target); err != nil {
