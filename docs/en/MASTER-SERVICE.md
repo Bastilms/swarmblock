@@ -8,7 +8,7 @@ Docker is described in [MASTER-DOCKER.md](MASTER-DOCKER.md). A quick start for D
 [QUICKSTART.md](QUICKSTART.md).
 
 Replace `master.example.org` with the name under which clients reach the master. Replace `<repository-path>` with the path of
-the source code. Get it with `git clone --branch v0.4.0 --depth 1 https://git.ar21.de/sebleh/swarmblock.git`. All commands run on the master host.
+the source code. Get it with `git clone --branch v0.4.1 --depth 1 https://git.ar21.de/sebleh/swarmblock.git`. All commands run on the master host.
 
 ## Run commands on the master
 

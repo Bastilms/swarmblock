@@ -33,7 +33,7 @@ sudo apt-get install swarmblock-client
 ```
 
 Prüfung: `apt-cache policy swarmblock-client | head -3` zeigt eine Zeile `Installed:` oder `Candidate:` mit der Version (zum
-Beispiel `0.4.0-1`) und eine Quellzeile mit `git.ar21.de`.
+Beispiel `0.4.1-1`) und eine Quellzeile mit `git.ar21.de`.
 
 Den Admin-CLI `swarmblockctl` installierst du auf dem Master-Host oder der Arbeitsstation genauso, mit oder ohne Client:
 `sudo apt-get install swarmblockctl`. Es hat keine Abhängigkeiten, startet keinen Dienst und legt keinen Benutzer an.
@@ -58,7 +58,7 @@ EOF
 sudo dnf install swarmblock-client
 ```
 
-Prüfung: `rpm -q swarmblock-client` zeigt `swarmblock-client-0.4.0-1.x86_64` (oder `.aarch64`). Für `swarmblockctl` gilt
+Prüfung: `rpm -q swarmblock-client` zeigt `swarmblock-client-0.4.1-1.x86_64` (oder `.aarch64`). Für `swarmblockctl` gilt
 `sudo dnf install swarmblockctl`.
 
 Meldet `dnf` oder `apt` einen Signatur- oder Prüfsummenfehler, halte an und prüfe die Schlüssel-URL und die Registry, bevor du
