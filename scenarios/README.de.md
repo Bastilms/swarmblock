@@ -135,7 +135,7 @@ Hinweise:
    schickt das Paket an jeden Client ohne Einstellung `scenario_package` (einmal je Version). Der Client speichert es als
    `state_dir/scenarios.pkg` und wendet es sofort an; beim nächsten Start wird es erneut geladen. Jede Änderung wird als
    `scenarios.set` protokolliert.
-2. **Als lokale Datei (der heute nutzbare Weg).** Das Paket in den Pfad kopieren, den `scenario_package` nennt, zum
+2. **Als lokale Datei.** Das Paket in den Pfad kopieren, den `scenario_package` nennt, zum
    Beispiel `/etc/swarmblock/scenarios.pkg`. Zum atomaren Ersetzen zuerst nach `scenarios.pkg.new` kopieren und dann mit
    `mv` umbenennen. Die Datei darf nicht von Gruppe oder anderen beschreibbar sein; der Daemon lehnt sie sonst ab.
 3. **Neu laden ohne Neustart.** `systemctl reload swarmblock-client` sendet `SIGHUP` (die Unit führt `kill -HUP

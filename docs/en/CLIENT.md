@@ -392,6 +392,17 @@ systemctl is-active swarmblock-docker-reader.service
 
 Expected output: `active`. The reader fails with `216/GROUP` if Docker is not installed.
 
+**The default scenarios do not read container logs.** Add the source to a copy and distribute it. The example adds the container
+`nginx` to the three HTTP scenarios. Run it where `swarmblockctl` is set up (`<repository-path>` is the path of the source code):
+
+```sh
+sed 's#"file:/var/log/nginx/access.log"#"docker:nginx", &#' <repository-path>/scenarios/default.toml > ~/scenarios.toml
+swarmblockctl scenario set ~/scenarios.toml --yes
+```
+
+Expected output: `scenario package version <N> set: 8 scenarios`. The log in the container must have the default format of nginx. If
+nginx runs behind a reverse proxy, the first column holds the address of the proxy; read `scenarios/README.md` first.
+
 **Kubernetes.** Reads the pod log files of the node (CRI log directory):
 
 ```toml

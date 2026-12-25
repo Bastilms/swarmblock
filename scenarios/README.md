@@ -132,7 +132,7 @@ Notes:
    `swarmblockctl scenario show` report version, issue time and scenario names. The stream sends the package to every
    client that has no `scenario_package` setting (once per version). The client stores it as `state_dir/scenarios.pkg`
    and uses it at once; it is loaded again at the next start. Each change is audited as `scenarios.set`.
-2. **As a local file (the working path).** Copy the package to the path that `scenario_package` names, for example
+2. **As a local file.** Copy the package to the path that `scenario_package` names, for example
    `/etc/swarmblock/scenarios.pkg`. To replace it atomically, copy to `scenarios.pkg.new` first, then rename it with
    `mv`. The file must not be writable by group or others: the daemon refuses it otherwise.
 3. **Reload without restart.** `systemctl reload swarmblock-client` sends `SIGHUP` (the unit runs `kill -HUP

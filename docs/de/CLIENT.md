@@ -394,6 +394,18 @@ systemctl is-active swarmblock-docker-reader.service
 
 Erwartete Ausgabe: `active`. Der Leser schlägt mit `216/GROUP` fehl, wenn Docker nicht installiert ist.
 
+**Die Standard-Szenarien lesen keine Container-Logs.** Trage die Quelle in eine Kopie ein und verteile sie. Das Beispiel nimmt den
+Container `nginx` in die drei HTTP-Szenarien auf. Führe es dort aus, wo `swarmblockctl` eingerichtet ist (`<repository-path>` ist
+der Pfad des Quellcodes):
+
+```sh
+sed 's#"file:/var/log/nginx/access.log"#"docker:nginx", &#' <repository-path>/scenarios/default.toml > ~/scenarios.toml
+swarmblockctl scenario set ~/scenarios.toml --yes
+```
+
+Erwartete Ausgabe: `scenario package version <N> set: 8 scenarios`. Das Log im Container muss das Standardformat von nginx haben.
+Läuft nginx hinter einem Reverse-Proxy, steht in der ersten Spalte die Adresse des Proxys; lies dann zuerst `scenarios/README.de.md`.
+
 **Kubernetes.** Liest die Pod-Logdateien des Knotens (CRI-Logverzeichnis):
 
 ```toml
