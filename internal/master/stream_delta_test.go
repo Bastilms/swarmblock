@@ -404,6 +404,54 @@ func TestConcurrentChangesDeltasMatchSnapshot(t *testing.T) {
 	}
 }
 
+// staleZone answers Zone with an older version, as a read taken before the latest change would.
+type staleZone struct {
+	store.Store
+	version uint64
+}
+
+func (s *staleZone) Zone(ctx context.Context, zone string) (store.Zone, error) {
+	row, err := s.Store.Zone(ctx, zone)
+	if err != nil {
+		return row, err
+	}
+	row.Version = s.version
+	return row, nil
+}
+
+// A stream that read the zone at v2 gets the cached line from v1 that another stream built up to v3, without a second
+// build: the cache serves a line at least as new as the version read.
+func TestCachedDeltaNewerThanReadIsServed(t *testing.T) {
+	e := newEnv(t)
+	raiseLimits(e)
+	v1 := blockAt(t, e, "93.184.216.0/24")
+	v2 := blockAt(t, e, "93.184.217.0/24")
+	v3 := blockAt(t, e, "93.184.218.0/24")
+	if _, _, err := e.m.deltaLine(e.ctx, "z1", v1); err != nil {
+		t.Fatal(err)
+	}
+
+	counter := &storeCounter{Store: e.m.st}
+	e.m.st = &staleZone{Store: counter, version: v2}
+	line, to, err := e.m.deltaLine(e.ctx, "z1", v1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := counter.changes.Load(); n != 0 {
+		t.Fatalf("delta builds = %d, want 0: the cached line serves the stream", n)
+	}
+	if to != v3 {
+		t.Fatalf("cached line leads to %d, want %d", to, v3)
+	}
+	var sm wire.SyncMessage
+	if err := json.Unmarshal(line, &sm); err != nil || sm.Delta == nil {
+		t.Fatalf("line is not a delta: %v", err)
+	}
+	if l := e.verifyList(*sm.Delta); l.From != v1 || l.Version != v3 {
+		t.Fatalf("delta %d -> %d, want %d -> %d", l.From, l.Version, v1, v3)
+	}
+}
+
 // deltaRun is one measured change with N streams in one zone.
 type deltaRun struct {
 	streams      int

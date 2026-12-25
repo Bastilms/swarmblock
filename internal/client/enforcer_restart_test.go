@@ -261,3 +261,72 @@ func TestEnforcerCrashLoopReopensOncePerHeartbeat(t *testing.T) {
 		}
 	}
 }
+
+// stateEnforcer stands in for the enforcer with the list state the test sets; a snapshot or delta makes it valid.
+// It returns the function that sets the state.
+func stateEnforcer(t *testing.T, socket, state string) func(string) {
+	t.Helper()
+	srv, err := ipc.Listen(socket, uint32(os.Getuid()), maxFrame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	var mu sync.Mutex
+	go func() {
+		_ = srv.Serve(ctx, func(_ context.Context, req ipc.Request) ipc.Response {
+			mu.Lock()
+			defer mu.Unlock()
+			if req.Kind == ipc.KindStatus {
+				return ipc.Response{Outcome: ipc.Applied, Status: &ipc.Status{ListState: state}}
+			}
+			if req.Message == ipc.MsgSnapshot || req.Message == ipc.MsgDelta {
+				state = "valid"
+			}
+			return ipc.Response{Outcome: ipc.Applied}
+		})
+	}()
+	return func(s string) {
+		mu.Lock()
+		defer mu.Unlock()
+		state = s
+	}
+}
+
+// TestControlOnlyStreamEnforcerRestartResnapshots: the stream resumes from cursor 7 and the zone is unchanged, so the
+// master sends only a control frame and nothing is applied on the stream. The enforcer held the list of cursor 7 and
+// then restarts empty. The stream must be opened again from 0.
+func TestControlOnlyStreamEnforcerRestartResnapshots(t *testing.T) {
+	m := newMaster(t, filepath.Join(t.TempDir(), "auth.log"))
+	socket := filepath.Join(t.TempDir(), "run", "enforcer.sock")
+	setState := stateEnforcer(t, socket, "valid")
+	srv, froms := recordedStream(t, func(w http.ResponseWriter, r *http.Request, n int) {
+		if n == 1 {
+			writeSync(w, r, wire.SyncMessage{Control: &m.ctl})
+			return
+		}
+		writeSync(w, r, wire.SyncMessage{Snapshot: &m.snap})
+	})
+	d := newHeartbeatDaemon(t, socket, srv.URL)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := d.st.setPinnedU64(ctx, pinCursor, 7); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for ctx.Err() == nil {
+			_ = d.streamSync(ctx, http.DefaultClient)
+		}
+	}()
+
+	waitFor(t, 5*time.Second, func() bool { return len(froms()) == 1 })
+	setState("empty")
+	waitFor(t, 10*time.Second, func() bool { return len(froms()) == 2 })
+	cancel()
+	<-done
+	if got := froms(); fmt.Sprint(got) != "[7 0]" {
+		t.Fatalf("stream opened from %v, want [7 0]", got)
+	}
+}

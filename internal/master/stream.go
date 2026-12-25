@@ -268,8 +268,9 @@ func (m *Master) snapshotLine(ctx context.Context, zone string) ([]byte, uint64,
 	return line, snap.Version, nil
 }
 
-// deltaLine returns the signed delta line of a zone from version from to its current version, and that version. The
-// line is nil if the zone has not changed since from. Streams at one cursor share one build.
+// deltaLine returns the signed delta line of a zone from version from, and the version it leads to. The line is nil if
+// the zone has not changed since from. Streams at one cursor share one build; a line another stream built for a newer
+// version than the one read here is served as it is.
 func (m *Master) deltaLine(ctx context.Context, zone string, from uint64) ([]byte, uint64, error) {
 	row, err := m.st.Zone(ctx, zone)
 	if err != nil {
@@ -279,14 +280,14 @@ func (m *Master) deltaLine(ctx context.Context, zone string, from uint64) ([]byt
 		return nil, from, nil
 	}
 	zd := m.deltas.zone(zone)
-	if line, ok := m.deltas.get(zd, from, row.Version, m.Now()); ok {
-		return line, row.Version, nil
+	if line, to, ok := m.deltas.get(zd, from, row.Version, m.Now()); ok {
+		return line, to, nil
 	}
 	zd.build.Lock()
 	defer zd.build.Unlock()
 	now := m.Now()
-	if line, ok := m.deltas.get(zd, from, row.Version, now); ok {
-		return line, row.Version, nil
+	if line, to, ok := m.deltas.get(zd, from, row.Version, now); ok {
+		return line, to, nil
 	}
 	// The version comes from the same read as the changes, so the line is labelled with what it contains, even if
 	// the zone changed after row was read.
@@ -336,18 +337,19 @@ func (c *deltaCache) zone(id string) *zoneDeltas {
 	return zd
 }
 
-// get returns the line from one version to version if it is cached and still valid at now.
-func (c *deltaCache) get(zd *zoneDeltas, from, version uint64, now int64) ([]byte, bool) {
+// get returns the line from one version if it is cached and still valid at now, with the version it leads to. The
+// cached lines lead to the newest version, which may be past version: the zone never goes back.
+func (c *deltaCache) get(zd *zoneDeltas, from, version uint64, now int64) ([]byte, uint64, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if zd.version != version {
-		return nil, false
+	if zd.version < version {
+		return nil, 0, false
 	}
 	e, ok := zd.lines[from]
 	if !ok || e.validUntil <= now {
-		return nil, false
+		return nil, 0, false
 	}
-	return e.line, true
+	return e.line, zd.version, true
 }
 
 // put caches a line that leads to version. A line for an older version than the cached one is dropped: a newer

@@ -116,9 +116,16 @@ var errEnforcerRestarted = errors.New("enforcer restarted without its list; reco
 func (d *daemon) streamSync(ctx context.Context, cl *http.Client) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	var applied, lost atomic.Bool // per stream: a new stream starts with no list applied
+	var applied, lost atomic.Bool // per stream: a new stream starts with no list applied, unless it resumes from one
 	go d.watchEnforcer(ctx, cancel, &applied, &lost)
-	err := session.StreamLoop(ctx, cl, d.cfg.Master.URL, d.resumeCursor, func(ctx context.Context, sm wire.SyncMessage) (bool, error) {
+	cursor := func(ctx context.Context) (uint64, error) {
+		from, err := d.resumeCursor(ctx)
+		if from > 0 {
+			applied.Store(true) // the enforcer holds the list of this cursor; the master may send no list on this stream
+		}
+		return from, err
+	}
+	err := session.StreamLoop(ctx, cl, d.cfg.Master.URL, cursor, func(ctx context.Context, sm wire.SyncMessage) (bool, error) {
 		return d.handleSync(ctx, sm, &applied)
 	})
 	if lost.Load() {
@@ -129,8 +136,8 @@ func (d *daemon) streamSync(ctx context.Context, cl *http.Client) error {
 
 // watchEnforcer ends the stream when the enforcer restarts alone: it has lost the list this stream applied, and
 // nothing else would ask the master for a snapshot until the next change. It polls at the heartbeat interval and
-// only after the stream applied a list, so an empty enforcer at start is not a restart. "expired" is not a restart:
-// the master is out and there is nothing to send.
+// only after the stream applied a list or resumed from one, so an empty enforcer at start is not a restart.
+// "expired" is not a restart: the master is out and there is nothing to send.
 func (d *daemon) watchEnforcer(ctx context.Context, stop context.CancelFunc, applied, lost *atomic.Bool) {
 	t := time.NewTicker(time.Duration(d.cfg.Master.HeartbeatSecs) * time.Second)
 	defer t.Stop()
@@ -159,7 +166,8 @@ func (d *daemon) watchEnforcer(ctx context.Context, stop context.CancelFunc, app
 // resumeCursor is the version the stream resumes from. An enforcer without a valid list has only the entries of its
 // last write (once a minute), so it gets a snapshot (version 0) instead of a resume that would send nothing. An
 // enforcer that does not answer may just be starting: the stream waits for its answer rather than asking the master
-// for a snapshot that the enforcer cannot take yet. The wait ends with ctx.
+// for a snapshot that the enforcer cannot take yet. The wait ends with ctx. A cursor above 0 names a list the enforcer
+// holds, which streamSync counts as applied.
 func (d *daemon) resumeCursor(ctx context.Context) (uint64, error) {
 	warned := false
 	var st *ipc.Status
