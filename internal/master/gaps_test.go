@@ -329,10 +329,9 @@ func TestDecisionCapKeepsAllowsAndHighestBlocks(t *testing.T) {
 func TestStatsCountsSignalsOfTheLastDay(t *testing.T) {
 	e := newEnv(t)
 	now := e.m.Now()
-	e.m.recordSignal("z1", "c1", "ssh", now)
-	e.m.recordSignal("z1", "c1", "ssh", now)
-	e.m.recordSignal("z1", "c2", "http", now)
-	e.m.recordSignal("z1", "old", "ssh", now-(25*time.Hour).Milliseconds())
+	e.m.countStat(now, "zone", "z1", "c1", "signals_accepted", "ssh", 2)
+	e.m.countStat(now, "zone", "z1", "c2", "signals_accepted", "http", 1)
+	e.m.countStat(now-(25*time.Hour).Milliseconds(), "zone", "z1", "old", "signals_accepted", "ssh", 1)
 	if _, err := e.m.ManualBlock(e.ctx, operator(), "z1", netip.MustParsePrefix("93.184.216.0/24"), "test",
 		time.Hour, false); err != nil {
 		t.Fatal(err)

@@ -42,6 +42,7 @@ func (m *Master) RunJobs(ctx context.Context) {
 		{expiryPeriod, "expire", m.expireJob, false},
 		{m.cfg.listRefresh(), "list_refresh", m.refreshListsJob, false},
 		{flushPeriod, "trust_flush", m.flushTrust, false},
+		{flushPeriod, "stats", m.statsJob, false},
 		{retryPeriod, "retry", m.retryDue, false},
 		{ownAddrPeriod, "own_addresses", m.ownAddrJob, false}, // read once by Open; the second read comes a period later
 		{knownPeriod, "known_services", m.refreshKnownJob, true},
@@ -203,7 +204,9 @@ func (m *Master) pruneJob(ctx context.Context) error {
 		errs = errors.Join(errs, err)
 	}
 	m.pruneZones(now)
-	m.pruneSignalStats(now)
+	if _, err := m.st.PruneStats(ctx, now-statsRetention.Milliseconds()); err != nil {
+		errs = errors.Join(errs, err)
+	}
 	return errs
 }
 

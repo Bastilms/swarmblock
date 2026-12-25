@@ -213,7 +213,7 @@ func (m *Master) applyResync(ctx context.Context, from string, b wire.PeerBatch)
 		for _, r := range refs {
 			// The origin's own resync removes its decision for good; another peer only relayed it.
 			viaRelay := r.Origin != from
-			if err := m.withdrawLocked(ctx, r.Zone, r.ID, false, viaRelay, "not listed by the peer in its resync"); err != nil {
+			if err := m.withdrawLocked(ctx, r.Zone, r.ID, false, viaRelay, from, "not listed by the peer in its resync"); err != nil {
 				return err
 			}
 		}

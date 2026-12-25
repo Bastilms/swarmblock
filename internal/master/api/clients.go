@@ -26,8 +26,10 @@ type clientView struct {
 	AddressAlarmOpen bool    `json:"address_alarm_open"`
 	ConfirmedAddr    *string `json:"confirmed_address"`
 	// CoveringBlocks counts the active blocks that cover the address of an open alarm (operator and above).
-	CoveringBlocks      *int          `json:"covering_blocks"`
-	ScenarioVersion     *uint64       `json:"scenario_version"`
+	CoveringBlocks  *int    `json:"covering_blocks"`
+	ScenarioVersion *uint64 `json:"scenario_version"`
+	// Version is the program version the client reported; null if none (operator and above).
+	Version             *string       `json:"version"`
 	EnforcerReport      *enforcerView `json:"enforcer_report"`
 	EnforcerUnreachable *bool         `json:"enforcer_unreachable"`
 }
@@ -100,6 +102,7 @@ func (s *Server) listClients(c *call) error {
 			v.EnforcerUnreachable = &unreachable
 			sv := s.m.ScenarioVersion(zone, cl.ID)
 			v.ScenarioVersion = &sv
+			v.Version = optString(cl.Version)
 		}
 		out = append(out, v)
 	}

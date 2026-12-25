@@ -46,6 +46,8 @@ func (m *Master) ReceivePeerBatch(ctx context.Context, from string, b wire.PeerB
 	if len(b.Messages) > 0 && !msgs.AllowN(time.Now(), len(b.Messages)) {
 		return peer.ErrRetry
 	}
+	// Counted only once the batch is accepted: a refused batch is sent again and must not count twice.
+	m.countPeer("messages", from, float64(len(b.Messages)))
 	for _, msg := range b.Messages {
 		err := m.receiveMessage(ctx, p, msg, budget)
 		var rej *peer.Rejected
@@ -418,6 +420,8 @@ func (m *Master) adoptLocked(ctx context.Context, zone string, d wire.Decision, 
 	}
 	if stored {
 		m.fed.countAdopted(from.MasterID, m.Now())
+		m.countBlocks(zone, d)
+		m.countPeer("decisions_adopted", from.MasterID, 1)
 		m.notify(zone)
 		m.fed.adopted.Inc(zone)
 	}
@@ -515,7 +519,7 @@ func (m *Master) receiveRevocation(ctx context.Context, p store.Peer, rs wire.Si
 		if d.Origin != rev.Origin {
 			continue
 		}
-		if err := m.withdrawLocked(ctx, d.Zone, d.ID, true, false, "revoked by "+p.MasterID); err != nil {
+		if err := m.withdrawLocked(ctx, d.Zone, d.ID, true, false, p.MasterID, "revoked by "+p.MasterID); err != nil {
 			return err
 		}
 	}
@@ -541,7 +545,7 @@ func isRejected(err error) bool {
 
 // withdrawLocked removes an active decision of a zone, under the decide lock. With forward, the removal goes to the
 // peers. With relayed, the peer that delivered the decision caused the removal (see WithdrawPeerDecision).
-func (m *Master) withdrawLocked(ctx context.Context, zone, id string, forward, relayed bool, reason string) error {
+func (m *Master) withdrawLocked(ctx context.Context, zone, id string, forward, relayed bool, peer, reason string) error {
 	audit := m.audit("system", "decision.withdraw", zone+"/"+id, map[string]any{"decision_id": id, "reason": reason})
 	done, err := m.st.WithdrawPeerDecision(ctx, zone, id, forward, relayed, m.Now(), *audit)
 	if err != nil {
@@ -550,6 +554,7 @@ func (m *Master) withdrawLocked(ctx context.Context, zone, id string, forward, r
 	if done {
 		m.notify(zone)
 		m.fed.withdrawn.Inc(zone)
+		m.countPeer("decisions_withdrawn", peer, 1)
 	}
 	return nil
 }

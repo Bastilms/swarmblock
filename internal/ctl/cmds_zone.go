@@ -542,7 +542,7 @@ func writeStats(w io.Writer, s obj) error {
 			return []string{t.str("target"), t.f("score", 1), t.ms("expires_at_ms"), strings.Join(sc, ",")}
 		}))
 	}
-	fmt.Fprintf(&b, "\nsignals since %s (in-memory, max 24h): %s\n", s.ms("since_ms"), s.str("signals_total"))
+	fmt.Fprintf(&b, "\nsignals since %s: %s\n", s.ms("since_ms"), s.str("signals_total"))
 	_ = writeTable(&b, []string{"CLIENT", "SCENARIO", "COUNT"}, rowsOf(s.arr("signals"), func(x obj) []string {
 		return []string{x.str("client_id"), x.str("scenario"), x.str("count")}
 	}))

@@ -123,7 +123,7 @@ func TestSignalIDsAreCappedPerClient(t *testing.T) {
 		ok = append(ok, validSignal{addr: netip.MustParseAddr("198.51.100.1"), sig: wire.Signal{
 			ID: hex.EncodeToString(id), IP: netip.MustParseAddr("198.51.100.1"), Scenario: "ssh", ObservedAtMs: now}})
 	}
-	_, res, err := e.m.score(z, c, ok, 1, now)
+	_, res, err := e.m.score(z, c, ok, 1, now, &batchTally{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestPruneZonesDropsExpiredState(t *testing.T) {
 	ok := []validSignal{{addr: netip.MustParseAddr("198.51.100.1"), sig: wire.Signal{
 		ID: hex.EncodeToString(make([]byte, 16)), IP: netip.MustParseAddr("198.51.100.1"), Scenario: "ssh",
 		ObservedAtMs: now}}}
-	if _, _, err := e.m.score(z, c, ok, 1, now); err != nil {
+	if _, _, err := e.m.score(z, c, ok, 1, now, &batchTally{}); err != nil {
 		t.Fatal(err)
 	}
 	if len(z.seen) == 0 || len(z.reporters) == 0 {

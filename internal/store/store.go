@@ -88,6 +88,7 @@ type Client struct {
 	LastSeenMs     int64
 	LastAddr       string
 	ConfirmedAddr  string
+	Version        string // program version of the client's last heartbeat; empty if none
 }
 
 // NewClient is built by the caller of EnrollWithToken once the token is redeemed. LastAddr is the source
@@ -244,10 +245,18 @@ type Store interface {
 	SetClientTrust(ctx context.Context, zone, id string, trust float64) error
 	SetClientLastAddr(ctx context.Context, zone, id, addr string) error
 	TouchClient(ctx context.Context, zone, id string, nowMs int64) error
+	SetClientVersion(ctx context.Context, zone, id, version string) error
 	RenewClientCert(ctx context.Context, zone, id string, expected, next []byte, nowMs, minIntervalMs int64) (CertRenewal, error)
 	ClearPrevCertSerial(ctx context.Context, zone, id string, current []byte) (bool, error)
 	// RemoveClient stores the revocations, removes the client and appends the audit event in one transaction.
 	RemoveClient(ctx context.Context, zone, id string, revoke []Revocation, audit AuditEvent) error
+
+	// Statistics history (stats.go): counters add to their hour, gauges replace it, in one transaction.
+	AddStats(ctx context.Context, samples []StatSample) error
+	StatSums(ctx context.Context, f StatFilter, bucketMs int64) ([]StatSum, error)
+	StatHours(ctx context.Context, f StatFilter) ([]StatHour, error)
+	PruneStats(ctx context.Context, beforeMs int64) (int64, error)
+	DropClientSeries(ctx context.Context, zone, client string) error
 
 	// Revocations.
 	Revoke(ctx context.Context, r Revocation) error

@@ -2,96 +2,40 @@ package master
 
 import (
 	"context"
+	"math"
 	"net/netip"
 	"sort"
-	"sync"
-	"time"
 
 	"git.ar21.de/sebleh/swarmblock/internal/store"
 	"git.ar21.de/sebleh/swarmblock/internal/wire"
 )
 
-// Signal counters are kept in memory: 10-minute buckets for at most 24 hours, lost on restart (as the reference).
-const (
-	statsBucket    = 10 * time.Minute
-	statsRetention = 24 * time.Hour
-	maxStatsKeys   = 50_000 // zone, client and scenario triples
-	topTargetCount = 10
-)
+const topTargetCount = 10
 
-// statKey is one counter: accepted signals of a client for a scenario in a zone.
-type statKey struct{ zone, client, scenario string }
-
-type statBucket struct {
-	at int64 // Unix milliseconds, start of the bucket
-	n  uint64
-}
-
-// signalStats is the in-memory signal counter table, guarded by its own mutex (a leaf lock).
-type signalStats struct {
-	mu sync.Mutex
-	by map[statKey][]statBucket
-}
-
-// recordSignal counts one accepted signal. Keys beyond maxStatsKeys are not counted.
-func (m *Master) recordSignal(zone, client, scenario string, now int64) {
-	bucket := now - now%statsBucket.Milliseconds()
-	m.stats.mu.Lock()
-	defer m.stats.mu.Unlock()
-	k := statKey{zone, client, scenario}
-	q, ok := m.stats.by[k]
-	if !ok && len(m.stats.by) >= maxStatsKeys {
-		return
-	}
-	if n := len(q); n > 0 && q[n-1].at == bucket {
-		q[n-1].n++
-	} else {
-		q = append(q, statBucket{at: bucket, n: 1})
-	}
-	m.stats.by[k] = q
-}
-
-// pruneSignalStats drops buckets older than the retention and the keys left without buckets.
-func (m *Master) pruneSignalStats(now int64) {
-	oldest := now - statsRetention.Milliseconds()
-	m.stats.mu.Lock()
-	defer m.stats.mu.Unlock()
-	for k, q := range m.stats.by {
-		i := 0
-		for i < len(q) && q[i].at < oldest {
-			i++
-		}
-		if i == len(q) {
-			delete(m.stats.by, k)
-		} else {
-			m.stats.by[k] = q[i:]
-		}
-	}
-}
-
-// SignalCount is the number of accepted signals of one client for one scenario since a time.
+// SignalCount is the number of accepted signals of one client for one scenario in the statistics window.
 type SignalCount struct {
 	ClientID, Scenario string
 	Count              uint64
 }
 
-// signalCounts returns the counts of a zone since the start of the bucket of since, sorted.
-func (m *Master) signalCounts(zone string, since int64) []SignalCount {
-	from := since - since%statsBucket.Milliseconds()
-	m.stats.mu.Lock()
-	defer m.stats.mu.Unlock()
+// signalCounts returns the accepted signals of a zone in the last 24 hours per client and scenario, sorted.
+// The history holds whole hours: the window starts at the hour of now minus 24 hours.
+func (m *Master) signalCounts(ctx context.Context, zone string, now int64) ([]SignalCount, error) {
+	from := hourStart(now - statsWindow.Milliseconds())
+	to := hourStart(now) + statsHourMs
+	sums, err := m.st.StatSums(ctx, store.StatFilter{Scope: "zone", Zone: zone,
+		Metrics: []string{"signals_accepted"}, FromMs: from, ToMs: to}, to-from)
+	if err != nil {
+		return nil, err
+	}
+	type key struct{ client, scenario string }
+	by := map[key]float64{}
+	for _, x := range sums {
+		by[key{x.Client, x.Label}] += x.Value
+	}
 	var out []SignalCount
-	for k, q := range m.stats.by {
-		if k.zone != zone {
-			continue
-		}
-		var n uint64
-		for _, b := range q {
-			if b.at >= from {
-				n += b.n
-			}
-		}
-		if n > 0 {
+	for k, v := range by {
+		if n := uint64(math.Round(v)); n > 0 {
 			out = append(out, SignalCount{ClientID: k.client, Scenario: k.scenario, Count: n})
 		}
 	}
@@ -101,7 +45,7 @@ func (m *Master) signalCounts(zone string, since int64) []SignalCount {
 		}
 		return out[i].Scenario < out[j].Scenario
 	})
-	return out
+	return out, nil
 }
 
 // DecisionCounts counts the active decisions of a zone.
@@ -170,7 +114,13 @@ func (m *Master) Stats(ctx context.Context, actor Actor, zone string) (Stats, er
 				ExpiresAtMs: d.ExpiresAtMs, Scenarios: d.Scenarios})
 		}
 	}
-	st.Signals = m.signalCounts(zone, m.Now()-statsRetention.Milliseconds())
+	if err := m.flushStats(ctx); err != nil {
+		return Stats{}, err
+	}
+	st.Signals, err = m.signalCounts(ctx, zone, m.Now())
+	if err != nil {
+		return Stats{}, err
+	}
 	for _, s := range st.Signals {
 		st.SignalsTotal += s.Count
 	}

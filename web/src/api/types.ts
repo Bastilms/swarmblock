@@ -30,6 +30,8 @@ export interface ClientView {
   enforcer_report: EnforcerReportView | null;
   /** Version of the scenario package the client has, as the master sends it (role operator only). */
   scenario_version: number | null;
+  /** Program version the client reported, e.g. "0.4.0"; null if it reported none (older than 0.4.0). */
+  version: string | null;
   /** The enforcer did not answer the last heartbeat (role operator only; null for viewers). */
   enforcer_unreachable: boolean | null;
 }
@@ -391,4 +393,22 @@ export interface JoinResponse {
   access_master_id: string;
   community_master_id: string;
   grace_until_ms: number;
+}
+
+/** One point series of GET .../series. `points`: null is unknown (before since_ms, or no sample). */
+export interface SeriesRow { metric: string; label: string; points: (number | null)[] }
+
+/** Totals of one client over the range (zone series without `client`). */
+export interface SeriesClientTotal { client_id: string; accepted: number; rejected: number }
+
+/** Response of GET /zones/{zone}/series and GET /peer-series. */
+export interface SeriesView {
+  range: '24h' | '7d' | '30d';
+  bucket_ms: number;
+  from_ms: number;
+  to_ms: number;
+  since_ms: number;
+  series: SeriesRow[];
+  /** Only in zone series without `client`, largest accepted first. */
+  clients?: SeriesClientTotal[];
 }

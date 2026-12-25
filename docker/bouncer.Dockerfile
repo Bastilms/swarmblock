@@ -12,8 +12,9 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd ./cmd
 COPY internal ./internal
+COPY packaging/VERSION ./packaging/VERSION
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
-      go build -trimpath -ldflags="-s -w" -o /out/swarmblock-bouncer ./cmd/swarmblock-bouncer \
+      go build -trimpath -ldflags="-s -w -X main.version=$(cat packaging/VERSION)" -o /out/swarmblock-bouncer ./cmd/swarmblock-bouncer \
  && mkdir -p /rootfs/var/lib && mkdir -m 0700 /rootfs/var/lib/swarmblock-bouncer
 
 # Distroless static: no shell, no package manager, runs as UID 65532.

@@ -150,6 +150,7 @@ func (a accessIssuer) IssueDecision(ctx context.Context, d wire.Decision) error 
 	if _, err := a.m.st.PutDecision(ctx, a.zone, d, nil, ev); err != nil {
 		return fmt.Errorf("store access decision: %w", err)
 	}
+	a.m.countBlocks(a.zone, d)
 	a.m.notify(a.zone)
 	return nil
 }

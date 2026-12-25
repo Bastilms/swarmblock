@@ -69,7 +69,7 @@ build:
 
 # The bouncer runs on FreeBSD (pf) and Windows as an agent too; one directory per platform, no cgo.
 bouncer-cross:
-	$(GO_RUN) sh -c 'for os in freebsd windows; do GOOS=$$os GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/bouncer/$$os-amd64/ ./cmd/swarmblock-bouncer ./cmd/swarmblockctl || exit 1; done'
+	$(GO_RUN) sh -c 'for os in freebsd windows; do GOOS=$$os GOARCH=amd64 go build -trimpath -ldflags="-s -w -X main.version=$(APP_VERSION)" -o dist/bouncer/$$os-amd64/ ./cmd/swarmblock-bouncer ./cmd/swarmblockctl || exit 1; done'
 
 web:
 	$(DOCKER) run --rm -v "$(CURDIR)/web":/web -w /web $(NODE_IMAGE) \

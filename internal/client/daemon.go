@@ -61,10 +61,11 @@ type daemon struct {
 	// the master's address from its last session that passed mutual TLS; protectKick asks for a new protection
 	remote      atomic.Pointer[netip.Addr]
 	protectKick chan struct{}
+	version     string // program version, sent with each heartbeat
 }
 
-// Run starts the daemon and returns when ctx ends or a component fails.
-func Run(ctx context.Context, cfg Config) error {
+// Run starts the daemon and returns when ctx ends or a component fails. version is the program version.
+func Run(ctx context.Context, cfg Config, version string) error {
 	st, err := OpenStore(ctx, filepath.Join(cfg.StateDir, "state.db"))
 	if err != nil {
 		return err
@@ -76,7 +77,7 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	d := &daemon{cfg: cfg, st: st, root: ctx, lines: make(chan source.Line, lineQueue),
 		scen: make(chan []scenario.Scenario, 4), flush: make(chan struct{}, 1), masterPub: id.Master,
-		protectKick: make(chan struct{}, 1)}
+		protectKick: make(chan struct{}, 1), version: version}
 
 	scs, err := d.initialScenarios(ctx)
 	if err != nil {

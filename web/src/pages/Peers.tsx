@@ -2,7 +2,9 @@ import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useApi } from '../api/ApiProvider';
 import { ConfirmButton, ErrorView, Field, Loading, Notice, PageHeader, Time } from '../components/common';
-import { useMe } from '../lib/queries';
+import { useMe, usePeerSeries, useRange } from '../lib/queries';
+import { RangeSelect, TimeChart } from '../components/charts';
+import { bucketCount, bucketStarts, pointsOf, type Range } from '../lib/series';
 import { canMaster } from '../lib/permissions';
 import type { ImportPeerRequest, PeerPreview, PeerView, PolicyObject, SignedOffer, UpdatePeerRequest } from '../api/types';
 
@@ -120,7 +122,7 @@ function ImportForm() {
           </Notice>
           <div className="grid">
             <Field label="Rolle"><select value={role} onChange={(e) => setRole(e.target.value)}>{ROLES.map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}</select></Field>
-            <Field label="Vertrauensstufe"><select value={trust} onChange={(e) => setTrust(e.target.value)}>{TRUST.map((r) => <option key={r} value={r}>{TRUST_LABEL[r]}</option>)}</select></Field>
+            <Field label="Trust-Stufe"><select value={trust} onChange={(e) => setTrust(e.target.value)}>{TRUST.map((r) => <option key={r} value={r}>{TRUST_LABEL[r]}</option>)}</select></Field>
             <Field label="Empfangsmodus"><select value={mode} onChange={(e) => setMode(e.target.value)}>{MODES.map((r) => <option key={r} value={r}>{MODE_LABEL[r]}</option>)}</select></Field>
             <Field label="Betreiber-ID (empfohlen bei anwenden)"><input value={operator} onChange={(e) => setOperator(e.target.value)} /></Field>
           </div>
@@ -219,7 +221,7 @@ function PeerEditor({ peer, onDone }: { peer: PeerView; onDone: () => void }) {
         <Field label="TLS-Servername"><input value={f.tls} onChange={(e) => set('tls', e.target.value)} /></Field>
         <Field label="Betreiber-ID (leer = löschen)"><input value={f.operator} onChange={(e) => set('operator', e.target.value)} /></Field>
         <Field label="Rolle"><select value={f.role} onChange={(e) => set('role', e.target.value)}>{ROLES.map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}</select></Field>
-        <Field label="Vertrauensstufe"><select value={f.trust} onChange={(e) => set('trust', e.target.value)}>{TRUST.map((r) => <option key={r} value={r}>{TRUST_LABEL[r]}</option>)}</select></Field>
+        <Field label="Trust-Stufe"><select value={f.trust} onChange={(e) => set('trust', e.target.value)}>{TRUST.map((r) => <option key={r} value={r}>{TRUST_LABEL[r]}</option>)}</select></Field>
         <Field label="Trust-Wert"><input value={f.score} onChange={(e) => set('score', e.target.value)} /></Field>
         <Field label="Empfangsmodus"><select value={f.mode} onChange={(e) => set('mode', e.target.value)}>{MODES.map((r) => <option key={r} value={r}>{MODE_LABEL[r]}</option>)}</select></Field>
       </div>
@@ -248,7 +250,57 @@ function Rejections({ counts }: { counts: Record<string, number> }) {
   return <>{entries.map(([reason, n]) => <div key={reason}>{reason}: {n}</div>)}</>;
 }
 
+/** Decisions and messages over time for one peer; the peer is chosen from the peers in the series. Without a peer the section is left out. */
+function PeerTrends({ range }: { range: Range }) {
+  const [peer, setPeer] = useState<string | null>(null);
+  const s = usePeerSeries(range);
+  if (s.error) return <ErrorView error={s.error} />;
+  if (!s.data) return <p className="muted">Lädt …</p>;
+  const rows = s.data.series ?? [];
+  const peers = [...new Set(rows.map((r) => r.label))].sort();
+  if (peers.length === 0) return null;
+  const shown = peer && peers.includes(peer) ? peer : peers[0]!;
+  const n = bucketCount(s.data);
+  const chart = { range, starts: bucketStarts(s.data, n), bucketMs: s.data.bucket_ms, fromMs: s.data.from_ms, sinceMs: s.data.since_ms, kind: 'counter' as const };
+  // One peer: plain text, nothing to choose. Several peers: a selector that applies to all charts of the section.
+  const select =
+    peers.length === 1 ? (
+      <span className="meta">Peer <code>{shown}</code></span>
+    ) : (
+      <label className="field">
+        <span>Peer</span>
+        <select value={shown} onChange={(e) => setPeer(e.target.value)}>
+          {peers.map((p) => (
+            <option key={p} value={p}>
+              {p}
+            </option>
+          ))}
+        </select>
+      </label>
+    );
+  return (
+    <section className="chart-section">
+      <div className="chart-head">
+        <h2>Verlauf</h2>
+        {select}
+      </div>
+      <div className="charts">
+        <TimeChart
+          {...chart}
+          title="Decisions"
+          parts={[
+            { label: 'übernommen', values: pointsOf(rows, 'decisions_adopted', shown, n), tone: 'main' },
+            { label: 'zurückgezogen', values: pointsOf(rows, 'decisions_withdrawn', shown, n), tone: 'soft' },
+          ]}
+        />
+        <TimeChart {...chart} title="Nachrichten" parts={[{ label: 'Nachrichten', values: pointsOf(rows, 'messages', shown, n), tone: 'main' }]} />
+      </div>
+    </section>
+  );
+}
+
 export function Peers() {
+  const [range, setRange] = useRange();
   const api = useApi();
   const canWrite = canMaster(useMe().data, 'admin');
   const qc = useQueryClient();
@@ -266,7 +318,9 @@ export function Peers() {
   const remove = useMutation({ mutationFn: (id: string) => api.removePeer(id, keepKey), onSettled: refresh });
   return (
     <>
-      <PageHeader title="Peers" />
+      <PageHeader title="Peers">
+        <RangeSelect value={range} onChange={setRange} />
+      </PageHeader>
       {!canWrite && <p className="muted">Schreibende Aktionen erfordern admin mit Geltungsbereich master.</p>}
       <Loading q={list} />
       <ErrorView error={enable.error ?? withdraw.error ?? remove.error} />
@@ -280,7 +334,7 @@ export function Peers() {
                 <th>Peer</th>
                 <th>Verbindung</th>
                 <th>Letzter Austausch</th>
-                <th>Vertrauen</th>
+                <th>Trust</th>
                 <th>Decisions übernommen / beobachtet</th>
                 <th>Abgelehnt nach Grund</th>
                 <th>Status</th>
@@ -305,6 +359,7 @@ export function Peers() {
           </table>
         </div>
       )}
+      <PeerTrends range={range} />
       {canWrite && list.data && list.data.length > 0 && (
         <section className="card stack-tight">
           <h3>Aktionen</h3>

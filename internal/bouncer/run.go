@@ -65,7 +65,8 @@ type Bouncer struct {
 }
 
 // Run serves until ctx ends: it keeps the master session, reconciles the targets and serves the own listeners.
-func Run(ctx context.Context, cfg Config) error {
+// version is the program version, sent with each heartbeat.
+func Run(ctx context.Context, cfg Config, version string) error {
 	if err := fsutil.EnsurePrivateDir(cfg.StateDir); err != nil {
 		return err
 	}
@@ -96,7 +97,7 @@ func Run(ctx context.Context, cfg Config) error {
 		URL: cfg.Master.URL, Addr: cfg.Master.Addr,
 		ReconnectMin: secs(cfg.Master.ReconnectMinSecs), ReconnectMax: secs(cfg.Master.ReconnectMaxSecs),
 		Heartbeat: secs(cfg.Master.HeartbeatSecs), RenewFraction: cfg.Master.RenewRemainingFrac,
-		Beat:  func(context.Context) wire.Heartbeat { return wire.Heartbeat{} },
+		Beat:  func(context.Context) wire.Heartbeat { return wire.Heartbeat{Version: version} },
 		Tasks: []func(context.Context, *http.Client) error{b.stream}}
 	go b.dnsLoop(ctx)
 	go b.reconcileLoop(ctx)

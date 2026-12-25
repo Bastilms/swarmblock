@@ -18,7 +18,7 @@ import (
 // heartbeat reports the enforcer status; if the enforcer does not answer in time, the heartbeat says so.
 func (d *daemon) heartbeat(ctx context.Context) wire.Heartbeat {
 	ver, _ := d.st.pinnedU64(ctx, pinScenarioVersion)
-	hb := wire.Heartbeat{ScenarioVersion: ver}
+	hb := wire.Heartbeat{ScenarioVersion: ver, Version: d.version}
 	d.logClassical()
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()

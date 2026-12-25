@@ -393,7 +393,7 @@ func (s *sqliteStore) SetZonePolicy(ctx context.Context, zone string, policy jso
 // ---------------------------------------------------------------- clients and enrollment
 
 const clientCols = `zone, id, kind, public_key, key_id, cert_serial, prev_cert_serial, cert_renewed_at_ms,
-	status, trust, dry_run, dry_run_until_ms, enrolled_at_ms, last_seen_ms, last_addr, confirmed_addr`
+	status, trust, dry_run, dry_run_until_ms, enrolled_at_ms, last_seen_ms, last_addr, confirmed_addr, version`
 
 func scanClient(sc rowScanner) (Client, error) {
 	var c Client
@@ -402,7 +402,7 @@ func scanClient(sc rowScanner) (Client, error) {
 	var dry int
 	err := sc.Scan(&c.Zone, &c.ID, &kind, &c.PublicKey, &keyID, &c.CertSerial, &c.PrevCertSerial,
 		&c.CertRenewedMs, &status, &c.Trust, &dry, &c.DryRun.UntilMs, &c.EnrolledAtMs, &c.LastSeenMs, &c.LastAddr,
-		&c.ConfirmedAddr)
+		&c.ConfirmedAddr, &c.Version)
 	c.Kind = ClientKind(kind)
 	c.Status = ClientStatus(status)
 	c.KeyID = hex.EncodeToString(keyID)

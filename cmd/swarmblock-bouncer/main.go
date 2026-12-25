@@ -22,6 +22,9 @@ import (
 	"git.ar21.de/sebleh/swarmblock/internal/fsutil"
 )
 
+// version is set at build time with -X main.version=<packaging/VERSION>.
+var version = "dev"
+
 const usage = `usage: swarmblock-bouncer <command> [flags]
 
 commands:
@@ -97,7 +100,7 @@ func cmdRun(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return bouncer.Run(ctx, cfg)
+	return bouncer.Run(ctx, cfg, version)
 }
 
 func cmdEnroll(args []string) error {

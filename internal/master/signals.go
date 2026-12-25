@@ -135,10 +135,12 @@ func (m *Master) processBatch(ctx context.Context, c caller, b wire.SignalBatch)
 
 	var ok []validSignal
 	var rejected, protectedHits int
+	var tally batchTally
 	for _, s := range b.Signals {
 		addr, reason := m.validateSignal(c.zone, s, now, z)
 		if reason != "" {
 			rejected++
+			tally.reject(reason)
 			m.met.signalsRejected.Inc(c.zone, reason)
 			if reason == rejectProtected {
 				protectedHits++
@@ -152,7 +154,7 @@ func (m *Master) processBatch(ctx context.Context, c caller, b wire.SignalBatch)
 	}
 	m.checkOwnClients(ctx, c.zone, clients, ok)
 
-	proposals, sc, err := m.score(z, c, ok, active, now)
+	proposals, sc, err := m.score(z, c, ok, active, now, &tally)
 	if err != nil {
 		return wire.PushAck{}, err
 	}
@@ -166,6 +168,7 @@ func (m *Master) processBatch(ctx context.Context, c caller, b wire.SignalBatch)
 			return wire.PushAck{}, err
 		}
 	}
+	m.recordBatch(c.zone, c.id, &tally, now)
 	return wire.PushAck{Accepted: sc.accepted, Rejected: rejected}, nil
 }
 
@@ -188,7 +191,7 @@ const (
 
 // score records the valid signals of a client, confirms earlier reporters of the same target from other
 // subnets, and evaluates each target that was touched. Callers hold no lock.
-func (m *Master) score(z *zoneRT, c caller, ok []validSignal, active uint32, now int64) ([]scoring.Proposal, scoreResult, error) {
+func (m *Master) score(z *zoneRT, c caller, ok []validSignal, active uint32, now int64, tally *batchTally) ([]scoring.Proposal, scoreResult, error) {
 	z.mu.Lock()
 	defer z.mu.Unlock()
 	nowS := now / 1000
@@ -217,6 +220,7 @@ func (m *Master) score(z *zoneRT, c caller, ok []validSignal, active uint32, now
 		key := netset.Key(v.addr)
 		if at, dup := seen[v.sig.ID]; dup && now-at < dedup {
 			res.rejected++
+			tally.reject(rejectDuplicate)
 			m.met.signalsRejected.Inc(z.id, rejectDuplicate)
 			keys[key] = true
 			continue
@@ -224,6 +228,7 @@ func (m *Master) score(z *zoneRT, c caller, ok []validSignal, active uint32, now
 		if len(seen) >= m.cfg.DedupCapacity {
 			res.rejected++
 			res.capped++
+			tally.reject(rejectSeenCap)
 			m.met.signalsRejected.Inc(z.id, rejectSeenCap)
 			continue
 		}
@@ -238,11 +243,12 @@ func (m *Master) score(z *zoneRT, c caller, ok []validSignal, active uint32, now
 			if errors.Is(err, scoring.ErrKeyShare) {
 				reason = rejectKeyShare
 			}
+			tally.reject(reason)
 			m.met.signalsRejected.Inc(z.id, reason)
 			continue
 		}
 		res.accepted++
-		m.recordSignal(z.id, c.id, v.sig.Scenario, now)
+		tally.accept(v.sig.Scenario)
 		keys[key] = true
 		rs := z.reporters[key]
 		if rs == nil && len(z.reporters) < maxReporterKeys {

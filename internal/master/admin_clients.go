@@ -155,6 +155,9 @@ func (m *Master) RemoveClient(ctx context.Context, actor Actor, zone, id string)
 	if err := m.dropClientState(ctx, zone, id); err != nil {
 		return fmt.Errorf("client %s removed, zone state not dropped: %w", id, err)
 	}
+	if err := m.dropClientSeries(ctx, zone, id); err != nil {
+		return fmt.Errorf("client %s removed, statistics not dropped: %w", id, err)
+	}
 	if err := m.forgetTrust(ctx, zone, id); err != nil {
 		return fmt.Errorf("client %s removed, trust not dropped: %w", id, err)
 	}

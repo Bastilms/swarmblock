@@ -88,7 +88,9 @@ type Master struct {
 	serverNotAfter time.Time // expiry of the server certificate in use
 	lim            limiters
 	lastSeen       map[string]int64 // client key -> last touch, see heartbeat.go
-	stats          signalStats      // accepted signals per client and scenario, see stats.go
+	stats          statsBuffer      // statistics not yet written, see stats_collect.go
+	statsSince     int64            // start of the statistics history (Unix ms), see loadStatsSince
+	seriesSem      chan struct{}    // one series query at a time, see acquireSeries (stats_series.go)
 	slots          streamSlots      // open streams, see stream.go
 	reportsMu      sync.Mutex
 	reports        map[string]*clientReport // client key -> latest enforcer report, see heartbeat.go
@@ -150,8 +152,8 @@ func New(opt Options) (*Master, error) {
 		alarms:    map[string]int64{},
 		retry:     map[string]*retryState{},
 		lastSeen:  map[string]int64{},
-		stats:     signalStats{by: map[statKey][]statBucket{}},
 		slots:     streamSlots{byClient: map[string][]*streamSlot{}},
+		seriesSem: make(chan struct{}, 1),
 		builtin:   netset.Builtin(),
 		snaps:     snapshotCache{entries: map[string]snapEntry{}},
 		allow:     map[string][]netip.Prefix{},
@@ -191,11 +193,18 @@ func New(opt Options) (*Master, error) {
 	if err := m.loadState(context.Background()); err != nil {
 		return nil, err
 	}
+	if err := m.loadStatsSince(context.Background()); err != nil {
+		return nil, err
+	}
 	return m, nil
 }
 
-// Close releases the store. The listeners are closed by Run.
-func (m *Master) Close() error { return m.st.Close() }
+// Close writes the pending statistics and releases the store. The listeners are closed by Run.
+func (m *Master) Close() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return errors.Join(m.flushStats(ctx), m.st.Close())
+}
 
 // Store is the persistent state of the master, for the admin API.
 func (m *Master) Store() store.Store { return m.st }

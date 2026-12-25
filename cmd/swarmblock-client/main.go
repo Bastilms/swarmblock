@@ -129,7 +129,7 @@ func run(ctx context.Context, cmd string, args []string, stdout io.Writer) error
 		fmt.Fprintf(stdout, "as root, install the master key: install -m 0644 %s %s\n", keyPath, cfg.MasterKeyFile)
 		return nil
 	case "daemon":
-		return client.Run(ctx, cfg)
+		return client.Run(ctx, cfg, version)
 	case "docker-reader":
 		return client.RunDockerReader(ctx, cfg)
 	case "status":

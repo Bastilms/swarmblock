@@ -41,6 +41,7 @@ func (m *Master) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	if err := m.touch(ctx, c); err != nil {
 		m.log.Error("touch client", "zone", c.zone, "client", c.id, "error", err)
 	}
+	m.storeVersion(ctx, c, hb.Version)
 	writeJSON(w, wire.HeartbeatAck{ServerTimeMs: m.Now()})
 }
 
@@ -53,6 +54,22 @@ type clientReport struct {
 	awaitingSinceMs     int64 // first heartbeat that reported the start-up wait; 0 if none
 	scenarioVersion     uint64
 	scenarioDiffSinceMs int64 // first heartbeat with another scenario version; 0 if it matches
+	// counters is the last value of each cumulative enforcer counter, see enforcerIncrease.
+	counters map[string]int64
+}
+
+// storeVersion keeps the program version a client reported. Only a change is written. An invalid or missing
+// version counts as not reported and is stored as empty.
+func (m *Master) storeVersion(ctx context.Context, c caller, version string) {
+	if !wire.ValidVersion(version) {
+		version = ""
+	}
+	if version == c.client.Version {
+		return
+	}
+	if err := m.st.SetClientVersion(ctx, c.zone, c.id, version); err != nil {
+		m.log.Error("store client version", "zone", c.zone, "client", c.id, "error", err)
+	}
 }
 
 // touch writes the last-seen time of a client, at most once per touchInterval.
@@ -119,9 +136,14 @@ func (m *Master) judgeHeartbeat(ctx context.Context, c caller, hb wire.Heartbeat
 	if dropped {
 		cr.invalidStreak++
 	}
+	var inc map[string]int64
 	if rep != nil {
 		cr.invalidStreak = 0
 		cr.rep, cr.receivedMs = rep, now
+		if cr.counters == nil {
+			cr.counters = map[string]int64{}
+		}
+		inc = enforcerIncrease(cr.counters, rep.Counters)
 		if awaitingControl(rep) {
 			if cr.awaitingSinceMs == 0 {
 				cr.awaitingSinceMs = now
@@ -132,6 +154,9 @@ func (m *Master) judgeHeartbeat(ctx context.Context, c caller, hb wire.Heartbeat
 	}
 	streak, awaitingSince := cr.invalidStreak, cr.awaitingSinceMs
 	m.reportsMu.Unlock()
+	for name, n := range inc {
+		m.countStat(now, "zone", c.zone, c.id, "enforcer", name, float64(n))
+	}
 
 	if hb.EnforcerUnreachable {
 		m.alarm(ctx, "enforcer_unreachable", "enforcer_unreachable/"+key, c.zone,

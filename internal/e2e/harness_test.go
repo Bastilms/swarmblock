@@ -284,7 +284,7 @@ files = [%q]
 	_ = ca
 	w.serveEnforcer(ctx, kp.Public(), fw, zone, id, cfg.EnforcerSocket, o.localDry)
 	p := &proc{name: name, id: id, log: logPath, fw: fw, cancel: cancel, done: make(chan error, 1)}
-	go func() { p.done <- client.Run(ctx, cfg) }()
+	go func() { p.done <- client.Run(ctx, cfg, "") }()
 	w.clients = append(w.clients, p)
 	return p
 }

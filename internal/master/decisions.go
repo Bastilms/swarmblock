@@ -85,6 +85,7 @@ func (m *Master) issueDecisions(ctx context.Context, zone string, props []scorin
 			}
 			blocked.add(target)
 			m.met.decisionsMade.Inc(zone)
+			m.countBlocks(zone, d)
 			m.notify(zone)
 			issued = true
 		}

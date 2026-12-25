@@ -21,29 +21,39 @@ const STATS: StatsView = {
   signals_total: 4,
 };
 
+function renderDashboard(seriesStatus = 200) {
+  const f = vi.fn().mockImplementation(async (url: string) => {
+    const path = url.split('?')[0]!;
+    if (path.endsWith('/series') && seriesStatus !== 200) return new Response('{}', { status: seriesStatus });
+    const body = path.endsWith('/me') ? ME : path.endsWith('/stats') ? STATS : path.endsWith('/zones') ? [{ zone_id: 'z1', dry_run: false, dry_run_until_ms: null, created_at_ms: 1, version: 3 }] : [];
+    return new Response(JSON.stringify(body), { status: 200 });
+  });
+  const adapter = new MultiAuthAdapter();
+  void adapter.login('swbt1.ok');
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <AuthProvider adapter={adapter}>
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <ApiProvider options={{ fetchImpl: f as unknown as typeof fetch }}>
+            <Dashboard />
+          </ApiProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    </AuthProvider>,
+  );
+}
+
 describe('Dashboard zones table', () => {
+  it('names the zones whose history could not be loaded', async () => {
+    renderDashboard(500);
+    expect(await screen.findByText('Verlauf konnte nicht geladen werden: z1.')).toBeInTheDocument();
+  });
+
   it('formats values with thousands separators and links waiting clients to the clients page', async () => {
-    const f = vi.fn().mockImplementation(async (url: string) => {
-      const path = url.split('?')[0]!;
-      const body = path.endsWith('/me') ? ME : path.endsWith('/stats') ? STATS : path.endsWith('/zones') ? [{ zone_id: 'z1', dry_run: false, dry_run_until_ms: null, created_at_ms: 1, version: 3 }] : [];
-      return new Response(JSON.stringify(body), { status: 200 });
-    });
-    const adapter = new MultiAuthAdapter();
-    void adapter.login('swbt1.ok');
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    render(
-      <AuthProvider adapter={adapter}>
-        <QueryClientProvider client={qc}>
-          <MemoryRouter>
-            <ApiProvider options={{ fetchImpl: f as unknown as typeof fetch }}>
-              <Dashboard />
-            </ApiProvider>
-          </MemoryRouter>
-        </QueryClientProvider>
-      </AuthProvider>,
-    );
+    renderDashboard();
     expect(await screen.findByText('1.234')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: '2' })).toHaveAttribute('href', '/clients?zone=z1');
-    expect(screen.getByText('Signale nach Szenario, 24 h')).toBeInTheDocument();
+    expect(screen.getByText('Signale nach Szenario')).toBeInTheDocument();
   });
 });

@@ -21,6 +21,10 @@ export function endpoints(c: ApiClient) {
       c.request('PUT', '/master/dry-run', { body: { enabled, until_ms } }),
     stats: (zone: string) => c.request<T.StatsView>('GET', `${z(zone)}/stats`),
 
+    zoneSeries: (zone: string, range: T.SeriesView['range'], client?: string) =>
+      c.request<T.SeriesView>('GET', `${z(zone)}/series`, { query: { range, client } }),
+    peerSeries: (range: T.SeriesView['range']) => c.request<T.SeriesView>('GET', '/peer-series', { query: { range } }),
+
     clients: (zone: string) => c.request<T.ClientView[]>('GET', `${z(zone)}/clients`),
     approveClient: (zone: string, id: string, trust?: number, expectedAddress?: string) =>
       c.request<T.AdjustCounts>('POST', `${z(zone)}/clients/${e(id)}/approve`, {

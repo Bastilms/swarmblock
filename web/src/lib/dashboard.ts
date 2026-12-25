@@ -1,4 +1,4 @@
-import type { StatsView } from '../api/types';
+import type { SeriesClientTotal, StatsView } from '../api/types';
 
 const HOUR_MS = 3_600_000;
 const STEPS_H = [1, 2, 3, 6, 12, 24];
@@ -50,4 +50,12 @@ export function aggregateSignals(zones: { signals: StatsView['signals'] }[]): { 
   return [...sums.entries()]
     .map(([scenario, count]) => ({ scenario, count }))
     .sort((a, b) => b.count - a.count || a.scenario.localeCompare(b.scenario));
+}
+
+/** Clients of all zones by accepted signals, largest first; the first `limit` only. */
+export function rankClients(zones: { zone: string; clients?: SeriesClientTotal[] }[], limit = 10): (SeriesClientTotal & { zone: string })[] {
+  return zones
+    .flatMap((z) => (z.clients ?? []).map((c) => ({ ...c, zone: z.zone })))
+    .sort((a, b) => b.accepted - a.accepted || b.rejected - a.rejected || a.zone.localeCompare(b.zone) || a.client_id.localeCompare(b.client_id))
+    .slice(0, limit);
 }

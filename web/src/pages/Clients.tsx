@@ -1,10 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Fragment, useState } from 'react';
 import { useApi } from '../api/ApiProvider';
+import { Link } from 'react-router-dom';
 import { ConfirmButton, DryRunForm, ErrorView, Loading, Notice, PageHeader, Time } from '../components/common';
+import { RangeSelect } from '../components/charts';
 import { ZoneSelect } from '../components/ZoneSelect';
 import { EnforcerCell } from '../components/EnforcerReport';
-import { useMe, useZoneSelection } from '../lib/queries';
+import { useMe, useRange, useZoneSeries, useZoneSelection } from '../lib/queries';
+import { fmtInt } from '../lib/format';
 import { canZone } from '../lib/permissions';
 import { fmtTime, STATUS_LABEL } from '../lib/format';
 import { maxTrustOf, parseStartTrust } from '../lib/trust';
@@ -72,6 +75,12 @@ function ApproveButton({ maxTrust, onConfirm }: { maxTrust: number | undefined; 
   );
 }
 
+/** Signal count of one client: a missing client has no signals in the range, unless the range is not recorded yet. */
+function countCell(value: number | undefined, recorded: boolean): string {
+  if (value !== undefined) return fmtInt(value);
+  return recorded ? '0' : '–';
+}
+
 export function Clients() {
   const api = useApi();
   const qc = useQueryClient();
@@ -81,7 +90,12 @@ export function Clients() {
   const canOperate = canZone(me, zone, 'operator');
   const canAdmin = canZone(me, zone, 'admin');
   const [dryFor, setDryFor] = useState<string | null>(null);
+  const [range, setRange] = useRange();
   const list = useQuery({ queryKey: ['clients', zone], queryFn: () => api.clients(zone!), enabled: !!zone });
+  const series = useZoneSeries(zone, range);
+  const signals = new Map((series.data?.clients ?? []).map((c) => [c.client_id, c]));
+  // Before the recording started the count is unknown, not zero.
+  const countRecorded = series.data !== undefined && series.data.since_ms <= series.data.from_ms;
   // Only needed for the starting-trust range; shares the cache with the policy editor.
   const policy = useQuery({ queryKey: ['policy', zone], queryFn: () => api.policy(zone!), enabled: !!zone && canAdmin });
   const maxTrust = maxTrustOf(policy.data);
@@ -100,11 +114,12 @@ export function Clients() {
     onSuccess: () => setDryFor(null),
     onSettled: () => qc.invalidateQueries({ queryKey: ['clients', zone] }),
   });
-  const cols = canOperate ? 9 : 7;
+  const cols = canOperate ? 9 : 6;
   return (
     <>
       <PageHeader title="Clients">
         <ZoneSelect sel={sel} />
+        <RangeSelect value={range} onChange={setRange} />
       </PageHeader>
       {zone && <Loading q={list} />}
       <ErrorView error={act.error ?? dry.error} />
@@ -115,11 +130,11 @@ export function Clients() {
             <thead>
               <tr>
                 <th>ID</th>
-                <th>Art</th>
+                {canOperate && <th>Version</th>}
                 <th>Status</th>
                 <th className="num">Trust</th>
-                <th className="nowrap">Dry-Run</th>
                 <th>Zuletzt gesehen</th>
+                <th className="num">Signale</th>
                 <th>Adresse</th>
                 {canOperate && <th>Enforcer</th>}
                 {canOperate && <th>Aktionen</th>}
@@ -137,16 +152,42 @@ export function Clients() {
                 <Fragment key={c.client_id}>
                   <tr>
                     <td>
-                      <code>{c.client_id}</code>
+                      <Link className="link" to={`/clients/${encodeURIComponent(zone!)}/${encodeURIComponent(c.client_id)}`}>
+                        <code>{c.client_id}</code>
+                      </Link>
+                      <small className="meta">{c.kind}</small>
                     </td>
-                    <td>{c.kind}</td>
+                    {canOperate && (
+                      <td>
+                        {c.version ? (
+                          <>
+                            <code>{c.version}</code>
+                          </>
+                        ) : (
+                          <>
+                            <span aria-hidden="true">–</span>
+                            <span className="visually-hidden">Keine Version gemeldet, der Client ist älter als 0.4.0.</span>
+                          </>
+                        )}
+                      </td>
+                    )}
                     <td>
                       <span className={`badge ${c.status}`}>{STATUS_LABEL[c.status] ?? c.status}</span>
+                      {c.dry_run && (
+                        <>
+                          {' '}
+                          <span className="badge warn">Dry-Run</span>
+                          {c.dry_run_until_ms && <small className="meta">bis {fmtTime(c.dry_run_until_ms)}</small>}
+                        </>
+                      )}
                     </td>
                     <td className="num">{c.trust.toFixed(2)}</td>
-                    <td>{c.dry_run ? `an${c.dry_run_until_ms ? ` bis ${fmtTime(c.dry_run_until_ms)}` : ''}` : 'aus'}</td>
-                    <td className="nowrap">
+                    <td>
                       <Time ms={c.last_seen_ms} />
+                    </td>
+                    <td className="num">
+                      {countCell(signals.get(c.client_id)?.accepted, countRecorded)}
+                      {(signals.get(c.client_id)?.rejected ?? 0) > 0 && <small className="meta">{fmtInt(signals.get(c.client_id)!.rejected)} abgelehnt</small>}
                     </td>
                     <td>
                       {c.last_addr ? <code>{c.last_addr}</code> : '–'}

@@ -180,6 +180,35 @@ type Heartbeat struct {
 	Report              *EnforcerReport `json:"report,omitempty"`
 	EnforcerUnreachable bool            `json:"enforcer_unreachable,omitempty"`
 	ScenarioVersion     uint64          `json:"scenario_version,omitempty"`
+	Version             string          `json:"version,omitempty"` // program version of the client, see ValidVersion
+}
+
+// MaxVersionLen bounds the program version a client reports.
+const MaxVersionLen = 32
+
+// ValidVersion reports whether a reported program version is usable. Anything else counts as not reported.
+func ValidVersion(v string) bool {
+	if v == "" || len(v) > MaxVersionLen {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		switch {
+		case c >= '0' && c <= '9', c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z':
+		case c == '.', c == '+', c == '~', c == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// CumulativeCounters are the enforcer counters that only grow between two reports, apart from a restart of the
+// enforcer (names: package enforce). The others are gauges or per-sync values and are not counted over time.
+var CumulativeCounters = []string{
+	"immediate_blocked", "immediate_rejected_invalid", "immediate_rejected_protected", "immediate_rejected_limit",
+	"would_block_total", "would_reject_total", "forwards_accepted", "forwards_rejected", "discarded_entries",
+	"receiver_evicted", "sync_errors", "peers_rejected",
 }
 
 type HeartbeatAck struct {

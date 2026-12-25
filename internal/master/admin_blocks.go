@@ -66,6 +66,7 @@ func (m *Master) ManualBlock(ctx context.Context, actor Actor, zone string, targ
 	if err != nil {
 		return nil, mapStoreErr(err)
 	}
+	m.countBlocks(zone, ds...)
 	for _, d := range ds {
 		if err := m.confirmPeerDecisionsFor(ctx, zone, d.Target); err != nil {
 			m.log.Error("confirm peer decisions", "error", err, "zone", zone, "target", d.Target.String())

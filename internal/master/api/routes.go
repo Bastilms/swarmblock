@@ -80,6 +80,7 @@ func routes(s *Server) []route {
 		{http.MethodGet, "/api/v1/master/dry-run", viewer, true, 0, s.getMasterDryRun},
 		{http.MethodPut, "/api/v1/master/dry-run", admin, true, 1 << 10, s.setMasterDryRun},
 		{http.MethodGet, "/api/v1/zones/{zone}/stats", viewer, false, 0, s.zoneStats},
+		{http.MethodGet, "/api/v1/zones/{zone}/series", viewer, false, 0, s.zoneSeries},
 
 		{http.MethodGet, "/api/v1/zones/{zone}/clients", viewer, false, 0, s.listClients},
 		{http.MethodPost, "/api/v1/zones/{zone}/clients/{client}/approve", operator, false, 1 << 10, s.approveClient},
@@ -121,6 +122,7 @@ func routes(s *Server) []route {
 		{http.MethodPost, "/api/v1/community/join", admin, true, 8 << 10, s.joinCommunity},
 		{http.MethodDelete, "/api/v1/community/join", admin, true, 1 << 10, s.leaveCommunity},
 		{http.MethodGet, "/api/v1/peers", viewer, true, 0, s.listPeers},
+		{http.MethodGet, "/api/v1/peer-series", viewer, true, 0, s.peerSeries},
 		{http.MethodPost, "/api/v1/peers/preview", viewer, true, maxPeerBody, s.previewPeer},
 		{http.MethodPost, "/api/v1/peers", admin, true, maxPeerBody, s.importPeer},
 		{http.MethodGet, "/api/v1/peers/{id}", viewer, true, 0, s.getPeer},

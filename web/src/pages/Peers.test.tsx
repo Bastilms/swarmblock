@@ -178,3 +178,61 @@ describe('Peers für Viewer', () => {
     expect(screen.queryByRole('button', { name: 'Bearbeiten' })).not.toBeInTheDocument();
   });
 });
+
+describe('Verlauf der Peers', () => {
+  const SERIES = {
+    range: '24h', bucket_ms: 3600000, from_ms: 0, to_ms: 7200000, since_ms: 0,
+    series: [
+      { metric: 'decisions_adopted', label: 'm2', points: [1, 2] },
+      { metric: 'decisions_withdrawn', label: 'm2', points: [0, 1] },
+      { metric: 'messages', label: 'm2', points: [3, 4] },
+    ],
+  };
+  const seriesFor = (series: unknown) => mockFetch(admin, [PEER], (method, path) => (method === 'GET' && path === '/peer-series' ? json(series) : undefined));
+
+  it('steht nach der Peer-Tabelle und vor den Aktionen', async () => {
+    setup(seriesFor(SERIES));
+    const heading = await screen.findByRole('heading', { name: 'Verlauf' });
+    const table = screen.getByText('verbunden').closest('table')!;
+    const actions = screen.getByRole('heading', { name: 'Aktionen' });
+    expect(table.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(heading.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('zeigt Decisions als einen Chart mit zwei Teilen und Nachrichten daneben', async () => {
+    setup(seriesFor(SERIES));
+    const decisions = await screen.findByRole('heading', { name: 'Decisions' });
+    const section = decisions.closest('section')!;
+    const legend = section.querySelector('.chart-legend')!;
+    expect(legend).toHaveTextContent('übernommen');
+    expect(legend).toHaveTextContent('zurückgezogen');
+    expect(legend.querySelectorAll('li')).toHaveLength(2);
+    expect(screen.getByRole('heading', { name: 'Nachrichten' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Decisions übernommen' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Decisions zurückgezogen' })).not.toBeInTheDocument();
+  });
+
+  it('zeigt bei einem Peer den Namen als Text ohne Auswahl', async () => {
+    setup(seriesFor(SERIES));
+    const heading = await screen.findByRole('heading', { name: 'Verlauf' });
+    const head = heading.parentElement!;
+    expect(within(head).getByText('m2')).toBeInTheDocument();
+    expect(within(head).queryByRole('combobox')).not.toBeInTheDocument();
+  });
+
+  it('zeigt bei mehreren Peers eine Auswahl im Kopf des Verlaufs', async () => {
+    const two = { ...SERIES, series: [...SERIES.series, { metric: 'messages', label: 'm3', points: [5, 0] }] };
+    setup(seriesFor(two));
+    const heading = await screen.findByRole('heading', { name: 'Verlauf' });
+    const select = within(heading.parentElement!).getByRole('combobox', { name: 'Peer' });
+    expect(select).toHaveValue('m2');
+    await userEvent.selectOptions(select, 'm3');
+    expect(select).toHaveValue('m3');
+  });
+
+  it('lässt den Abschnitt weg, wenn kein Peer im Zeitraum vorkommt', async () => {
+    setup(seriesFor({ ...SERIES, series: [] }));
+    expect(await screen.findByRole('table')).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Verlauf' })).not.toBeInTheDocument();
+  });
+});

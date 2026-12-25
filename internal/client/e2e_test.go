@@ -325,7 +325,7 @@ func TestEnrollThenRunEndToEnd(t *testing.T) {
 	be := &fakeBackend{entries: map[netip.Prefix]bool{}}
 	serveEnforcer(t, ctx, m.kp.Public(), be, cfg.EnforcerSocket)
 	done := make(chan error, 1)
-	go func() { done <- Run(ctx, cfg) }()
+	go func() { done <- Run(ctx, cfg, "") }()
 
 	// The tailer starts at the end of the file and needs the scenario package, and both can be late on a busy
 	// machine: the lines are written again every second until a signal arrives.

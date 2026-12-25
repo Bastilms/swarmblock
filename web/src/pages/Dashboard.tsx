@@ -2,16 +2,44 @@ import { useQueries, useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { useApi } from '../api/ApiProvider';
 import { ErrorView, Loading, Notice, PageHeader, Time } from '../components/common';
-import { useMe, useNow, useZones } from '../lib/queries';
+import { RankedBars, RangeSelect, TimeChart, type ChartPart } from '../components/charts';
+import { useMe, useNow, useRange, useZones, zoneSeriesQuery } from '../lib/queries';
 import { canMaster } from '../lib/permissions';
-import { aggregateSignals, buildTimeline } from '../lib/dashboard';
+import { aggregateSignals, buildTimeline, rankClients } from '../lib/dashboard';
 import { fmtInt, fmtTime, remainingLabel } from '../lib/format';
+import { bucketCount, bucketStarts, sinceNote, sumPoints } from '../lib/series';
+import type { SeriesRow, SeriesView } from '../api/types';
 
 const clock = (ms: number) => new Date(ms).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+
+/** Sums the series of all zones; a bucket is unknown if any zone does not know it. */
+function overviewCharts(zones: (SeriesView & { zone: string })[]) {
+  const first = zones[0];
+  if (!first) return null;
+  const rows: SeriesRow[] = zones.flatMap((z) => z.series);
+  const n = bucketCount(first);
+  const sumOf = (metric: string, labels?: string[]) =>
+    sumPoints(labels ? rows.filter((r) => labels.includes(r.label)) : rows, metric, n);
+  return {
+    n,
+    starts: bucketStarts(first, n),
+    bucketMs: first.bucket_ms,
+    fromMs: first.from_ms,
+    sinceMs: Math.max(...zones.map((z) => z.since_ms)),
+    accepted: sumOf('signals_accepted'),
+    rejected: sumOf('signals_rejected'),
+    active: sumOf('blocks_active'),
+    clients: sumOf('clients_active'),
+    local: sumOf('blocks_created', ['local']),
+    manual: sumOf('blocks_created', ['manual']),
+    network: sumOf('blocks_created', ['peer', 'community']),
+  };
+}
 
 export function Dashboard() {
   const api = useApi();
   const zones = useZones();
+  const [range, setRange] = useRange();
   const stats = useQueries({
     queries: (zones.data ?? []).map((z) => ({
       queryKey: ['stats', z.zone_id],
@@ -19,6 +47,12 @@ export function Dashboard() {
       refetchInterval: 30_000,
     })),
   });
+  const series = useQueries({ queries: (zones.data ?? []).map((z) => zoneSeriesQuery(api, z.zone_id, range)) });
+  const seriesLoaded = (zones.data ?? []).flatMap((z, i) => (Array.isArray(series[i]?.data?.series) ? [{ zone: z.zone_id, ...series[i]!.data! }] : []));
+  // Named, because the sums below leave these zones out.
+  const seriesFailed = (zones.data ?? []).filter((_, i) => series[i]?.error).map((z) => z.zone_id);
+  const charts = overviewCharts(seriesLoaded);
+  const ranking = rankClients(seriesLoaded);
   const me = useMe();
   const masterVisible = canMaster(me.data, 'viewer');
   const master = useQuery({ queryKey: ['master-dry-run'], queryFn: () => api.masterDryRunStatus(), enabled: masterVisible });
@@ -27,10 +61,11 @@ export function Dashboard() {
   const loaded = (zones.data ?? []).flatMap((z, i) => (stats[i]?.data ? [{ zone: z.zone_id, ...stats[i]!.data! }] : []));
   const timeline = buildTimeline(loaded.map((z) => ({ zone: z.zone, top_targets: z.top_targets })), now);
   const signals = aggregateSignals(loaded);
-  const maxSignal = signals[0]?.count ?? 0;
   return (
     <>
-      <PageHeader title="Übersicht" />
+      <PageHeader title="Übersicht">
+        <RangeSelect value={range} onChange={setRange} />
+      </PageHeader>
       <Loading q={zones} />
       {dry.length > 0 && (
         <Notice kind="warn">
@@ -107,13 +142,13 @@ export function Dashboard() {
 
       <div className="split">
         <section className="card">
-          <h2>Wann Sperren auslaufen</h2>
+          <h2>Wann Blöcke auslaufen</h2>
           {timeline.rows.length === 0 ? (
-            <p className="muted">Keine laufenden Sperren in den sichtbaren Zonen.</p>
+            <p className="muted">Keine laufenden Blöcke in den sichtbaren Zonen.</p>
           ) : (
             <div className="table-wrap">
               <table className="timeline">
-                <caption>Oberste Ziele je Zone, nicht alle Sperren. Sortiert nach Ablauf.</caption>
+                <caption>Oberste Ziele je Zone, nicht alle Blöcke. Sortiert nach Ablauf.</caption>
                 <thead>
                   <tr>
                     <th>Ziel</th>
@@ -168,23 +203,104 @@ export function Dashboard() {
 
         {signals.length > 0 && (
           <section className="card">
-            <h2>Signale nach Szenario, 24 h</h2>
-            <ul className="signal-list">
-              {signals.map((s) => (
-                <li key={s.scenario}>
-                  <div className="signal-head">
-                    <span>{s.scenario}</span>
-                    <span className="num">{fmtInt(s.count)}</span>
-                  </div>
-                  <svg className="signal-bar" width="100%" height="4" aria-hidden="true" focusable="false">
-                    <rect x="0" y="0" width={`${(s.count / maxSignal) * 100}%`} height="4" rx="2" />
-                  </svg>
-                </li>
-              ))}
-            </ul>
+            <h2>Signale nach Szenario</h2>
+            <RankedBars items={signals.map((s) => ({ label: s.scenario, count: s.count }))} empty="" />
           </section>
         )}
       </div>
+
+      {seriesFailed.length > 0 && <Notice kind="warn">Verlauf konnte nicht geladen werden: {seriesFailed.join(', ')}.</Notice>}
+      {charts && (
+        <div className="charts">
+          <TimeChart
+            className="chart-wide"
+            title="Signale"
+            kind="counter"
+            range={range}
+            starts={charts.starts}
+            bucketMs={charts.bucketMs}
+            fromMs={charts.fromMs}
+            sinceMs={charts.sinceMs}
+            parts={[
+              { label: 'angenommen', values: charts.accepted, tone: 'main' },
+              { label: 'abgelehnt', values: charts.rejected, tone: 'warn' },
+            ]}
+          />
+          <TimeChart
+            title="Aktive Blöcke"
+            kind="gauge"
+            range={range}
+            starts={charts.starts}
+            bucketMs={charts.bucketMs}
+            fromMs={charts.fromMs}
+            sinceMs={charts.sinceMs}
+            parts={[{ label: 'Aktive Blöcke', values: charts.active, tone: 'main' }]}
+          />
+          <TimeChart
+            title="Neue Blöcke nach Quelle"
+            kind="counter"
+            range={range}
+            starts={charts.starts}
+            bucketMs={charts.bucketMs}
+            fromMs={charts.fromMs}
+            sinceMs={charts.sinceMs}
+            parts={
+              [
+                { label: 'lokal', values: charts.local, tone: 'main' },
+                { label: 'manuell', values: charts.manual, tone: 'soft' },
+                { label: 'Peer und Community', values: charts.network, tone: 'hatch' },
+              ] satisfies ChartPart[]
+            }
+          />
+          <TimeChart
+            title="Aktive Clients"
+            kind="gauge"
+            range={range}
+            starts={charts.starts}
+            bucketMs={charts.bucketMs}
+            fromMs={charts.fromMs}
+            sinceMs={charts.sinceMs}
+            parts={[{ label: 'Aktive Clients', values: charts.clients, tone: 'main' }]}
+          />
+          <section className="card chart">
+            <div className="chart-head">
+              <h3>Clients nach Signalen</h3>
+            </div>
+            {sinceNote(charts.sinceMs, charts.fromMs) && <p className="meta">{sinceNote(charts.sinceMs, charts.fromMs)}</p>}
+            {ranking.length === 0 ? (
+              <p className="muted">Keine Signale im Zeitraum.</p>
+            ) : (
+              <div className="table-wrap">
+                <table>
+                  <caption>Die zehn Clients mit den meisten angenommenen Signalen</caption>
+                  <thead>
+                    <tr>
+                      <th>Client</th>
+                      <th>Zone</th>
+                      <th className="num">angenommen</th>
+                      <th className="num">abgelehnt</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {ranking.map((c) => (
+                      <tr key={`${c.zone}/${c.client_id}`}>
+                        <td>
+                          <Link className="link" to={`/clients/${encodeURIComponent(c.zone)}/${encodeURIComponent(c.client_id)}`}>
+                            <code>{c.client_id}</code>
+                          </Link>
+                        </td>
+                        <td className="mono">{c.zone}</td>
+                        <td className="num">{fmtInt(c.accepted)}</td>
+                        <td className="num">{fmtInt(c.rejected)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </div>
+      )}
     </>
   );
 }

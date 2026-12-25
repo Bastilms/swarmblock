@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { aggregateSignals, buildTimeline } from './dashboard';
+import { aggregateSignals, buildTimeline, rankClients } from './dashboard';
 
 const NOW = 1_000_000_000_000;
 const H = 3_600_000;
@@ -33,5 +33,19 @@ describe('aggregateSignals', () => {
       { scenario: 'ssh', count: 5 },
       { scenario: 'http', count: 1 },
     ]);
+  });
+});
+
+describe('rankClients', () => {
+  it('merges zones, sorts by accepted and limits', () => {
+    const ranked = rankClients(
+      [
+        { zone: 'a', clients: [{ client_id: 'x', accepted: 5, rejected: 0 }, { client_id: 'y', accepted: 1, rejected: 9 }] },
+        { zone: 'b', clients: [{ client_id: 'z', accepted: 7, rejected: 2 }] },
+        { zone: 'c' },
+      ],
+      2,
+    );
+    expect(ranked.map((c) => `${c.zone}/${c.client_id}`)).toEqual(['b/z', 'a/x']);
   });
 });

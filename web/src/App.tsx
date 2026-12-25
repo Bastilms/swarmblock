@@ -8,6 +8,7 @@ import { Login } from './pages/Login';
 import { Dashboard } from './pages/Dashboard';
 import { Zones } from './pages/Zones';
 import { Clients } from './pages/Clients';
+import { ClientDetail } from './pages/ClientDetail';
 import { Enrollment } from './pages/Enrollment';
 import { Decisions } from './pages/Decisions';
 import { Allowlists } from './pages/Allowlists';
@@ -43,6 +44,7 @@ export function App() {
         <Route index element={<Dashboard />} />
         <Route path="zones" element={<Zones />} />
         <Route path="clients" element={<Clients />} />
+        <Route path="clients/:zone/:id" element={<ClientDetail />} />
         <Route path="enrollment" element={<RequirePerm allowed={(me) => atLeast(me, 'operator')}><Enrollment /></RequirePerm>} />
         <Route path="decisions" element={<Decisions />} />
         <Route path="allowlists" element={<RequirePerm allowed={(me) => atLeast(me, 'operator')}><Allowlists /></RequirePerm>} />

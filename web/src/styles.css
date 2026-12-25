@@ -39,6 +39,10 @@
   --c-warn-soft: rgb(133 77 14 / 8%);
   --c-danger-soft: rgb(185 28 28 / 7%);
 
+  /* Charts: neutral steps only; the accent is for the one bright element of a page */
+  --c-chart-main: #737373;
+  --c-chart-soft: rgb(23 23 23 / 22%);
+
   --font-ui: system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
@@ -97,6 +101,9 @@
     --c-danger-fill-hover: #a92f33;
     --c-warn-soft: rgb(227 176 75 / 10%);
     --c-danger-soft: rgb(240 113 120 / 10%);
+
+    --c-chart-main: #8b8b91;
+    --c-chart-soft: rgb(237 237 237 / 22%);
   }
 }
 
@@ -420,7 +427,8 @@ textarea {
   color: var(--c-text);
 }
 
-.segmented button[aria-selected="true"] {
+.segmented button[aria-selected="true"],
+.segmented button[aria-pressed="true"] {
   color: var(--c-text);
   background: var(--c-raised);
   border-color: var(--c-control-line);
@@ -668,10 +676,11 @@ textarea {
 /* Row actions: quiet text buttons, one line. Only "approve" keeps its outline (it needs attention). */
 .row-actions {
   flex-wrap: nowrap;
+  gap: var(--s-1);
 }
 
 .row-actions > button:not(.approve) {
-  padding: 0 var(--s-2);
+  padding: 0 var(--s-1);
   background: transparent;
   border-color: transparent;
   color: var(--c-text-2);
@@ -891,6 +900,13 @@ td.cell-empty {
 /* A hint under a value sits on its own line */
 td > small {
   display: block;
+}
+
+/* A hint under a number: one line, in the interface font, figures still tabular */
+td.num > small {
+  font-family: var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 /* Address alarm: one line under the affected client row */
@@ -1176,6 +1192,241 @@ progress.time-line::-moz-progress-bar {
   .timeline .tl-track-cell {
     width: auto;
     min-width: 0;
+  }
+}
+
+/* ---------- Links and helpers ---------- */
+.link {
+  color: var(--c-text);
+  text-decoration: underline;
+  text-decoration-color: var(--c-control-line);
+  text-underline-offset: 3px;
+}
+
+/* Text for screen readers only, e.g. the explanation of an empty cell */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ---------- Charts: time charts and ranking ---------- */
+.charts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s-6);
+  align-items: stretch;
+}
+
+@media (max-width: 1100px) {
+  .charts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.chart-wide {
+  grid-column: 1 / -1;
+}
+
+.chart {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+}
+
+.chart-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2) var(--s-3);
+}
+
+.chart-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+}
+
+.chart-head :is(h2, h3) {
+  margin-right: auto;
+}
+
+.chart-body {
+  min-width: 0;
+}
+
+.chart-empty {
+  padding: var(--s-4) 0;
+  color: var(--c-text-3);
+}
+
+.chart-svg {
+  display: block;
+  overflow: visible;
+}
+
+.chart-svg text {
+  font-family: var(--font-ui);
+}
+
+.ch-grid {
+  stroke: var(--c-hair);
+}
+
+.ch-tick {
+  font-size: 12px;
+  fill: var(--c-text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.ch-part-main {
+  fill: var(--c-chart-main);
+}
+
+.ch-part-soft {
+  fill: var(--c-chart-soft);
+}
+
+.ch-part-accent {
+  fill: var(--c-accent);
+}
+
+.ch-stripe {
+  stroke-width: 2;
+}
+
+.ch-stripe-hatch {
+  stroke: var(--c-text-2);
+}
+
+.ch-stripe-warn {
+  stroke: var(--c-warn);
+}
+
+/* Unknown buckets: one quiet area of the next surface, no outline */
+.ch-unknown {
+  fill: var(--c-raised);
+}
+
+.ch-unknown-label {
+  font-size: 12px;
+  fill: var(--c-text-3);
+}
+
+.ch-line {
+  stroke: var(--c-chart-main);
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.ch-dot {
+  fill: var(--c-chart-main);
+}
+
+.ch-hit {
+  fill: transparent;
+}
+
+.ch-cursor {
+  stroke: var(--c-text-2);
+  stroke-width: 1;
+}
+
+.chart-readout {
+  min-height: 20px;
+  font-variant-numeric: tabular-nums;
+  color: var(--c-text-2);
+}
+
+.chart-focus {
+  border-radius: var(--r-tag);
+}
+
+.chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-1) var(--s-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+  color: var(--c-text-2);
+}
+
+.chart-legend li {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.chart-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}
+
+.ch-swatch-main {
+  background: var(--c-chart-main);
+}
+
+.ch-swatch-soft {
+  background: var(--c-chart-soft);
+}
+
+.ch-swatch-accent {
+  background: var(--c-accent);
+}
+
+.ch-swatch-hatch {
+  background: repeating-linear-gradient(45deg, var(--c-text-2) 0 2px, transparent 2px 5px);
+}
+
+.ch-swatch-warn {
+  background: repeating-linear-gradient(45deg, var(--c-warn) 0 2px, transparent 2px 5px);
+}
+
+.chart-table summary {
+  color: var(--c-text-2);
+}
+
+/* ---------- Client page head ---------- */
+.back-link {
+  display: inline-block;
+  margin-bottom: var(--s-2);
+  font-size: 13px;
+  color: var(--c-text-3);
+  text-decoration: none;
+}
+
+.back-link:hover {
+  color: var(--c-text);
+}
+
+.page-sub {
+  margin: calc(var(--s-2) * -1) 0 var(--s-4);
+}
+
+/* Facts of one object: label above value, three columns on desktop */
+dl.facts {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--s-4) var(--s-6);
+  margin: 0;
+}
+
+dl.facts > div {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+  min-width: 0;
+}
+
+@media (max-width: 720px) {
+  dl.facts {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
