@@ -316,6 +316,13 @@ Die Szenario-Namen des Standardpakets (Kapitel 6) und die Namen der Policy müss
 3. Die erste und die letzte Beobachtung der Adresse liegen mindestens 300 Sekunden auseinander.
 4. Mindestens ein Client, der sie gemeldet hat, hat ein Vertrauen von mindestens 0,3.
 
+**Zonen mit weniger als 5 Clients.** Automatische Sperren einer solchen Zone werden nie an Peers oder die Community weitergegeben:
+Bei `k = 1` kann ein einziger Client sie allein auslösen (ADR-0012). Manuelle Sperren sind von `k` nicht betroffen: Eine enge
+manuelle Sperre geht an Peers mit `send_enabled` als Einzelquelle-Entscheidung (ADR-0016), eine admin-weite Sperre wird nie
+weitergegeben. Um automatische Sperren aus einer kleineren Zone zu teilen, setze `k = 2` in der ersten Stufe von `k_tiers`
+(`{"min_clients": 0, "k": 2}`); dann müssen zwei Clients eine Adresse melden, bevor sie gesperrt wird, auch lokal. Ändere den
+Wert wie in 4.3: Policy lesen, ändern, wieder setzen.
+
 Die Punktzahl ist die Summe über die Clients von `min(Ereignisse, per_client_cap) × Vertrauen`. Die Ereignisse eines Clients zählen
 höchstens 3 pro 5 Minuten und Szenario und klingen mit der Halbwertszeit des Szenarios ab. Mit den Standardwerten gilt:
 
@@ -1136,6 +1143,7 @@ Starte den Master nach der Änderung neu. Die Befehle dafür stehen in der Maste
 
    `accept.json` legt fest, welche Entscheidungen des Peers übernommen werden. Alles, was nicht erlaubt ist, wird
    abgelehnt: ohne `scenarios` wird keine Entscheidung übernommen, ohne `target_zones` fließt nichts hinein.
+   Eine Accept-Policy mit `max_ttl_secs` unter `14400` lehnt die Entscheidungen eines Access-Masters ab, weil sie vier Stunden leben (10.3).
    ```json
    {
      "scenarios": ["ssh-failed-password"],
@@ -1247,7 +1255,7 @@ Ein einzelner Betreiber kann nie ein Quorum bilden.
    t = 1.0                            # Summe der Stimmgewichte je Szenario (Standard 1.0)
    max_weight_per_vote = 0.6          # Obergrenze einer Stimme, muss unter t liegen (Standard 0.6)
    window = "1h"                      # Zeit, in der Beiträge zusammen zählen (Standard "1h")
-   canary_period = "1h"               # Beobachtungszeit vor der Freigabe, mindestens "10m" (Standard "1h")
+   canary_period = "15m"              # Beobachtungszeit vor der Freigabe, mindestens "10m" (Standard "15m")
    canary_required = true             # Freigabe erst, wenn ein Canary-Sub-Master die Observe-Version bestätigt hat (Standard true)
    k_dispute = 3                      # widersprechende Betreiber, 2 <= k_dispute <= k (Standard 3)
    t_dispute = 0.8                    # Summe der Widerspruchsgewichte, muss über max_weight_per_vote liegen (Standard 0.8)
@@ -1342,7 +1350,9 @@ Ein einzelner Betreiber kann nie ein Quorum bilden.
      niedrigere Wert. Empfehlung: `k >= 3`, damit ein Betreiber die Werte nicht allein setzen kann.
    - **Lebensdauer.** Ein Bericht, dessen Restlaufzeit nicht länger als die Canary-Zeit ist, wird abgelehnt (`expired`). Eine
      Stimme, deren Restlaufzeit auf die Canary-Zeit gefallen ist, zählt nicht mehr. Mit `canary_required = false` liegt die
-     Grenze bei einer Sekunde.
+     Grenze bei einer Sekunde. Halte `canary_period` unter der kürzesten Sperre der Teilnehmer (`ttl_base_secs` ihrer
+     Zonenrichtlinie, Standard 1 Stunde): Ein Bericht, dessen Restlaufzeit nicht länger als die Canary-Zeit ist, wird als
+     abgelaufen abgelehnt.
    - **Grenzen.** Ein Betreiber an seiner eigenen Stundengrenze (`max_new_per_operator_per_hour`) wird nur für dieses Ziel
      übergangen; die anderen Betreiber behalten ihre Kandidaten. Eine globale Grenze (`max_new_per_hour`, `max_covered_addresses`)
      lehnt die Entscheidung ab und behält alle Kandidaten.
@@ -1358,12 +1368,15 @@ Ein einzelner Betreiber kann nie ein Quorum bilden.
    - **Pause und Rücknahme.** Ein einzelner manueller Widerspruch pausiert eine Entscheidung für `dispute_pause`, insgesamt
      höchstens `dispute_pause_max`. Ein Widerspruchs-Quorum von `k_dispute` Betreibern, deren Gewichte `t_dispute` erreichen,
      nimmt eine nicht bestätigte Entscheidung zurück und sperrt das Ziel für `withdraw_cooldown`. Eine bestätigte Entscheidung
-     wird nicht automatisch zurückgenommen; sie geht in die Prüfung (`review_needed`, siehe 10.1).
+     wird nicht automatisch zurückgenommen; sie geht in die Prüfung (`review_needed`, siehe 10.1). Ein Administrator des Community-Masters nimmt eine falsche Entscheidung über die Schaltfläche **Zurückziehen** auf
+     der Karte der Entscheidung in der Seite **Community** des Panels zurück (Rolle `admin`, ein Grund ist Pflicht) oder mit
+     `POST /api/v1/community/decisions/{id}/withdraw`; `swarmblockctl` hat dafür keinen Befehl.
    - **Widersprüche.** Ein Widerspruch wird nur angenommen, wenn er von einem Sub-Master mit Empfangsmodus `apply`, einer
      Betreiber-ID und einem Vertrauenswert von mindestens `dispute_min_trust` kommt und vom Ursprung stammt. Automatische
      Widersprüche kommen nur von einem Sub-Master, dessen eigene Allowlist oder eigener Client getroffen wurde, und sie gehen nur an
      den Upstream-Master, der die Entscheidung gesendet hat. Sie pausieren oder nehmen nie etwas zurück. Manuelle Widersprüche
-     kommen von Betreibern und haben ein eigenes Budget je Betreiber und Stunde, `dispute_max_per_hour`.
+     kommen von Betreibern und haben ein eigenes Budget je Betreiber und Stunde, `dispute_max_per_hour`. Noch kein Programm sendet manuelle Widersprüche, obwohl der Community-Master sie auswertet: Kein Befehl
+     und keine Schaltfläche im Panel sendet sie, daher nimmt bis dahin ein Administrator eine falsche Entscheidung wie oben beschrieben zurück.
    - **Ablehnungen.** Ein abgelehnter Beitrag wird je Peer und Grund höchstens einmal in 10 Minuten auditiert. Begrenzte
      Widersprüche werden ebenso auditiert.
 

@@ -338,7 +338,7 @@ func TestAgedVoteBelowMinimumLifeDoesNotCount(t *testing.T) {
 	tg := target(1)
 	const now = int64(60_000)
 	aged := vote("a", "a", 0.5, 0)
-	aged.expires = int64(3_600_000) + 2000 // at now it has less than one canary period left
+	aged.expires = now + cfg.minLifeMs() // at now it has exactly one canary period left, not more
 	b := vote("b", "b", 0.5, 0)
 	if _, err := q.add(tg, aged, 0, cfg); err != nil {
 		t.Fatal(err)

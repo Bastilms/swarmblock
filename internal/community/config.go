@@ -81,7 +81,7 @@ func DefaultConfig() Config {
 		MaxCandidates:                  10000,
 		MaxDecisions:                   10000,
 		MaxTTL:                         24 * time.Hour,
-		CanaryPeriod:                   time.Hour,
+		CanaryPeriod:                   15 * time.Minute,
 		CanaryRequired:                 true,
 		DisputePause:                   30 * time.Minute,
 		DisputePauseMax:                24 * time.Hour,

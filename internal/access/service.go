@@ -54,7 +54,7 @@ func DefaultConfig() Config {
 	return Config{
 		Zone: "access", TokenTTL: time.Hour, MaxOpenTokens: 3, MaxKeys: 3, KeyGrace: 24 * time.Hour,
 		CertValidity: 90 * 24 * time.Hour, InitialTrust: 0.1, MaxTrust: 0.9, GraceWeight: 0.02, MinAccounts: 2,
-		TLocal: 0.3, NewTrustThreshold: 0.3, Window: time.Hour, DecisionTTL: time.Hour,
+		TLocal: 0.3, NewTrustThreshold: 0.3, Window: time.Hour, DecisionTTL: 4 * time.Hour,
 		ReregisterCooldown: 7 * 24 * time.Hour, RatePerMinute: 60, RateBurst: 120, NewTargetsPerHour: 500,
 	}
 }
@@ -78,8 +78,12 @@ func (c Config) Validate() error {
 	return nil
 }
 
-// issuedDecision is the marker of a decision of this process: it covers later votes until it expires.
+// issuedDecision is the marker of a decision of this process. It covers later votes for one window after its
+// issue: the community master counts a vote for one window only, so a longer cover would let the vote lapse
+// while the attack goes on.
 type issuedDecision struct {
+	id     string // decision that holds the marker
+	at     time.Time
 	expMs  int64
 	single bool
 }

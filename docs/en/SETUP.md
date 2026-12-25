@@ -320,6 +320,12 @@ all eight names of the default package (table in 6.1).
 3. The first and the last observation of the address are at least 300 seconds apart.
 4. At least one client that reported it has a trust of at least 0.3.
 
+**Zones with fewer than 5 clients.** Automatic blocks of such a zone are never shared with peers or the community: with `k = 1`
+one client alone can cause them (ADR-0012). Manual blocks are not limited by `k`: a narrow manual block goes to peers with
+`send_enabled` as a single-source decision (ADR-0016), and an admin-wide block is never shared. To share automatic blocks from
+a smaller zone, set `k = 2` in the first tier of `k_tiers` (`{"min_clients": 0, "k": 2}`); then two clients must report an
+address before it is blocked, also locally. Change the value as in 4.3: read the policy, change it, set it again.
+
 The score is the sum over the clients of `min(events, per_client_cap) × trust`. The events of a client count at most 3
 per 5 minutes and scenario, and they decay with the half-life of the scenario. With the default values:
 
@@ -1158,6 +1164,7 @@ Restart the master after the change. The commands are in the master guide, secti
 
    `accept.json` sets which decisions of the peer are adopted. Everything that is not allowed is refused: without `scenarios`
    no decision is adopted, without `target_zones` nothing flows in.
+   An accept policy with `max_ttl_secs` below `14400` refuses the decisions of an access master, because they live four hours (10.3).
    ```json
    {
      "scenarios": ["ssh-failed-password"],
@@ -1268,7 +1275,7 @@ A single operator can never form a quorum.
    t = 1.0                            # sum of the vote weights per scenario (default 1.0)
    max_weight_per_vote = 0.6          # upper limit of one vote, must be below t (default 0.6)
    window = "1h"                      # time in which contributions count together (default "1h")
-   canary_period = "1h"               # observation time before release, at least "10m" (default "1h")
+   canary_period = "15m"              # observation time before release, at least "10m" (default "15m")
    canary_required = true             # release only when a canary sub-master has confirmed the observe version (default true)
    k_dispute = 3                      # disputing operators, 2 <= k_dispute <= k (default 3)
    t_dispute = 0.8                    # sum of the dispute weights, must be above max_weight_per_vote (default 0.8)
@@ -1360,7 +1367,8 @@ A single operator can never form a quorum.
      value counts. Recommendation: `k >= 3`, so that one operator cannot set the values alone.
    - **Lifetime.** A report whose remaining lifetime is not longer than the canary period is refused (`expired`). A vote whose
      remaining lifetime has fallen to the canary period no longer counts. With `canary_required = false`, the limit is one
-     second.
+     second. Keep `canary_period` below the shortest block of the participants (`ttl_base_secs` of their zone policy,
+     default 1 hour): a report whose remaining lifetime is not longer than the canary period is refused as expired.
    - **Limits.** An operator at its own hourly limit (`max_new_per_operator_per_hour`) is skipped only for this target; the other
      operators keep their candidates. A global limit (`max_new_per_hour`, `max_covered_addresses`) refuses the decision and
      keeps all candidates.
@@ -1374,11 +1382,14 @@ A single operator can never form a quorum.
    - **Pause and withdrawal.** A single manual dispute pauses a decision for `dispute_pause`, up to `dispute_pause_max` in total.
      A dispute quorum of `k_dispute` operators whose weights reach `t_dispute` withdraws an unconfirmed decision and blocks the
      target for `withdraw_cooldown`. A confirmed decision is not withdrawn automatically; it goes into review (`review_needed`,
-     see 10.1).
+     see 10.1). An administrator of the community master withdraws a wrong decision with the button **Zurückziehen** on the
+     card of the decision in the panel page **Community** (role `admin`, a reason is required), or with
+     `POST /api/v1/community/decisions/{id}/withdraw`; `swarmblockctl` has no command for it.
    - **Disputes.** A dispute is accepted only if it comes from a sub-master with receive mode `apply`, an operator ID and a trust
      value of at least `dispute_min_trust`, and it comes from the origin. Automatic disputes come only from a sub-master whose own
      allowlist or own client was hit, and they go only to the upstream master that sent the decision. They never pause or withdraw
-     anything. Manual disputes come from operators and have their own budget per operator and hour, `dispute_max_per_hour`.
+     anything. Manual disputes come from operators and have their own budget per operator and hour, `dispute_max_per_hour`. No program sends manual disputes yet, although the community master evaluates them: no command
+     or panel button sends them, so until this changes an administrator withdraws a wrong decision as described above.
    - **Refusals.** A refused contribution is audited at most once in 10 minutes per peer and reason. Limited disputes are audited in
      the same way.
 

@@ -47,7 +47,7 @@ func defaultCommunityConfig() CommunityConfig {
 	return CommunityConfig{
 		K: 3, T: 1.0, Window: Duration(time.Hour), MaxWeightPerVote: 0.6, SingleSourceWeight: 0.1,
 		MaxPerSender: 1000, MaxPerVoter: 1000, MaxCandidates: 10000, MaxDecisions: 10000,
-		MaxTTL: Duration(24 * time.Hour), CanaryPeriod: Duration(time.Hour), CanaryRequired: true,
+		MaxTTL: Duration(24 * time.Hour), CanaryPeriod: Duration(15 * time.Minute), CanaryRequired: true,
 		DisputePause: Duration(30 * time.Minute), DisputePauseMax: Duration(24 * time.Hour),
 		DisputeMinTrust: 0.2, KDispute: 3, TDispute: 0.8, DisputeMaxPerHour: 10,
 		MaxNewPerHour: 200, MaxNewPerOperatorPerHour: 50, MaxCoveredAddresses: 20000,

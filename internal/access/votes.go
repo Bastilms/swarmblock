@@ -231,7 +231,7 @@ func (s *Service) cast(ctx context.Context, m Member, remote netip.Addr, key net
 		return OutcomePending
 	}
 	// A decision with quorum covers later votes; a single-source one is upgraded when quorum is reached.
-	if iss, ok := s.issued[key]; ok && iss.expMs > now.UnixMilli() && (!iss.single || verdict.single) {
+	if iss, ok := s.issued[key]; ok && iss.expMs > now.UnixMilli() && now.Sub(iss.at) < s.cfg.Window && (!iss.single || verdict.single) {
 		if err := s.refresh(ctx, key, now); err != nil {
 			slog.Warn("access vote: votes not kept", "err", err)
 			return OutcomeInvalid
@@ -398,7 +398,7 @@ func (s *Service) issue(ctx context.Context, key netip.Prefix, v verdict, now ti
 			slog.Warn("access decision not counted", "err", err)
 		}
 	}
-	s.issued[key] = issuedDecision{expMs: expires.UnixMilli(), single: v.single}
+	s.issued[key] = issuedDecision{id: id, at: now, expMs: expires.UnixMilli(), single: v.single}
 	return nil
 }
 
@@ -480,8 +480,9 @@ func (s *Service) withdraw(ctx context.Context, acc, reason string) error {
 		if err := s.issuer.WithdrawDecision(ctx, id, reason); err != nil {
 			return fmt.Errorf("withdraw decision: %w", err)
 		}
-		// The withdrawn decision no longer covers its target: later votes may issue a new one.
-		if p, err := netip.ParsePrefix(rec.Target); err == nil {
+		// The withdrawn decision no longer covers its target: later votes may issue a new one. Another live
+		// decision of the target keeps its marker.
+		if p, err := netip.ParsePrefix(rec.Target); err == nil && s.issued[p].id == id {
 			delete(s.issued, p)
 		}
 		if err := s.st.DeleteAccessVotes(ctx, r.DecisionID); err != nil {
