@@ -402,7 +402,17 @@ func (m *Master) updatePeer(ctx context.Context, actor Actor, masterID string, c
 		"operator": p.OperatorID,
 	})
 	if (before.Enabled && !p.Enabled) || (before.Receive == "apply" && p.Receive != "apply") {
-		if _, err := m.withdrawAllFrom(ctx, p.MasterID, "peer disabled or no longer applied"); err != nil {
+		if _, err := m.withdrawAllFrom(ctx, p.MasterID, "peer disabled or no longer applied", true); err != nil {
+			return store.Peer{}, err
+		}
+	}
+	// Votes of a peer that no longer counts are dropped too, so they cannot hold back a valid vote (countedVotes).
+	if !p.Enabled {
+		if err := m.st.DropPeerVotes(ctx, masterID, true); err != nil {
+			return store.Peer{}, err
+		}
+	} else if p.Receive != "apply" {
+		if err := m.st.DropPeerVotes(ctx, masterID, false); err != nil {
 			return store.Peer{}, err
 		}
 	}
@@ -478,7 +488,7 @@ func (m *Master) removePeer(ctx context.Context, actor Actor, action, masterID s
 	audit := m.auditBy(actor, action, masterID, details)
 	m.stopDialer(masterID)
 	err = m.locked(func() error {
-		if _, err := m.withdrawAllFrom(ctx, masterID, "peer removed"); err != nil {
+		if _, err := m.withdrawAllFrom(ctx, masterID, "peer removed", true); err != nil {
 			return err
 		}
 		if !keepKey {
@@ -519,7 +529,7 @@ func (m *Master) WithdrawPeer(ctx context.Context, actor Actor, masterID string)
 	var n int
 	err := m.locked(func() error {
 		var err error
-		n, err = m.withdrawAllFrom(ctx, masterID, "withdrawn by operator")
+		n, err = m.withdrawAllFrom(ctx, masterID, "withdrawn by operator", false)
 		return err
 	})
 	if err != nil {
@@ -532,14 +542,14 @@ func (m *Master) WithdrawPeer(ctx context.Context, actor Actor, masterID string)
 
 // withdrawAllFrom removes the active decisions adopted from a peer and returns their number; the caller holds the
 // decide lock. The removal is not forwarded: the decisions of the peer are not revoked by their origin, so there
-// is nothing to pass on.
-func (m *Master) withdrawAllFrom(ctx context.Context, from, reason string) (int, error) {
+// is nothing to pass on. With relayed, the peer caused the removal (see WithdrawPeerDecision).
+func (m *Master) withdrawAllFrom(ctx context.Context, from, reason string, relayed bool) (int, error) {
 	refs, err := m.st.ActiveFrom(ctx, from)
 	if err != nil {
 		return 0, err
 	}
 	for _, r := range refs {
-		if err := m.withdrawLocked(ctx, r.Zone, r.ID, false, reason); err != nil {
+		if err := m.withdrawLocked(ctx, r.Zone, r.ID, false, relayed, reason); err != nil {
 			return 0, err
 		}
 	}

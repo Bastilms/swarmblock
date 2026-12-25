@@ -148,13 +148,13 @@ type failFirstWithdraw struct {
 	failed bool
 }
 
-func (s *failFirstWithdraw) WithdrawPeerDecision(ctx context.Context, zone, id string, forward bool,
+func (s *failFirstWithdraw) WithdrawPeerDecision(ctx context.Context, zone, id string, forward, relayed bool,
 	nowMs int64, audit store.AuditEvent) (bool, error) {
 	if !s.failed {
 		s.failed = true
 		return false, errors.New("injected store error")
 	}
-	return s.Store.WithdrawPeerDecision(ctx, zone, id, forward, nowMs, audit)
+	return s.Store.WithdrawPeerDecision(ctx, zone, id, forward, relayed, nowMs, audit)
 }
 
 // After a failed first attempt, a retry of the same change withdraws everything and applies the change. The

@@ -84,7 +84,8 @@ func (s *sqliteStore) ConfirmPeerDecision(ctx context.Context, zone, id string, 
 
 // PruneConfirmations deletes the confirmations of adopted decisions that have no active part at nowMs, and returns
 // their number. A block cut into parts keeps its confirmation while a part is active, so the parts cannot confirm
-// it again. Such a decision cannot be adopted again, so its confirmation is no longer needed.
+// it again. A decision withdrawn by its relay can be adopted again; its confirmation is pruned with it, so the new
+// adoption may confirm once more.
 func (s *sqliteStore) PruneConfirmations(ctx context.Context, nowMs int64) (int64, error) {
 	// Two EXISTS conditions, each an index lookup: the decision itself (primary key), or a part whose chain names the
 	// confirmed decision as its origin (peer_chains_origin), with the part looked up by its primary key.

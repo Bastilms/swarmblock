@@ -515,7 +515,7 @@ func (m *Master) receiveRevocation(ctx context.Context, p store.Peer, rs wire.Si
 		if d.Origin != rev.Origin {
 			continue
 		}
-		if err := m.withdrawLocked(ctx, d.Zone, d.ID, true, "revoked by "+p.MasterID); err != nil {
+		if err := m.withdrawLocked(ctx, d.Zone, d.ID, true, false, "revoked by "+p.MasterID); err != nil {
 			return err
 		}
 	}
@@ -540,10 +540,10 @@ func isRejected(err error) bool {
 }
 
 // withdrawLocked removes an active decision of a zone, under the decide lock. With forward, the removal goes to the
-// peers.
-func (m *Master) withdrawLocked(ctx context.Context, zone, id string, forward bool, reason string) error {
+// peers. With relayed, the peer that delivered the decision caused the removal (see WithdrawPeerDecision).
+func (m *Master) withdrawLocked(ctx context.Context, zone, id string, forward, relayed bool, reason string) error {
 	audit := m.audit("system", "decision.withdraw", zone+"/"+id, map[string]any{"decision_id": id, "reason": reason})
-	done, err := m.st.WithdrawPeerDecision(ctx, zone, id, forward, m.Now(), *audit)
+	done, err := m.st.WithdrawPeerDecision(ctx, zone, id, forward, relayed, m.Now(), *audit)
 	if err != nil {
 		return err
 	}

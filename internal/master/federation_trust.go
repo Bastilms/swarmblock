@@ -99,7 +99,9 @@ func (m *Master) confirmPeerDecisionsFor(ctx context.Context, zone string, targe
 // penalized: the peer could not know the list.
 func (m *Master) peerDecisionRemoved(ctx context.Context, zone string, d wire.Decision) error {
 	c, ok, err := m.st.PeerChain(ctx, zone, d.ID)
-	if err != nil || !ok {
+	if err != nil || !ok || c.From == "" {
+		// A chain with an empty peer has no peer to penalize: its relay withdrew it, or it is the original of a cut
+		// block (see WithdrawPeerDecision and ReplaceDecision).
 		return err
 	}
 	if err := m.penalize(ctx, c.From, "removed"); err != nil {

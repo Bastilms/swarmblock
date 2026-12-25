@@ -179,12 +179,12 @@ func (s *storeStep) DeleteReports(ctx context.Context, origin, id string) (int64
 	return s.Store.DeleteReports(ctx, origin, id)
 }
 
-func (s *storeStep) WithdrawPeerDecision(ctx context.Context, zone, id string, forward bool, nowMs int64,
+func (s *storeStep) WithdrawPeerDecision(ctx context.Context, zone, id string, forward, relayed bool, nowMs int64,
 	audit store.AuditEvent) (bool, error) {
 	if err := s.fail("WithdrawPeerDecision"); err != nil {
 		return false, err
 	}
-	return s.Store.WithdrawPeerDecision(ctx, zone, id, forward, nowMs, audit)
+	return s.Store.WithdrawPeerDecision(ctx, zone, id, forward, relayed, nowMs, audit)
 }
 
 // revocationOf is the origin-signed revocation of a decision of origin.

@@ -260,6 +260,14 @@ func (s *sqliteStore) ReplaceDecision(ctx context.Context, zone, id string, part
 			}
 			out.Stored = append(out.Stored, d)
 		}
+		if chained == 1 && len(prepped) > 0 {
+			// The parts hold the chain now. The retired original would keep the block adopted after the relay
+			// withdrew every part, so its chain is cleared too (see adopted).
+			if _, err := tx.ExecContext(ctx, `UPDATE peer_chains SET from_peer = '' WHERE zone = ? AND decision_id = ?`,
+				zone, raw); err != nil {
+				return err
+			}
+		}
 		if audit != nil {
 			_, err = appendAudit(ctx, tx, *audit)
 		}

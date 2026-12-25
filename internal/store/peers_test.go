@@ -99,11 +99,11 @@ func TestAdoptOnceWithdrawForwardsInOneTransaction(t *testing.T) {
 	if err != nil || len(entries) != 1 || entries[0].Kind != OutboxUpsert {
 		t.Fatalf("outbox after adopt = %+v, %v", entries, err)
 	}
-	done, err := st.WithdrawPeerDecision(ctx, "zone1", peerDecisionID, true, 2, AuditEvent{AtMs: 2, Actor: "t", Action: "w", Details: []byte("{}")})
+	done, err := st.WithdrawPeerDecision(ctx, "zone1", peerDecisionID, true, false, 2, AuditEvent{AtMs: 2, Actor: "t", Action: "w", Details: []byte("{}")})
 	if err != nil || !done {
 		t.Fatalf("withdraw: %v, %v", done, err)
 	}
-	again2, err := st.WithdrawPeerDecision(ctx, "zone1", peerDecisionID, true, 3, AuditEvent{AtMs: 3, Actor: "t", Action: "w", Details: []byte("{}")})
+	again2, err := st.WithdrawPeerDecision(ctx, "zone1", peerDecisionID, true, false, 3, AuditEvent{AtMs: 3, Actor: "t", Action: "w", Details: []byte("{}")})
 	if err != nil || again2 {
 		t.Fatalf("second withdraw: %v, %v", again2, err)
 	}

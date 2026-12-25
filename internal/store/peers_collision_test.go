@@ -70,7 +70,7 @@ func TestCollidingIDIsStoredUnderOwnIDWhenHeldByAnotherOrigin(t *testing.T) {
 		}},
 		{"other origin's removed row", "xray", func(t *testing.T, st Store) {
 			adoptFrom(t, st, fromOrigin(peerDecisionID, "xray", "91.198.174.7/32"), "beta")
-			if _, err := st.WithdrawPeerDecision(context.Background(), "zone1", peerDecisionID, false, 5, collisionAudit); err != nil {
+			if _, err := st.WithdrawPeerDecision(context.Background(), "zone1", peerDecisionID, false, false, 5, collisionAudit); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -221,7 +221,7 @@ func TestNewTombstoneRequeuesRemovedCopies(t *testing.T) {
 				t.Fatal("decision was not stored")
 			}
 			if c.withdraw {
-				if _, err := st.WithdrawPeerDecision(ctx, "zone1", peerDecisionID, false, now-1, collisionAudit); err != nil {
+				if _, err := st.WithdrawPeerDecision(ctx, "zone1", peerDecisionID, false, false, now-1, collisionAudit); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -282,7 +282,7 @@ func TestRevocationsWithManyDecisionsStayBounded(t *testing.T) {
 		if !adoptFrom(t, st, fromOrigin(id, "alpha", fmt.Sprintf("10.%d.0.1/32", i)), "beta") {
 			t.Fatal("decision was not stored")
 		}
-		if _, err := st.WithdrawPeerDecision(ctx, "zone1", id, false, now-1, collisionAudit); err != nil {
+		if _, err := st.WithdrawPeerDecision(ctx, "zone1", id, false, false, now-1, collisionAudit); err != nil {
 			t.Fatal(err)
 		}
 	}

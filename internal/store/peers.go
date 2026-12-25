@@ -231,19 +231,40 @@ func (s *sqliteStore) UpdatePeer(ctx context.Context, p Peer, audit AuditEvent) 
 // until their decisions expire.
 func (s *sqliteStore) DeletePeer(ctx context.Context, masterID string, audit AuditEvent) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
+		if err := dropPeerVotes(ctx, tx, masterID, true); err != nil {
+			return err
+		}
 		if err := updateOne(ctx, tx, `DELETE FROM peers WHERE master_id = ?`, masterID); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM peer_resync WHERE from_peer = ?`, masterID); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM peer_reports WHERE sender = ? OR origin = ?`,
-			masterID, masterID); err != nil {
-			return err
-		}
 		_, err := appendAudit(ctx, tx, audit)
 		return err
 	})
+}
+
+// DropPeerVotes removes the votes of a peer that is no longer counted (see DeletePeer). With full, the votes it
+// originated and the votes relayed through its key go too, as for a disabled peer; without, only the votes it
+// delivered, as for a peer that only left receive mode apply.
+func (s *sqliteStore) DropPeerVotes(ctx context.Context, masterID string, full bool) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		return dropPeerVotes(ctx, tx, masterID, full)
+	})
+}
+
+// dropPeerVotes is the shared part of DeletePeer and DropPeerVotes. The key of the peer is read from its row, so it
+// must run while the row exists.
+func dropPeerVotes(ctx context.Context, tx *sql.Tx, masterID string, full bool) error {
+	q := `DELETE FROM peer_reports WHERE sender = ?1`
+	if full {
+		q = `DELETE FROM peer_reports WHERE sender = ?1 OR origin = ?1
+			OR EXISTS (SELECT 1 FROM json_each(peer_reports.relay, '$.hops') h
+				WHERE json_extract(h.value, '$.key_id') = (SELECT key_id FROM peers WHERE master_id = ?1))`
+	}
+	_, err := tx.ExecContext(ctx, q, masterID)
+	return err
 }
 
 func (s *sqliteStore) SetPeerInCursor(ctx context.Context, masterID string, cursor int64) error {
@@ -256,9 +277,10 @@ func (s *sqliteStore) SetPeerOutCursor(ctx context.Context, masterID string, cur
 
 // AdoptPeerDecision stores a block decision adopted from a peer with its chain in one transaction, as the next
 // version of the zone. An observe decision is stored but never shared. It returns false, and changes nothing, if
-// the decision is already adopted from its origin (AdoptedDecision), so repeated deliveries and withdrawn decisions
-// are not stored again. If the zone holds the ID for another origin, or for a local or removed decision, the
-// decision is stored under a random local ID, and the original ID stays its origin_id (ADR-0022, as for a cut block).
+// the decision is already adopted from its origin (AdoptedDecision), so repeated deliveries are not stored again. A
+// decision that its relay withdrew is adopted again. If the zone holds the ID for another origin, or for a local or
+// removed decision, the decision is stored under a random local ID, and the original ID stays its origin_id (ADR-0022,
+// as for a cut block).
 func (s *sqliteStore) AdoptPeerDecision(ctx context.Context, zone string, d wire.Decision, from string,
 	relay []byte, audit AuditEvent) (bool, error) {
 	p, err := prepare(zone, d)
@@ -328,13 +350,20 @@ func heldIn(ctx context.Context, q querier, zone string, id []byte) (bool, error
 }
 
 // adopted reports whether the zone holds the decision with the ID from the origin, in any state: a row of that origin
-// with the ID, or a chain of the zone with origin_id = ID whose decision has that origin.
+// with the ID, or a chain of the zone with origin_id = ID whose decision has that origin. A removed row whose chain has
+// an empty from_peer does not count, so the decision can be adopted again. Such a chain is left by a withdrawal by the
+// relay (WithdrawPeerDecision) and by the cut of a block (ReplaceDecision). A removal by an administrator or the origin
+// keeps from_peer, so it stays final. Accepted consequence: if an administrator removed one part of a block, the
+// remaining parts do not come back after a relay withdrawal either.
 func adopted(ctx context.Context, q querier, zone string, id []byte, origin string) (bool, error) {
 	var n int
-	err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM decisions
-			WHERE zone = ?1 AND id = ?2 AND json_extract(body, '$.origin') = ?3)
+	err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM decisions d
+			WHERE d.zone = ?1 AND d.id = ?2 AND json_extract(d.body, '$.origin') = ?3
+			AND NOT (d.removed_at_ms > 0 AND EXISTS (SELECT 1 FROM peer_chains c
+				WHERE c.zone = d.zone AND c.decision_id = d.id AND c.from_peer = '')))
 		OR EXISTS (SELECT 1 FROM peer_chains c JOIN decisions d ON d.zone = c.zone AND d.id = c.decision_id
-			WHERE c.zone = ?1 AND c.origin_id = ?2 AND json_extract(d.body, '$.origin') = ?3)`,
+			WHERE c.zone = ?1 AND c.origin_id = ?2 AND json_extract(d.body, '$.origin') = ?3
+			AND NOT (d.removed_at_ms > 0 AND c.from_peer = ''))`,
 		zone, id, origin).Scan(&n)
 	return n == 1, err
 }
@@ -349,9 +378,12 @@ func (s *sqliteStore) AdoptedDecision(ctx context.Context, zone, id, origin stri
 }
 
 // WithdrawPeerDecision removes an active decision as the next version of the zone. With forward, the removal is
-// queued for the peers in the same transaction, before the decision leaves the table (ADR-0023). It returns
-// false if the decision was not active.
-func (s *sqliteStore) WithdrawPeerDecision(ctx context.Context, zone, id string, forward bool, nowMs int64,
+// queued for the peers in the same transaction, before the decision leaves the table (ADR-0023). With relayed, the
+// removal is caused by the peer that delivered the decision (it dropped or disabled it), not by the origin or an
+// operator: the chain of this decision is marked as withdrawn by the relay in the same transaction, so the origin's next
+// delivery adopts it again. The other parts of a cut block keep their chains (see ReplaceDecision).
+// It returns false if the decision was not active.
+func (s *sqliteStore) WithdrawPeerDecision(ctx context.Context, zone, id string, forward, relayed bool, nowMs int64,
 	audit AuditEvent) (bool, error) {
 	raw, err := decodeDecisionID(id)
 	if err != nil {
@@ -365,6 +397,12 @@ func (s *sqliteStore) WithdrawPeerDecision(ctx context.Context, zone, id string,
 		}
 		if err != nil {
 			return err
+		}
+		if relayed {
+			if _, err := tx.ExecContext(ctx, `UPDATE peer_chains SET from_peer = '' WHERE zone = ? AND decision_id = ?`,
+				zone, raw); err != nil {
+				return err
+			}
 		}
 		done = true
 		_, err = appendAudit(ctx, tx, audit)

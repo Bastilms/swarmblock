@@ -59,7 +59,7 @@ func (m *Master) resyncPage(ctx context.Context, p store.Peer, after int64, st w
 	if err != nil {
 		return wire.PeerBatch{}, err
 	}
-	if !p.SendEnabled {
+	if !p.SendEnabled || !p.Enabled {
 		return wire.PeerBatch{Next: after}, nil
 	}
 	out := wire.PeerBatch{Next: after}
@@ -211,7 +211,7 @@ func (m *Master) applyResync(ctx context.Context, from string, b wire.PeerBatch)
 			return err
 		}
 		for _, r := range refs {
-			if err := m.withdrawLocked(ctx, r.Zone, r.ID, false, "not listed by the peer in its resync"); err != nil {
+			if err := m.withdrawLocked(ctx, r.Zone, r.ID, false, true, "not listed by the peer in its resync"); err != nil {
 				return err
 			}
 		}

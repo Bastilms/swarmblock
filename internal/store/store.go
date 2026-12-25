@@ -362,7 +362,9 @@ type Store interface {
 	SetPeerOutCursor(ctx context.Context, masterID string, cursor int64) error
 	AdoptPeerDecision(ctx context.Context, zone string, d wire.Decision, from string, relay []byte,
 		audit AuditEvent) (bool, error)
-	WithdrawPeerDecision(ctx context.Context, zone, id string, forward bool, nowMs int64, audit AuditEvent) (bool, error)
+	WithdrawPeerDecision(ctx context.Context, zone, id string, forward, relayed bool, nowMs int64,
+		audit AuditEvent) (bool, error)
+	DropPeerVotes(ctx context.Context, masterID string, full bool) error
 	PeerChain(ctx context.Context, zone, id string) (Chain, bool, error)
 	ActiveFrom(ctx context.Context, from string) ([]DecisionRef, error)
 	ActiveByID(ctx context.Context, id string) ([]wire.Decision, error)

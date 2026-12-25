@@ -46,7 +46,7 @@ func (m *Master) peerBatch(ctx context.Context, p store.Peer, after int64, req *
 	if err != nil {
 		return out, err
 	}
-	if !p.SendEnabled {
+	if !p.SendEnabled || !p.Enabled {
 		return out, nil
 	}
 	for _, e := range entries {
