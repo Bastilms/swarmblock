@@ -466,6 +466,8 @@ swarmblockctl scenario show
 
 Erwartete Ausgabe: `scenario package version <N> set: 8 scenarios`, danach `version: <N>`, `issued:` und die Zeile `scenarios:` mit den acht Namen aus 6.1.
 
+Die Panel-Seite „Szenarien“ macht dasselbe für eine TOML-Quelle, die eingefügt oder aus einer Datei geladen wird (Rolle admin).
+
 Ein Client ohne `scenario_package` in `client.toml` übernimmt das Paket und speichert es. Prüfe es auf dem Client ([CLIENT.md](CLIENT.md), Abschnitt „Szenario-Paket“).
 
 ### 6.4 Eigenes lokales Paket

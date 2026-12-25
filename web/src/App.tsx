@@ -18,6 +18,7 @@ import { ApiTokens } from './pages/ApiTokens';
 import { Users } from './pages/Users';
 import { Audit } from './pages/Audit';
 import { MasterDryRun } from './pages/MasterDryRun';
+import { Scenarios } from './pages/Scenarios';
 
 export function App() {
   const { adapter, authenticated } = useAuth();
@@ -48,6 +49,7 @@ export function App() {
         <Route path="peers" element={<RequirePerm allowed={(me) => canMaster(me, 'viewer')}><Peers /></RequirePerm>} />
         <Route path="community" element={<RequirePerm allowed={(me) => canMaster(me, 'viewer')}><Community /></RequirePerm>} />
         <Route path="access" element={<RequirePerm allowed={(me) => canMaster(me, 'viewer')}><AccessAccounts /></RequirePerm>} />
+        <Route path="scenarios" element={<RequirePerm allowed={(me) => canMaster(me, 'viewer')}><Scenarios /></RequirePerm>} />
         <Route path="api-tokens" element={<RequirePerm allowed={(me) => canMaster(me, 'admin')}><ApiTokens /></RequirePerm>} />
         <Route path="users" element={<RequirePerm allowed={(me) => canMaster(me, 'admin')}><Users /></RequirePerm>} />
         <Route path="audit" element={<RequirePerm allowed={(me) => atLeast(me, 'admin')}><Audit /></RequirePerm>} />

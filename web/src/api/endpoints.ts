@@ -71,6 +71,9 @@ export function endpoints(c: ApiClient) {
     createApiToken: (b: T.CreateApiToken) => c.request<T.CreatedApiToken>('POST', '/api-tokens', { body: b }),
     revokeApiToken: (id: string) => c.request('DELETE', `/api-tokens/${e(id)}`),
 
+    scenarios: () => c.request<T.ScenarioPackageView>('GET', '/scenarios'),
+    putScenarios: (source: string) => c.request<T.ScenarioPackageView>('PUT', '/scenarios', { body: { source } }),
+
     peers: () => c.request<T.PeerView[]>('GET', '/peers'),
     peer: (id: string) => c.request<T.PeerView>('GET', `/peers/${e(id)}`),
     previewPeer: (offer: T.SignedOffer) => c.request<T.PeerPreview>('POST', '/peers/preview', { body: { offer } }),

@@ -330,6 +330,21 @@ input[type="checkbox"] {
   accent-color: var(--c-accent);
 }
 
+input[type="file"] {
+  height: auto;
+  padding: var(--s-1);
+}
+
+input[type="file"]::file-selector-button {
+  font: inherit;
+  color: var(--c-text);
+  background: transparent;
+  border: 1px solid var(--c-control-line);
+  border-radius: var(--r-control);
+  padding: var(--s-1) var(--s-3);
+  margin-right: var(--s-3);
+}
+
 textarea {
   height: auto;
   padding: var(--s-2) var(--s-3);

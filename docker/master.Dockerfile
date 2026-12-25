@@ -23,6 +23,8 @@ WORKDIR /web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
 COPY web ./
+# The panel imports the default scenario package from the repository root (web/src/pages/Scenarios.tsx).
+COPY scenarios/default.toml /scenarios/default.toml
 RUN npm run build
 
 # Distroless static: no shell, no package manager, runs as UID 65532.

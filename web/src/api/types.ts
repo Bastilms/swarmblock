@@ -168,6 +168,9 @@ export interface ApiTokenView {
 export interface CreateApiToken { name: string; role: string; scope: string; ttl_secs: number }
 export interface CreatedApiToken { token: string; info: ApiTokenView }
 
+/** Scenario package in force. Version 0 means that none was distributed. The TOML source is not returned. */
+export interface ScenarioPackageView { version: number; issued_at_ms: number; scenarios: string[] }
+
 /** A signed offer as the other master exports it (wire.Signed; the payload is base64 of the offer JSON). */
 export interface SignedOffer { key_id: string; payload: string; ed25519: string; mldsa65: string }
 

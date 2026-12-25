@@ -476,6 +476,8 @@ swarmblockctl scenario show
 Expected output: `scenario package version <N> set: 8 scenarios`, then `version: <N>`, `issued:`, and the line `scenarios:`
 with the eight names from 6.1.
 
+The panel page "Szenarien" does the same for a TOML source that is pasted or loaded from a file (role admin).
+
 A client without `scenario_package` in `client.toml` takes the package and stores it. Check it on the client
 ([CLIENT.md](CLIENT.md), section "Scenario package").
 

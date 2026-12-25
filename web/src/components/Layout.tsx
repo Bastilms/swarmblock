@@ -18,6 +18,7 @@ const GROUPS: [string | null, Entry[]][] = [
       ['/enrollment', 'Enrollment', (me) => atLeast(me, 'operator')],
       ['/decisions', 'Decisions', () => true],
       ['/allowlists', 'Allowlists', (me) => atLeast(me, 'operator')],
+      ['/scenarios', 'Szenarien', (me) => canMaster(me, 'viewer')],
     ],
   ],
   [
