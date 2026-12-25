@@ -19,11 +19,7 @@ const peerDecisionID = "00112233445566778899aabbccddeeff"
 func openPeerStore(t *testing.T) Store {
 	t.Helper()
 	ctx := context.Background()
-	st, err := Open(ctx, ":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
+	st := openStore(t)
 	if err := st.CreateZone(ctx, "zone1", json.RawMessage(`{}`), 1000); err != nil {
 		t.Fatal(err)
 	}

@@ -18,7 +18,7 @@ type CommunityLink struct {
 }
 
 // CommunityLink returns the link, or ErrNotFound if this master has not joined an access master.
-func (s *sqliteStore) CommunityLink(ctx context.Context) (CommunityLink, error) {
+func (s *sqlStore) CommunityLink(ctx context.Context) (CommunityLink, error) {
 	var l CommunityLink
 	err := s.r.QueryRowContext(ctx, `SELECT peer_id, access_master_id, account_id, cert, grace_until_ms, joined_at_ms
 		FROM community_link WHERE id = 1`).Scan(&l.PeerID, &l.AccessMasterID, &l.AccountID, &l.Cert,
@@ -28,7 +28,7 @@ func (s *sqliteStore) CommunityLink(ctx context.Context) (CommunityLink, error) 
 
 // PutCommunityLink adds the peer row and the link in one transaction, with the audit event. ErrExists if a peer has
 // the master ID or the key, or if a link exists already.
-func (s *sqliteStore) PutCommunityLink(ctx context.Context, p Peer, l CommunityLink, audit AuditEvent) error {
+func (s *sqlStore) PutCommunityLink(ctx context.Context, p Peer, l CommunityLink, audit AuditEvent) error {
 	err := s.write(ctx, func(tx *sql.Tx) error {
 		if err := insertPeer(ctx, tx, p); err != nil {
 			return err
@@ -48,6 +48,6 @@ func (s *sqliteStore) PutCommunityLink(ctx context.Context, p Peer, l CommunityL
 }
 
 // SetCommunityLinkCert stores the certificate of a renewal.
-func (s *sqliteStore) SetCommunityLinkCert(ctx context.Context, der []byte) error {
+func (s *sqlStore) SetCommunityLinkCert(ctx context.Context, der []byte) error {
 	return updateOne(ctx, s.w, `UPDATE community_link SET cert = ? WHERE id = 1`, der)
 }

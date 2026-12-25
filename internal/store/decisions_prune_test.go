@@ -14,14 +14,15 @@ import (
 func insertDecisionRows(t *testing.T, st Store, first, count int, removedAt, expiresAt int64, logged bool) {
 	t.Helper()
 	ctx := context.Background()
-	tx, err := st.(*sqliteStore).w.BeginTx(ctx, nil)
+	tx, err := st.(*sqlStore).w.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	zero := make([]byte, 16)
 	decStmt, err := tx.PrepareContext(ctx, `INSERT INTO decisions (zone, id, version, action, source, family, target,
 		net_start, net_end, expires_at_ms, removed_at_ms, body) VALUES ('zone1', ?, ?, 'block', 'peer', 4, '10.0.0.1/32',
-		zeroblob(16), zeroblob(16), ?, ?, '{}')`)
+		?, ?, ?, ?, '{}')`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +36,7 @@ func insertDecisionRows(t *testing.T, st Store, first, count int, removedAt, exp
 		t.Fatal(err)
 	}
 	for n := first; n < first+count; n++ {
-		if _, err := decStmt.ExecContext(ctx, id16(uint64(n)), n, expiresAt, removedAt); err != nil {
+		if _, err := decStmt.ExecContext(ctx, id16(uint64(n)), n, zero, zero, expiresAt, removedAt); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := chain.ExecContext(ctx, id16(uint64(n)), id16(uint64(n))); err != nil {
@@ -55,7 +56,7 @@ func insertDecisionRows(t *testing.T, st Store, first, count int, removedAt, exp
 // countRows returns the rows of decisions and peer_chains.
 func countRows(t *testing.T, st Store) (decisions, chains int) {
 	t.Helper()
-	w := st.(*sqliteStore).w
+	w := st.(*sqlStore).w
 	for _, q := range []struct {
 		sql string
 		dst *int
@@ -121,8 +122,9 @@ func TestPruneDecisionsDeletesMoreRowsThanOneBatch(t *testing.T) {
 
 // The batch query reads the table once in rowid order: each batch starts after the last row of the one before.
 func TestPruneDecisionsBatchQueryUsesTheRowidCursor(t *testing.T) {
+	skipOnPostgres(t, "checks the SQLite query plan of the rowid cursor")
 	st := openPeerStore(t)
-	rows, err := st.(*sqliteStore).w.QueryContext(context.Background(), "EXPLAIN QUERY PLAN "+pruneDecisionsSQL,
+	rows, err := st.(*sqlStore).w.QueryContext(context.Background(), "EXPLAIN QUERY PLAN "+pruneDecisionsSQL,
 		int64(0), int64(1), pruneBatch)
 	if err != nil {
 		t.Fatal(err)

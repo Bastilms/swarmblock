@@ -36,13 +36,15 @@ const (
 	maxAuditPage     = 500
 )
 
-// sqliteStore uses one writer and a small reader pool. Write transactions are serialized on the
+// sqlStore uses one writer and a small reader pool. Write transactions are serialized on the
 // single writer connection and begin IMMEDIATE, so SQLITE_BUSY cannot occur inside this process.
 // shortcut: one process per database file; a second master on the same file is not supported,
 // upgrade to the PostgreSQL implementation of Store for that.
-type sqliteStore struct {
+type sqlStore struct {
 	w *sql.DB
 	r *sql.DB
+	// pg selects the PostgreSQL behaviour of write, read and the few statements that differ.
+	pg bool
 }
 
 // querier is implemented by *sql.DB (autocommit) and *sql.Tx.
@@ -64,7 +66,7 @@ func Open(ctx context.Context, path string) (Store, error) {
 		}
 		// One connection: each connection of an in-memory database would be a database of its own.
 		w.SetMaxOpenConns(1)
-		s := &sqliteStore{w: w, r: w}
+		s := &sqlStore{w: w, r: w}
 		if err := migrate(ctx, w); err != nil {
 			_ = w.Close()
 			return nil, err
@@ -86,7 +88,7 @@ func Open(ctx context.Context, path string) (Store, error) {
 		return nil, err
 	}
 	r.SetMaxOpenConns(4)
-	s := &sqliteStore{w: w, r: r}
+	s := &sqlStore{w: w, r: r}
 	if err := migrate(ctx, w); err != nil {
 		_ = s.Close()
 		return nil, err
@@ -113,7 +115,7 @@ func preparePath(path string) error {
 	return nil
 }
 
-func (s *sqliteStore) Close() error {
+func (s *sqlStore) Close() error {
 	err := s.w.Close()
 	if s.r != s.w {
 		if err2 := s.r.Close(); err == nil {
@@ -123,87 +125,133 @@ func (s *sqliteStore) Close() error {
 	return err
 }
 
-// migrate applies the embedded migrations in order, each in its own transaction, and refuses a
-// database whose applied migration differs from the file in this binary.
+// migrationFile is one embedded migration file.
+type migrationFile struct {
+	version int
+	name    string
+	digest  string
+	script  string
+}
+
+// loadMigrations reads the migration files of files in order.
+func loadMigrations(files embed.FS, dir string) ([]migrationFile, error) {
+	entries, err := fs.ReadDir(files, dir)
+	if err != nil {
+		return nil, err
+	}
+	var out []migrationFile
+	for _, e := range entries {
+		v, err := strconv.Atoi(strings.SplitN(e.Name(), "_", 2)[0])
+		if err != nil {
+			return nil, fmt.Errorf("migration %s: name must start with its number", e.Name())
+		}
+		data, err := files.ReadFile(dir + "/" + e.Name())
+		if err != nil {
+			return nil, err
+		}
+		sum := sha256.Sum256(data)
+		out = append(out, migrationFile{version: v, name: e.Name(), digest: hex.EncodeToString(sum[:]), script: string(data)})
+	}
+	return out, nil
+}
+
+// readApplied returns the checksums of the applied migrations by version.
+func readApplied(ctx context.Context, q querier) (map[int]string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT version, sha256 FROM schema_migrations`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	applied := map[int]string{}
+	for rows.Next() {
+		var v int
+		var sum string
+		if err := rows.Scan(&v, &sum); err != nil {
+			return nil, err
+		}
+		applied[v] = sum
+	}
+	return applied, rows.Err()
+}
+
+// pendingMigrations returns the files not applied yet. It refuses an applied migration whose file changed
+// (ADR-0020) and a database with a migration this binary does not know.
+func pendingMigrations(applied map[int]string, files []migrationFile) ([]migrationFile, error) {
+	known := map[int]bool{}
+	var pending []migrationFile
+	for _, m := range files {
+		known[m.version] = true
+		if prev, ok := applied[m.version]; ok {
+			if prev != m.digest {
+				return nil, fmt.Errorf("migration %s: %w", m.name, ErrMigrationChanged)
+			}
+			continue
+		}
+		pending = append(pending, m)
+	}
+	for v := range applied {
+		if !known[v] {
+			return nil, fmt.Errorf("database has migration %d, unknown to this binary", v)
+		}
+	}
+	return pending, nil
+}
+
+// migrate applies the embedded SQLite migrations in order, each in its own transaction.
 func migrate(ctx context.Context, db *sql.DB) error {
 	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
 		version INTEGER PRIMARY KEY, name TEXT NOT NULL, sha256 TEXT NOT NULL) STRICT`); err != nil {
 		return fmt.Errorf("create migration table: %w", err)
 	}
-	applied := map[int]string{}
-	rows, err := db.QueryContext(ctx, `SELECT version, sha256 FROM schema_migrations`)
+	applied, err := readApplied(ctx, db)
 	if err != nil {
 		return err
 	}
-	for rows.Next() {
-		var v int
-		var sum string
-		if err := rows.Scan(&v, &sum); err != nil {
-			_ = rows.Close()
-			return err
-		}
-		applied[v] = sum
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	entries, err := fs.ReadDir(migrations, "migrations")
+	files, err := loadMigrations(migrations, "migrations")
 	if err != nil {
 		return err
 	}
-	known := map[int]bool{}
-	for _, e := range entries {
-		v, err := strconv.Atoi(strings.SplitN(e.Name(), "_", 2)[0])
-		if err != nil {
-			return fmt.Errorf("migration %s: name must start with its number", e.Name())
-		}
-		data, err := migrations.ReadFile("migrations/" + e.Name())
-		if err != nil {
-			return err
-		}
-		sum := sha256.Sum256(data)
-		digest := hex.EncodeToString(sum[:])
-		known[v] = true
-		if prev, ok := applied[v]; ok {
-			if prev != digest {
-				return fmt.Errorf("migration %s: %w", e.Name(), ErrMigrationChanged)
-			}
-			continue
-		}
-		if err := applyMigration(ctx, db, v, e.Name(), digest, string(data)); err != nil {
-			return fmt.Errorf("apply migration %s: %w", e.Name(), err)
-		}
+	pending, err := pendingMigrations(applied, files)
+	if err != nil {
+		return err
 	}
-	for v := range applied {
-		if !known[v] {
-			return fmt.Errorf("database has migration %d, unknown to this binary", v)
+	for _, m := range pending {
+		if err := applyMigration(ctx, db, m); err != nil {
+			return fmt.Errorf("apply migration %s: %w", m.name, err)
 		}
 	}
 	return nil
 }
 
-func applyMigration(ctx context.Context, db *sql.DB, version int, name, digest, script string) error {
+func applyMigration(ctx context.Context, db *sql.DB, m migrationFile) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, script); err != nil {
+	if _, err := tx.ExecContext(ctx, m.script); err != nil {
 		_ = tx.Rollback()
 		return err
 	}
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO schema_migrations (version, name, sha256) VALUES (?, ?, ?)`, version, name, digest); err != nil {
+		`INSERT INTO schema_migrations (version, name, sha256) VALUES (?, ?, ?)`, m.version, m.name, m.digest); err != nil {
 		_ = tx.Rollback()
 		return err
 	}
 	return tx.Commit()
 }
 
-// write runs fn in one transaction; an error from fn rolls all of its changes back.
-func (s *sqliteStore) write(ctx context.Context, fn func(tx *sql.Tx) error) error {
+// write runs fn in one transaction; an error from fn rolls all of its changes back. PostgreSQL takes the write
+// lock first, so the transaction is serial with the writes of every other instance.
+func (s *sqlStore) write(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	tx, err := s.w.BeginTx(ctx, nil)
 	if err != nil {
 		return err
+	}
+	if s.pg {
+		if err := pgWriteLock(ctx, tx); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
 	}
 	if err := fn(tx); err != nil {
 		_ = tx.Rollback()
@@ -213,8 +261,12 @@ func (s *sqliteStore) write(ctx context.Context, fn func(tx *sql.Tx) error) erro
 }
 
 // read runs fn in one read transaction, so that several queries see the same state.
-func (s *sqliteStore) read(ctx context.Context, fn func(tx *sql.Tx) error) error {
-	tx, err := s.r.BeginTx(ctx, nil)
+func (s *sqlStore) read(ctx context.Context, fn func(tx *sql.Tx) error) error {
+	opts := (*sql.TxOptions)(nil)
+	if s.pg {
+		opts = &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}
+	}
+	tx, err := s.r.BeginTx(ctx, opts)
 	if err != nil {
 		return err
 	}
@@ -238,7 +290,10 @@ func notFound(err error) error {
 // unique reports a UNIQUE or PRIMARY KEY violation.
 func unique(err error) bool {
 	var se *sqlite.Error
-	return errors.As(err, &se) && (se.Code() == sqliteUnique || se.Code() == sqlitePrimaryKey)
+	if errors.As(err, &se) {
+		return se.Code() == sqliteUnique || se.Code() == sqlitePrimaryKey
+	}
+	return isUniqueViolation(err)
 }
 
 // updateOne runs an update that must match exactly one row.
@@ -329,14 +384,14 @@ func scanZone(sc rowScanner) (Zone, error) {
 	return z, err
 }
 
-func (s *sqliteStore) CreateZone(ctx context.Context, zone string, policy json.RawMessage, nowMs int64) error {
+func (s *sqlStore) CreateZone(ctx context.Context, zone string, policy json.RawMessage, nowMs int64) error {
 	if err := checkID(zone); err != nil {
 		return err
 	}
 	if !json.Valid(policy) {
 		return fmt.Errorf("policy is not JSON: %w", ErrInvalid)
 	}
-	_, err := s.w.ExecContext(ctx, `INSERT INTO zones (zone, policy, created_at_ms) VALUES (?, ?, ?)`,
+	_, err := s.exec(ctx, `INSERT INTO zones (zone, policy, created_at_ms) VALUES (?, ?, ?)`,
 		zone, string(policy), nowMs)
 	if unique(err) {
 		return ErrExists
@@ -344,12 +399,12 @@ func (s *sqliteStore) CreateZone(ctx context.Context, zone string, policy json.R
 	return err
 }
 
-func (s *sqliteStore) Zone(ctx context.Context, zone string) (Zone, error) {
+func (s *sqlStore) Zone(ctx context.Context, zone string) (Zone, error) {
 	z, err := scanZone(s.r.QueryRowContext(ctx, `SELECT `+zoneCols+` FROM zones WHERE zone = ?`, zone))
 	return z, notFound(err)
 }
 
-func (s *sqliteStore) Zones(ctx context.Context) ([]Zone, error) {
+func (s *sqlStore) Zones(ctx context.Context) ([]Zone, error) {
 	rows, err := s.r.QueryContext(ctx, `SELECT `+zoneCols+` FROM zones ORDER BY zone`)
 	if err != nil {
 		return nil, err
@@ -368,7 +423,7 @@ func (s *sqliteStore) Zones(ctx context.Context) ([]Zone, error) {
 
 // SetZoneDryRun sets the dry run of a zone and takes its next version, so a replayed frame of the old state is
 // refused by the enforcer. The audit event is written in the same transaction.
-func (s *sqliteStore) SetZoneDryRun(ctx context.Context, zone string, dry wire.DryRun, audit AuditEvent) error {
+func (s *sqlStore) SetZoneDryRun(ctx context.Context, zone string, dry wire.DryRun, audit AuditEvent) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		if err := updateOne(ctx, tx,
 			`UPDATE zones SET dry_run = ?, dry_run_until_ms = ? WHERE zone = ?`,
@@ -383,7 +438,7 @@ func (s *sqliteStore) SetZoneDryRun(ctx context.Context, zone string, dry wire.D
 	})
 }
 
-func (s *sqliteStore) SetZonePolicy(ctx context.Context, zone string, policy json.RawMessage) error {
+func (s *sqlStore) SetZonePolicy(ctx context.Context, zone string, policy json.RawMessage) error {
 	if !json.Valid(policy) {
 		return fmt.Errorf("policy is not JSON: %w", ErrInvalid)
 	}
@@ -413,7 +468,7 @@ func scanClient(sc rowScanner) (Client, error) {
 // EnrollWithToken redeems the token and creates the client in one transaction, with the audit event
 // returned by build. build runs inside the transaction and must not call the store. A failing
 // build or insert rolls back the redemption, so the token stays usable.
-func (s *sqliteStore) EnrollWithToken(ctx context.Context, tokenHash [32]byte, nowMs int64,
+func (s *sqlStore) EnrollWithToken(ctx context.Context, tokenHash [32]byte, nowMs int64,
 	build func(RedeemedToken) (NewClient, AuditEvent, error)) (Client, error) {
 	var out Client
 	err := s.write(ctx, func(tx *sql.Tx) error {
@@ -460,7 +515,7 @@ func (s *sqliteStore) EnrollWithToken(ctx context.Context, tokenHash [32]byte, n
 	return out, err
 }
 
-func (s *sqliteStore) CreateEnrollmentToken(ctx context.Context, tokenHash [32]byte, zone string,
+func (s *sqlStore) CreateEnrollmentToken(ctx context.Context, tokenHash [32]byte, zone string,
 	kind ClientKind, expiresMs int64, createdBy string) error {
 	if err := checkID(zone); err != nil {
 		return err
@@ -468,7 +523,7 @@ func (s *sqliteStore) CreateEnrollmentToken(ctx context.Context, tokenHash [32]b
 	if err := checkKind(kind); err != nil {
 		return err
 	}
-	_, err := s.w.ExecContext(ctx, `INSERT INTO enrollment_tokens (token_hash, zone, kind, expires_at_ms, created_by)
+	_, err := s.exec(ctx, `INSERT INTO enrollment_tokens (token_hash, zone, kind, expires_at_ms, created_by)
 		VALUES (?, ?, ?, ?, ?)`, tokenHash[:], zone, string(kind), expiresMs, createdBy)
 	if unique(err) {
 		return ErrExists
@@ -476,13 +531,13 @@ func (s *sqliteStore) CreateEnrollmentToken(ctx context.Context, tokenHash [32]b
 	return err
 }
 
-func (s *sqliteStore) Client(ctx context.Context, zone, id string) (Client, error) {
+func (s *sqlStore) Client(ctx context.Context, zone, id string) (Client, error) {
 	c, err := scanClient(s.r.QueryRowContext(ctx, `SELECT `+clientCols+` FROM clients WHERE zone = ? AND id = ?`,
 		zone, id))
 	return c, notFound(err)
 }
 
-func (s *sqliteStore) ClientByKeyID(ctx context.Context, keyID string) (Client, error) {
+func (s *sqlStore) ClientByKeyID(ctx context.Context, keyID string) (Client, error) {
 	raw, err := hex.DecodeString(keyID)
 	if err != nil || len(raw) != 32 {
 		return Client{}, fmt.Errorf("key id: %w", ErrInvalid)
@@ -491,7 +546,7 @@ func (s *sqliteStore) ClientByKeyID(ctx context.Context, keyID string) (Client, 
 	return c, notFound(err)
 }
 
-func (s *sqliteStore) Clients(ctx context.Context, zone string) ([]Client, error) {
+func (s *sqlStore) Clients(ctx context.Context, zone string) ([]Client, error) {
 	rows, err := s.r.QueryContext(ctx, `SELECT `+clientCols+` FROM clients WHERE zone = ? ORDER BY id`, zone)
 	if err != nil {
 		return nil, err
@@ -510,7 +565,7 @@ func (s *sqliteStore) Clients(ctx context.Context, zone string) ([]Client, error
 
 // UpdateClient applies ch and appends audit in one transaction. The client is updated by its primary key, so a
 // missing client leaves no audit event behind.
-func (s *sqliteStore) UpdateClient(ctx context.Context, zone, id string, ch ClientChange, audit AuditEvent) error {
+func (s *sqlStore) UpdateClient(ctx context.Context, zone, id string, ch ClientChange, audit AuditEvent) error {
 	var status *string
 	if ch.Status != nil {
 		switch *ch.Status {
@@ -528,8 +583,8 @@ func (s *sqliteStore) UpdateClient(ctx context.Context, zone, id string, ch Clie
 		if err := updateOne(ctx, tx, `UPDATE clients SET
 			status = COALESCE(?1, status),
 			trust = COALESCE(?2, trust),
-			confirmed_addr = CASE WHEN ?3 THEN '' ELSE COALESCE(?4, confirmed_addr) END,
-			last_addr = CASE WHEN ?3 THEN '' ELSE last_addr END
+			confirmed_addr = CASE WHEN ?3 = 1 THEN '' ELSE COALESCE(?4, confirmed_addr) END,
+			last_addr = CASE WHEN ?3 = 1 THEN '' ELSE last_addr END
 			WHERE zone = ?5 AND id = ?6`,
 			status, ch.Trust, b2i(ch.ForgetAddrs), ch.ConfirmedAddr, zone, id); err != nil {
 			return err
@@ -541,7 +596,7 @@ func (s *sqliteStore) UpdateClient(ctx context.Context, zone, id string, ch Clie
 
 // SetClientDryRun sets the dry run of a client and takes the next version of its zone, in one transaction with
 // the audit event.
-func (s *sqliteStore) SetClientDryRun(ctx context.Context, zone, id string, dry wire.DryRun, audit AuditEvent) error {
+func (s *sqlStore) SetClientDryRun(ctx context.Context, zone, id string, dry wire.DryRun, audit AuditEvent) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		if err := updateOne(ctx, tx, `UPDATE clients SET dry_run = ?, dry_run_until_ms = ? WHERE zone = ? AND id = ?`,
 			b2i(dry.Enabled), dry.UntilMs, zone, id); err != nil {
@@ -555,24 +610,24 @@ func (s *sqliteStore) SetClientDryRun(ctx context.Context, zone, id string, dry 
 	})
 }
 
-func (s *sqliteStore) SetClientTrust(ctx context.Context, zone, id string, trust float64) error {
+func (s *sqlStore) SetClientTrust(ctx context.Context, zone, id string, trust float64) error {
 	if math.IsNaN(trust) || math.IsInf(trust, 0) || trust < 0 {
 		return fmt.Errorf("trust must be finite and >= 0: %w", ErrInvalid)
 	}
 	return updateOne(ctx, s.w, `UPDATE clients SET trust = ? WHERE zone = ? AND id = ?`, trust, zone, id)
 }
 
-func (s *sqliteStore) SetClientLastAddr(ctx context.Context, zone, id, addr string) error {
+func (s *sqlStore) SetClientLastAddr(ctx context.Context, zone, id, addr string) error {
 	return updateOne(ctx, s.w, `UPDATE clients SET last_addr = ? WHERE zone = ? AND id = ?`, addr, zone, id)
 }
 
-func (s *sqliteStore) TouchClient(ctx context.Context, zone, id string, nowMs int64) error {
+func (s *sqlStore) TouchClient(ctx context.Context, zone, id string, nowMs int64) error {
 	return updateOne(ctx, s.w, `UPDATE clients SET last_seen_ms = ? WHERE zone = ? AND id = ?`, nowMs, zone, id)
 }
 
 // RenewClientCert swaps the serial atomically: the client must be active with serial expected, and
 // the last renewal must lie at least minIntervalMs back. The old serial stays valid as prev_cert_serial.
-func (s *sqliteStore) RenewClientCert(ctx context.Context, zone, id string, expected, next []byte,
+func (s *sqlStore) RenewClientCert(ctx context.Context, zone, id string, expected, next []byte,
 	nowMs, minIntervalMs int64) (CertRenewal, error) {
 	if len(next) == 0 {
 		return 0, fmt.Errorf("new serial: %w", ErrInvalid)
@@ -600,9 +655,10 @@ func (s *sqliteStore) RenewClientCert(ctx context.Context, zone, id string, expe
 }
 
 // ClearPrevCertSerial drops the previous serial once the client connects with current.
-func (s *sqliteStore) ClearPrevCertSerial(ctx context.Context, zone, id string, current []byte) (bool, error) {
-	res, err := s.w.ExecContext(ctx, `UPDATE clients SET prev_cert_serial = x''
-		WHERE zone = ? AND id = ? AND cert_serial = ? AND prev_cert_serial <> x''`, zone, id, current)
+func (s *sqlStore) ClearPrevCertSerial(ctx context.Context, zone, id string, current []byte) (bool, error) {
+	empty := []byte{}
+	res, err := s.exec(ctx, `UPDATE clients SET prev_cert_serial = ?
+		WHERE zone = ? AND id = ? AND cert_serial = ? AND prev_cert_serial <> ?`, empty, zone, id, current, empty)
 	if err != nil {
 		return false, err
 	}
@@ -611,7 +667,7 @@ func (s *sqliteStore) ClearPrevCertSerial(ctx context.Context, zone, id string, 
 }
 
 // RemoveClient revokes first and removes second, as ADR-0023 requires, and logs the audit event.
-func (s *sqliteStore) RemoveClient(ctx context.Context, zone, id string, revoke []Revocation, audit AuditEvent) error {
+func (s *sqlStore) RemoveClient(ctx context.Context, zone, id string, revoke []Revocation, audit AuditEvent) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		for _, r := range revoke {
 			if err := insertRevocation(ctx, tx, r); err != nil {
@@ -628,7 +684,7 @@ func (s *sqliteStore) RemoveClient(ctx context.Context, zone, id string, revoke 
 
 // ---------------------------------------------------------------- tokens and revocations
 
-func (s *sqliteStore) Revoke(ctx context.Context, r Revocation) error {
+func (s *sqlStore) Revoke(ctx context.Context, r Revocation) error {
 	return insertRevocation(ctx, s.w, r)
 }
 
@@ -641,7 +697,7 @@ func insertRevocation(ctx context.Context, q querier, r Revocation) error {
 	return err
 }
 
-func (s *sqliteStore) IsRevoked(ctx context.Context, kind RevocationKind, value []byte) (bool, error) {
+func (s *sqlStore) IsRevoked(ctx context.Context, kind RevocationKind, value []byte) (bool, error) {
 	var one int
 	err := s.r.QueryRowContext(ctx, `SELECT 1 FROM revocations WHERE kind = ? AND value = ?`,
 		string(kind), value).Scan(&one)
@@ -651,7 +707,7 @@ func (s *sqliteStore) IsRevoked(ctx context.Context, kind RevocationKind, value 
 	return err == nil, err
 }
 
-func (s *sqliteStore) Revocations(ctx context.Context) ([]Revocation, error) {
+func (s *sqlStore) Revocations(ctx context.Context) ([]Revocation, error) {
 	rows, err := s.r.QueryContext(ctx,
 		`SELECT kind, value, reason, revoked_at_ms FROM revocations ORDER BY revoked_at_ms, kind, value`)
 	if err != nil {
@@ -673,14 +729,14 @@ func (s *sqliteStore) Revocations(ctx context.Context) ([]Revocation, error) {
 
 // ---------------------------------------------------------------- strikes and replay protection
 
-func (s *sqliteStore) GetStrike(ctx context.Context, target netip.Prefix) (Strike, error) {
+func (s *sqlStore) GetStrike(ctx context.Context, target netip.Prefix) (Strike, error) {
 	var level, expires int64
 	err := s.r.QueryRowContext(ctx, `SELECT strike, last_expires_at_ms FROM strikes WHERE target = ?`,
 		target.String()).Scan(&level, &expires)
 	return Strike{Target: target, Level: uint8(level), LastExpiresMs: expires}, notFound(err)
 }
 
-func (s *sqliteStore) SetStrike(ctx context.Context, st Strike) error {
+func (s *sqlStore) SetStrike(ctx context.Context, st Strike) error {
 	return setStrike(ctx, s.w, st)
 }
 
@@ -695,11 +751,11 @@ func setStrike(ctx context.Context, q querier, st Strike) error {
 	return err
 }
 
-func (s *sqliteStore) PruneStrikes(ctx context.Context, beforeMs int64) (int64, error) {
+func (s *sqlStore) PruneStrikes(ctx context.Context, beforeMs int64) (int64, error) {
 	return execCount(ctx, s.w, `DELETE FROM strikes WHERE last_expires_at_ms < ?`, beforeMs)
 }
 
-func (s *sqliteStore) HasSeenBatch(ctx context.Context, client string, batch []byte) (bool, error) {
+func (s *sqlStore) HasSeenBatch(ctx context.Context, client string, batch []byte) (bool, error) {
 	var one int
 	err := s.r.QueryRowContext(ctx, `SELECT 1 FROM seen_batches WHERE client = ? AND batch = ?`,
 		client, batch).Scan(&one)
@@ -709,18 +765,18 @@ func (s *sqliteStore) HasSeenBatch(ctx context.Context, client string, batch []b
 	return err == nil, err
 }
 
-func (s *sqliteStore) RecordBatch(ctx context.Context, client string, batch []byte, nowMs int64) (bool, error) {
+func (s *sqlStore) RecordBatch(ctx context.Context, client string, batch []byte, nowMs int64) (bool, error) {
 	n, err := execCount(ctx, s.w, `INSERT INTO seen_batches (client, batch, seen_at_ms) VALUES (?, ?, ?)
 		ON CONFLICT (client, batch) DO NOTHING`, client, batch, nowMs)
 	return n == 1, err
 }
 
-func (s *sqliteStore) ForgetBatch(ctx context.Context, client string, batch []byte) (bool, error) {
+func (s *sqlStore) ForgetBatch(ctx context.Context, client string, batch []byte) (bool, error) {
 	n, err := execCount(ctx, s.w, `DELETE FROM seen_batches WHERE client = ? AND batch = ?`, client, batch)
 	return n == 1, err
 }
 
-func (s *sqliteStore) PruneSeenBatches(ctx context.Context, beforeMs int64) (int64, error) {
+func (s *sqlStore) PruneSeenBatches(ctx context.Context, beforeMs int64) (int64, error) {
 	return execCount(ctx, s.w, `DELETE FROM seen_batches WHERE seen_at_ms < ?`, beforeMs)
 }
 
@@ -735,7 +791,7 @@ func execCount(ctx context.Context, q querier, query string, args ...any) (int64
 
 // ---------------------------------------------------------------- audit log and state
 
-func (s *sqliteStore) AppendAudit(ctx context.Context, ev AuditEvent) (int64, error) {
+func (s *sqlStore) AppendAudit(ctx context.Context, ev AuditEvent) (int64, error) {
 	return appendAudit(ctx, s.w, ev)
 }
 
@@ -761,7 +817,7 @@ func appendAudit(ctx context.Context, q querier, ev AuditEvent) (int64, error) {
 	return id, err
 }
 
-func (s *sqliteStore) AuditEvents(ctx context.Context, f AuditFilter, limit int, beforeID int64) ([]AuditEvent, error) {
+func (s *sqlStore) AuditEvents(ctx context.Context, f AuditFilter, limit int, beforeID int64) ([]AuditEvent, error) {
 	if limit < 1 || limit > maxAuditPage {
 		return nil, fmt.Errorf("limit must be 1..%d: %w", maxAuditPage, ErrInvalid)
 	}
@@ -816,17 +872,17 @@ func (s *sqliteStore) AuditEvents(ctx context.Context, f AuditFilter, limit int,
 	return out, rows.Err()
 }
 
-func (s *sqliteStore) PruneAudit(ctx context.Context, beforeMs int64) (int64, error) {
+func (s *sqlStore) PruneAudit(ctx context.Context, beforeMs int64) (int64, error) {
 	return execCount(ctx, s.w, `DELETE FROM audit_events WHERE at_ms < ?`, beforeMs)
 }
 
-func (s *sqliteStore) State(ctx context.Context, key string) (string, error) {
+func (s *sqlStore) State(ctx context.Context, key string) (string, error) {
 	var v string
 	err := s.r.QueryRowContext(ctx, `SELECT value FROM master_state WHERE key = ?`, key).Scan(&v)
 	return v, notFound(err)
 }
 
-func (s *sqliteStore) SetState(ctx context.Context, key, value string) error {
+func (s *sqlStore) SetState(ctx context.Context, key, value string) error {
 	return setState(ctx, s.w, key, value)
 }
 
@@ -836,8 +892,8 @@ func setState(ctx context.Context, q querier, key, value string) error {
 	return err
 }
 
-func (s *sqliteStore) DeleteState(ctx context.Context, key string) error {
-	_, err := s.w.ExecContext(ctx, `DELETE FROM master_state WHERE key = ?`, key)
+func (s *sqlStore) DeleteState(ctx context.Context, key string) error {
+	_, err := s.exec(ctx, `DELETE FROM master_state WHERE key = ?`, key)
 	return err
 }
 
@@ -855,14 +911,14 @@ func scanAPIToken(sc rowScanner) (APIToken, error) {
 	return t, err
 }
 
-func (s *sqliteStore) CreateAPIToken(ctx context.Context, t APIToken) error {
+func (s *sqlStore) CreateAPIToken(ctx context.Context, t APIToken) error {
 	if err := checkID(t.ID); err != nil {
 		return err
 	}
 	if err := checkRole(t.Role); err != nil {
 		return err
 	}
-	_, err := s.w.ExecContext(ctx, `INSERT INTO api_tokens (id, name, scope, hash, role, expires_at_ms, created_at_ms)
+	_, err := s.exec(ctx, `INSERT INTO api_tokens (id, name, scope, hash, role, expires_at_ms, created_at_ms)
 		VALUES (?, ?, ?, ?, ?, ?, ?)`, t.ID, t.Name, t.Scope, t.Hash[:], string(t.Role), t.ExpiresMs, t.CreatedMs)
 	if unique(err) {
 		return ErrExists
@@ -870,12 +926,12 @@ func (s *sqliteStore) CreateAPIToken(ctx context.Context, t APIToken) error {
 	return err
 }
 
-func (s *sqliteStore) APIToken(ctx context.Context, id string) (APIToken, error) {
+func (s *sqlStore) APIToken(ctx context.Context, id string) (APIToken, error) {
 	t, err := scanAPIToken(s.r.QueryRowContext(ctx, `SELECT `+apiTokenCols+` FROM api_tokens WHERE id = ?`, id))
 	return t, notFound(err)
 }
 
-func (s *sqliteStore) APITokens(ctx context.Context) ([]APIToken, error) {
+func (s *sqlStore) APITokens(ctx context.Context) ([]APIToken, error) {
 	rows, err := s.r.QueryContext(ctx, `SELECT `+apiTokenCols+` FROM api_tokens ORDER BY created_at_ms, id`)
 	if err != nil {
 		return nil, err
@@ -893,13 +949,13 @@ func (s *sqliteStore) APITokens(ctx context.Context) ([]APIToken, error) {
 }
 
 // RevokeAPIToken reports whether an active token was revoked.
-func (s *sqliteStore) RevokeAPIToken(ctx context.Context, id string, nowMs int64) (bool, error) {
+func (s *sqlStore) RevokeAPIToken(ctx context.Context, id string, nowMs int64) (bool, error) {
 	n, err := execCount(ctx, s.w, `UPDATE api_tokens SET revoked_at_ms = ? WHERE id = ? AND revoked_at_ms = 0`,
 		nowMs, id)
 	return n == 1, err
 }
 
-func (s *sqliteStore) TouchAPIToken(ctx context.Context, id string, nowMs int64) error {
+func (s *sqlStore) TouchAPIToken(ctx context.Context, id string, nowMs int64) error {
 	return updateOne(ctx, s.w, `UPDATE api_tokens SET last_used_at_ms = ? WHERE id = ?`, nowMs, id)
 }
 
@@ -918,11 +974,11 @@ func scanUser(sc rowScanner) (User, error) {
 	return u, err
 }
 
-func (s *sqliteStore) CreateUser(ctx context.Context, u User) error {
+func (s *sqlStore) CreateUser(ctx context.Context, u User) error {
 	if err := checkRole(u.Role); err != nil {
 		return err
 	}
-	_, err := s.w.ExecContext(ctx, `INSERT INTO users (name, password_hash, role, scope, totp_secret, created_at_ms)
+	_, err := s.exec(ctx, `INSERT INTO users (name, password_hash, role, scope, totp_secret, created_at_ms)
 		VALUES (?, ?, ?, ?, ?, ?)`, u.Name, u.PasswordHash, string(u.Role), u.Scope, u.TOTPSecret, u.CreatedMs)
 	if unique(err) {
 		return ErrExists
@@ -930,12 +986,12 @@ func (s *sqliteStore) CreateUser(ctx context.Context, u User) error {
 	return err
 }
 
-func (s *sqliteStore) User(ctx context.Context, name string) (User, error) {
+func (s *sqlStore) User(ctx context.Context, name string) (User, error) {
 	u, err := scanUser(s.r.QueryRowContext(ctx, `SELECT `+userCols+` FROM users WHERE name = ?`, name))
 	return u, notFound(err)
 }
 
-func (s *sqliteStore) Users(ctx context.Context) ([]User, error) {
+func (s *sqlStore) Users(ctx context.Context) ([]User, error) {
 	rows, err := s.r.QueryContext(ctx, `SELECT `+userCols+` FROM users ORDER BY name`)
 	if err != nil {
 		return nil, err
@@ -972,7 +1028,7 @@ func removesLastAdmin(ctx context.Context, q querier, name string) (bool, error)
 	return err == nil, err
 }
 
-func (s *sqliteStore) DeleteUser(ctx context.Context, name string, keepAdmin bool) error {
+func (s *sqlStore) DeleteUser(ctx context.Context, name string, keepAdmin bool) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		if keepAdmin {
 			last, err := removesLastAdmin(ctx, tx, name)
@@ -987,7 +1043,7 @@ func (s *sqliteStore) DeleteUser(ctx context.Context, name string, keepAdmin boo
 	})
 }
 
-func (s *sqliteStore) SetUserDisabled(ctx context.Context, name string, disabled, keepAdmin bool) error {
+func (s *sqlStore) SetUserDisabled(ctx context.Context, name string, disabled, keepAdmin bool) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		if disabled && keepAdmin {
 			last, err := removesLastAdmin(ctx, tx, name)
@@ -1009,7 +1065,7 @@ func (s *sqliteStore) SetUserDisabled(ctx context.Context, name string, disabled
 	})
 }
 
-func (s *sqliteStore) ReplaceUserTOTP(ctx context.Context, name string, secret []byte) error {
+func (s *sqlStore) ReplaceUserTOTP(ctx context.Context, name string, secret []byte) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		if err := updateOne(ctx, tx, `UPDATE users SET totp_secret = ?, totp_last_step = 0 WHERE name = ?`,
 			secret, name); err != nil {
@@ -1020,18 +1076,18 @@ func (s *sqliteStore) ReplaceUserTOTP(ctx context.Context, name string, secret [
 	})
 }
 
-func (s *sqliteStore) ConsumeTOTPStep(ctx context.Context, name string, step int64) (bool, error) {
+func (s *sqlStore) ConsumeTOTPStep(ctx context.Context, name string, step int64) (bool, error) {
 	n, err := execCount(ctx, s.w, `UPDATE users SET totp_last_step = ? WHERE name = ? AND totp_last_step < ?`,
 		step, name, step)
 	return n == 1, err
 }
 
-func (s *sqliteStore) RecordLogin(ctx context.Context, name string, nowMs int64) error {
+func (s *sqlStore) RecordLogin(ctx context.Context, name string, nowMs int64) error {
 	return updateOne(ctx, s.w, `UPDATE users SET last_login_ms = ? WHERE name = ?`, nowMs, name)
 }
 
-func (s *sqliteStore) CreateSession(ctx context.Context, se Session) error {
-	_, err := s.w.ExecContext(ctx, `INSERT INTO sessions (session_hash, user_name, csrf_token, created_at_ms,
+func (s *sqlStore) CreateSession(ctx context.Context, se Session) error {
+	_, err := s.exec(ctx, `INSERT INTO sessions (session_hash, user_name, csrf_token, created_at_ms,
 		last_seen_ms, expires_at_ms, ip, user_agent) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		se.Hash[:], se.UserName, se.CSRFToken, se.CreatedMs, se.LastSeenMs, se.ExpiresMs, se.IP, se.UserAgent)
 	if unique(err) {
@@ -1041,7 +1097,7 @@ func (s *sqliteStore) CreateSession(ctx context.Context, se Session) error {
 }
 
 // SessionUser returns a session with its user in one read.
-func (s *sqliteStore) SessionUser(ctx context.Context, hash [32]byte) (Session, User, error) {
+func (s *sqlStore) SessionUser(ctx context.Context, hash [32]byte) (Session, User, error) {
 	var se Session
 	var u User
 	var role string
@@ -1062,23 +1118,23 @@ func (s *sqliteStore) SessionUser(ctx context.Context, hash [32]byte) (Session, 
 	return se, u, nil
 }
 
-func (s *sqliteStore) TouchSession(ctx context.Context, hash [32]byte, nowMs int64) error {
+func (s *sqlStore) TouchSession(ctx context.Context, hash [32]byte, nowMs int64) error {
 	return updateOne(ctx, s.w, `UPDATE sessions SET last_seen_ms = ? WHERE session_hash = ?`, nowMs, hash[:])
 }
 
-func (s *sqliteStore) DeleteSession(ctx context.Context, hash [32]byte) (bool, error) {
+func (s *sqlStore) DeleteSession(ctx context.Context, hash [32]byte) (bool, error) {
 	n, err := execCount(ctx, s.w, `DELETE FROM sessions WHERE session_hash = ?`, hash[:])
 	return n == 1, err
 }
 
-func (s *sqliteStore) PruneSessions(ctx context.Context, nowMs, idleBeforeMs int64) (int64, error) {
+func (s *sqlStore) PruneSessions(ctx context.Context, nowMs, idleBeforeMs int64) (int64, error) {
 	return execCount(ctx, s.w, `DELETE FROM sessions WHERE expires_at_ms <= ? OR last_seen_ms < ?`,
 		nowMs, idleBeforeMs)
 }
 
 // ---------------------------------------------------------------- allowlists
 
-func (s *sqliteStore) Allowlist(ctx context.Context, scope string) ([]string, error) {
+func (s *sqlStore) Allowlist(ctx context.Context, scope string) ([]string, error) {
 	var raw string
 	err := s.r.QueryRowContext(ctx, `SELECT entries FROM allowlists WHERE scope = ?`, scope).Scan(&raw)
 	if err != nil {
@@ -1088,7 +1144,7 @@ func (s *sqliteStore) Allowlist(ctx context.Context, scope string) ([]string, er
 	return entries, json.Unmarshal([]byte(raw), &entries)
 }
 
-func (s *sqliteStore) SetAllowlist(ctx context.Context, scope string, entries []string, nowMs int64, updatedBy string,
+func (s *sqlStore) SetAllowlist(ctx context.Context, scope string, entries []string, nowMs int64, updatedBy string,
 	zones []string, audit AuditEvent) error {
 	raw, err := json.Marshal(entries)
 	if err != nil {
@@ -1110,7 +1166,7 @@ func (s *sqliteStore) SetAllowlist(ctx context.Context, scope string, entries []
 
 // SetStatesAndBump sets the state keys, takes the next version of each zone and appends the audit event, all in
 // one transaction.
-func (s *sqliteStore) SetStatesAndBump(ctx context.Context, states map[string]string, zones []string,
+func (s *sqlStore) SetStatesAndBump(ctx context.Context, states map[string]string, zones []string,
 	audit *AuditEvent) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		for k, v := range states {
@@ -1139,7 +1195,7 @@ func bumpZones(ctx context.Context, tx *sql.Tx, zones []string) error {
 	return nil
 }
 
-func (s *sqliteStore) Allowlists(ctx context.Context) (map[string][]string, error) {
+func (s *sqlStore) Allowlists(ctx context.Context) (map[string][]string, error) {
 	rows, err := s.r.QueryContext(ctx, `SELECT scope, entries FROM allowlists`)
 	if err != nil {
 		return nil, err
@@ -1158,4 +1214,24 @@ func (s *sqliteStore) Allowlists(ctx context.Context) (map[string][]string, erro
 		out[scope] = entries
 	}
 	return out, rows.Err()
+}
+
+// outboxHeadQuery returns the statement for the last outbox ID ever assigned. Pruning keeps it: SQLite keeps it in
+// sqlite_sequence, PostgreSQL in the outbox_head counter (0 before the first entry).
+func (s *sqlStore) outboxHeadQuery() string {
+	if s.pg {
+		return `SELECT seq FROM outbox_head`
+	}
+	return `SELECT seq FROM sqlite_sequence WHERE name = 'outbox'`
+}
+
+// exec runs one write statement in its own write transaction, so that it takes the write lock like every write.
+func (s *sqlStore) exec(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	var res sql.Result
+	err := s.write(ctx, func(tx *sql.Tx) error {
+		var err error
+		res, err = tx.ExecContext(ctx, query, args...)
+		return err
+	})
+	return res, err
 }

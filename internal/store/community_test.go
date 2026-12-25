@@ -7,28 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
 	"time"
 )
-
-// openCommunityStore opens a private database in a 0700 directory.
-func openCommunityStore(t *testing.T) Store {
-	t.Helper()
-	dir := filepath.Join(t.TempDir(), "db")
-	if err := os.Mkdir(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	st, err := Open(context.Background(), filepath.Join(dir, "master.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	return st
-}
 
 func testAudit(action string) AuditEvent {
 	return AuditEvent{AtMs: 1, Actor: "test", Action: action, Details: []byte("{}")}
@@ -69,7 +52,7 @@ func withdrawDecision(t *testing.T, st Store, id, nowMs int64, reason string) bo
 
 func TestCommunityDecisionRoundTripAndWireIDLookup(t *testing.T) {
 	ctx := context.Background()
-	st := openCommunityStore(t)
+	st := openStore(t)
 	d := communityDecision(1, 2, "10.0.0.1/32", 1000)
 	id := addDecision(t, st, d)
 	got, err := st.CommunityDecision(ctx, id)
@@ -107,7 +90,7 @@ func TestCommunityDecisionRoundTripAndWireIDLookup(t *testing.T) {
 // An audit event that cannot be written rolls the whole change back: no state change without its audit row.
 func TestStateChangeAndAuditAreOneTransaction(t *testing.T) {
 	ctx := context.Background()
-	st := openCommunityStore(t)
+	st := openStore(t)
 	bad := AuditEvent{AtMs: 1, Details: []byte("{}")} // no actor and action: refused by the audit log
 	if _, err := st.AddCommunityDecision(ctx, communityDecision(1, 2, "10.0.0.1/32", 1000), bad); err == nil {
 		t.Fatal("creation accepted without audit")
@@ -138,7 +121,7 @@ func TestStateChangeAndAuditAreOneTransaction(t *testing.T) {
 // outbox: the entries go to every sub-master until the decision expires (the master checks the expiry).
 func TestRevocationsAreStoredWithTheWithdrawal(t *testing.T) {
 	ctx := context.Background()
-	st := openCommunityStore(t)
+	st := openStore(t)
 	id := addDecision(t, st, communityDecision(1, 2, "10.0.0.1/32", 1000))
 	revs := json.RawMessage(`[{"key_id":"r"}]`)
 	if ok, err := st.WithdrawCommunityDecision(ctx, id, 150, "dispute_quorum", revs, nil,
@@ -169,7 +152,7 @@ func TestRevocationsAreStoredWithTheWithdrawal(t *testing.T) {
 
 func TestActiveExcludesWithdrawnAndExpired(t *testing.T) {
 	ctx := context.Background()
-	st := openCommunityStore(t)
+	st := openStore(t)
 	live := addDecision(t, st, communityDecision(1, 2, "10.0.0.1/32", 1000))
 	addDecision(t, st, communityDecision(3, 4, "10.0.0.2/32", 300))
 	gone := addDecision(t, st, communityDecision(5, 6, "10.0.0.3/32", 1000))
@@ -195,7 +178,7 @@ func TestActiveExcludesWithdrawnAndExpired(t *testing.T) {
 // Overlap is decided by the range lookup on net_start: decisions inside the target and its supernets, nothing else.
 func TestOverlappingDecisionsAreExact(t *testing.T) {
 	ctx := context.Background()
-	st := openCommunityStore(t)
+	st := openStore(t)
 	nets := map[string]byte{
 		"10.0.0.0/8": 1, "10.1.0.0/16": 2, "10.1.2.0/24": 3, "10.1.2.7/32": 4, "10.9.0.0/16": 5,
 		"2001:db8::/32": 6, "2001:db8:1::/48": 7,
@@ -237,12 +220,13 @@ func TestOverlappingDecisionsAreExact(t *testing.T) {
 // Several thousand active decisions with signed versions of about 5 KB each: an overlap lookup uses the index and
 // reads one row, not the table (as in TestIssueDecisionsWithManyBlocksIsBounded).
 func TestOverlapLookupWithManyDecisionsIsBounded(t *testing.T) {
+	skipOnPostgres(t, "checks the SQLite query plan")
 	if testing.Short() {
 		t.Skip("bulk setup")
 	}
 	ctx := context.Background()
-	st := openCommunityStore(t)
-	s := st.(*sqliteStore)
+	st := openStore(t)
+	s := st.(*sqlStore)
 	signed := `{"key_id":"` + strings.Repeat("a", 5000) + `"}`
 	tx, err := s.w.BeginTx(ctx, nil)
 	if err != nil {
@@ -302,7 +286,7 @@ func TestOverlapLookupWithManyDecisionsIsBounded(t *testing.T) {
 // a withdrawn decision whose revocation is still relevant stays, and so does one in its cooldown.
 func TestPruneKeepsWithdrawnDecisionsWhileRelevant(t *testing.T) {
 	ctx := context.Background()
-	st := openCommunityStore(t)
+	st := openStore(t)
 	const before, now = 1000, 2000
 	expired := addDecision(t, st, communityDecision(1, 2, "10.0.0.1/32", 500))
 	gone := addDecision(t, st, communityDecision(3, 4, "10.0.0.2/32", 1500))
@@ -330,7 +314,7 @@ func TestPruneKeepsWithdrawnDecisionsWhileRelevant(t *testing.T) {
 
 func TestEventsAreUniquePerOperatorKindAndAutomatic(t *testing.T) {
 	ctx := context.Background()
-	st := openCommunityStore(t)
+	st := openStore(t)
 	id := addDecision(t, st, communityDecision(1, 2, "10.0.0.1/32", 1000))
 	dispute := CommunityEvent{DecisionID: id, Kind: CommunityDispute, OperatorID: "op-a", PeerID: "s1", AtMs: 1,
 		Weight: 0.5, Keys: []string{"op:op-a"}}
@@ -360,7 +344,7 @@ func TestEventsAreUniquePerOperatorKindAndAutomatic(t *testing.T) {
 
 func TestDeliveryKeepsTheFirstAndPauseIsCapped(t *testing.T) {
 	ctx := context.Background()
-	st := openCommunityStore(t)
+	st := openStore(t)
 	s1 := testPeer("s1")
 	s1.Role, s1.Canary = "downstream_submaster", true
 	if err := st.PutPeer(ctx, s1, testAudit("peer.add")); err != nil {
@@ -403,7 +387,7 @@ func TestDeliveryKeepsTheFirstAndPauseIsCapped(t *testing.T) {
 
 func TestStateTransitionsHappenOnce(t *testing.T) {
 	ctx := context.Background()
-	st := openCommunityStore(t)
+	st := openStore(t)
 	id := addDecision(t, st, communityDecision(1, 2, "10.0.0.1/32", 100_000))
 	confirm := func(op string, at int64, quorum bool) bool {
 		t.Helper()
@@ -468,7 +452,7 @@ func TestStateTransitionsHappenOnce(t *testing.T) {
 
 func TestOtherWithdrawalReasonsDoNotLockTheTarget(t *testing.T) {
 	ctx := context.Background()
-	st := openCommunityStore(t)
+	st := openStore(t)
 	id := addDecision(t, st, communityDecision(1, 2, "10.0.0.1/32", 100_000))
 	withdrawDecision(t, st, id, 9, "admin_withdraw")
 	if cool, err := st.CoolingCommunityTarget(ctx, netip.MustParsePrefix("10.0.0.1/32"), 0); err != nil || cool {

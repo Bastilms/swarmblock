@@ -129,7 +129,7 @@ func scanPeer(sc rowScan) (Peer, error) {
 	return p, nil
 }
 
-func (s *sqliteStore) Peers(ctx context.Context) ([]Peer, error) {
+func (s *sqlStore) Peers(ctx context.Context) ([]Peer, error) {
 	rows, err := s.r.QueryContext(ctx, `SELECT `+peerColumns+` FROM peers ORDER BY master_id`)
 	if err != nil {
 		return nil, err
@@ -146,16 +146,16 @@ func (s *sqliteStore) Peers(ctx context.Context) ([]Peer, error) {
 	return out, rows.Err()
 }
 
-func (s *sqliteStore) Peer(ctx context.Context, masterID string) (Peer, error) {
+func (s *sqlStore) Peer(ctx context.Context, masterID string) (Peer, error) {
 	return scanPeer(s.r.QueryRowContext(ctx, `SELECT `+peerColumns+` FROM peers WHERE master_id = ?`, masterID))
 }
 
-func (s *sqliteStore) PeerByKeyID(ctx context.Context, keyID string) (Peer, error) {
+func (s *sqlStore) PeerByKeyID(ctx context.Context, keyID string) (Peer, error) {
 	return scanPeer(s.r.QueryRowContext(ctx, `SELECT `+peerColumns+` FROM peers WHERE key_id = ?`, keyID))
 }
 
 // PutPeer adds a peer with its audit event; ErrExists if the master ID or the key is already known.
-func (s *sqliteStore) PutPeer(ctx context.Context, p Peer, audit AuditEvent) error {
+func (s *sqlStore) PutPeer(ctx context.Context, p Peer, audit AuditEvent) error {
 	err := s.write(ctx, func(tx *sql.Tx) error {
 		if err := insertPeer(ctx, tx, p); err != nil {
 			return err
@@ -181,14 +181,14 @@ func insertPeer(ctx context.Context, q querier, p Peer) error {
 }
 
 // SetPeerConfirmedAddrs stores the confirmed addresses of a peer's host name; nil clears them.
-func (s *sqliteStore) SetPeerConfirmedAddrs(ctx context.Context, masterID string, addrs []byte) error {
+func (s *sqlStore) SetPeerConfirmedAddrs(ctx context.Context, masterID string, addrs []byte) error {
 	return updateOne(ctx, s.w, `UPDATE peers SET confirmed_addrs = ? WHERE master_id = ?`, string(addrs), masterID)
 }
 
 // UpdatePeer changes the modes, policies, endpoint and confirmed addresses of a peer; keys, cursors and resync
 // state are not changed. The endpoint, its time and the confirmed addresses are written in one statement. A peer that
 // becomes a downstream sub-master, or a canary, gets the community versions it needs now (see addOutboxTargeted).
-func (s *sqliteStore) UpdatePeer(ctx context.Context, p Peer, audit AuditEvent) error {
+func (s *sqlStore) UpdatePeer(ctx context.Context, p Peer, audit AuditEvent) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		var wasCanary int
 		var wasRole string
@@ -211,7 +211,7 @@ func (s *sqliteStore) UpdatePeer(ctx context.Context, p Peer, audit AuditEvent) 
 			// Entries before this change were filtered for the old role: the acknowledged position moves to the head,
 			// so a late poll with an older cursor cannot record a version the peer never got.
 			var head sql.NullInt64
-			if err := tx.QueryRowContext(ctx, `SELECT seq FROM sqlite_sequence WHERE name = 'outbox'`).Scan(&head); err != nil &&
+			if err := tx.QueryRowContext(ctx, s.outboxHeadQuery()).Scan(&head); err != nil &&
 				!errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
@@ -231,7 +231,7 @@ func (s *sqliteStore) UpdatePeer(ctx context.Context, p Peer, audit AuditEvent) 
 // DeletePeer removes a peer row with its audit event, and the votes that the peer delivered or whose decision it
 // originated: a master imported again with a new key must not count the votes its old key signed. Its chains stay
 // until their decisions expire.
-func (s *sqliteStore) DeletePeer(ctx context.Context, masterID string, audit AuditEvent) error {
+func (s *sqlStore) DeletePeer(ctx context.Context, masterID string, audit AuditEvent) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		if err := dropPeerVotes(ctx, tx, masterID, true); err != nil {
 			return err
@@ -250,7 +250,7 @@ func (s *sqliteStore) DeletePeer(ctx context.Context, masterID string, audit Aud
 // DropPeerVotes removes the votes of a peer that is no longer counted (see DeletePeer). With full, the votes it
 // originated and the votes relayed through its key go too, as for a disabled peer; without, only the votes it
 // delivered, as for a peer that only left receive mode apply.
-func (s *sqliteStore) DropPeerVotes(ctx context.Context, masterID string, full bool) error {
+func (s *sqlStore) DropPeerVotes(ctx context.Context, masterID string, full bool) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		return dropPeerVotes(ctx, tx, masterID, full)
 	})
@@ -269,11 +269,11 @@ func dropPeerVotes(ctx context.Context, tx *sql.Tx, masterID string, full bool) 
 	return err
 }
 
-func (s *sqliteStore) SetPeerInCursor(ctx context.Context, masterID string, cursor int64) error {
+func (s *sqlStore) SetPeerInCursor(ctx context.Context, masterID string, cursor int64) error {
 	return updateOne(ctx, s.w, `UPDATE peers SET in_cursor = ? WHERE master_id = ?`, cursor, masterID)
 }
 
-func (s *sqliteStore) SetPeerOutCursor(ctx context.Context, masterID string, cursor int64) error {
+func (s *sqlStore) SetPeerOutCursor(ctx context.Context, masterID string, cursor int64) error {
 	return updateOne(ctx, s.w, `UPDATE peers SET out_cursor = ? WHERE master_id = ?`, cursor, masterID)
 }
 
@@ -283,7 +283,7 @@ func (s *sqliteStore) SetPeerOutCursor(ctx context.Context, masterID string, cur
 // decision that its relay withdrew is adopted again. If the zone holds the ID for another origin, or for a local or
 // removed decision, the decision is stored under a random local ID, and the original ID stays its origin_id (ADR-0022,
 // as for a cut block).
-func (s *sqliteStore) AdoptPeerDecision(ctx context.Context, zone string, d wire.Decision, from string,
+func (s *sqlStore) AdoptPeerDecision(ctx context.Context, zone string, d wire.Decision, from string,
 	relay []byte, audit AuditEvent) (bool, error) {
 	p, err := prepare(zone, d)
 	if err != nil {
@@ -359,19 +359,19 @@ func heldIn(ctx context.Context, q querier, zone string, id []byte) (bool, error
 // remaining parts do not come back after a relay withdrawal either.
 func adopted(ctx context.Context, q querier, zone string, id []byte, origin string) (bool, error) {
 	var n int
-	err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM decisions d
+	err := q.QueryRowContext(ctx, `SELECT CAST(EXISTS (SELECT 1 FROM decisions d
 			WHERE d.zone = ?1 AND d.id = ?2 AND json_extract(d.body, '$.origin') = ?3
 			AND NOT (d.removed_at_ms > 0 AND EXISTS (SELECT 1 FROM peer_chains c
 				WHERE c.zone = d.zone AND c.decision_id = d.id AND c.from_peer = '')))
 		OR EXISTS (SELECT 1 FROM peer_chains c JOIN decisions d ON d.zone = c.zone AND d.id = c.decision_id
 			WHERE c.zone = ?1 AND c.origin_id = ?2 AND json_extract(d.body, '$.origin') = ?3
-			AND NOT (d.removed_at_ms > 0 AND c.from_peer = ''))`,
+			AND NOT (d.removed_at_ms > 0 AND c.from_peer = '')) AS INTEGER)`,
 		zone, id, origin).Scan(&n)
 	return n == 1, err
 }
 
 // AdoptedDecision reports whether the zone holds the decision with the ID from the origin, in any state (see adopted).
-func (s *sqliteStore) AdoptedDecision(ctx context.Context, zone, id, origin string) (bool, error) {
+func (s *sqlStore) AdoptedDecision(ctx context.Context, zone, id, origin string) (bool, error) {
 	raw, err := decodeDecisionID(id)
 	if err != nil {
 		return false, err
@@ -385,7 +385,7 @@ func (s *sqliteStore) AdoptedDecision(ctx context.Context, zone, id, origin stri
 // operator: the chain of this decision is marked as withdrawn by the relay in the same transaction, so the origin's next
 // delivery adopts it again. The other parts of a cut block keep their chains (see ReplaceDecision).
 // It returns false if the decision was not active.
-func (s *sqliteStore) WithdrawPeerDecision(ctx context.Context, zone, id string, forward, relayed bool, nowMs int64,
+func (s *sqlStore) WithdrawPeerDecision(ctx context.Context, zone, id string, forward, relayed bool, nowMs int64,
 	audit AuditEvent) (bool, error) {
 	raw, err := decodeDecisionID(id)
 	if err != nil {
@@ -414,7 +414,7 @@ func (s *sqliteStore) WithdrawPeerDecision(ctx context.Context, zone, id string,
 }
 
 // PeerChain returns the chain of a decision adopted from a peer; ok is false for local decisions.
-func (s *sqliteStore) PeerChain(ctx context.Context, zone, id string) (Chain, bool, error) {
+func (s *sqlStore) PeerChain(ctx context.Context, zone, id string) (Chain, bool, error) {
 	raw, err := decodeDecisionID(id)
 	if err != nil {
 		return Chain{}, false, err
@@ -434,7 +434,7 @@ func (s *sqliteStore) PeerChain(ctx context.Context, zone, id string) (Chain, bo
 }
 
 // ActiveFrom returns the active decisions adopted from the peer.
-func (s *sqliteStore) ActiveFrom(ctx context.Context, from string) ([]DecisionRef, error) {
+func (s *sqlStore) ActiveFrom(ctx context.Context, from string) ([]DecisionRef, error) {
 	rows, err := s.r.QueryContext(ctx, `SELECT c.zone, lower(hex(c.decision_id)), d.target FROM peer_chains c
 		JOIN decisions d ON d.zone = c.zone AND d.id = c.decision_id
 		WHERE c.from_peer = ? AND d.removed_at_ms = 0`, from)
@@ -484,7 +484,7 @@ func scanDecisionRefs(rows *sql.Rows) ([]DecisionRef, error) {
 
 // ActiveByID returns the active decisions with the ID in any zone, and the parts of a block with that ID that a
 // peer decision was cut into.
-func (s *sqliteStore) ActiveByID(ctx context.Context, id string) ([]wire.Decision, error) {
+func (s *sqlStore) ActiveByID(ctx context.Context, id string) ([]wire.Decision, error) {
 	raw, err := decodeDecisionID(id)
 	if err != nil {
 		return nil, err
@@ -516,7 +516,7 @@ func (s *sqliteStore) ActiveByID(ctx context.Context, id string) ([]wire.Decisio
 }
 
 // DecisionAny returns the decision with the ID in a zone in any state (active, withdrawn or expired).
-func (s *sqliteStore) DecisionAny(ctx context.Context, zone, id string) (wire.Decision, bool, error) {
+func (s *sqlStore) DecisionAny(ctx context.Context, zone, id string) (wire.Decision, bool, error) {
 	raw, err := decodeDecisionID(id)
 	if err != nil {
 		return wire.Decision{}, false, err
@@ -549,7 +549,7 @@ type ReportLimits struct {
 // cannot weaken a direct vote. A new vote is refused when its sender or voter is at its limit. On global overflow the
 // oldest vote of the sender with the most votes is displaced, so one flooding peer never pushes out the votes of
 // others. Votes that expired or were seen before windowStartMs are dropped first.
-func (s *sqliteStore) AddReport(ctx context.Context, r Report, windowStartMs int64, lim ReportLimits) error {
+func (s *sqlStore) AddReport(ctx context.Context, r Report, windowStartMs int64, lim ReportLimits) error {
 	raw, err := decodeDecisionID(r.ID)
 	if err != nil {
 		return err
@@ -580,7 +580,7 @@ func (s *sqliteStore) AddReport(ctx context.Context, r Report, windowStartMs int
 			r.Zone, windowStartMs, r.SeenMs); err != nil {
 			return err
 		}
-		if err := checkReportLimits(ctx, tx, r.Zone, r.Sender, r.Voter, lim); err != nil {
+		if err := s.checkReportLimits(ctx, tx, r.Zone, r.Sender, r.Voter, lim); err != nil {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO peer_reports (zone, target, voter, decision_id, origin, sender,
@@ -592,7 +592,7 @@ func (s *sqliteStore) AddReport(ctx context.Context, r Report, windowStartMs int
 }
 
 // checkReportLimits refuses a new vote of a sender or voter at its limit, and makes room for it in a full zone.
-func checkReportLimits(ctx context.Context, tx *sql.Tx, zone, sender, voter string, lim ReportLimits) error {
+func (s *sqlStore) checkReportLimits(ctx context.Context, tx *sql.Tx, zone, sender, voter string, lim ReportLimits) error {
 	var bySender, byVoter, total int
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM peer_reports WHERE zone = ? AND sender = ?`,
 		zone, sender).Scan(&bySender); err != nil {
@@ -617,20 +617,26 @@ func checkReportLimits(ctx context.Context, tx *sql.Tx, zone, sender, voter stri
 		ORDER BY count(*) DESC, sender ASC LIMIT 1`, zone).Scan(&top); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `DELETE FROM peer_reports WHERE rowid = (SELECT rowid FROM peer_reports
-		WHERE zone = ? AND sender = ? ORDER BY seen_at_ms, rowid LIMIT 1)`, zone, top)
+	// PostgreSQL has no rowid: ties on seen_at_ms go to the smaller primary key.
+	q := `DELETE FROM peer_reports WHERE rowid = (SELECT rowid FROM peer_reports
+		WHERE zone = ? AND sender = ? ORDER BY seen_at_ms, rowid LIMIT 1)`
+	if s.pg {
+		q = `DELETE FROM peer_reports WHERE (zone, target, voter) = (SELECT zone, target, voter FROM peer_reports
+			WHERE zone = ? AND sender = ? ORDER BY seen_at_ms, target, voter LIMIT 1)`
+	}
+	_, err := tx.ExecContext(ctx, q, zone, top)
 	return err
 }
 
 // ClearReports removes the votes of a zone and target, once their decision is adopted.
-func (s *sqliteStore) ClearReports(ctx context.Context, zone string, target netip.Prefix) error {
+func (s *sqlStore) ClearReports(ctx context.Context, zone string, target netip.Prefix) error {
 	_, err := execCount(ctx, s.w, `DELETE FROM peer_reports WHERE zone = ? AND target = ?`, zone, target.String())
 	return err
 }
 
 // DeleteReports removes the vote of the decision of origin with the ID, when the origin revokes it. It returns the
 // number of votes removed.
-func (s *sqliteStore) DeleteReports(ctx context.Context, origin, id string) (int64, error) {
+func (s *sqlStore) DeleteReports(ctx context.Context, origin, id string) (int64, error) {
 	raw, err := decodeDecisionID(id)
 	if err != nil {
 		return 0, err
@@ -639,7 +645,7 @@ func (s *sqliteStore) DeleteReports(ctx context.Context, origin, id string) (int
 }
 
 // Reports returns the live votes for a zone and target: not expired and seen at or after windowStartMs.
-func (s *sqliteStore) Reports(ctx context.Context, zone string, target netip.Prefix, nowMs, windowStartMs int64) ([]Report, error) {
+func (s *sqlStore) Reports(ctx context.Context, zone string, target netip.Prefix, nowMs, windowStartMs int64) ([]Report, error) {
 	rows, err := s.r.QueryContext(ctx, `SELECT voter, lower(hex(decision_id)), origin, sender, origin_key, sender_key,
 		weight, single, expires_ms, seen_at_ms, relay FROM peer_reports
 		WHERE zone = ? AND target = ? AND expires_ms > ? AND seen_at_ms >= ?`, zone, target.String(), nowMs, windowStartMs)
@@ -664,7 +670,7 @@ func (s *sqliteStore) Reports(ctx context.Context, zone string, target netip.Pre
 }
 
 // PruneReports deletes the votes whose decision has expired and returns their number.
-func (s *sqliteStore) PruneReports(ctx context.Context, nowMs int64) (int64, error) {
+func (s *sqlStore) PruneReports(ctx context.Context, nowMs int64) (int64, error) {
 	return execCount(ctx, s.w, `DELETE FROM peer_reports WHERE expires_ms <= ?`, nowMs)
 }
 
@@ -674,7 +680,7 @@ func (s *sqliteStore) PruneReports(ctx context.Context, nowMs int64) (int64, err
 // A new tombstone queues one removal, at nowMs, for each zone where the origin's decision with the ID was removed
 // here: the removal of a copy that was already gone found no tombstone when it was sent, and was dropped (see
 // outboundMessage). The zones with an active copy are left to the withdrawal of that copy.
-func (s *sqliteStore) PutTombstone(ctx context.Context, id, origin string, t Tombstone, nowMs int64,
+func (s *sqlStore) PutTombstone(ctx context.Context, id, origin string, t Tombstone, nowMs int64,
 	pendingLimit int) error {
 	raw, err := decodeDecisionID(id)
 	if err != nil {
@@ -713,7 +719,7 @@ func (s *sqliteStore) PutTombstone(ctx context.Context, id, origin string, t Tom
 			SELECT ?1, c.zone, lower(hex(min(d.id))), '{}', ?2 FROM peer_chains c
 			JOIN decisions d ON d.zone = c.zone AND d.id = c.decision_id
 			WHERE c.origin_id = ?4 AND d.removed_at_ms > 0 AND d.expires_at_ms > ?2
-			AND json_extract(d.body, '$.shareable') = 1 AND json_extract(d.body, '$.origin') = ?3
+			AND json_type(d.body, '$.shareable') = 'true' AND json_extract(d.body, '$.origin') = ?3
 			AND NOT EXISTS (SELECT 1 FROM peer_chains a_c CROSS JOIN decisions a
 				WHERE a_c.zone = c.zone AND a_c.origin_id = ?4 AND a.zone = a_c.zone AND a.id = a_c.decision_id
 				AND a.removed_at_ms = 0 AND json_extract(a.body, '$.origin') = ?3)
@@ -723,7 +729,7 @@ func (s *sqliteStore) PutTombstone(ctx context.Context, id, origin string, t Tom
 }
 
 // Tombstone returns the tombstone of a decision ID revoked by the origin, if any.
-func (s *sqliteStore) Tombstone(ctx context.Context, id, origin string) (Tombstone, bool, error) {
+func (s *sqlStore) Tombstone(ctx context.Context, id, origin string) (Tombstone, bool, error) {
 	raw, err := decodeDecisionID(id)
 	if err != nil {
 		return Tombstone{}, false, err
@@ -747,39 +753,39 @@ func (s *sqliteStore) Tombstone(ctx context.Context, id, origin string) (Tombsto
 // KnownDecision reports whether a decision with the ID that the origin signed was adopted from a peer, in any zone
 // and state. A vote is not enough: a peer can send any number of decisions and revoke each of them. Another origin's
 // decision with the same ID does not count.
-func (s *sqliteStore) KnownDecision(ctx context.Context, origin, id string) (bool, error) {
+func (s *sqlStore) KnownDecision(ctx context.Context, origin, id string) (bool, error) {
 	raw, err := decodeDecisionID(id)
 	if err != nil {
 		return false, err
 	}
 	var known int
-	err = s.r.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM peer_chains c
+	err = s.r.QueryRowContext(ctx, `SELECT CAST(EXISTS (SELECT 1 FROM peer_chains c
 		JOIN decisions d ON d.zone = c.zone AND d.id = c.decision_id
-		WHERE c.origin_id = ? AND json_extract(d.body, '$.origin') = ?)`, raw, origin).Scan(&known)
+		WHERE c.origin_id = ? AND json_extract(d.body, '$.origin') = ?) AS INTEGER)`, raw, origin).Scan(&known)
 	return known == 1, err
 }
 
 // PruneTombstones deletes tombstones that expire before beforeMs and returns their number.
-func (s *sqliteStore) PruneTombstones(ctx context.Context, beforeMs int64) (int64, error) {
+func (s *sqlStore) PruneTombstones(ctx context.Context, beforeMs int64) (int64, error) {
 	return execCount(ctx, s.w, `DELETE FROM peer_tombstones WHERE until_ms < ?`, beforeMs)
 }
 
 // SetPeerOutResync stores the state of the run in which this master sends to the peer (JSON of wire.Resync, nil
 // if none) and whether a run is still due.
-func (s *sqliteStore) SetPeerOutResync(ctx context.Context, masterID string, state []byte, due bool) error {
+func (s *sqlStore) SetPeerOutResync(ctx context.Context, masterID string, state []byte, due bool) error {
 	return updateOne(ctx, s.w, `UPDATE peers SET out_resync = ?, out_due = ? WHERE master_id = ?`,
 		string(state), b2i(due), masterID)
 }
 
 // SetPeerInResync stores the state of the run in which the peer sends to us (see SetPeerOutResync).
-func (s *sqliteStore) SetPeerInResync(ctx context.Context, masterID string, state []byte, due bool) error {
+func (s *sqlStore) SetPeerInResync(ctx context.Context, masterID string, state []byte, due bool) error {
 	return updateOne(ctx, s.w, `UPDATE peers SET in_resync = ?, in_due = ? WHERE master_id = ?`,
 		string(state), b2i(due), masterID)
 }
 
 // StartRxRun makes run the resync run whose IDs the peer lists. The IDs staged for another run are dropped in the
 // same transaction, so a new run starts with an empty list.
-func (s *sqliteStore) StartRxRun(ctx context.Context, masterID, run string) error {
+func (s *sqlStore) StartRxRun(ctx context.Context, masterID, run string) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		if err := updateOne(ctx, tx, `UPDATE peers SET rx_run = ? WHERE master_id = ?`, run, masterID); err != nil {
 			return err
@@ -792,7 +798,7 @@ func (s *sqliteStore) StartRxRun(ctx context.Context, masterID, run string) erro
 // StageResync records decision IDs that the peer listed in its current run. Only IDs of decisions adopted from this
 // peer are kept, since the others are never withdrawn: so a run without an end cannot fill the database. Malformed
 // IDs are skipped; the message itself was already refused.
-func (s *sqliteStore) StageResync(ctx context.Context, masterID string, ids []string) error {
+func (s *sqlStore) StageResync(ctx context.Context, masterID string, ids []string) error {
 	raws := make([][]byte, 0, len(ids))
 	for _, id := range ids {
 		if raw, err := decodeDecisionID(id); err == nil {
@@ -813,7 +819,7 @@ func (s *sqliteStore) StageResync(ctx context.Context, masterID string, ids []st
 
 // ActiveFromUnlisted returns the active decisions adopted from the peer that the IDs staged for its current run do
 // not name: what the peer no longer holds.
-func (s *sqliteStore) ActiveFromUnlisted(ctx context.Context, from string) ([]DecisionRef, error) {
+func (s *sqlStore) ActiveFromUnlisted(ctx context.Context, from string) ([]DecisionRef, error) {
 	rows, err := s.r.QueryContext(ctx, `SELECT c.zone, lower(hex(c.decision_id)), d.target, json_extract(d.body, '$.origin')
 		FROM peer_chains c
 		JOIN decisions d ON d.zone = c.zone AND d.id = c.decision_id
@@ -847,13 +853,13 @@ type SharedDecision struct {
 
 // ShareableAfter returns up to limit active shareable decisions after the position (zone, id) in (zone, id)
 // order; the empty position starts at the beginning. Expired and removed decisions are skipped.
-func (s *sqliteStore) ShareableAfter(ctx context.Context, zone, id string, nowMs int64, limit int) ([]SharedDecision, error) {
+func (s *sqlStore) ShareableAfter(ctx context.Context, zone, id string, nowMs int64, limit int) ([]SharedDecision, error) {
 	raw, err := decodeDecisionIDOpt(id)
 	if err != nil {
 		return nil, err
 	}
 	rows, err := s.r.QueryContext(ctx, `SELECT zone, lower(hex(id)), body FROM decisions
-		WHERE removed_at_ms = 0 AND expires_at_ms > ? AND json_extract(body, '$.shareable') = 1
+		WHERE removed_at_ms = 0 AND expires_at_ms > ? AND json_type(body, '$.shareable') = 'true'
 		AND (zone > ? OR (zone = ? AND id > ?))
 		ORDER BY zone, id LIMIT ?`, nowMs, zone, zone, raw, limit)
 	if err != nil {
@@ -882,9 +888,9 @@ func decodeDecisionIDOpt(id string) ([]byte, error) {
 }
 
 // OutboxHead returns the ID of the last outbox entry ever written, 0 if there was none.
-func (s *sqliteStore) OutboxHead(ctx context.Context) (int64, error) {
+func (s *sqlStore) OutboxHead(ctx context.Context) (int64, error) {
 	var head sql.NullInt64
-	err := s.r.QueryRowContext(ctx, `SELECT seq FROM sqlite_sequence WHERE name = 'outbox'`).Scan(&head)
+	err := s.r.QueryRowContext(ctx, s.outboxHeadQuery()).Scan(&head)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
@@ -893,7 +899,7 @@ func (s *sqliteStore) OutboxHead(ctx context.Context) (int64, error) {
 
 // OutboxGap reports whether entries after the position were pruned before the peer read them: the position is
 // older than the retained outbox.
-func (s *sqliteStore) OutboxGap(ctx context.Context, after int64) (bool, error) {
+func (s *sqlStore) OutboxGap(ctx context.Context, after int64) (bool, error) {
 	head, err := s.OutboxHead(ctx)
 	if err != nil || head <= after {
 		return false, err
@@ -906,7 +912,7 @@ func (s *sqliteStore) OutboxGap(ctx context.Context, after int64) (bool, error) 
 }
 
 // PeerDecisionCounts returns the active decisions adopted from the peer: blocks and observed decisions.
-func (s *sqliteStore) PeerDecisionCounts(ctx context.Context, from string) (adopted, observed int, err error) {
+func (s *sqlStore) PeerDecisionCounts(ctx context.Context, from string) (adopted, observed int, err error) {
 	rows, err := s.r.QueryContext(ctx, `SELECT d.action, count(*) FROM peer_chains c
 		JOIN decisions d ON d.zone = c.zone AND d.id = c.decision_id
 		WHERE c.from_peer = ? AND d.removed_at_ms = 0 GROUP BY d.action`, from)

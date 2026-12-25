@@ -19,9 +19,9 @@ const (
 
 // AddOutboxDispute queues a dispute for one upstream community master, peerID. The body is the signed dispute; the
 // entry belongs to the zone that refused the decision.
-func (s *sqliteStore) AddOutboxDispute(ctx context.Context, zone, decisionID, peerID string, signed json.RawMessage,
+func (s *sqlStore) AddOutboxDispute(ctx context.Context, zone, decisionID, peerID string, signed json.RawMessage,
 	atMs int64) error {
-	_, err := s.w.ExecContext(ctx, `INSERT INTO outbox (kind, zone, decision_id, body, created_at_ms, peer_id)
+	_, err := s.exec(ctx, `INSERT INTO outbox (kind, zone, decision_id, body, created_at_ms, peer_id)
 		VALUES (?, ?, ?, ?, ?, ?)`, OutboxDispute, zone, decisionID, string(signed), atMs, peerID)
 	return err
 }
@@ -54,13 +54,13 @@ func addOutboxUpsert(ctx context.Context, tx *sql.Tx, zone, decisionID string, b
 func addOutboxRemove(ctx context.Context, tx *sql.Tx, zone string, id []byte, atMs int64) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO outbox (kind, zone, decision_id, body, created_at_ms)
 		SELECT ?, zone, lower(hex(id)), '{}', ? FROM decisions
-		WHERE zone = ? AND id = ? AND json_extract(body, '$.shareable') = 1`,
+		WHERE zone = ? AND id = ? AND json_type(body, '$.shareable') = 'true'`,
 		OutboxRemove, atMs, zone, id)
 	return err
 }
 
 // Outbox returns up to limit entries with an ID after after, oldest first.
-func (s *sqliteStore) Outbox(ctx context.Context, after int64, limit int) ([]OutboxEntry, error) {
+func (s *sqlStore) Outbox(ctx context.Context, after int64, limit int) ([]OutboxEntry, error) {
 	if limit < 1 || limit > maxDecisionPage {
 		return nil, fmt.Errorf("limit must be 1 to %d: %w", maxDecisionPage, ErrInvalid)
 	}
@@ -87,6 +87,6 @@ func (s *sqliteStore) Outbox(ctx context.Context, after int64, limit int) ([]Out
 }
 
 // PruneOutbox deletes the entries created before beforeMs and returns their number.
-func (s *sqliteStore) PruneOutbox(ctx context.Context, beforeMs int64) (int64, error) {
+func (s *sqlStore) PruneOutbox(ctx context.Context, beforeMs int64) (int64, error) {
 	return execCount(ctx, s.w, `DELETE FROM outbox WHERE created_at_ms < ?`, beforeMs)
 }

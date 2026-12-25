@@ -184,7 +184,7 @@ func scanAccessAccount(sc rowScanner) (AccessAccount, error) {
 	return a, notFound(err)
 }
 
-func (s *sqliteStore) CreateAccessAccount(ctx context.Context, a AccessAccount, approveBanned bool, ev AuditEvent) error {
+func (s *sqlStore) CreateAccessAccount(ctx context.Context, a AccessAccount, approveBanned bool, ev AuditEvent) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		if !approveBanned {
 			banned, err := accessBanned(ctx, tx, a.IdentityHash, a.OIDCHash, a.CreatedAtMs)
@@ -217,21 +217,21 @@ func nullBlob(b []byte) any {
 	return b
 }
 
-func (s *sqliteStore) AccessAccount(ctx context.Context, id string) (AccessAccount, error) {
+func (s *sqlStore) AccessAccount(ctx context.Context, id string) (AccessAccount, error) {
 	return scanAccessAccount(s.w.QueryRowContext(ctx, `SELECT `+accountCols+` FROM access_accounts WHERE account_id = ?`, id))
 }
 
-func (s *sqliteStore) AccessAccountByIdentity(ctx context.Context, hash []byte) (AccessAccount, error) {
+func (s *sqlStore) AccessAccountByIdentity(ctx context.Context, hash []byte) (AccessAccount, error) {
 	return scanAccessAccount(s.w.QueryRowContext(ctx, `SELECT `+accountCols+` FROM access_accounts
 		WHERE identity_hash = ? AND status <> 'removed'`, hash))
 }
 
-func (s *sqliteStore) AccessAccountByOIDC(ctx context.Context, hash []byte) (AccessAccount, error) {
+func (s *sqlStore) AccessAccountByOIDC(ctx context.Context, hash []byte) (AccessAccount, error) {
 	return scanAccessAccount(s.w.QueryRowContext(ctx, `SELECT `+accountCols+` FROM access_accounts
 		WHERE oidc_hash = ? AND status <> 'removed'`, hash))
 }
 
-func (s *sqliteStore) SetAccessStatus(ctx context.Context, id string, status AccessStatus, nowMs int64, ev AuditEvent) error {
+func (s *sqlStore) SetAccessStatus(ctx context.Context, id string, status AccessStatus, nowMs int64, ev AuditEvent) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		if err := updateOne(ctx, tx, `UPDATE access_accounts SET status = ?, updated_at_ms = ?
 			WHERE account_id = ? AND status <> 'removed'`, string(status), nowMs, id); err != nil {
@@ -242,11 +242,11 @@ func (s *sqliteStore) SetAccessStatus(ctx context.Context, id string, status Acc
 	})
 }
 
-func (s *sqliteStore) SetAccessTrust(ctx context.Context, id string, trust float64) error {
+func (s *sqlStore) SetAccessTrust(ctx context.Context, id string, trust float64) error {
 	return updateOne(ctx, s.w, `UPDATE access_accounts SET trust = ? WHERE account_id = ?`, trust, id)
 }
 
-func (s *sqliteStore) SetAccessIdentity(ctx context.Context, id string, hash []byte, masked string, sealed []byte, nowMs int64, ev AuditEvent) error {
+func (s *sqlStore) SetAccessIdentity(ctx context.Context, id string, hash []byte, masked string, sealed []byte, nowMs int64, ev AuditEvent) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		banned, err := accessBanned(ctx, tx, hash, nil, nowMs)
 		if err != nil {
@@ -269,7 +269,7 @@ func (s *sqliteStore) SetAccessIdentity(ctx context.Context, id string, hash []b
 	})
 }
 
-func (s *sqliteStore) SetAccessOIDC(ctx context.Context, id string, hash []byte, nowMs int64, ev AuditEvent) error {
+func (s *sqlStore) SetAccessOIDC(ctx context.Context, id string, hash []byte, nowMs int64, ev AuditEvent) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		err := updateOne(ctx, tx, `UPDATE access_accounts SET oidc_hash = ?, updated_at_ms = ?
 			WHERE account_id = ? AND oidc_hash IS NULL AND status <> 'removed'`, hash, nowMs, id)
@@ -284,17 +284,17 @@ func (s *sqliteStore) SetAccessOIDC(ctx context.Context, id string, hash []byte,
 	})
 }
 
-func (s *sqliteStore) AccessContact(ctx context.Context, id string) ([]byte, error) {
+func (s *sqlStore) AccessContact(ctx context.Context, id string) ([]byte, error) {
 	var sealed []byte
 	err := s.w.QueryRowContext(ctx, `SELECT contact_sealed FROM access_accounts WHERE account_id = ?`, id).Scan(&sealed)
 	return sealed, notFound(err)
 }
 
-func (s *sqliteStore) SetAccessContact(ctx context.Context, id string, sealed []byte) error {
+func (s *sqlStore) SetAccessContact(ctx context.Context, id string, sealed []byte) error {
 	return updateOne(ctx, s.w, `UPDATE access_accounts SET contact_sealed = ? WHERE account_id = ?`, nullBlob(sealed), id)
 }
 
-func (s *sqliteStore) CreateAccessToken(ctx context.Context, hash []byte, accountID string, expiresMs int64, maxOpen int, nowMs int64, ev AuditEvent) error {
+func (s *sqlStore) CreateAccessToken(ctx context.Context, hash []byte, accountID string, expiresMs int64, maxOpen int, nowMs int64, ev AuditEvent) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		var open int
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM access_tokens
@@ -313,7 +313,7 @@ func (s *sqliteStore) CreateAccessToken(ctx context.Context, hash []byte, accoun
 	})
 }
 
-func (s *sqliteStore) AccessTokenAccount(ctx context.Context, hash []byte, nowMs int64) (string, error) {
+func (s *sqlStore) AccessTokenAccount(ctx context.Context, hash []byte, nowMs int64) (string, error) {
 	var id string
 	err := s.w.QueryRowContext(ctx, `SELECT t.account_id FROM access_tokens t
 		JOIN access_accounts a ON a.account_id = t.account_id
@@ -324,7 +324,7 @@ func (s *sqliteStore) AccessTokenAccount(ctx context.Context, hash []byte, nowMs
 	return id, err
 }
 
-func (s *sqliteStore) InvalidateAccessTokens(ctx context.Context, accountID string, nowMs int64, ev AuditEvent) (int64, error) {
+func (s *sqlStore) InvalidateAccessTokens(ctx context.Context, accountID string, nowMs int64, ev AuditEvent) (int64, error) {
 	var n int64
 	err := s.write(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `UPDATE access_tokens SET used = 1 WHERE account_id = ? AND used = 0`, accountID)
@@ -340,7 +340,7 @@ func (s *sqliteStore) InvalidateAccessTokens(ctx context.Context, accountID stri
 	return n, err
 }
 
-func (s *sqliteStore) RedeemAccessToken(ctx context.Context, hash []byte, key AccessKey, nowMs int64, maxKeys int, ev AuditEvent) error {
+func (s *sqlStore) RedeemAccessToken(ctx context.Context, hash []byte, key AccessKey, nowMs int64, maxKeys int, ev AuditEvent) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		if err := updateOne(ctx, tx, `UPDATE access_tokens SET used = 1
 			WHERE token_hash = ? AND used = 0 AND expires_at_ms > ? AND account_id = ?`,
@@ -387,17 +387,17 @@ func scanAccessKey(sc rowScanner) (AccessKey, error) {
 	return k, notFound(err)
 }
 
-func (s *sqliteStore) AccessKey(ctx context.Context, keyID []byte) (AccessKey, error) {
+func (s *sqlStore) AccessKey(ctx context.Context, keyID []byte) (AccessKey, error) {
 	return scanAccessKey(s.w.QueryRowContext(ctx, `SELECT `+keyCols+` FROM access_keys WHERE key_id = ?`, keyID))
 }
 
-func (s *sqliteStore) AccessKeyByCertSerial(ctx context.Context, serial []byte) (AccessKey, error) {
+func (s *sqlStore) AccessKeyByCertSerial(ctx context.Context, serial []byte) (AccessKey, error) {
 	return scanAccessKey(s.w.QueryRowContext(ctx, `SELECT `+keyCols+` FROM access_keys WHERE cert_serial = ?`, serial))
 }
 
 // AccessKeyByPrevCertSerial returns the key whose serial before its last renewal is serial, if that renewal
 // happened at or after sinceMs.
-func (s *sqliteStore) AccessKeyByPrevCertSerial(ctx context.Context, serial []byte, sinceMs int64) (AccessKey, error) {
+func (s *sqlStore) AccessKeyByPrevCertSerial(ctx context.Context, serial []byte, sinceMs int64) (AccessKey, error) {
 	return scanAccessKey(s.w.QueryRowContext(ctx, `SELECT `+keyCols+` FROM access_keys
 		WHERE prev_cert_serial = ? AND cert_renewed_ms >= ?`, serial, sinceMs))
 }
@@ -405,7 +405,7 @@ func (s *sqliteStore) AccessKeyByPrevCertSerial(ctx context.Context, serial []by
 // RenewAccessKeyCert makes serial the certificate of the key if expected still is one, the key is not revoked
 // and the last renewal is at least minIntervalMs ago. The former serial stays the previous one. ErrConflict
 // if the certificate changed or the key is revoked, ErrLimit if the interval is not over.
-func (s *sqliteStore) RenewAccessKeyCert(ctx context.Context, keyID, expected, serial []byte, nowMs, minIntervalMs int64, ev AuditEvent) error {
+func (s *sqlStore) RenewAccessKeyCert(ctx context.Context, keyID, expected, serial []byte, nowMs, minIntervalMs int64, ev AuditEvent) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `UPDATE access_keys SET prev_cert_serial = cert_serial, cert_serial = ?,
 			cert_renewed_ms = ?, prev_retries = 0 WHERE key_id = ? AND cert_serial = ? AND revoked_at_ms = 0 AND ? - cert_renewed_ms >= ?`,
@@ -435,7 +435,7 @@ func (s *sqliteStore) RenewAccessKeyCert(ctx context.Context, keyID, expected, s
 // RetryAccessKeyCert is RenewAccessKeyCert for a retry with the previous serial. Only the current serial changes;
 // the previous serial and its renewal time stay, so retries never extend the grace. ErrLimit once maxRetries
 // retries since the last renewal are used, ErrConflict if presented is no longer a previous serial in its grace.
-func (s *sqliteStore) RetryAccessKeyCert(ctx context.Context, keyID, presented, serial []byte, sinceMs, maxRetries int64, ev AuditEvent) error {
+func (s *sqlStore) RetryAccessKeyCert(ctx context.Context, keyID, presented, serial []byte, sinceMs, maxRetries int64, ev AuditEvent) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `UPDATE access_keys SET cert_serial = ?, prev_retries = prev_retries + 1
 			WHERE key_id = ? AND prev_cert_serial = ? AND cert_renewed_ms >= ? AND revoked_at_ms = 0 AND prev_retries < ?`,
@@ -462,7 +462,7 @@ func (s *sqliteStore) RetryAccessKeyCert(ctx context.Context, keyID, presented, 
 	})
 }
 
-func (s *sqliteStore) AccessKeys(ctx context.Context, accountID string) ([]AccessKey, error) {
+func (s *sqlStore) AccessKeys(ctx context.Context, accountID string) ([]AccessKey, error) {
 	rows, err := s.w.QueryContext(ctx, `SELECT `+keyCols+` FROM access_keys WHERE account_id = ? ORDER BY registered_at_ms`, accountID)
 	if err != nil {
 		return nil, err
@@ -479,7 +479,7 @@ func (s *sqliteStore) AccessKeys(ctx context.Context, accountID string) ([]Acces
 	return out, rows.Err()
 }
 
-func (s *sqliteStore) RevokeAccessKey(ctx context.Context, keyID []byte, nowMs int64, ev AuditEvent) error {
+func (s *sqlStore) RevokeAccessKey(ctx context.Context, keyID []byte, nowMs int64, ev AuditEvent) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		if err := updateOne(ctx, tx, `UPDATE access_keys SET revoked_at_ms = ? WHERE key_id = ? AND revoked_at_ms = 0`,
 			nowMs, keyID); err != nil {
@@ -490,7 +490,7 @@ func (s *sqliteStore) RevokeAccessKey(ctx context.Context, keyID []byte, nowMs i
 	})
 }
 
-func (s *sqliteStore) RemoveAccessAccount(ctx context.Context, accountID string, ban *AccessBan, nowMs int64, ev AuditEvent) error {
+func (s *sqlStore) RemoveAccessAccount(ctx context.Context, accountID string, ban *AccessBan, nowMs int64, ev AuditEvent) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		a, err := scanAccessAccount(tx.QueryRowContext(ctx, `SELECT `+accountCols+` FROM access_accounts WHERE account_id = ?`, accountID))
 		if err != nil {
@@ -507,8 +507,8 @@ func (s *sqliteStore) RemoveAccessAccount(ctx context.Context, accountID string,
 				return err
 			}
 			if ban.OIDCHash != nil {
-				if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO access_ban_subjects (identity_hash, oidc_hash)
-					VALUES (?, ?)`, ban.IdentityHash, ban.OIDCHash); err != nil {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO access_ban_subjects (identity_hash, oidc_hash)
+					VALUES (?, ?) ON CONFLICT DO NOTHING`, ban.IdentityHash, ban.OIDCHash); err != nil {
 					return err
 				}
 			}
@@ -544,11 +544,11 @@ func accessBanned(ctx context.Context, q querier, identity, oidc []byte, nowMs i
 	return n > 0, err
 }
 
-func (s *sqliteStore) AccessBanned(ctx context.Context, identityHash, oidcHash []byte, nowMs int64) (bool, error) {
+func (s *sqlStore) AccessBanned(ctx context.Context, identityHash, oidcHash []byte, nowMs int64) (bool, error) {
 	return accessBanned(ctx, s.w, identityHash, oidcHash, nowMs)
 }
 
-func (s *sqliteStore) RemoveAccessBan(ctx context.Context, identityHash []byte, ev AuditEvent) error {
+func (s *sqlStore) RemoveAccessBan(ctx context.Context, identityHash []byte, ev AuditEvent) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		if err := updateOne(ctx, tx, `DELETE FROM access_bans WHERE identity_hash = ?`, identityHash); err != nil {
 			return err
@@ -561,21 +561,21 @@ func (s *sqliteStore) RemoveAccessBan(ctx context.Context, identityHash []byte, 
 	})
 }
 
-func (s *sqliteStore) PutAccessCooldown(ctx context.Context, hash []byte, nowMs, untilMs int64) error {
-	_, err := s.w.ExecContext(ctx, `INSERT INTO access_cooldowns (identity_hash, created_at_ms, until_ms) VALUES (?, ?, ?)
+func (s *sqlStore) PutAccessCooldown(ctx context.Context, hash []byte, nowMs, untilMs int64) error {
+	_, err := s.exec(ctx, `INSERT INTO access_cooldowns (identity_hash, created_at_ms, until_ms) VALUES (?, ?, ?)
 		ON CONFLICT (identity_hash) DO UPDATE SET created_at_ms = excluded.created_at_ms, until_ms = excluded.until_ms`,
 		hash, nowMs, untilMs)
 	return err
 }
 
-func (s *sqliteStore) AccessCooldownActive(ctx context.Context, hash []byte, nowMs int64) (bool, error) {
+func (s *sqlStore) AccessCooldownActive(ctx context.Context, hash []byte, nowMs int64) (bool, error) {
 	var n int
 	err := s.w.QueryRowContext(ctx, `SELECT COUNT(*) FROM access_cooldowns WHERE identity_hash = ? AND until_ms > ?`,
 		hash, nowMs).Scan(&n)
 	return n > 0, err
 }
 
-func (s *sqliteStore) PutAccessLink(ctx context.Context, tokenHash, emailHash, sealed []byte, nowMs, expiresMs int64, perEmail, maxOpen int) error {
+func (s *sqlStore) PutAccessLink(ctx context.Context, tokenHash, emailHash, sealed []byte, nowMs, expiresMs int64, perEmail, maxOpen int) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM access_links WHERE expires_at_ms <= ?`, nowMs); err != nil {
 			return err
@@ -601,7 +601,7 @@ func (s *sqliteStore) PutAccessLink(ctx context.Context, tokenHash, emailHash, s
 	})
 }
 
-func (s *sqliteStore) ConsumeAccessLink(ctx context.Context, tokenHash []byte, nowMs int64) ([]byte, error) {
+func (s *sqlStore) ConsumeAccessLink(ctx context.Context, tokenHash []byte, nowMs int64) ([]byte, error) {
 	var sealed []byte
 	err := s.write(ctx, func(tx *sql.Tx) error {
 		err := tx.QueryRowContext(ctx, `SELECT email_sealed FROM access_links WHERE token_hash = ? AND expires_at_ms > ?`,
@@ -618,7 +618,7 @@ func (s *sqliteStore) ConsumeAccessLink(ctx context.Context, tokenHash []byte, n
 	return sealed, err
 }
 
-func (s *sqliteStore) PruneAccess(ctx context.Context, nowMs int64) (int64, error) {
+func (s *sqlStore) PruneAccess(ctx context.Context, nowMs int64) (int64, error) {
 	var total int64
 	for _, q := range []string{
 		`DELETE FROM access_links WHERE expires_at_ms <= ?1`,
@@ -638,7 +638,7 @@ func (s *sqliteStore) PruneAccess(ctx context.Context, nowMs int64) (int64, erro
 	return total, nil
 }
 
-func (s *sqliteStore) AddAccessEvent(ctx context.Context, accountID, kind, actorKind string, nowMs int64) error {
+func (s *sqlStore) AddAccessEvent(ctx context.Context, accountID, kind, actorKind string, nowMs int64) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO access_events (account_id, at_ms, kind, actor_kind) VALUES (?, ?, ?, ?)`,
 			accountID, nowMs, kind, actorKind); err != nil {
@@ -652,7 +652,7 @@ func (s *sqliteStore) AddAccessEvent(ctx context.Context, accountID, kind, actor
 	})
 }
 
-func (s *sqliteStore) AccessEvents(ctx context.Context, accountID string, limit int) ([]AccessEvent, error) {
+func (s *sqlStore) AccessEvents(ctx context.Context, accountID string, limit int) ([]AccessEvent, error) {
 	if limit < 1 || limit > accessEventsKept {
 		limit = accessEventsKept
 	}
@@ -673,22 +673,24 @@ func (s *sqliteStore) AccessEvents(ctx context.Context, accountID string, limit 
 	return out, rows.Err()
 }
 
-func (s *sqliteStore) PutAccessVotes(ctx context.Context, v AccessVoteRecord) error {
-	_, err := s.w.ExecContext(ctx, `INSERT OR REPLACE INTO access_votes (decision_id, target, expires_at_ms, votes) VALUES (?, ?, ?, ?)`,
+func (s *sqlStore) PutAccessVotes(ctx context.Context, v AccessVoteRecord) error {
+	_, err := s.exec(ctx, `INSERT INTO access_votes (decision_id, target, expires_at_ms, votes) VALUES (?, ?, ?, ?)
+		ON CONFLICT (decision_id) DO UPDATE SET target = excluded.target, expires_at_ms = excluded.expires_at_ms,
+		votes = excluded.votes`,
 		v.DecisionID, v.Target, v.ExpiresMs, string(v.Votes))
 	return err
 }
 
-func (s *sqliteStore) AccessVoteRecords(ctx context.Context, nowMs int64) ([]AccessVoteRecord, error) {
+func (s *sqlStore) AccessVoteRecords(ctx context.Context, nowMs int64) ([]AccessVoteRecord, error) {
 	return s.accessVotes(ctx, `SELECT decision_id, target, expires_at_ms, votes FROM access_votes WHERE expires_at_ms > ?`, nowMs)
 }
 
-func (s *sqliteStore) AccessVoteRecordsFor(ctx context.Context, target string, nowMs int64) ([]AccessVoteRecord, error) {
+func (s *sqlStore) AccessVoteRecordsFor(ctx context.Context, target string, nowMs int64) ([]AccessVoteRecord, error) {
 	return s.accessVotes(ctx, `SELECT decision_id, target, expires_at_ms, votes FROM access_votes WHERE target = ? AND expires_at_ms > ?`,
 		target, nowMs)
 }
 
-func (s *sqliteStore) accessVotes(ctx context.Context, query string, args ...any) ([]AccessVoteRecord, error) {
+func (s *sqlStore) accessVotes(ctx context.Context, query string, args ...any) ([]AccessVoteRecord, error) {
 	rows, err := s.w.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -707,12 +709,12 @@ func (s *sqliteStore) accessVotes(ctx context.Context, query string, args ...any
 	return out, rows.Err()
 }
 
-func (s *sqliteStore) DeleteAccessVotes(ctx context.Context, decisionID []byte) error {
-	_, err := s.w.ExecContext(ctx, `DELETE FROM access_votes WHERE decision_id = ?`, decisionID)
+func (s *sqlStore) DeleteAccessVotes(ctx context.Context, decisionID []byte) error {
+	_, err := s.exec(ctx, `DELETE FROM access_votes WHERE decision_id = ?`, decisionID)
 	return err
 }
 
-func (s *sqliteStore) AppendDownstream(ctx context.Context, body json.RawMessage, nowMs int64) (int64, error) {
+func (s *sqlStore) AppendDownstream(ctx context.Context, body json.RawMessage, nowMs int64) (int64, error) {
 	var id int64
 	err := s.write(ctx, func(tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx, `INSERT INTO access_downstream (body, created_at_ms) VALUES (?, ?) RETURNING id`,
@@ -729,7 +731,7 @@ func (s *sqliteStore) AppendDownstream(ctx context.Context, body json.RawMessage
 	return id, err
 }
 
-func (s *sqliteStore) Downstream(ctx context.Context, after int64, limit int) ([]DownstreamEntry, error) {
+func (s *sqlStore) Downstream(ctx context.Context, after int64, limit int) ([]DownstreamEntry, error) {
 	if limit < 1 || limit > accessMaxPage {
 		limit = accessMaxPage
 	}
@@ -752,7 +754,7 @@ func (s *sqliteStore) Downstream(ctx context.Context, after int64, limit int) ([
 }
 
 // AccessAccountsPage returns up to limit accounts after the ID after, in ID order (all states).
-func (s *sqliteStore) AccessAccountsPage(ctx context.Context, after string, limit int) ([]AccessAccount, error) {
+func (s *sqlStore) AccessAccountsPage(ctx context.Context, after string, limit int) ([]AccessAccount, error) {
 	rows, err := s.w.QueryContext(ctx, `SELECT `+accountCols+` FROM access_accounts WHERE account_id > ?
 		ORDER BY account_id LIMIT ?`, after, limit)
 	if err != nil {
@@ -772,7 +774,7 @@ func (s *sqliteStore) AccessAccountsPage(ctx context.Context, after string, limi
 
 // RecordAccessOutcomes counts the outcomes of one batch of an account in a single transaction: accepted messages
 // set the last acceptance time, others are counted under their reason.
-func (s *sqliteStore) RecordAccessOutcomes(ctx context.Context, accountID string, outcomes map[string]int, nowMs int64) error {
+func (s *sqlStore) RecordAccessOutcomes(ctx context.Context, accountID string, outcomes map[string]int, nowMs int64) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		accepted := 0
 		for outcome, n := range outcomes {
@@ -797,7 +799,7 @@ func (s *sqliteStore) RecordAccessOutcomes(ctx context.Context, accountID string
 }
 
 // AddAccessDecision counts one decision that an account's contributions took part in.
-func (s *sqliteStore) AddAccessDecision(ctx context.Context, accountID string, nowMs int64) error {
+func (s *sqlStore) AddAccessDecision(ctx context.Context, accountID string, nowMs int64) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO access_stats (account_id, decisions, last_accepted_ms) VALUES (?, 1, 0)
 			ON CONFLICT (account_id) DO UPDATE SET decisions = decisions + 1`, accountID)
@@ -806,7 +808,7 @@ func (s *sqliteStore) AddAccessDecision(ctx context.Context, accountID string, n
 }
 
 // AccessStatsOf returns the statistics of an account; zero values if none were recorded.
-func (s *sqliteStore) AccessStatsOf(ctx context.Context, accountID string) (AccessStatRow, error) {
+func (s *sqlStore) AccessStatsOf(ctx context.Context, accountID string) (AccessStatRow, error) {
 	st := AccessStatRow{Rejected: map[string]int64{}}
 	err := s.w.QueryRowContext(ctx, `SELECT accepted, decisions, last_accepted_ms FROM access_stats WHERE account_id = ?`,
 		accountID).Scan(&st.Accepted, &st.Decisions, &st.LastAcceptedMs)

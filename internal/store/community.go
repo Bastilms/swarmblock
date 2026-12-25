@@ -232,7 +232,7 @@ func overlapFilter(target netip.Prefix) (string, []any) {
 func addOutboxCommunity(ctx context.Context, tx *sql.Tx, id int64, version string, atMs int64) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO outbox (kind, zone, decision_id, body, created_at_ms, community_id)
 		SELECT 'community', NULL, lower(hex(CASE WHEN ? = 'block' THEN block_id ELSE observe_id END)),
-			json_object('version', ?), ?, id FROM community_decisions WHERE id = ?`, version, version, atMs, id)
+			'{"version":"' || CAST(? AS TEXT) || '"}', ?, id FROM community_decisions WHERE id = ?`, version, version, atMs, id)
 	return err
 }
 
@@ -244,9 +244,9 @@ func addOutboxCommunity(ctx context.Context, tx *sql.Tx, id int64, version strin
 func addOutboxTargeted(ctx context.Context, tx *sql.Tx, peerID string, canary, roleChanged bool, nowMs int64) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO outbox (kind, zone, decision_id, body, created_at_ms, peer_id, community_id)
 		SELECT 'community', NULL, lower(hex(CASE WHEN d.state = 'distributed' THEN d.block_id ELSE d.observe_id END)),
-			json_object('version', CASE WHEN d.state = 'distributed' THEN 'block' ELSE 'observe' END), ?, ?, d.id
+			'{"version":"' || CASE WHEN d.state = 'distributed' THEN 'block' ELSE 'observe' END || '"}', ?, ?, d.id
 		FROM community_decisions d
-		WHERE d.state IN ('canary', 'distributed') AND (d.state = 'distributed' OR ?)
+		WHERE d.state IN ('canary', 'distributed') AND (d.state = 'distributed' OR ? = 1)
 			AND d.expires_at_ms > ? AND d.paused_until_ms <= ?
 			AND NOT EXISTS (SELECT 1 FROM community_deliveries cd WHERE cd.decision_id = d.id AND cd.peer_id = ?
 				AND cd.kind = CASE WHEN d.state = 'distributed' THEN 'block' ELSE 'observe' END)`,
@@ -255,12 +255,12 @@ func addOutboxTargeted(ctx context.Context, tx *sql.Tx, peerID string, canary, r
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO outbox (kind, zone, decision_id, body, created_at_ms, peer_id, community_id)
-		SELECT 'community', NULL, lower(hex(observe_id)), json_object('version', 'revoked'), ?, ?, id
+		SELECT 'community', NULL, lower(hex(observe_id)), '{"version":"revoked"}', ?, ?, id
 		FROM community_decisions WHERE state = 'withdrawn' AND expires_at_ms > ?`, nowMs, peerID, nowMs); err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO outbox (kind, zone, decision_id, body, created_at_ms, peer_id, community_id)
-		SELECT 'community', NULL, lower(hex(block_id)), json_object('version', 'revoked'), ?, ?, id
+		SELECT 'community', NULL, lower(hex(block_id)), '{"version":"revoked"}', ?, ?, id
 		FROM community_decisions WHERE state = 'withdrawn' AND expires_at_ms > ?`, nowMs, peerID, nowMs)
 	return err
 }
@@ -268,17 +268,17 @@ func addOutboxTargeted(ctx context.Context, tx *sql.Tx, peerID string, canary, r
 // addOutboxRevocations writes the revocation entries of a withdrawn decision: one for each of its two IDs.
 func addOutboxRevocations(ctx context.Context, tx *sql.Tx, id int64, atMs int64) error {
 	if _, err := tx.ExecContext(ctx, `INSERT INTO outbox (kind, zone, decision_id, body, created_at_ms, community_id)
-		SELECT 'community', NULL, lower(hex(observe_id)), json_object('version', 'revoked'), ?, id
+		SELECT 'community', NULL, lower(hex(observe_id)), '{"version":"revoked"}', ?, id
 		FROM community_decisions WHERE id = ?`, atMs, id); err != nil {
 		return err
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO outbox (kind, zone, decision_id, body, created_at_ms, community_id)
-		SELECT 'community', NULL, lower(hex(block_id)), json_object('version', 'revoked'), ?, id
+		SELECT 'community', NULL, lower(hex(block_id)), '{"version":"revoked"}', ?, id
 		FROM community_decisions WHERE id = ?`, atMs, id)
 	return err
 }
 
-func (s *sqliteStore) AddCommunityDecision(ctx context.Context, d CommunityDecision, audit AuditEvent) (int64, error) {
+func (s *sqlStore) AddCommunityDecision(ctx context.Context, d CommunityDecision, audit AuditEvent) (int64, error) {
 	scenarios, err := jsonList(d.Scenarios)
 	if err != nil {
 		return 0, err
@@ -294,15 +294,11 @@ func (s *sqliteStore) AddCommunityDecision(ctx context.Context, d CommunityDecis
 	lo, _ := prefixRange(d.Target)
 	var id int64
 	err = s.write(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `INSERT INTO community_decisions (observe_id, block_id, target, net_start,
+		if err := tx.QueryRowContext(ctx, `INSERT INTO community_decisions (observe_id, block_id, target, net_start,
 			state, created_at_ms, canary_until_ms, expires_at_ms, score, confidence, scenarios, voters, votes, covered,
-			signed_observe) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			signed_observe) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
 			d.ObserveID, d.BlockID, d.Target.String(), lo, string(d.State), d.CreatedAtMs, d.CanaryUntilMs,
-			d.ExpiresAtMs, d.Score, d.Confidence, scenarios, voters, votes, d.Covered, string(d.SignedObserve))
-		if err != nil {
-			return err
-		}
-		if id, err = res.LastInsertId(); err != nil {
+			d.ExpiresAtMs, d.Score, d.Confidence, scenarios, voters, votes, d.Covered, string(d.SignedObserve)).Scan(&id); err != nil {
 			return err
 		}
 		if err := addOutboxCommunity(ctx, tx, id, CommunityObserve, d.CreatedAtMs); err != nil {
@@ -314,17 +310,17 @@ func (s *sqliteStore) AddCommunityDecision(ctx context.Context, d CommunityDecis
 	return id, err
 }
 
-func (s *sqliteStore) CommunityDecision(ctx context.Context, id int64) (CommunityDecision, error) {
+func (s *sqlStore) CommunityDecision(ctx context.Context, id int64) (CommunityDecision, error) {
 	return scanCommunityDecision(s.r.QueryRowContext(ctx,
 		`SELECT `+communityColumns+` FROM community_decisions WHERE id = ?`, id))
 }
 
-func (s *sqliteStore) CommunityDecisionByWireID(ctx context.Context, wireID []byte) (CommunityDecision, error) {
+func (s *sqlStore) CommunityDecisionByWireID(ctx context.Context, wireID []byte) (CommunityDecision, error) {
 	return scanCommunityDecision(s.r.QueryRowContext(ctx,
 		`SELECT `+communityColumns+` FROM community_decisions WHERE observe_id = ? OR block_id = ?`, wireID, wireID))
 }
 
-func (s *sqliteStore) CommunitySignedVersion(ctx context.Context, id int64, kind string) (json.RawMessage, error) {
+func (s *sqlStore) CommunitySignedVersion(ctx context.Context, id int64, kind string) (json.RawMessage, error) {
 	var column string
 	switch kind {
 	case CommunityObserve:
@@ -345,7 +341,7 @@ func (s *sqliteStore) CommunitySignedVersion(ctx context.Context, id int64, kind
 	return json.RawMessage(raw), nil
 }
 
-func (s *sqliteStore) ActiveCommunityDecisions(ctx context.Context, nowMs int64) ([]CommunityDecision, error) {
+func (s *sqlStore) ActiveCommunityDecisions(ctx context.Context, nowMs int64) ([]CommunityDecision, error) {
 	rows, err := s.r.QueryContext(ctx, `SELECT `+communityColumns+` FROM community_decisions
 		WHERE state != 'withdrawn' AND expires_at_ms > ? ORDER BY id`, nowMs)
 	if err != nil {
@@ -363,7 +359,7 @@ func (s *sqliteStore) ActiveCommunityDecisions(ctx context.Context, nowMs int64)
 	return out, rows.Err()
 }
 
-func (s *sqliteStore) OverlappingCommunityDecisions(ctx context.Context, target netip.Prefix,
+func (s *sqlStore) OverlappingCommunityDecisions(ctx context.Context, target netip.Prefix,
 	nowMs int64) ([]CommunityDecision, error) {
 	target = target.Masked()
 	cond, args := overlapFilter(target)
@@ -386,14 +382,14 @@ func (s *sqliteStore) OverlappingCommunityDecisions(ctx context.Context, target 
 	return out, rows.Err()
 }
 
-func (s *sqliteStore) CountActiveCommunityDecisions(ctx context.Context, nowMs int64) (int64, error) {
+func (s *sqlStore) CountActiveCommunityDecisions(ctx context.Context, nowMs int64) (int64, error) {
 	var n int64
 	err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM community_decisions
 		WHERE state != 'withdrawn' AND expires_at_ms > ?`, nowMs).Scan(&n)
 	return n, err
 }
 
-func (s *sqliteStore) CoolingCommunityTarget(ctx context.Context, target netip.Prefix, sinceMs int64) (bool, error) {
+func (s *sqlStore) CoolingCommunityTarget(ctx context.Context, target netip.Prefix, sinceMs int64) (bool, error) {
 	target = target.Masked()
 	cond, args := overlapFilter(target)
 	rows, err := s.r.QueryContext(ctx, `SELECT target FROM community_decisions
@@ -419,7 +415,7 @@ func (s *sqliteStore) CoolingCommunityTarget(ctx context.Context, target netip.P
 	return false, rows.Err()
 }
 
-func (s *sqliteStore) CommunityUsage(ctx context.Context, sinceMs, nowMs int64) (CommunityUsage, error) {
+func (s *sqlStore) CommunityUsage(ctx context.Context, sinceMs, nowMs int64) (CommunityUsage, error) {
 	var u CommunityUsage
 	err := s.r.QueryRowContext(ctx, `SELECT
 		(SELECT COUNT(*) FROM community_decisions WHERE created_at_ms >= ?),
@@ -428,7 +424,7 @@ func (s *sqliteStore) CommunityUsage(ctx context.Context, sinceMs, nowMs int64) 
 	return u, err
 }
 
-func (s *sqliteStore) CommunityOperatorCreatedSince(ctx context.Context, operator string, sinceMs int64) (int64, error) {
+func (s *sqlStore) CommunityOperatorCreatedSince(ctx context.Context, operator string, sinceMs int64) (int64, error) {
 	var n int64
 	err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM community_decisions d
 		WHERE d.created_at_ms >= ? AND EXISTS (SELECT 1 FROM json_each(d.voters) WHERE value = ?)`,
@@ -533,7 +529,7 @@ func writeAudits(ctx context.Context, tx *sql.Tx, audits []AuditEvent) error {
 	return nil
 }
 
-func (s *sqliteStore) RecordCommunityDispute(ctx context.Context, e CommunityEvent, pause CommunityPause,
+func (s *sqlStore) RecordCommunityDispute(ctx context.Context, e CommunityEvent, pause CommunityPause,
 	review bool, penalty float64, audits []AuditEvent) (bool, []TrustPenalty, error) {
 	added := false
 	var penalties []TrustPenalty
@@ -584,7 +580,7 @@ func (s *sqliteStore) RecordCommunityDispute(ctx context.Context, e CommunityEve
 	return added, penalties, err
 }
 
-func (s *sqliteStore) ConfirmCommunityDecision(ctx context.Context, e CommunityEvent, quorum bool, penalty float64,
+func (s *sqlStore) ConfirmCommunityDecision(ctx context.Context, e CommunityEvent, quorum bool, penalty float64,
 	audits []AuditEvent) (bool, []TrustPenalty, error) {
 	added := false
 	var penalties []TrustPenalty
@@ -611,7 +607,7 @@ func (s *sqliteStore) ConfirmCommunityDecision(ctx context.Context, e CommunityE
 	return added, penalties, err
 }
 
-func (s *sqliteStore) CommunityEvents(ctx context.Context, decisionID int64) ([]CommunityEvent, error) {
+func (s *sqlStore) CommunityEvents(ctx context.Context, decisionID int64) ([]CommunityEvent, error) {
 	rows, err := s.r.QueryContext(ctx, `SELECT id, decision_id, kind, operator_id, peer_id, at_ms, reason, weight,
 		penalized, automatic, keys FROM community_events WHERE decision_id = ? ORDER BY id`, decisionID)
 	if err != nil {
@@ -641,7 +637,7 @@ func (s *sqliteStore) CommunityEvents(ctx context.Context, decisionID int64) ([]
 // a canary, a block version once it is distributed; neither while paused or expired. The statement reads only the
 // community entries after the peer's acknowledged position (outbox_community), so an exchange without new entries
 // costs one read of the peer row.
-func (s *sqliteStore) RecordCommunityAck(ctx context.Context, peerID string, after, nowMs int64) error {
+func (s *sqlStore) RecordCommunityAck(ctx context.Context, peerID string, after, nowMs int64) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		var ack int64
 		err := tx.QueryRowContext(ctx, `SELECT community_ack FROM peers WHERE master_id = ?`, peerID).Scan(&ack)
@@ -655,7 +651,7 @@ func (s *sqliteStore) RecordCommunityAck(ctx context.Context, peerID string, aft
 			return nil
 		}
 		var head sql.NullInt64
-		if err := tx.QueryRowContext(ctx, `SELECT seq FROM sqlite_sequence WHERE name = 'outbox'`).Scan(&head); err != nil &&
+		if err := tx.QueryRowContext(ctx, s.outboxHeadQuery()).Scan(&head); err != nil &&
 			!errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
@@ -682,14 +678,14 @@ func (s *sqliteStore) RecordCommunityAck(ctx context.Context, peerID string, aft
 
 // ResumeCommunityPauses queues, once per pause, the version that is due for each decision whose pause has ended: the
 // observe version of a canary, the block version of a distributed decision.
-func (s *sqliteStore) ResumeCommunityPauses(ctx context.Context, nowMs int64) (int64, error) {
+func (s *sqlStore) ResumeCommunityPauses(ctx context.Context, nowMs int64) (int64, error) {
 	var n int64
 	err := s.write(ctx, func(tx *sql.Tx) error {
 		const due = `state IN ('canary', 'distributed') AND paused_until_ms != 0 AND paused_until_ms <= ?
 			AND resume_queued = 0`
 		res, err := tx.ExecContext(ctx, `INSERT INTO outbox (kind, zone, decision_id, body, created_at_ms, community_id)
 			SELECT 'community', NULL, lower(hex(CASE WHEN state = 'distributed' THEN block_id ELSE observe_id END)),
-				json_object('version', CASE WHEN state = 'distributed' THEN 'block' ELSE 'observe' END), ?, id
+				'{"version":"' || CASE WHEN state = 'distributed' THEN 'block' ELSE 'observe' END || '"}', ?, id
 			FROM community_decisions WHERE `+due+` AND expires_at_ms > ?`, nowMs, nowMs, nowMs)
 		if err != nil {
 			return err
@@ -703,7 +699,7 @@ func (s *sqliteStore) ResumeCommunityPauses(ctx context.Context, nowMs int64) (i
 	return n, err
 }
 
-func (s *sqliteStore) CommunityDeliveries(ctx context.Context, decisionID int64) ([]CommunityDelivery, error) {
+func (s *sqlStore) CommunityDeliveries(ctx context.Context, decisionID int64) ([]CommunityDelivery, error) {
 	rows, err := s.r.QueryContext(ctx, `SELECT decision_id, peer_id, kind, at_ms FROM community_deliveries
 		WHERE decision_id = ? ORDER BY at_ms, peer_id, kind`, decisionID)
 	if err != nil {
@@ -721,7 +717,7 @@ func (s *sqliteStore) CommunityDeliveries(ctx context.Context, decisionID int64)
 	return out, rows.Err()
 }
 
-func (s *sqliteStore) PromoteCommunityDecision(ctx context.Context, id, nowMs int64, signedBlock json.RawMessage,
+func (s *sqlStore) PromoteCommunityDecision(ctx context.Context, id, nowMs int64, signedBlock json.RawMessage,
 	audit AuditEvent) (bool, error) {
 	ok := false
 	err := s.write(ctx, func(tx *sql.Tx) error {
@@ -740,7 +736,7 @@ func (s *sqliteStore) PromoteCommunityDecision(ctx context.Context, id, nowMs in
 	return ok, err
 }
 
-func (s *sqliteStore) WithdrawCommunityDecision(ctx context.Context, id, nowMs int64, reason string,
+func (s *sqlStore) WithdrawCommunityDecision(ctx context.Context, id, nowMs int64, reason string,
 	revocations json.RawMessage, penalties []TrustPenalty, audits []AuditEvent) (bool, error) {
 	if len(revocations) == 0 {
 		revocations = json.RawMessage("[]")
@@ -767,7 +763,7 @@ func (s *sqliteStore) WithdrawCommunityDecision(ctx context.Context, id, nowMs i
 	return ok, err
 }
 
-func (s *sqliteStore) CommunityRevocations(ctx context.Context, id int64) (json.RawMessage, error) {
+func (s *sqlStore) CommunityRevocations(ctx context.Context, id int64) (json.RawMessage, error) {
 	var raw string
 	err := s.r.QueryRowContext(ctx, `SELECT signed_revocations FROM community_decisions WHERE id = ?`, id).Scan(&raw)
 	if err != nil {
@@ -776,7 +772,7 @@ func (s *sqliteStore) CommunityRevocations(ctx context.Context, id int64) (json.
 	return json.RawMessage(raw), nil
 }
 
-func (s *sqliteStore) PruneCommunityDecisions(ctx context.Context, beforeMs, nowMs int64) (int64, error) {
+func (s *sqlStore) PruneCommunityDecisions(ctx context.Context, beforeMs, nowMs int64) (int64, error) {
 	return execCount(ctx, s.w, `DELETE FROM community_decisions WHERE expires_at_ms < ?
 		OR (state = 'withdrawn' AND withdrawn_at_ms < ? AND expires_at_ms <= ?)`, beforeMs, beforeMs, nowMs)
 }

@@ -28,6 +28,9 @@ func tempDB(t *testing.T) string {
 
 func openStore(t *testing.T) Store {
 	t.Helper()
+	if dsn := pgTestDSN(); dsn != "" {
+		return openTestPostgres(t, dsn)
+	}
 	s, err := Open(context.Background(), tempDB(t))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -63,6 +66,7 @@ func put(t *testing.T, s Store, zone string, d wire.Decision) wire.Decision {
 }
 
 func TestOpenCreatesPrivateFile(t *testing.T) {
+	skipOnPostgres(t, "checks the SQLite file mode")
 	path := tempDB(t)
 	s, err := Open(context.Background(), path)
 	if err != nil {
@@ -79,6 +83,7 @@ func TestOpenCreatesPrivateFile(t *testing.T) {
 }
 
 func TestOpenRefusesWideDatabaseMode(t *testing.T) {
+	skipOnPostgres(t, "checks the SQLite file mode")
 	path := tempDB(t)
 	if err := os.WriteFile(path, nil, 0o644); err != nil {
 		t.Fatal(err)
@@ -92,13 +97,14 @@ func TestOpenRefusesWideDatabaseMode(t *testing.T) {
 }
 
 func TestChangedMigrationIsRefused(t *testing.T) {
+	skipOnPostgres(t, "tampers with the SQLite migration table and reopens the file")
 	path := tempDB(t)
 	ctx := context.Background()
 	s, err := Open(ctx, path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.(*sqliteStore).w.ExecContext(ctx,
+	if _, err := s.(*sqlStore).w.ExecContext(ctx,
 		`UPDATE schema_migrations SET sha256 = 'changed' WHERE version = 1`); err != nil {
 		t.Fatal(err)
 	}
@@ -487,7 +493,7 @@ func TestRemoveClientRevokesAndAudits(t *testing.T) {
 		t.Errorf("client.remove events = %d", len(events))
 	}
 	// The audit log is append only.
-	if _, err := s.(*sqliteStore).w.ExecContext(ctx, `UPDATE audit_events SET actor = 'x'`); err == nil {
+	if _, err := s.(*sqlStore).w.ExecContext(ctx, `UPDATE audit_events SET actor = 'x'`); err == nil {
 		t.Error("audit update was accepted")
 	}
 }

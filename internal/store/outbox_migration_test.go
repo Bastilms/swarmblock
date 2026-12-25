@@ -12,6 +12,7 @@ import (
 // TestOutboxRebuildKeepsIDs applies the migrations up to 0005 to a database that holds outbox entries, then the
 // outbox rebuild of 0006. The IDs must go on from the old sequence: peers keep the last ID they got.
 func TestOutboxRebuildKeepsIDs(t *testing.T) {
+	skipOnPostgres(t, "replays the SQLite migrations")
 	ctx := context.Background()
 	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "m.db"))
 	if err != nil {

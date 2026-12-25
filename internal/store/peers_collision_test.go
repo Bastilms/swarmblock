@@ -254,7 +254,7 @@ func TestRevocationsWithManyDecisionsStayBounded(t *testing.T) {
 	}
 	ctx := context.Background()
 	st := openPeerStore(t)
-	s := st.(*sqliteStore)
+	s := st.(*sqlStore)
 	tx, err := s.w.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)

@@ -39,7 +39,7 @@ func TestStageResyncKeepsOnlyAdoptedDecisions(t *testing.T) {
 		t.Fatalf("after staging: %v, %v, want none", refs, err)
 	}
 	var n int
-	if err := st.(*sqliteStore).r.QueryRowContext(ctx, `SELECT count(*) FROM peer_resync`).Scan(&n); err != nil || n != 1 {
+	if err := st.(*sqlStore).r.QueryRowContext(ctx, `SELECT count(*) FROM peer_resync`).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("staged rows = %d, %v, want 1", n, err)
 	}
 }

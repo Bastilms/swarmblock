@@ -169,7 +169,7 @@ func retire(ctx context.Context, tx *sql.Tx, zone string, id []byte, nowMs int64
 	return v, nil
 }
 
-func (s *sqliteStore) PutDecision(ctx context.Context, zone string, d wire.Decision, strike *Strike,
+func (s *sqlStore) PutDecision(ctx context.Context, zone string, d wire.Decision, strike *Strike,
 	audit *AuditEvent) (wire.Decision, error) {
 	p, err := prepare(zone, d)
 	if err != nil {
@@ -194,7 +194,7 @@ func (s *sqliteStore) PutDecision(ctx context.Context, zone string, d wire.Decis
 	return out, err
 }
 
-func (s *sqliteStore) RemoveDecision(ctx context.Context, zone, id string, nowMs int64, audit *AuditEvent) (uint64, error) {
+func (s *sqlStore) RemoveDecision(ctx context.Context, zone, id string, nowMs int64, audit *AuditEvent) (uint64, error) {
 	if err := checkID(zone); err != nil {
 		return 0, err
 	}
@@ -216,7 +216,7 @@ func (s *sqliteStore) RemoveDecision(ctx context.Context, zone, id string, nowMs
 	return v, err
 }
 
-func (s *sqliteStore) ReplaceDecision(ctx context.Context, zone, id string, parts []wire.Decision, nowMs int64,
+func (s *sqlStore) ReplaceDecision(ctx context.Context, zone, id string, parts []wire.Decision, nowMs int64,
 	audit *AuditEvent) (Replacement, error) {
 	if err := checkID(zone); err != nil {
 		return Replacement{}, err
@@ -236,7 +236,7 @@ func (s *sqliteStore) ReplaceDecision(ctx context.Context, zone, id string, part
 	var out Replacement
 	err = s.write(ctx, func(tx *sql.Tx) error {
 		var chained int
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM peer_chains WHERE zone = ? AND decision_id = ?)`,
+		if err := tx.QueryRowContext(ctx, `SELECT CAST(EXISTS (SELECT 1 FROM peer_chains WHERE zone = ? AND decision_id = ?) AS INTEGER)`,
 			zone, raw).Scan(&chained); err != nil {
 			return err
 		}
@@ -276,7 +276,7 @@ func (s *sqliteStore) ReplaceDecision(ctx context.Context, zone, id string, part
 	return out, err
 }
 
-func (s *sqliteStore) BumpVersionWithState(ctx context.Context, zone, key, value string) (uint64, error) {
+func (s *sqlStore) BumpVersionWithState(ctx context.Context, zone, key, value string) (uint64, error) {
 	var v uint64
 	err := s.write(ctx, func(tx *sql.Tx) error {
 		var err error
@@ -290,7 +290,7 @@ func (s *sqliteStore) BumpVersionWithState(ctx context.Context, zone, key, value
 
 // ListDecisions returns the active decisions after afterVersion, oldest first; the caller pages with
 // the last version it got. Target matches by interval overlap (as the stored ranges are exact).
-func (s *sqliteStore) ListDecisions(ctx context.Context, zone string, f DecisionFilter, nowMs int64,
+func (s *sqlStore) ListDecisions(ctx context.Context, zone string, f DecisionFilter, nowMs int64,
 	afterVersion uint64, limit int) ([]wire.Decision, error) {
 	if err := checkID(zone); err != nil {
 		return nil, err
@@ -339,7 +339,7 @@ func (s *sqliteStore) ListDecisions(ctx context.Context, zone string, f Decision
 // start is the masked network address at one of the lengths up to net's own. Candidates are then checked
 // exactly. Active allow decisions are returned whether or not they overlap, as in the Rust master.
 // The indexes are fixed: for ORDER BY version SQLite would otherwise walk all active decisions of the zone.
-func (s *sqliteStore) OverlappingDecisions(ctx context.Context, zone string, net netip.Prefix,
+func (s *sqlStore) OverlappingDecisions(ctx context.Context, zone string, net netip.Prefix,
 	nowMs int64) ([]wire.Decision, error) {
 	if err := checkID(zone); err != nil {
 		return nil, err
@@ -365,6 +365,10 @@ func (s *sqliteStore) OverlappingDecisions(ctx context.Context, zone string, net
 		SELECT version, body FROM decisions INDEXED BY decisions_net WHERE zone = ?1 AND removed_at_ms = 0 AND expires_at_ms > ?2
 		AND net_start IN (` + strings.Join(marks, ",") + `)
 		ORDER BY version`
+	if s.pg {
+		// PostgreSQL plans the query itself; the index hints name SQLite indexes.
+		query = strings.NewReplacer(" INDEXED BY decisions_allow", "", " INDEXED BY decisions_net", "").Replace(query)
+	}
 	rows, err := s.r.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -388,7 +392,7 @@ func (s *sqliteStore) OverlappingDecisions(ctx context.Context, zone string, net
 	return out, rows.Err()
 }
 
-func (s *sqliteStore) Snapshot(ctx context.Context, zone string, nowMs int64) (Snapshot, error) {
+func (s *sqlStore) Snapshot(ctx context.Context, zone string, nowMs int64) (Snapshot, error) {
 	var snap Snapshot
 	err := s.read(ctx, func(tx *sql.Tx) error {
 		var v int64
@@ -424,7 +428,7 @@ func activeDecisions(ctx context.Context, q querier, zone string, nowMs int64) (
 	return out, rows.Err()
 }
 
-func (s *sqliteStore) ChangesSince(ctx context.Context, zone string, from uint64) (Delta, error) {
+func (s *sqlStore) ChangesSince(ctx context.Context, zone string, from uint64) (Delta, error) {
 	if from > math.MaxInt64 {
 		return Delta{}, ErrNeedSnapshot
 	}
@@ -478,7 +482,7 @@ func (s *sqliteStore) ChangesSince(ctx context.Context, zone string, from uint64
 	return delta, err
 }
 
-func (s *sqliteStore) Expire(ctx context.Context, nowMs int64) ([]Expired, error) {
+func (s *sqlStore) Expire(ctx context.Context, nowMs int64) ([]Expired, error) {
 	var out []Expired
 	err := s.write(ctx, func(tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx, `SELECT zone, id FROM decisions
@@ -525,7 +529,7 @@ func (s *sqliteStore) Expire(ctx context.Context, nowMs int64) ([]Expired, error
 }
 
 // CompactLog deletes the log entries that are older than the newest keep versions of each zone.
-func (s *sqliteStore) CompactLog(ctx context.Context, keep uint64) (int64, error) {
+func (s *sqlStore) CompactLog(ctx context.Context, keep uint64) (int64, error) {
 	if keep > math.MaxInt64 {
 		return 0, fmt.Errorf("keep: %w", ErrInvalid)
 	}
@@ -578,16 +582,23 @@ const pruneDecisionsSQL = `SELECT rowid, zone, id FROM decisions
 	AND NOT EXISTS (SELECT 1 FROM decision_log l WHERE l.zone = decisions.zone AND l.id = decisions.id)
 	ORDER BY rowid LIMIT ?3`
 
+// pgPruneDecisionsSQL is the PostgreSQL form: without rowid, the cursor walks the primary key (zone, id).
+const pgPruneDecisionsSQL = `SELECT zone, id FROM decisions
+	WHERE (zone, id) > (?, ?) AND removed_at_ms > 0 AND removed_at_ms < ? AND expires_at_ms < ?
+	AND NOT EXISTS (SELECT 1 FROM decision_log l WHERE l.zone = decisions.zone AND l.id = decisions.id)
+	ORDER BY zone, id LIMIT ?`
+
 // PruneDecisions deletes the decisions that were removed and expired before beforeMs, with their peer chains. A
 // decision that a change log entry still names stays, as ChangesSince reads it. Each batch is one transaction, so
 // the writer is not held long after a big backlog. It returns the number of decisions deleted.
-func (s *sqliteStore) PruneDecisions(ctx context.Context, beforeMs int64) (int64, error) {
+func (s *sqlStore) PruneDecisions(ctx context.Context, beforeMs int64) (int64, error) {
 	type victim struct {
 		rowid int64
 		zone  string
 		id    []byte
 	}
-	var deleted, after int64
+	var deleted, afterRowID int64
+	afterZone, afterID := "", []byte{}
 	for {
 		if err := ctx.Err(); err != nil {
 			return deleted, err
@@ -595,15 +606,27 @@ func (s *sqliteStore) PruneDecisions(ctx context.Context, beforeMs int64) (int64
 		var batch []victim
 		err := s.write(ctx, func(tx *sql.Tx) error {
 			batch = batch[:0]
-			rows, err := tx.QueryContext(ctx, pruneDecisionsSQL, after, beforeMs, pruneBatch)
+			var rows *sql.Rows
+			var err error
+			if s.pg {
+				rows, err = tx.QueryContext(ctx, pgPruneDecisionsSQL, afterZone, afterID, beforeMs, beforeMs, pruneBatch)
+			} else {
+				rows, err = tx.QueryContext(ctx, pruneDecisionsSQL, afterRowID, beforeMs, pruneBatch)
+			}
 			if err != nil {
 				return err
 			}
 			for rows.Next() {
 				var v victim
-				if err := rows.Scan(&v.rowid, &v.zone, &v.id); err != nil {
+				var scanErr error
+				if s.pg {
+					scanErr = rows.Scan(&v.zone, &v.id)
+				} else {
+					scanErr = rows.Scan(&v.rowid, &v.zone, &v.id)
+				}
+				if scanErr != nil {
 					_ = rows.Close()
-					return err
+					return scanErr
 				}
 				batch = append(batch, v)
 			}
@@ -618,7 +641,11 @@ func (s *sqliteStore) PruneDecisions(ctx context.Context, beforeMs int64) (int64
 					v.zone, v.id); err != nil {
 					return err
 				}
-				if _, err := tx.ExecContext(ctx, `DELETE FROM decisions WHERE rowid = ?`, v.rowid); err != nil {
+				if s.pg {
+					if _, err := tx.ExecContext(ctx, `DELETE FROM decisions WHERE zone = ? AND id = ?`, v.zone, v.id); err != nil {
+						return err
+					}
+				} else if _, err := tx.ExecContext(ctx, `DELETE FROM decisions WHERE rowid = ?`, v.rowid); err != nil {
 					return err
 				}
 			}
@@ -631,6 +658,7 @@ func (s *sqliteStore) PruneDecisions(ctx context.Context, beforeMs int64) (int64
 			return deleted, nil
 		}
 		deleted += int64(len(batch))
-		after = batch[len(batch)-1].rowid
+		last := batch[len(batch)-1]
+		afterRowID, afterZone, afterID = last.rowid, last.zone, last.id
 	}
 }

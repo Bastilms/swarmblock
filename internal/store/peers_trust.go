@@ -18,7 +18,7 @@ func moveTrust(trust, delta, floor, ceil float64) float64 {
 
 // AdjustPeerTrust moves the trust of a peer by delta, with its audit event in the same transaction. ok is false,
 // and nothing changes, if the peer is unknown.
-func (s *sqliteStore) AdjustPeerTrust(ctx context.Context, masterID string, delta, floor, ceil float64,
+func (s *sqlStore) AdjustPeerTrust(ctx context.Context, masterID string, delta, floor, ceil float64,
 	audit AuditEvent) (float64, bool, error) {
 	var out float64
 	ok := false
@@ -45,7 +45,7 @@ func (s *sqliteStore) AdjustPeerTrust(ctx context.Context, masterID string, delt
 // ConfirmPeerDecision records that a local decision confirmed a peer decision. The first confirmation raises the
 // trust of each named peer by gain (up to ceil) and writes the audit event; later ones change nothing and return
 // false. All of it is one transaction.
-func (s *sqliteStore) ConfirmPeerDecision(ctx context.Context, zone, id string, peers []string, gain, ceil float64,
+func (s *sqlStore) ConfirmPeerDecision(ctx context.Context, zone, id string, peers []string, gain, ceil float64,
 	nowMs int64, audit AuditEvent) (bool, error) {
 	raw, err := decodeDecisionID(id)
 	if err != nil {
@@ -86,7 +86,7 @@ func (s *sqliteStore) ConfirmPeerDecision(ctx context.Context, zone, id string, 
 // their number. A block cut into parts keeps its confirmation while a part is active, so the parts cannot confirm
 // it again. A decision withdrawn by its relay can be adopted again; its confirmation is pruned with it, so the new
 // adoption may confirm once more.
-func (s *sqliteStore) PruneConfirmations(ctx context.Context, nowMs int64) (int64, error) {
+func (s *sqlStore) PruneConfirmations(ctx context.Context, nowMs int64) (int64, error) {
 	// Two EXISTS conditions, each an index lookup: the decision itself (primary key), or a part whose chain names the
 	// confirmed decision as its origin (peer_chains_origin), with the part looked up by its primary key.
 	return execCount(ctx, s.w, `DELETE FROM peer_confirmations WHERE NOT EXISTS (

@@ -38,7 +38,7 @@ func outboxCommunity(t *testing.T, st Store) []OutboxEntry {
 // decision is a canary, the block version for every downstream sub-master once it is distributed.
 func TestAckRecordsOnlyEntitledVersions(t *testing.T) {
 	ctx := context.Background()
-	st := openCommunityStore(t)
+	st := openStore(t)
 	communityPeer(t, st, "canary", true)
 	communityPeer(t, st, "plain-sub", false)
 	if err := st.PutPeer(ctx, testPeer("plain"), testAudit("peer.add")); err != nil {
@@ -82,7 +82,7 @@ func TestAckRecordsOnlyEntitledVersions(t *testing.T) {
 // A position beyond the head of the outbox records nothing and moves nothing.
 func TestAckBeyondHeadRecordsNothing(t *testing.T) {
 	ctx := context.Background()
-	st := openCommunityStore(t)
+	st := openStore(t)
 	communityPeer(t, st, "canary", true)
 	id := addDecision(t, st, communityDecision(1, 2, "10.0.0.1/32", 100_000))
 	if err := st.RecordCommunityAck(ctx, "canary", 99, 10); err != nil {
@@ -103,7 +103,7 @@ func TestAckBeyondHeadRecordsNothing(t *testing.T) {
 // once.
 func TestPauseVoidsEntriesAndResumeQueuesOnce(t *testing.T) {
 	ctx := context.Background()
-	st := openCommunityStore(t)
+	st := openStore(t)
 	communityPeer(t, st, "canary", true)
 	id := addDecision(t, st, communityDecision(1, 2, "10.0.0.1/32", 100_000))
 	e := CommunityEvent{DecisionID: id, Kind: CommunityDispute, OperatorID: "op-x", PeerID: "canary", AtMs: 100,
@@ -143,7 +143,7 @@ func TestPauseVoidsEntriesAndResumeQueuesOnce(t *testing.T) {
 // A withdrawn decision is no longer a canary or distributed: its versions are not recorded afterwards.
 func TestWithdrawnDecisionRecordsNoVersion(t *testing.T) {
 	ctx := context.Background()
-	st := openCommunityStore(t)
+	st := openStore(t)
 	communityPeer(t, st, "canary", true)
 	id := addDecision(t, st, communityDecision(1, 2, "10.0.0.1/32", 100_000))
 	withdrawDecision(t, st, id, 50, "admin_withdraw")
@@ -180,7 +180,7 @@ func targetedFor(t *testing.T, st Store, peer string) []OutboxEntry {
 
 // A sub-master that becomes a canary gets the observe version of the live canary decisions as a targeted entry.
 func TestNewCanaryGetsTargetedObserve(t *testing.T) {
-	st := openCommunityStore(t)
+	st := openStore(t)
 	communityPeer(t, st, "sub", false)
 	id := addDecision(t, st, communityDecision(1, 2, "10.0.0.1/32", 100_000))
 	setSubmaster(t, st, "sub", true, 1)
@@ -193,7 +193,7 @@ func TestNewCanaryGetsTargetedObserve(t *testing.T) {
 // Updates that do not change the role or the canary flag queue nothing.
 func TestUnrelatedUpdateQueuesNothing(t *testing.T) {
 	ctx := context.Background()
-	st := openCommunityStore(t)
+	st := openStore(t)
 	communityPeer(t, st, "sub", true)
 	addDecision(t, st, communityDecision(1, 2, "10.0.0.1/32", 100_000))
 	p := testPeer("sub")
@@ -208,7 +208,7 @@ func TestUnrelatedUpdateQueuesNothing(t *testing.T) {
 
 // Setting the canary flag again, while it is already set, queues nothing more.
 func TestSettingCanaryTwiceQueuesOnce(t *testing.T) {
-	st := openCommunityStore(t)
+	st := openStore(t)
 	communityPeer(t, st, "sub", false)
 	addDecision(t, st, communityDecision(1, 2, "10.0.0.1/32", 100_000))
 	setSubmaster(t, st, "sub", true, 1)
@@ -221,7 +221,7 @@ func TestSettingCanaryTwiceQueuesOnce(t *testing.T) {
 // A peer that is not a downstream sub-master gets no targeted entry, even as a canary.
 func TestPlainPeerQueuesNothing(t *testing.T) {
 	ctx := context.Background()
-	st := openCommunityStore(t)
+	st := openStore(t)
 	if err := st.PutPeer(ctx, testPeer("plain"), testAudit("peer.add")); err != nil {
 		t.Fatal(err)
 	}
@@ -240,7 +240,7 @@ func TestPlainPeerQueuesNothing(t *testing.T) {
 // version of the canary decisions.
 func TestNewDownstreamGetsBlockOfDistributedOnly(t *testing.T) {
 	ctx := context.Background()
-	st := openCommunityStore(t)
+	st := openStore(t)
 	distributed := addDecision(t, st, communityDecision(1, 2, "10.0.0.1/32", 100_000))
 	if ok, err := st.PromoteCommunityDecision(ctx, distributed, 500, json.RawMessage(`{"key_id":"b"}`),
 		testAudit("community.decision_promoted")); err != nil || !ok {
@@ -262,7 +262,7 @@ func TestNewDownstreamGetsBlockOfDistributedOnly(t *testing.T) {
 // only one that could put a record in place.
 func TestAckOfAnotherPeerDoesNotRecordTargetedEntry(t *testing.T) {
 	ctx := context.Background()
-	st := openCommunityStore(t)
+	st := openStore(t)
 	communityPeer(t, st, "other", true)
 	id := addDecision(t, st, communityDecision(1, 2, "10.0.0.1/32", 100_000))
 	pauseDecision(t, st, id, 100, 500)
@@ -289,7 +289,7 @@ func TestAckOfAnotherPeerDoesNotRecordTargetedEntry(t *testing.T) {
 // A dispute that pauses a decision voids the targeted entries of that decision too.
 func TestPauseVoidsTargetedEntry(t *testing.T) {
 	ctx := context.Background()
-	st := openCommunityStore(t)
+	st := openStore(t)
 	communityPeer(t, st, "sub", false)
 	id := addDecision(t, st, communityDecision(1, 2, "10.0.0.1/32", 100_000))
 	setSubmaster(t, st, "sub", true, 1)
@@ -308,7 +308,7 @@ func TestPauseVoidsTargetedEntry(t *testing.T) {
 
 // A paused decision gets no targeted entry: the end of the pause queues its version for all peers.
 func TestPausedDecisionQueuesNoTargetedEntry(t *testing.T) {
-	st := openCommunityStore(t)
+	st := openStore(t)
 	communityPeer(t, st, "sub", false)
 	id := addDecision(t, st, communityDecision(1, 2, "10.0.0.1/32", 100_000))
 	pauseDecision(t, st, id, 100, 500)
@@ -341,6 +341,7 @@ func pauseDecision(t *testing.T, st Store, id, atMs, untilMs int64) {
 
 // The outbox of an existing database keeps its entries and IDs through the rebuild, and the new columns default.
 func TestOutboxRebuildKeepsFilledOutbox(t *testing.T) {
+	skipOnPostgres(t, "replays the SQLite migrations")
 	ctx := context.Background()
 	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "m.db"))
 	if err != nil {
@@ -397,7 +398,7 @@ func TestOutboxRebuildKeepsFilledOutbox(t *testing.T) {
 // observe version it never got. The targeted entry is recorded only once the peer acknowledges it.
 func TestLateCanaryWithOldCursorRecordsNothing(t *testing.T) {
 	ctx := context.Background()
-	st := openCommunityStore(t)
+	st := openStore(t)
 	communityPeer(t, st, "sub", false)
 	id := addDecision(t, st, communityDecision(1, 2, "10.0.0.1/32", 100_000))
 	old, err := st.OutboxHead(ctx)
@@ -427,7 +428,7 @@ func TestLateCanaryWithOldCursorRecordsNothing(t *testing.T) {
 // withdrawn decisions, both IDs, when it is a downstream sub-master again. Expired decisions get none.
 func TestRoleBackToDownstreamGetsTargetedRevocations(t *testing.T) {
 	ctx := context.Background()
-	st := openCommunityStore(t)
+	st := openStore(t)
 	communityPeer(t, st, "sub", false)
 	live := communityDecision(1, 2, "10.0.0.1/32", 100_000)
 	liveID := addDecision(t, st, live)
@@ -454,7 +455,7 @@ func TestRoleBackToDownstreamGetsTargetedRevocations(t *testing.T) {
 
 // A mere canary change of a sub-master queues no revocation: it has been downstream all along.
 func TestCanaryChangeQueuesNoRevocation(t *testing.T) {
-	st := openCommunityStore(t)
+	st := openStore(t)
 	communityPeer(t, st, "sub", false)
 	id := addDecision(t, st, communityDecision(1, 2, "10.0.0.1/32", 100_000))
 	withdrawDecision(t, st, id, 50, "admin_withdraw")

@@ -10,7 +10,7 @@ import (
 // PutDecisions stores several decisions of one zone in one transaction: all of them or none, each taking the
 // next zone version. An audit event, if given, is written in the same transaction. Manual blocks use it for
 // the parts of a cut block.
-func (s *sqliteStore) PutDecisions(ctx context.Context, zone string, ds []wire.Decision, audit *AuditEvent) ([]wire.Decision, error) {
+func (s *sqlStore) PutDecisions(ctx context.Context, zone string, ds []wire.Decision, audit *AuditEvent) ([]wire.Decision, error) {
 	ps := make([]prepared, 0, len(ds))
 	for _, d := range ds {
 		p, err := prepare(zone, d)

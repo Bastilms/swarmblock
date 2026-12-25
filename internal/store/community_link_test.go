@@ -58,6 +58,7 @@ func TestCommunityLinkIsOneRowAndGoesWithItsPeer(t *testing.T) {
 // TestMigration0007OnDatabaseWithEarlierMigrations applies 0001 to 0006 to a database with a community peer row, then
 // 0007 through Open. The link table exists and is empty; the existing rows are untouched.
 func TestMigration0007OnDatabaseWithEarlierMigrations(t *testing.T) {
+	skipOnPostgres(t, "replays the SQLite migrations")
 	ctx := context.Background()
 	dir := filepath.Join(t.TempDir(), "data")
 	if err := os.Mkdir(dir, 0o700); err != nil {

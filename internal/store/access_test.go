@@ -15,11 +15,7 @@ func hash32(n byte) []byte {
 
 func TestFullLinkTableEvictsTheOldestInsteadOfRefusing(t *testing.T) {
 	ctx := context.Background()
-	st, err := Open(ctx, ":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
+	st := openStore(t)
 	link := func(n byte, email byte, now int64) {
 		t.Helper()
 		if err := st.PutAccessLink(ctx, hash32(n), hash32(email), []byte("sealed"), now, now+1e9, 3, 2); err != nil {
@@ -42,11 +38,7 @@ func TestFullLinkTableEvictsTheOldestInsteadOfRefusing(t *testing.T) {
 
 func TestPerAddressLinkLimitEvictsOldestOfThatAddressOnly(t *testing.T) {
 	ctx := context.Background()
-	st, err := Open(ctx, ":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
+	st := openStore(t)
 	for n := byte(1); n <= 4; n++ {
 		if err := st.PutAccessLink(ctx, hash32(n), hash32(9), []byte("sealed"), int64(n), 1e12, 3, 100); err != nil {
 			t.Fatal(err)

@@ -26,19 +26,20 @@ func TestPruneConfirmationsDoesNotScanDecisionsPerConfirmation(t *testing.T) {
 	)
 	ctx := context.Background()
 	st := openPeerStore(t)
-	w := st.(*sqliteStore).w
+	w := st.(*sqlStore).w
 	tx, err := w.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	zero := make([]byte, 16)
 	ins, err := tx.PrepareContext(ctx, `INSERT INTO decisions (zone, id, version, action, source, family, target,
 		net_start, net_end, expires_at_ms, removed_at_ms, body) VALUES ('zone1', ?, ?, 'block', 'local', 4, '10.0.0.1/32',
-		zeroblob(16), zeroblob(16), 1000000, 0, '{}')`)
+		?, ?, 1000000, 0, '{}')`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for i := 1; i <= active; i++ {
-		if _, err := ins.ExecContext(ctx, id16(uint64(i)), i); err != nil {
+		if _, err := ins.ExecContext(ctx, id16(uint64(i)), i, zero, zero); err != nil {
 			t.Fatal(err)
 		}
 	}
