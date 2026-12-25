@@ -6,7 +6,7 @@ import { AuthProvider } from '../auth/AuthProvider';
 import { MemoryTokenAdapter } from '../auth/adapter';
 import { ApiProvider } from '../api/ApiProvider';
 import { Scenarios } from './Scenarios';
-import { MAX_SOURCE_BYTES } from '../lib/scenarios';
+import { MAX_SOURCE_BYTES, sourceBytes } from '../lib/scenarios';
 import type { Me, ScenarioPackageView } from '../api/types';
 import defaultSource from '../../../scenarios/default.toml?raw';
 
@@ -122,6 +122,19 @@ describe('Szenarien: Container-Quelle', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Als Quelle ergänzen' }));
     expect(screen.getByText('Kein Szenario mit einer file-Quelle im Text.')).toBeInTheDocument();
     expect(area).toHaveValue('[[scenario]]\nname = "ssh"\nsources = ["journald:sshd"]\n');
+  });
+});
+
+describe('Szenarien: Größe der Anfrage', () => {
+  it('sperrt Verteilen, wenn die JSON-Anfrage über 1 MiB liegt, obwohl der Text darunter bleibt', async () => {
+    renderPage(admin, EMPTY);
+    const area = await screen.findByLabelText('TOML-Quelltext');
+    // 600 000 bytes raw, but each newline becomes two bytes in the JSON body.
+    const text = '\n'.repeat(600_000);
+    expect(sourceBytes(text)).toBeLessThanOrEqual(MAX_SOURCE_BYTES);
+    fireEvent.change(area, { target: { value: text } });
+    expect(await screen.findByRole('alert')).toHaveTextContent('Der Text ist zu groß');
+    expect(screen.getByRole('button', { name: 'Verteilen' })).toBeDisabled();
   });
 });
 

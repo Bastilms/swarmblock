@@ -1,4 +1,4 @@
-/** Upper limit of a scenario source, as the master enforces it (wire.MaxPackageBytes). */
+/** Upper limit of the request body that carries a scenario source (wire.MaxPackageBytes). */
 export const MAX_SOURCE_BYTES = 1 << 20;
 
 /** Same rule as scenario.ValidAppName in internal/scenario: 1 to 48 of [A-Za-z0-9._-]. */
@@ -8,6 +8,11 @@ export function isContainerName(name: string): boolean {
 
 export function sourceBytes(text: string): number {
   return new TextEncoder().encode(text).length;
+}
+
+/** Bytes of the JSON body that putScenarios sends (api/endpoints.ts), which the master limits. */
+export function requestBodyBytes(text: string): number {
+  return sourceBytes(JSON.stringify({ source: text }));
 }
 
 export type AddSourceResult =
@@ -48,7 +53,10 @@ export function addDockerSource(text: string, container: string): AddSourceResul
     lineStart = false;
     if (atLineStart && c === '[') {
       const end = eolIndex(text, i);
-      inScenario = text.slice(i, end).replace(/#.*$/, '').trim() === '[[scenario]]';
+      // Cut at the first '#': a regex does not cross '\r' and is quadratic on many '#'.
+      const line = text.slice(i, end);
+      const hash = line.indexOf('#');
+      inScenario = (hash < 0 ? line : line.slice(0, hash)).trim() === '[[scenario]]';
       i = end;
       continue;
     }
@@ -142,7 +150,9 @@ function insertion(text: string, open: number, first: number, close: number, ent
   const nl = gap.lastIndexOf('\n');
   if (nl >= 0) {
     const at = open + 1 + nl + 1;
-    return { at, insert: `${text.slice(at, first)}${entry},\n` };
+    // Keep the line ends of the array: CRLF files get CRLF lines.
+    const eol = nl > 0 && gap[nl - 1] === '\r' ? '\r\n' : '\n';
+    return { at, insert: `${text.slice(at, first)}${entry},${eol}` };
   }
   return { at: first, insert: `${entry}, ` };
 }

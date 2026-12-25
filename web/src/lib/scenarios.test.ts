@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addDockerSource, isContainerName, sourceBytes } from './scenarios';
+import { addDockerSource, isContainerName, requestBodyBytes, sourceBytes } from './scenarios';
 
 describe('addDockerSource', () => {
   it('ergänzt die Quelle vorn in einem einzeiligen Array und lässt andere Quellen unverändert', () => {
@@ -87,6 +87,25 @@ describe('addDockerSource', () => {
     expect(r.ok && r.text).toContain('sources = ["file:/not/a/source"]');
   });
 
+  it('erkennt die Tabellenzeile mit Kommentar bei Windows-Zeilenenden', () => {
+    const src = '[[scenario]] # web\r\nname = "a"\r\nsources = ["file:/var/log/x.log"]\r\n';
+    const r = addDockerSource(src, 'web');
+    expect(r).toEqual({
+      ok: true,
+      added: 1,
+      present: 0,
+      text: '[[scenario]] # web\r\nname = "a"\r\nsources = ["docker:web", "file:/var/log/x.log"]\r\n',
+    });
+  });
+
+  it('ergänzt in einem mehrzeiligen Array mit Windows-Zeilenenden ohne gemischte Zeilenenden', () => {
+    const src = '[[scenario]]\r\nname = "a"\r\nsources = [\r\n    "file:/var/log/nginx/access.log",\r\n    "file:/var/log/apache2/access.log",\r\n]\r\n';
+    const r = addDockerSource(src, 'web-nginx');
+    expect(r.ok && r.text).toBe(
+      '[[scenario]]\r\nname = "a"\r\nsources = [\r\n    "docker:web-nginx",\r\n    "file:/var/log/nginx/access.log",\r\n    "file:/var/log/apache2/access.log",\r\n]\r\n',
+    );
+  });
+
   it('meldet, wenn kein Szenario eine file-Quelle hat', () => {
     const src = '[[scenario]]\nname = "ssh"\nsources = ["journald:sshd"]\n';
     expect(addDockerSource(src, 'web-nginx')).toEqual({ ok: false, reason: 'noFileSource' });
@@ -114,5 +133,11 @@ describe('sourceBytes', () => {
   it('zählt UTF-8-Bytes', () => {
     expect(sourceBytes('ab')).toBe(2);
     expect(sourceBytes('ä')).toBe(2);
+  });
+});
+
+describe('requestBodyBytes', () => {
+  it('zählt die Bytes der JSON-Anfrage mit escapten Zeichen', () => {
+    expect(requestBodyBytes('a\n"\\')).toBe(sourceBytes('{"source":"a\\n\\"\\\\"}'));
   });
 });
