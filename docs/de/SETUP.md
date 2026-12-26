@@ -1139,7 +1139,8 @@ Starte den Master nach der Änderung neu. Die Befehle dafür stehen in der Maste
    Die Import-Standards sind restriktiv: Rolle `peer`, Vertrauensstufe `observer` mit Vertrauenswert `0`, Empfangsmodus
    `none`, Senden aus. Die Optionen oben öffnen den Peer Schritt für Schritt. `--trust-level` nimmt `untrusted`,
    `observer`, `trusted` oder `core`; `--trust-score` nimmt eine Zahl. `--disabled` importiert den Peer, ohne ihn zu
-   aktivieren.
+   aktivieren. Ein neuer Peer hat den Vertrauenswert `0`, solange du `--trust-score` nicht setzt; seine Sperren zählen dann
+   nichts, bis der Wert über `0` liegt.
 
    `accept.json` legt fest, welche Entscheidungen des Peers übernommen werden. Alles, was nicht erlaubt ist, wird
    abgelehnt: ohne `scenarios` wird keine Entscheidung übernommen, ohne `target_zones` fließt nichts hinein.
@@ -1205,8 +1206,11 @@ weitergeleiteten Sperren erst mit der nächsten Lieferung zurück. Community-Ent
 nur zurückgenommen, wenn der Peer selbst sie geliefert hat.
 Die Sperren, die der Peer selbst liefert, kommen nach dem erneuten Aktivieren von selbst innerhalb von höchstens 80
 Sekunden zurück. Dasselbe gilt nach einer Änderung auf `--receive-mode apply`: Die bisher nur beobachteten Sperren des
-Peers werden zurückgenommen und kommen als wirksame Sperren wieder. Ein Master übernimmt von einem Peer höchstens 100
-neue Sperren pro Stunde. Was darüber hinausgeht, wird abgelehnt und erscheint als `source_limit` in `peer show`.
+Peers werden zurückgenommen und kommen als wirksame Sperren wieder. Ebenso, wenn bei einem aktivierten Peer mit einem
+Empfangsmodus außer `none` der Vertrauenswert oder die Vertrauensstufe steigt oder die Accept-Policy geändert wird: Was
+zuvor abgelehnt oder mit geringerem Gewicht gezählt wurde, kommt innerhalb von höchstens 80 Sekunden zurück. Ein Master
+übernimmt von einem Peer höchstens 100 neue Sperren pro Stunde. Was darüber hinausgeht, wird abgelehnt und erscheint als
+`source_limit` in `peer show`.
 
 Hinweise:
 

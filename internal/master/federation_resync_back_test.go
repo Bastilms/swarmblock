@@ -451,3 +451,74 @@ func TestGrowingReceiveModeAsksResyncWhenRequestIsCut(t *testing.T) {
 		})
 	}
 }
+
+// A decision that beta refused, or counted with weight 0, comes back as a block when the trust score, the trust level
+// or the accept policy of the peer is raised: the peer resends its run and no new decision is needed.
+func TestRaisedTrustOrPolicyBringsRefusedDecisionBack(t *testing.T) {
+	ctx := context.Background()
+	const target = "91.198.174.7/32"
+	zero, one := 0.0, 1.0
+	observer, trusted := "observer", "trusted"
+	noSSH := `{"scenarios":["http-flood"],"target_zones":["zone1"]}`
+	ssh := `{"scenarios":["ssh-bruteforce"],"target_zones":["zone1"],"min_trust_level":"trusted"}`
+	sshOnly := `{"scenarios":["ssh-bruteforce"],"target_zones":["zone1"]}`
+	cases := []struct {
+		name          string
+		refuse, raise PeerChange
+	}{
+		{"trust score", PeerChange{Trust: &zero}, PeerChange{Trust: &one}},
+		{"trust level", PeerChange{TrustLevel: &observer, AcceptPolicy: &ssh}, PeerChange{TrustLevel: &trusted}},
+		{"accept policy", PeerChange{AcceptPolicy: &noSSH}, PeerChange{AcceptPolicy: &sshOnly}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			a, b := pair(t)
+			if _, err := b.m.UpdatePeer(ctx, admin(), "alpha", c.refuse); err != nil {
+				t.Fatal(err)
+			}
+			id := a.share(target)
+			time.Sleep(3 * time.Second)
+			if b.active(id) {
+				t.Fatal("decision is adopted while the peer is refused")
+			}
+			if _, err := b.m.UpdatePeer(ctx, admin(), "alpha", c.raise); err != nil {
+				t.Fatal(err)
+			}
+			fedWaitBack(t, "the refused decision comes back as a block", func() bool {
+				return activeFor(t, b, wire.Block, target) == 1
+			})
+			if !b.active(id) {
+				t.Fatal("the block is not the decision of the origin")
+			}
+		})
+	}
+}
+
+// Setting trust score, trust level or accept policy to the value it already has starts no resync. The accept policy
+// is compared by content: the same policy with another key order is the same value.
+func TestSameTrustOrPolicyStartsNoResync(t *testing.T) {
+	ctx := context.Background()
+	one := 1.0
+	trusted := "trusted"
+	sameContent := `{"target_zones":["zone1"],"scenarios":["ssh-bruteforce"]}`
+	a := newFedNode(t, "alpha", true)
+	b := newFedNode(t, "beta", true)
+	a.peer(b, "apply", "{}")
+	b.peer(a, "apply", "{}")
+	cb := &countRuns{Store: b.m.st, runs: map[string][]string{}}
+	b.m.st = cb
+	a.start(listenAgain(t, a.addr))
+	b.start(listenAgain(t, b.addr))
+	time.Sleep(3 * time.Second)
+	before := cb.started("alpha")
+	changes := []PeerChange{{Trust: &one}, {TrustLevel: &trusted}, {AcceptPolicy: &sameContent}}
+	for _, ch := range changes {
+		if _, err := b.m.UpdatePeer(ctx, admin(), "alpha", ch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(3 * time.Second)
+	if n := cb.started("alpha") - before; n != 0 {
+		t.Errorf("%d resync runs started by setting the same values, want 0", n)
+	}
+}

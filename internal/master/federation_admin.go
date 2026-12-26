@@ -401,7 +401,7 @@ func (m *Master) updatePeer(ctx context.Context, actor Actor, masterID string, c
 		"trust_level": p.TrustLevel, "role": p.Role, "canary": p.Canary, "endpoint": p.Endpoint,
 		"operator": p.OperatorID,
 	})
-	if receiveGrows(before.Receive, p.Receive) && !m.isLink(masterID) {
+	if m.resyncOnChange(before, p) {
 		// The withdrawal and the resync request belong together: a cut-off request must not leave the decisions gone.
 		ctx = context.WithoutCancel(ctx)
 	}
@@ -447,8 +447,8 @@ func (m *Master) updatePeer(ctx context.Context, actor Actor, masterID string, c
 		if err := m.abortResync(ctx, p); err != nil {
 			return store.Peer{}, err
 		}
-	} else if receiveGrows(before.Receive, p.Receive) && !m.isLink(masterID) {
-		// Messages received before were discarded or only observed: ask for a full run to get them.
+	} else if m.resyncOnChange(before, p) {
+		// Messages received before were discarded, only observed or refused: ask for a full run to get them.
 		if err := m.fed.requestResync(masterID, func() error {
 			return m.st.SetPeerInResync(ctx, masterID, nil, true)
 		}); err != nil {
@@ -465,6 +465,25 @@ func (m *Master) updatePeer(ctx context.Context, actor Actor, masterID string, c
 // before: none to observe, or any mode to apply.
 func receiveGrows(before, after string) bool {
 	return before != after && (after == "apply" || before == "none")
+}
+
+// resyncOnChange reports whether a change of a peer lets in decisions that were discarded, only observed, refused or
+// counted with less weight before, so that the peer sends its run again: a receive mode that grows, or a higher trust
+// score, a higher trust level or another accept policy while the peer is enabled and receives. A community link is
+// never resynced.
+func (m *Master) resyncOnChange(before, after store.Peer) bool {
+	if m.isLink(after.MasterID) {
+		return false
+	}
+	if receiveGrows(before.Receive, after.Receive) {
+		return true
+	}
+	if !after.Enabled || after.Receive == "none" {
+		return false
+	}
+	return after.Trust > before.Trust ||
+		slices.Index(peer.TrustLevels, after.TrustLevel) > slices.Index(peer.TrustLevels, before.TrustLevel) ||
+		!bytes.Equal(before.AcceptPolicy, after.AcceptPolicy)
 }
 
 // abortResync drops the runs in progress of a peer and asks for a full resync in both directions: a disabled peer

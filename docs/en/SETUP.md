@@ -1160,7 +1160,8 @@ Restart the master after the change. The commands are in the master guide, secti
 
    The import defaults are restrictive: role `peer`, trust level `observer` with trust value `0`, receive mode `none`,
    sending off. The options above open the peer step by step. `--trust-level` takes `untrusted`, `observer`, `trusted` or
-   `core`; `--trust-score` takes a number. `--disabled` imports the peer without activating it.
+   `core`; `--trust-score` takes a number. `--disabled` imports the peer without activating it. A new peer has trust value
+   `0` unless you set `--trust-score`; until the value is above `0`, its blocks count for nothing.
 
    `accept.json` sets which decisions of the peer are adopted. Everything that is not allowed is refused: without `scenarios`
    no decision is adopted, without `target_zones` nothing flows in.
@@ -1225,7 +1226,9 @@ relayed and that came through another peer. When the peer is enabled again, such
 their next delivery. Community decisions are the exception: they are withdrawn only if the peer itself delivered them.
 The blocks that the peer itself delivers come back by themselves within 80 seconds at most after it is enabled again.
 The same holds after a change to `--receive-mode apply`: the blocks of the peer that were only observed are withdrawn and
-come back as enforced blocks. A master takes at most 100 new blocks per hour from one peer. What goes beyond that is
+come back as enforced blocks. The same holds when, for an enabled peer with a receive mode other than `none`, the trust
+score or the trust level goes up or the accept policy changes: what was refused or counted with less weight before comes
+back within 80 seconds at most. A master takes at most 100 new blocks per hour from one peer. What goes beyond that is
 refused and shows up as `source_limit` in `peer show`.
 
 Notes:
