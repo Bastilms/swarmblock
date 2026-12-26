@@ -199,10 +199,11 @@ func (m *Master) forwardRelay(ctx context.Context, p store.Peer, pol peer.Forwar
 	return &rd, true, nil
 }
 
-// signOrigin signs a decision of this master in the form peers get: only the fields they need (ADR-0013).
+// signOrigin signs a decision of this master in the form peers get: only the fields they need (ADR-0013). Peers take
+// an own decision as local, also a manual block, which goes out as a single source (ADR-0016).
 func (m *Master) signOrigin(d wire.Decision) (wire.RelayedDecision, error) {
 	od := wire.Decision{
-		ID: d.ID, Target: d.Target, Action: d.Action, Source: d.Source, Shareable: d.Shareable,
+		ID: d.ID, Target: d.Target, Action: d.Action, Source: wire.Local, Shareable: d.Shareable,
 		SingleSource: d.SingleSource, Score: d.Score, Confidence: d.Confidence, Scenarios: d.Scenarios,
 		CreatedAtMs: d.CreatedAtMs, ExpiresAtMs: d.ExpiresAtMs, Origin: d.Origin,
 	}

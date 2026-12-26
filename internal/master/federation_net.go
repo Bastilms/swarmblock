@@ -400,8 +400,8 @@ func (m *Master) sendStep(ctx context.Context, p store.Peer, seq uint64) error {
 		if err := m.st.RecordCommunityAck(ctx, p.MasterID, b.Next, m.Now()); err != nil {
 			return err
 		}
+		m.fed.touch(p.MasterID, m.Now())
 	}
-	m.fed.touch(p.MasterID, m.Now())
 	switch {
 	case b.Resync != nil && b.Resync.End:
 		if err := m.st.SetPeerOutCursor(ctx, p.MasterID, b.Next); err != nil {

@@ -1163,7 +1163,7 @@ Starte den Master nach der Änderung neu. Die Befehle dafür stehen in der Maste
    }
    ```
    Die Szenarionamen sind die aus `scenarios/default.toml` oder aus deinem eigenen Szenario-Paket. Manuelle Sperren haben kein
-   Szenario; sie werden unter dem Pseudo-Szenario `manual` geprüft. Sie werden nur übernommen, wenn `accept.json` `manual` nennt,
+   Szenario; sie werden unter dem Pseudo-Szenario `manual` geprüft. Sie werden nur angenommen, wenn `accept.json` `manual` nennt,
    und nur weitergegeben, wenn `forward.json` `manual` nennt oder keine Liste `scenarios` hat.
 
    Optional: `--rate-limits <Datei>`, ein JSON-Objekt mit den Schlüsseln `messages_per_minute`, `message_burst`,
@@ -1226,8 +1226,10 @@ Hinweise:
 - **Rollen.** `peer` ist ein gewöhnlicher Master. `upstream_community` ist der Community-Master eines Sub-Masters (10.2 und
   10.6). `downstream_submaster` ist ein Sub-Master eines Community-Masters; nur diese Rolle darf Canary sein.
 - **Manuelle Sperren.** Eine enge manuelle Sperre (nicht admin-weit) wird an Peers mit `send_enabled` als Einzelquelle
-  weitergegeben. Admin-weite Sperren verlassen den Master nie. Wird eine geteilte Sperre entfernt, geht der Widerruf an die
-  Peers.
+  weitergegeben. Dort unterstützt sie nur: Sie erhöht das Gewicht der Meldungen anderer um höchstens
+  `single_source_weight` und sperrt eine Adresse nie allein, auch nicht mit `k_peer = 1`. Soll eine Adresse auf jedem Master
+  gesperrt sein, setze die Sperre auf jedem Master. Admin-weite Sperren verlassen den Master nie. Wird eine geteilte Sperre
+  entfernt, geht der Widerruf an die Peers.
 - **Prüfung bestätigter Community-Entscheidungen.** Eine Community-Entscheidung, die Widersprüche nach ihrer Bestätigung
   anfechten, wird in `GET /api/v1/community` mit `review_needed: true` angezeigt. Sie bleibt aktiv, bis ein Administrator sie mit
   `POST /api/v1/community/decisions/{id}/withdraw` zurückzieht, mit optionalem JSON-Feld `reason` von höchstens 256 Zeichen.

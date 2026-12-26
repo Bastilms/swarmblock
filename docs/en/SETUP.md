@@ -1184,7 +1184,7 @@ Restart the master after the change. The commands are in the master guide, secti
    }
    ```
    The scenario names are those from `scenarios/default.toml` or from your own scenario package. Manual blocks have no
-   scenario; they are checked under the pseudo scenario `manual`. They are adopted only if `accept.json` names `manual`, and
+   scenario; they are checked under the pseudo scenario `manual`. They are accepted only if `accept.json` names `manual`, and
    forwarded only if `forward.json` names `manual` or has no list `scenarios`.
 
    Optional: `--rate-limits <file>`, a JSON object with the keys `messages_per_minute`, `message_burst`, `verify_per_minute`
@@ -1246,6 +1246,8 @@ Notes:
 - **Roles.** `peer` is an ordinary master. `upstream_community` is the community master of a sub-master (10.2 and 10.6).
   `downstream_submaster` is a sub-master of a community master; only this role may be a canary.
 - **Manual blocks.** A narrow manual block (not admin-wide) is passed on to peers with `send_enabled` as a single source.
+  There it only supports: it adds at most `single_source_weight` to the reports of others and never blocks an address alone,
+  also with `k_peer = 1`. To block an address on every master, set the block on every master.
   Admin-wide blocks never leave the master. When a shared block is removed, the revocation goes to the peers.
 - **Review of confirmed community decisions.** A community decision whose contradictions dispute it after confirmation is
   shown in `GET /api/v1/community` with `review_needed: true`. It stays active until an administrator withdraws it with
