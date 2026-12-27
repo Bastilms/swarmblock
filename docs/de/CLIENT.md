@@ -33,7 +33,7 @@ sudo apt-get install swarmblock-client
 ```
 
 Prüfung: `apt-cache policy swarmblock-client | head -3` zeigt eine Zeile `Installed:` oder `Candidate:` mit der Version (zum
-Beispiel `0.4.2-1`) und eine Quellzeile mit `git.ar21.de`.
+Beispiel `0.4.3-1`) und eine Quellzeile mit `git.ar21.de`.
 
 Den Admin-CLI `swarmblockctl` installierst du auf dem Master-Host oder der Arbeitsstation genauso, mit oder ohne Client:
 `sudo apt-get install swarmblockctl`. Es hat keine Abhängigkeiten, startet keinen Dienst und legt keinen Benutzer an.
@@ -58,7 +58,7 @@ EOF
 sudo dnf install swarmblock-client
 ```
 
-Prüfung: `rpm -q swarmblock-client` zeigt `swarmblock-client-0.4.2-1.x86_64` (oder `.aarch64`). Für `swarmblockctl` gilt
+Prüfung: `rpm -q swarmblock-client` zeigt `swarmblock-client-0.4.3-1.x86_64` (oder `.aarch64`). Für `swarmblockctl` gilt
 `sudo dnf install swarmblockctl`.
 
 Meldet `dnf` oder `apt` einen Signatur- oder Prüfsummenfehler, halte an und prüfe die Schlüssel-URL und die Registry, bevor du
@@ -71,13 +71,13 @@ Die installierte Version zeigt `swarmblock-client --version`.
 
 `swarmblockctl` gibt es auch für macOS, ab Version 0.4.2, als einfache Datei ohne Paket: `arm64` für Macs mit Apple-Silicon,
 `amd64` für Intel-Macs. Lade die Datei deiner Version von der Release-Seite herunter, `https://git.ar21.de/sebleh/swarmblock/releases`,
-zusammen mit `SHA256SUMS`. Die Beispiele nutzen Version 0.4.2 auf Apple Silicon; für einen Intel-Mac nimmst du `darwin_amd64`.
+zusammen mit `SHA256SUMS`. Die Beispiele nutzen Version 0.4.3 auf Apple Silicon; für einen Intel-Mac nimmst du `darwin_amd64`.
 
 Prüfe die Prüfsumme (die Zeile mit dem Dateinamen wird mit der heruntergeladenen Datei verglichen):
 
 ```sh
 cd ~/Downloads
-grep 'swarmblockctl_0.4.2_darwin_arm64$' SHA256SUMS | shasum -a 256 -c -
+grep 'swarmblockctl_0.4.3_darwin_arm64$' SHA256SUMS | shasum -a 256 -c -
 ```
 
 Mache nur weiter, wenn die Ausgabe mit `: OK` endet. Sonst lösche die heruntergeladene Datei und lade sie erneut herunter.
@@ -87,14 +87,14 @@ Datei gebaut hat, denn es gibt keine Signatur.
 Mache die Datei ausführbar und lege sie in einen Ordner deines Benutzers, `~/bin`. Dafür brauchst du kein `sudo`:
 
 ```sh
-chmod +x swarmblockctl_0.4.2_darwin_arm64
+chmod +x swarmblockctl_0.4.3_darwin_arm64
 mkdir -p ~/bin
-mv swarmblockctl_0.4.2_darwin_arm64 ~/bin/swarmblockctl
+mv swarmblockctl_0.4.3_darwin_arm64 ~/bin/swarmblockctl
 ```
 
 Ist `~/bin` noch nicht im `PATH`, ergänze in `~/.zshrc` diese Zeile und öffne danach ein neues Terminal: `export PATH="$HOME/bin:$PATH"`.
 
-Prüfung: `swarmblockctl --version` zeigt `swarmblockctl 0.4.2`.
+Prüfung: `swarmblockctl --version` zeigt `swarmblockctl 0.4.3`.
 
 Gatekeeper: Die Datei ist nicht signiert und nicht notarisiert. Lädt ein Browser sie herunter, setzt macOS das
 Quarantäne-Kennzeichen, und der erste Start wird blockiert. Entferne das Kennzeichen nur, wenn du der Release-Seite vertraust.
